@@ -1,9 +1,12 @@
 # rescratch
 
-rescratch 的目标是为 XBuilder 的回归测试提供可追溯的 Scratch 公开作品。镜像按作品和版本保存观察到的项目文件及其引用的资源，让测试者可以取回同一份输入，经 `sb2xbp` 转换后复现测试结果。
+rescratch 是 Scratch 社区公开作品的镜像，为 XBuilder 的回归测试提供大量真实、版本可追溯的作品。它收录公开作品，持续跟进新作品、作品的修改和互动数据的变化。
 
-- [产品提案](https://github.com/goplus/rescratch/issues/1) 说明使用场景、版本规则和采集边界。产品范围的讨论集中在这条 issue。
-- [技术调研](https://github.com/goplus/rescratch/labels/research) 记录 Scratch API 的实测结果、项目文件格式和内容版本的判定依据。
-- [M1 · 10,000 个公开作品的采集验证](https://github.com/goplus/rescratch/milestone/1) 列出可认领的开发任务及验收条件。先用其中 1,000 个作品核对流程，再在同一份万级清单上跑两轮，比较数据完整性和采集成本。
+**底线：不能影响 Scratch 官方网站的正常服务。** 采集前先测出上游的响应时间基线，采集时响应明显变慢就降速。
 
-参与开发时，可以在 M1 中认领一条 issue，按其中的完成条件实现，再向 `main` 提交 PR，附上关联 issue 和验证结果。
+- [产品定义](https://github.com/goplus/rescratch/issues/1)：是什么、给谁用、做到什么程度。
+- [技术设计](https://github.com/goplus/rescratch/issues/2)：模块接口、采集、存储、对外规范和 CLI，附上游调研结论。
+- [实训计划](https://github.com/goplus/rescratch/issues/3)：5 周的交付范围、里程碑和关键节点。
+- [M1 · 第 1 周：单机端到端](https://github.com/goplus/rescratch/milestone/1)：先测上游响应时间基线，再让三个模块的最小版本跑通 1,000 个作品。1 万、10 万、100 万个作品只按这 1,000 个样本做成本推算。验收和任务清单见 [#4](https://github.com/goplus/rescratch/issues/4)。
+
+参与开发时，在 #4 里认领任务，按完成条件实现，再向 `main` 提交 PR，附上关联 issue 和验证结果。
