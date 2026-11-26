@@ -1,0 +1,21 @@
+name: M1 sample manifest
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/*sample_manifest.py'
+      - 'samples/**'
+      - '.github/workflows/sample-manifest.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -B scripts/verify_sample_manifest.py
