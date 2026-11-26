@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'scripts/*sample_manifest.py'
+      - 'config/**'
       - 'samples/**'
       - '.github/workflows/sample-manifest.yml'
 
@@ -19,3 +20,6 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -B scripts/verify_sample_manifest.py
+      - name: Verify frozen M1 IDs and sample distribution
+        if: ${{ hashFiles('config/m1-project-ids.*', 'samples/m1-1000.jsonl*') != '' }}
+        run: python -B scripts/read_sample_manifest.py config/m1-project-ids.txt --evidence samples/m1-1000.jsonl

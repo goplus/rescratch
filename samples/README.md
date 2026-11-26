@@ -1,34 +1,45 @@
-# M1 作品清单
+# M1 固定作品样本
 
-[Issue #4](https://github.com/goplus/rescratch/issues/4) 使用固定的 1,000 个公开作品做单机验收。本目录提供可解析的 2024 年小样本、生成工具的用法和难例来源。
+采集程序直接读取 TXT，每行一个作品 ID。现在可以用两条真实样本联调。正式的 1,000 条待基线确定、选样完成后冻结。[试样 TXT](../config/m1-pilot-2024.txt) · [TXT 的 SHA-256](../config/m1-pilot-2024.sha256) · [入样记录](m1-pilot-2024.jsonl)
 
-| 文件 | 用途 |
-|---|---|
-| `m1-pilot-2024.jsonl` 和 `m1-pilot-2024.jsonl.sha256` | 实测入选的两条公开作品，可用于验证清单读取 |
-| `m1-hard-candidates.jsonl` | 已核对原件格式或素材数量的候选，正式筛选仍须确认公开 |
-| `m1-hard-case-leads.jsonl` | 待核对的旧格式和缺件线索，附来源及验证方法 |
-| `m1-1000.jsonl` 和 `m1-1000.jsonl.sha256` | 正式筛选完成后生成的团队输入 |
+正式运行读取 `config/m1-project-ids.txt` 和 `config/m1-project-ids.sha256`。每轮将 TXT 的实际摘要写入 `collection_runs.config_sha256`。GitHub Actions 在本分支负责 PR 的离线校验。[PR #10 的运行约定](https://github.com/goplus/rescratch/blob/a4ea5b406876c5dae43e10c54b0a522faef429c9/docs/M1模型设计.md#L19-L34) · [验收要求 #4](https://github.com/goplus/rescratch/issues/4)
 
-清单每行一个 JSON 对象。采集端读取 `project_id`。其余字段用于溯源。`seq` 是清单顺序，`group` 是随机样本或难例，`year` 是 UTC 创建年份，`checked_at` 是本轮首次确认公开的时间。随机样本额外记录随机序号，难例记录标签和依据。文件使用 UTF-8 和 LF，SHA-256 对文件原始字节计算。
+在仓库根目录运行下面一条命令（Python 3.11+），可同时核对试样的 TXT、摘要和选样记录，并打印实际分布。
 
-## 评审时复跑
-
-在仓库根目录使用 Python 3.11 或以上版本。
-
-```powershell
-python -B scripts/verify_sample_manifest.py
+```shell
+python scripts/read_sample_manifest.py config/m1-pilot-2024.txt --evidence samples/m1-pilot-2024.jsonl
 ```
 
-此命令全程离线。在模拟上游检查六个年代各 160 条、40 条难例、去重、404 和年份过滤、预算中断后续跑、冻结保护和 SHA-256，同时校验仓库内真实小样本。2024 年小样本实测查询 6 个候选，其中 2 个入选。
+## 年代分布
 
-## 正式筛选
+正式清单计划从以下六段各随机选 160 个，合计 960 个。按 UTC 创建年份分组。每条入选记录都有作品 ID、创建时间和匿名确认公开的时间。
 
-1. 上游基线评审后，使用评审给出的请求间隔、暂停阈值和请求预算。六段 ID 区间按现有设计，每段取 160 个。它们是年份内的抽样窗口。若实测通过率过低，在冻结前确认是否调整对应区间。
-2. 按实际原件复核难例，把合格线索追加到 `m1-hard-candidates.jsonl`。Scratch 1.4 查二进制格式，Scratch 2 查文件结构，资源多查不同素材名数量，缺件查作品实际引用和主备 CDN 的复查证据。生成器需要覆盖四类的至少 40 个不同候选，最终每类至少入选 1 个。各类固定配额待评审确认。
-3. 在 PowerShell 中将下面三个变量设为已评审的数值，然后执行。预算到达后保留 SQLite 检查点，下次以同一工作目录续跑。
+| 年份 | 候选 ID 区间（含两端） | 目标 | 当前小样本 |
+|---|---|---:|---:|
+| 2016 | 108453927–112865537 | 160 | 0 |
+| 2018 | 199609402–250424761 | 160 | 0 |
+| 2020 | 382035329–415155070 | 160 | 0 |
+| 2022 | 635180234–778801136 | 160 | 0 |
+| 2024 | 961105214–1016537984 | 160 | 2 |
+| 2026 | 1378390044–1442982255 | 160 | 0 |
 
-```powershell
-python -B scripts/sample_manifest.py full --hard-cases samples/m1-hard-candidates.jsonl --interval $approvedIntervalSec --slow-ms $approvedPauseMs --max-requests $approvedRequestBudget
-```
+## 难例分布
 
-提交前核对正式文件恰好 1,000 行、ID 唯一、六个年代各 160 条、难例 40 条，并验证摘要。将清单和摘要一起提交，团队后续首采和复查使用同一份文件。
+另选 40 个难例，与随机样本按作品 ID 去重。以下是选样目标和现有证据。正式筛选时还要逐个确认公开状态。[候选及证据](m1-hard-candidates.jsonl) · [待核线索](m1-hard-case-leads.jsonl)
+
+| 类型 | 目标 | 已掌握的候选证据 |
+|---|---:|---|
+| Scratch 1.x 二进制 | 4 | 4 个有原件文件头记录，例如 `569176` 为 `ScratchV02`。具体 1.4 覆盖仍待确认。 |
+| Scratch 2 | 12 | 3 个已识别为 SB2 JSON，例如 `112865537`。另有 39 个待核线索。 |
+| 资源特别多 | 20 | 10 个归档作品各有至少 100 个不同素材文件名。例如 `971198126` 有 450 处引用，使用 347 个文件名。 |
+| 资源缺失 | 4 | 已确认 0 个。13 条历史线索待核对具体引用、主站重试和备用 CDN 响应。 |
+
+<details>
+<summary>复现与验证</summary>
+
+- 每个年代用年份作随机种子，在区间内无放回抽 ID。匿名元数据返回 200、作品 ID 匹配、公开标志一致、创建年份吻合时入选。2024 年小样本实际检查 6 个候选，2 个入选、4 个返回 404。
+- 本地归档核对了上述 10 个多素材作品的项目文件 SHA-256 和全部引用文件的 MD5，按作品去重后共 1,605 份文件。8 份 Windows 检出文件有换行转换，按 Git 保存的原始字节校验通过。
+- `python scripts/verify_sample_manifest.py` 离线测试真实小样本和模拟 1,000 条的生成、分布、去重、续跑及校验。正式文件加入仓库后，CI 也会读取它和摘要并校验实际分布。
+- 基线取团队评审值。筛选入口为 `python scripts/sample_manifest.py full --help`。选样记录保留在 `samples/m1-1000.jsonl` 供审阅，采集端直接使用 TXT。
+
+</details>

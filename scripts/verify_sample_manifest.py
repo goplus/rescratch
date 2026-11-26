@@ -13,24 +13,44 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import sample_manifest as sampler
+import read_sample_manifest as reader
+from read_sample_manifest import read_ids, read_manifest
 
 
 class ManifestTest(unittest.TestCase):
     def test_committed_pilot(self):
         manifest = sampler.SAMPLES / "m1-pilot-2024.jsonl"
-        payload = manifest.read_bytes()
-        digest, name = manifest.with_suffix(".jsonl.sha256").read_text(encoding="ascii").split()
-        self.assertEqual(name, manifest.name)
-        self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
-        rows = [json.loads(line) for line in payload.splitlines()]
-        self.assertEqual([r["seq"] for r in rows], [1, 2])
-        self.assertEqual(len({r["project_id"] for r in rows}), 2)
-        for row in rows:
-            self.assertEqual(row["year"], 2024)
-            self.assertEqual(row["http_status"], 200)
-            self.assertIs(row["public"], True)
-            self.assertIs(row["is_published"], True)
-            self.assertEqual(row["visibility"], "visible")
+        rows = read_manifest(manifest)
+        ids = read_ids(sampler.SAMPLES.parent / "config/m1-pilot-2024.txt")
+        self.assertEqual(ids, [1009978203, 974540525])
+        self.assertEqual([row["project_id"] for row in rows], ids)
+        self.assertEqual([row["candidate_index"] for row in rows], [3, 6])
+
+    def test_frozen_pilot_needs_no_cache_or_network(self):
+        source = sampler.SAMPLES / "m1-pilot-2024.jsonl"
+        with TemporaryDirectory() as directory:
+            manifest = Path(directory) / source.name
+            for suffix in ("", ".sha256"):
+                Path(str(manifest)+suffix).write_bytes(Path(str(source)+suffix).read_bytes())
+            with (patch.object(sys, "argv", ["sample_manifest.py", "pilot", "--output-dir", directory]),
+                  patch.object(sampler, "urlopen", side_effect=AssertionError("unexpected network access")),
+                  redirect_stdout(io.StringIO())):
+                sampler.main()
+            self.assertEqual(read_ids(manifest.with_suffix(".txt")), [1009978203, 974540525])
+            self.assertFalse(list(manifest.parent.glob("*.sqlite3")))
+
+    def test_damaged_pilot(self):
+        source = sampler.SAMPLES / "m1-pilot-2024.jsonl"
+        with TemporaryDirectory() as directory:
+            manifest = Path(directory) / source.name
+            rows = read_manifest(source)
+            rows[1]["project_id"] = rows[0]["project_id"]
+            sampler.freeze(rows, manifest)
+            with self.assertRaisesRegex(ValueError, "duplicate project ID"):
+                read_manifest(manifest)
+            manifest.write_bytes(source.read_bytes())
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                read_manifest(manifest)
 
     def test_full_manifest_resume_and_freeze(self):
         checked = []
@@ -54,10 +74,12 @@ class ManifestTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             cases = root / "cases.jsonl"
-            ids = list(range(100, 141)) + [next(sampler.candidate_ids(2024))]
-            cases.write_text("".join(json.dumps(dict(project_id=pid, tag=sampler.TAGS[i % 4],
-                                                     evidence="offline test")) + "\n"
-                                     for i, pid in enumerate(ids)), encoding="utf8")
+            tags = [tag for tag, quota in sampler.HARD_CASE_QUOTAS.items() for _ in range(quota)]
+            accepted_2024 = next(pid for pid in sampler.candidate_ids(2024)
+                                 if pid not in missing and pid not in wrong_year)
+            candidates = [(accepted_2024, "scratch1"), *enumerate(tags, 100)]
+            cases.write_text("".join(json.dumps(dict(project_id=pid, tag=tag, evidence="offline test")) + "\n"
+                                     for pid, tag in candidates), encoding="utf8")
             manifest = root / "m1-1000.jsonl"
             argv = ["sample_manifest.py", "full", "--output-dir", directory, "--hard-cases", str(cases),
                     "--interval", "1", "--slow-ms", "10000", "--max-requests", "25"]
@@ -75,7 +97,9 @@ class ManifestTest(unittest.TestCase):
                 self.assertEqual(len(checked), count)
                 self.assertEqual(manifest.read_bytes(), data)
 
-            rows = [json.loads(line) for line in data.splitlines()]
+            rows = read_manifest(manifest)
+            config = root / "m1-project-ids.txt"
+            self.assertEqual(read_ids(config), [r["project_id"] for r in rows])
             self.assertEqual(len(rows), 1000)
             self.assertEqual(len({r["project_id"] for r in rows}), 1000)
             self.assertTrue({r["project_id"] for r in rows}.isdisjoint(missing | wrong_year))
@@ -85,13 +109,50 @@ class ManifestTest(unittest.TestCase):
                              {y: 160 for y in sampler.RANGES})
             hard = [r for r in rows if r["group"] == "hard_case"]
             self.assertEqual(len(hard), 40)
-            self.assertEqual({r["tag"] for r in hard}, set(sampler.TAGS))
+            self.assertEqual(Counter(r["tag"] for r in hard),
+                             {"scratch1": 4, "scratch2": 12, "many_assets": 20, "missing_asset": 4})
             self.assertTrue(all(r["public"] and r["is_published"] and r["visibility"] == "visible" for r in rows))
             self.assertNotIn(b"simulated-secret", data)
             digest = (root / "m1-1000.jsonl.sha256").read_text().split()[0]
             self.assertEqual(digest, hashlib.sha256(data).hexdigest())
             with self.assertRaisesRegex(ValueError, "existing frozen output differs"):
                 sampler.freeze(rows[::-1], manifest)
+
+            # Counts must still be checked when a logically wrong file has a valid digest.
+            changed = [dict(r) for r in rows]
+            next(r for r in changed if r.get("tag") == "scratch1")["tag"] = "scratch2"
+            bad_dir = root / "wrong-distribution"
+            bad_dir.mkdir()
+            bad = bad_dir / manifest.name
+            sampler.freeze(changed, bad)
+            with self.assertRaisesRegex(ValueError, "sample distribution"):
+                read_manifest(bad)
+
+    def test_reject_invalid_runtime_ids(self):
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / "m1-pilot-2024.txt"
+            checksum = config.with_suffix(".sha256")
+            for data, error in [(b"7\n7\n", "duplicate"), (b"13\n", "expected 2 lines"),
+                                (b"id: 7\n11\n", "one positive numeric")]:
+                with self.subTest(error=error):
+                    config.write_bytes(data)
+                    checksum.write_text(f"{hashlib.sha256(data).hexdigest()}  {config.name}\n", encoding="ascii")
+                    with self.assertRaisesRegex(ValueError, error):
+                        read_ids(config)
+            config.write_bytes(b"11\n13\n")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                read_ids(config)
+
+    def test_id_order_matches_evidence_before_output(self):
+        evidence = sampler.SAMPLES / "m1-pilot-2024.jsonl"
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / "m1-pilot-2024.txt"
+            sampler.publish_with_checksum(config, b"974540525\n1009978203\n", config.with_suffix(".sha256"))
+            argv = ["read_sample_manifest.py", str(config), "--evidence", str(evidence), "--ids"]
+            with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out:
+                with self.assertRaisesRegex(ValueError, "IDs or order differ"):
+                    reader.main()
+                self.assertEqual(out.getvalue(), "")
 
 
 if __name__ == "__main__":
