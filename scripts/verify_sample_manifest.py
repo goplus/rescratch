@@ -1,4 +1,4 @@
-"""Exercise the 1,000-ID CLI offline using simulated Scratch metadata."""
+"""Check the committed M1 samples and exercise the generator without network access."""
 from collections import Counter
 from contextlib import redirect_stdout
 import hashlib
@@ -18,6 +18,29 @@ from read_sample_manifest import read_ids, read_manifest
 
 
 class ManifestTest(unittest.TestCase):
+    def test_frozen_hard_case_catalogue(self):
+        rows = read_manifest(sampler.SAMPLES / "m1-1000.jsonl")
+        catalogue = sampler.read_cases(sampler.SAMPLES / "m1-hard-candidates.jsonl")
+        fields = ("project_id", "tag", "evidence", "proof")
+        selected = [{k: row[k] for k in fields} for row in rows if row["group"] == "hard_case"]
+        self.assertEqual(catalogue, selected)
+
+    def test_hard_cases_require_the_recorded_failure(self):
+        when = "2026-11-26T00:00:00+00:00"
+        base = dict(raw_sha256="a" * 64, raw_checked_at=when)
+        with self.assertRaisesRegex(ValueError, "1.4 binary"):
+            reader.verify_case_proof("scratch1", dict(base, format="sb1", header="ScratchV02", writer_version="1.3"))
+        with self.assertRaisesRegex(ValueError, "100 distinct"):
+            reader.verify_case_proof("many_assets", dict(base, format="sb3-json", references=450, distinct_assets=99))
+        checks = [dict(host=h, http=404, at=when)
+                  for h in ["assets.scratch.mit.edu"] * 2 + ["cdn.assets.scratch.mit.edu"]]
+        proof = dict(base, format="sb3-json", md5ext="b" * 32 + ".wav",
+                     reference="/targets/1/sounds/0/md5ext", outcome="missing", checks=checks)
+        reader.verify_case_proof("missing_asset", proof)
+        checks[-1].update(http=200, md5="b" * 32)
+        with self.assertRaisesRegex(ValueError, "does not confirm"):
+            reader.verify_case_proof("missing_asset", proof)
+
     def test_committed_pilot(self):
         manifest = sampler.SAMPLES / "m1-pilot-2024.jsonl"
         rows = read_manifest(manifest)

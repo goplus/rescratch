@@ -7,6 +7,7 @@ from itertools import islice
 import json
 from pathlib import Path
 from random import Random
+import re
 import sys
 
 RANGES = {
@@ -51,6 +52,45 @@ def utc_timestamp(value):
     if date.tzinfo is None:
         raise ValueError("timestamp has no timezone")
     return date.astimezone(timezone.utc)
+
+
+def verify_case_proof(tag, proof):
+    if not isinstance(proof, dict) or not re.fullmatch(r"[0-9a-f]{64}", proof.get("raw_sha256", "")):
+        raise ValueError("missing raw project SHA-256")
+    utc_timestamp(proof["raw_checked_at"])
+    file_format = proof["format"]
+    if tag in ("many_assets", "missing_asset") and file_format not in ("sb2-json", "sb2-zip", "sb3-json", "sb3-zip"):
+        raise ValueError("expected an SB2 or SB3 asset manifest")
+    if tag == "scratch1":
+        writer = proof.get("writer_version")
+        if (file_format != "sb1" or proof.get("header") != "ScratchV02"
+                or not isinstance(writer, str) or not re.fullmatch(r"1\.4(?:\s+.+)?", writer)):
+            raise ValueError("expected a Scratch 1.4 binary and writer version")
+    elif tag == "scratch2":
+        if file_format not in ("sb2-json", "sb2-zip"):
+            raise ValueError("expected a Scratch 2 project")
+    elif tag == "many_assets":
+        distinct, total = proof["distinct_assets"], proof["references"]
+        if type(distinct) is not int or type(total) is not int or not 100 <= distinct <= total:
+            raise ValueError("expected at least 100 distinct asset filenames")
+    elif tag == "missing_asset":
+        asset, checks = proof["md5ext"], proof["checks"]
+        reference = proof.get("reference")
+        if (not re.fullmatch(r"[0-9a-f]{32}\.[a-z0-9]+", asset)
+                or not isinstance(reference, str) or not reference.startswith("/")):
+            raise ValueError("missing project asset reference")
+        if [c["host"] for c in checks] != ["assets.scratch.mit.edu"] * 2 + ["cdn.assets.scratch.mit.edu"]:
+            raise ValueError("expected primary, retry and backup CDN checks")
+        times = [utc_timestamp(c["at"]) for c in checks]
+        if times != sorted(times):
+            raise ValueError("asset checks out of order")
+        for check in checks:
+            if proof["outcome"] == "missing" and check["http"] == 404:
+                continue
+            if (proof["outcome"] == "bad-hash" and check["http"] == 200
+                    and re.fullmatch(r"[0-9a-f]{32}", check.get("md5", "")) and check["md5"] != asset[:32]):
+                continue
+            raise ValueError("asset check does not confirm the recorded failure")
 
 
 def checked_bytes(path, checksum_path):
@@ -114,6 +154,8 @@ def read_manifest(path):
             elif row["group"] == "hard_case":
                 if row["tag"] not in case_counts or not isinstance(row["evidence"], str) or not row["evidence"].strip():
                     raise ValueError("unknown hard case or missing evidence")
+                if "proof" in row:
+                    verify_case_proof(row["tag"], row["proof"])
                 tags[row["tag"]] += 1
             else:
                 raise ValueError("unknown sample group")

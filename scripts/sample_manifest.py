@@ -14,7 +14,9 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from read_sample_manifest import HARD_CASE_QUOTAS, RANGES, candidate_ids, read_ids, read_manifest
+from read_sample_manifest import (
+    HARD_CASE_QUOTAS, RANGES, candidate_ids, read_ids, read_manifest, verify_case_proof,
+)
 
 SAMPLES = Path(__file__).resolve().parents[1] / "samples"
 
@@ -118,6 +120,11 @@ def read_cases(path):
                 or item["tag"] not in HARD_CASE_QUOTAS or not isinstance(item["evidence"], str)
                 or not item["evidence"].strip()):
             raise ValueError(f"{path}:{n}: invalid project_id, tag or evidence")
+        if "proof" in item:
+            try:
+                verify_case_proof(item["tag"], item["proof"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"{path}:{n}: {exc}") from None
         cases.append(item)
     for tag, quota in HARD_CASE_QUOTAS.items():
         available = len({case["project_id"] for case in cases if case["tag"] == tag})
@@ -156,7 +163,8 @@ def select(years, quota, cases, probe):
             result = probe(pid)
             if result["decision"] != "public":
                 return False
-            add(pid, "hard_case", result, tag=case["tag"], evidence=case["evidence"])
+            fields = {k: case[k] for k in ("tag", "evidence", "proof") if k in case}
+            add(pid, "hard_case", result, **fields)
             return True
 
         for tag, target in HARD_CASE_QUOTAS.items():
