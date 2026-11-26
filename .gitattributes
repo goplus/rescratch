@@ -1,0 +1,4 @@
+config/*.txt text eol=lf
+config/*.sha256 text eol=lf
+samples/*.jsonl text eol=lf
+samples/*.sha256 text eol=lf

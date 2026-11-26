@@ -1,0 +1,4 @@
+/config/m1-pilot-2024.*
+/samples/m1-pilot-2024.*
+/samples/.*.sqlite3*
+/scripts/__pycache__/

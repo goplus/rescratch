@@ -18,12 +18,25 @@ from read_sample_manifest import read_ids, read_manifest
 
 
 class ManifestTest(unittest.TestCase):
-    def test_frozen_hard_case_catalogue(self):
-        rows = read_manifest(sampler.SAMPLES / "m1-1000.jsonl")
-        catalogue = sampler.read_cases(sampler.SAMPLES / "m1-hard-candidates.jsonl")
-        fields = ("project_id", "tag", "evidence", "proof")
-        selected = [{k: row[k] for k in fields} for row in rows if row["group"] == "hard_case"]
-        self.assertEqual(catalogue, selected)
+    def test_frozen_records_supply_all_hard_cases(self):
+        cases = sampler.read_cases(sampler.SAMPLES / "m1-1000.jsonl")
+        self.assertEqual(Counter(row["tag"] for row in cases), sampler.HARD_CASE_QUOTAS)
+        self.assertEqual(len({row["project_id"] for row in cases}), 40)
+
+    def test_missing_proof_is_rejected_even_with_a_valid_checksum(self):
+        source = sampler.SAMPLES / "m1-1000.jsonl"
+        rows = read_manifest(source)
+        case = next(row for row in rows if row["group"] == "hard_case")
+        del case["proof"]
+        with TemporaryDirectory() as directory:
+            manifest = Path(directory) / source.name
+            sampler.freeze(rows, manifest)
+            with self.assertRaisesRegex(ValueError, "missing raw project SHA-256"):
+                sampler.read_cases(manifest)
+            candidates = Path(directory) / "cases.jsonl"
+            candidates.write_text(json.dumps(case), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "missing raw project SHA-256"):
+                sampler.read_cases(candidates)
 
     def test_hard_cases_require_the_recorded_failure(self):
         when = "2026-11-26T00:00:00+00:00"
@@ -41,29 +54,23 @@ class ManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not confirm"):
             reader.verify_case_proof("missing_asset", proof)
 
-    def test_committed_pilot(self):
-        manifest = sampler.SAMPLES / "m1-pilot-2024.jsonl"
-        rows = read_manifest(manifest)
-        ids = read_ids(sampler.SAMPLES.parent / "config/m1-pilot-2024.txt")
-        self.assertEqual(ids, [1009978203, 974540525])
-        self.assertEqual([row["project_id"] for row in rows], ids)
-        self.assertEqual([row["candidate_index"] for row in rows], [3, 6])
-
-    def test_frozen_pilot_needs_no_cache_or_network(self):
-        source = sampler.SAMPLES / "m1-pilot-2024.jsonl"
+    def test_2024_pilot_from_frozen_records_needs_no_network(self):
         with TemporaryDirectory() as directory:
-            manifest = Path(directory) / source.name
-            for suffix in ("", ".sha256"):
-                Path(str(manifest)+suffix).write_bytes(Path(str(source)+suffix).read_bytes())
+            manifest = Path(directory) / "m1-pilot-2024.jsonl"
             with (patch.object(sys, "argv", ["sample_manifest.py", "pilot", "--output-dir", directory]),
                   patch.object(sampler, "urlopen", side_effect=AssertionError("unexpected network access")),
                   redirect_stdout(io.StringIO())):
                 sampler.main()
-            self.assertEqual(read_ids(manifest.with_suffix(".txt")), [1009978203, 974540525])
+                sampler.main()
+            ids = read_ids(manifest.with_suffix(".txt"))
+            rows = read_manifest(manifest)
+            self.assertEqual(ids, [1009978203, 974540525])
+            self.assertEqual([row["project_id"] for row in rows], ids)
+            self.assertEqual([row["candidate_index"] for row in rows], [3, 6])
             self.assertFalse(list(manifest.parent.glob("*.sqlite3")))
 
-    def test_damaged_pilot(self):
-        source = sampler.SAMPLES / "m1-pilot-2024.jsonl"
+    def test_damaged_manifest(self):
+        source = sampler.SAMPLES / "m1-1000.jsonl"
         with TemporaryDirectory() as directory:
             manifest = Path(directory) / source.name
             rows = read_manifest(source)
@@ -97,12 +104,13 @@ class ManifestTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             cases = root / "cases.jsonl"
-            tags = [tag for tag, quota in sampler.HARD_CASE_QUOTAS.items() for _ in range(quota)]
+            reviewed = sampler.read_cases(sampler.SAMPLES / "m1-1000.jsonl")
             accepted_2024 = next(pid for pid in sampler.candidate_ids(2024)
                                  if pid not in missing and pid not in wrong_year)
-            candidates = [(accepted_2024, "scratch1"), *enumerate(tags, 100)]
-            cases.write_text("".join(json.dumps(dict(project_id=pid, tag=tag, evidence="offline test")) + "\n"
-                                     for pid, tag in candidates), encoding="utf8")
+            candidates = [dict(reviewed[0], project_id=accepted_2024), *reviewed]
+            fields = ("project_id", "tag", "evidence", "proof")
+            cases.write_text("".join(json.dumps({k: row[k] for k in fields}) + "\n" for row in candidates),
+                             encoding="utf8")
             manifest = root / "m1-1000.jsonl"
             argv = ["sample_manifest.py", "full", "--output-dir", directory, "--hard-cases", str(cases),
                     "--interval", "1", "--slow-ms", "10000", "--max-requests", "25"]
@@ -143,7 +151,9 @@ class ManifestTest(unittest.TestCase):
 
             # Counts must still be checked when a logically wrong file has a valid digest.
             changed = [dict(r) for r in rows]
-            next(r for r in changed if r.get("tag") == "scratch1")["tag"] = "scratch2"
+            scratch1 = next(r for r in changed if r.get("tag") == "scratch1")
+            scratch2 = next(r for r in changed if r.get("tag") == "scratch2")
+            scratch1.update(tag="scratch2", evidence=scratch2["evidence"], proof=scratch2["proof"])
             bad_dir = root / "wrong-distribution"
             bad_dir.mkdir()
             bad = bad_dir / manifest.name
@@ -167,10 +177,12 @@ class ManifestTest(unittest.TestCase):
                 read_ids(config)
 
     def test_id_order_matches_evidence_before_output(self):
-        evidence = sampler.SAMPLES / "m1-pilot-2024.jsonl"
+        evidence = sampler.SAMPLES / "m1-1000.jsonl"
         with TemporaryDirectory() as directory:
-            config = Path(directory) / "m1-pilot-2024.txt"
-            sampler.publish_with_checksum(config, b"974540525\n1009978203\n", config.with_suffix(".sha256"))
+            config = Path(directory) / "m1-project-ids.txt"
+            lines = (sampler.SAMPLES.parent / "config" / config.name).read_bytes().splitlines(keepends=True)
+            lines[0], lines[1] = lines[1], lines[0]
+            sampler.publish_with_checksum(config, b"".join(lines), config.with_suffix(".sha256"))
             argv = ["read_sample_manifest.py", str(config), "--evidence", str(evidence), "--ids"]
             with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out:
                 with self.assertRaisesRegex(ValueError, "IDs or order differ"):

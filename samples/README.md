@@ -2,8 +2,6 @@
 
 采集程序读取 [1,000 个作品 ID](../config/m1-project-ids.txt)，每行一个数字。每轮把这份 TXT 的 SHA-256 记入运行记录，团队就能用同一批作品比较两次采集结果。[摘要文件](../config/m1-project-ids.sha256) · [逐个作品的入样记录](m1-1000.jsonl) · [PR #10 的运行约定](https://github.com/goplus/rescratch/pull/10) · [M1 验收要求](https://github.com/goplus/rescratch/issues/4)
 
-**清单 SHA-256**　`f6340517e9b3a78b923a2dd4c8e19a2a722cdcb03626966808508b2930adfaa9`
-
 2026-11-26 04:18–05:55 UTC，逐个匿名确认了清单中全部作品的公开状态。
 
 ## 960 个分层随机样本
@@ -24,7 +22,7 @@
 
 ## 40 个定向难例
 
-这 40 个作品与随机样本按 ID 去重，每个只占一个名额。大型作品的线索来自已有归档和公开研究清单，最终数量按上游原件重新统计。[全部难例及原件 SHA-256](m1-hard-candidates.jsonl) · [TU Delft 的大型 Scratch 项目清单](https://github.com/TUDelftScratchLab/ScratchDataset/blob/7b1d636ac29fc4da3605874b9a56155a310017cb/extreme%20Scratch%20projects/projectsWithMoreThan300Sprites.csv)
+这 40 个作品与随机样本按 ID 去重，每个只占一个名额。每个难例的原件 SHA-256 和核验结果都在入样记录的最后 40 行。大型作品的线索来自已有归档和公开研究清单，素材数按原件重新统计。[查看 40 个难例](m1-1000.jsonl#L961-L1000) · [TU Delft 的大型 Scratch 项目清单](https://github.com/TUDelftScratchLab/ScratchDataset/blob/7b1d636ac29fc4da3605874b9a56155a310017cb/extreme%20Scratch%20projects/projectsWithMoreThan300Sprites.csv)
 
 | 类型 | 入选 | 实测依据 |
 |---|---:|---|
@@ -50,4 +48,4 @@
 python scripts/read_sample_manifest.py config/m1-project-ids.txt --evidence samples/m1-1000.jsonl
 ```
 
-日常采集直接逐行读取 TXT。公开状态记录的是入样时刻，作品后来下架仍保留原 ID，当轮按实际结果统计。首次联调也可使用 [2024 年的两个试样](../config/m1-pilot-2024.txt)。
+首次联调运行 `python scripts/sample_manifest.py pilot`，会从正式清单离线取出 2024 年前两个入选作品，写入 `config/m1-pilot-2024.txt`。日常采集读取正式清单，作品后来下架仍保留原 ID，当轮按实际结果统计。

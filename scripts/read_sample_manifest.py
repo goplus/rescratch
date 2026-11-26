@@ -154,8 +154,7 @@ def read_manifest(path):
             elif row["group"] == "hard_case":
                 if row["tag"] not in case_counts or not isinstance(row["evidence"], str) or not row["evidence"].strip():
                     raise ValueError("unknown hard case or missing evidence")
-                if "proof" in row:
-                    verify_case_proof(row["tag"], row["proof"])
+                verify_case_proof(row["tag"], row.get("proof"))
                 tags[row["tag"]] += 1
             else:
                 raise ValueError("unknown sample group")

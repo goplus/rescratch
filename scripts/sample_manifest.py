@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
+from itertools import islice
 import json
 import math
 import os
@@ -111,6 +112,8 @@ def cached_probe(db, fetch):
 
 
 def read_cases(path):
+    if path.name == "m1-1000.jsonl":
+        return [row for row in read_manifest(path) if row["group"] == "hard_case"]
     cases = []
     for n, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         if not line.strip():
@@ -120,11 +123,10 @@ def read_cases(path):
                 or item["tag"] not in HARD_CASE_QUOTAS or not isinstance(item["evidence"], str)
                 or not item["evidence"].strip()):
             raise ValueError(f"{path}:{n}: invalid project_id, tag or evidence")
-        if "proof" in item:
-            try:
-                verify_case_proof(item["tag"], item["proof"])
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError(f"{path}:{n}: {exc}") from None
+        try:
+            verify_case_proof(item["tag"], item.get("proof"))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"{path}:{n}: {exc}") from None
         cases.append(item)
     for tag, quota in HARD_CASE_QUOTAS.items():
         available = len({case["project_id"] for case in cases if case["tag"] == tag})
@@ -163,8 +165,7 @@ def select(years, quota, cases, probe):
             result = probe(pid)
             if result["decision"] != "public":
                 return False
-            fields = {k: case[k] for k in ("tag", "evidence", "proof") if k in case}
-            add(pid, "hard_case", result, **fields)
+            add(pid, "hard_case", result, tag=case["tag"], evidence=case["evidence"], proof=case["proof"])
             return True
 
         for tag, target in HARD_CASE_QUOTAS.items():
@@ -219,7 +220,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["pilot", "full"])
     parser.add_argument("--output-dir", type=Path, help="put config and evidence together in this directory")
-    parser.add_argument("--hard-cases", type=Path, help="reviewed JSONL candidates, required in full mode")
+    frozen_manifest = SAMPLES / "m1-1000.jsonl"
+    parser.add_argument("--hard-cases", type=Path, default=frozen_manifest,
+                        help="reviewed candidates in JSONL (defaults to the frozen M1 hard cases)")
     parser.add_argument("--interval", type=float, help="minimum seconds between requests")
     parser.add_argument("--slow-ms", type=float, help="pause threshold from the metadata baseline")
     parser.add_argument("--max-requests", type=int, help="request budget for this invocation")
@@ -236,8 +239,17 @@ def main():
         return
     if config.exists() or config.with_suffix(".sha256").exists():
         raise ValueError(f"existing ID configuration without verified sampling evidence: {config}")
-    if full and None in (args.hard_cases, args.interval, args.slow_ms, args.max_requests):
-        parser.error("full requires --hard-cases, --interval, --slow-ms and --max-requests")
+    limits = (args.interval, args.slow_ms, args.max_requests)
+    if not full and all(limit is None for limit in limits):
+        rows = (r for r in read_manifest(frozen_manifest) if r["group"] == "random" and r["year"] == 2024)
+        pilot = [dict(row, seq=i) for i, row in enumerate(islice(rows, 2), 1)]
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        freeze(pilot, path)
+        write_config(path, config)
+        print("HTTP requests: 0")
+        return
+    if full and None in limits:
+        parser.error("new full sampling requires --interval, --slow-ms and --max-requests")
     interval = 2.0 if args.interval is None else args.interval
     budget = 12 if args.max_requests is None else args.max_requests
     if (not math.isfinite(interval) or interval <= 0 or budget < 1 or

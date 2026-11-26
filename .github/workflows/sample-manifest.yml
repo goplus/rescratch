@@ -3,6 +3,7 @@ name: M1 sample manifest
 on:
   pull_request:
     paths:
+      - '.gitattributes'
       - 'scripts/*sample_manifest.py'
       - 'config/**'
       - 'samples/**'
