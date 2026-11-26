@@ -10,3 +10,8 @@ rescratch 是 Scratch 社区公开作品的镜像，为 XBuilder 的回归测试
 - [M1 · 第 1 周：单机端到端](https://github.com/goplus/rescratch/milestone/1)：先测上游响应时间基线，再让三个模块的最小版本跑通 1,000 个作品。1 万、10 万、100 万个作品只按这 1,000 个样本做成本推算。验收和任务清单见 [#4](https://github.com/goplus/rescratch/issues/4)。
 
 参与开发时，在 #4 里认领任务，按完成条件实现，再向 `main` 提交 PR，附上关联 issue 和验证结果。
+
+## 设计文档
+
+- [接口文档初步设计](docs/接口文档初步设计.md) — API 请求、返回、错误码，以及 Scheduler、Discover 和 data_calc 的交接。
+- [模型初步设计](docs/模型初步设计.md) — 按模块查看数据表、字段、约束和多机调度规则。
