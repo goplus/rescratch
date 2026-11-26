@@ -102,12 +102,11 @@ def checked_bytes(path, checksum_path):
 
 
 def read_ids(path):
-    sizes = {"m1-pilot-2024.txt": 2, "m1-project-ids.txt": 1000}
-    if path.name not in sizes:
-        raise ValueError("expected m1-project-ids.txt or m1-pilot-2024.txt")
+    if path.name != "m1-project-ids.txt":
+        raise ValueError("expected m1-project-ids.txt")
     lines = checked_bytes(path, path.with_suffix(".sha256")).splitlines()
-    if len(lines) != sizes[path.name]:
-        raise ValueError(f"{path.name}: expected {sizes[path.name]} lines, found {len(lines)}")
+    if len(lines) != 1000:
+        raise ValueError(f"{path.name}: expected 1000 lines, found {len(lines)}")
     ids = []
     for line in lines:
         if not line.isdigit() or line.startswith(b"0") or len(line) > 19 or int(line) >= 2**63:
@@ -119,18 +118,14 @@ def read_ids(path):
 
 
 def read_manifest(path):
-    if path.name == "m1-pilot-2024.jsonl":
-        year_counts, case_counts = {2024: 2}, {}
-    elif path.name == "m1-1000.jsonl":
-        year_counts, case_counts = dict.fromkeys(RANGES, 160), HARD_CASE_QUOTAS
-    else:
-        raise ValueError("expected m1-pilot-2024.jsonl or m1-1000.jsonl")
-
+    if path.name != "m1-1000.jsonl":
+        raise ValueError("expected m1-1000.jsonl")
+    year_counts, case_counts = dict.fromkeys(RANGES, 160), HARD_CASE_QUOTAS
     data = checked_bytes(path, Path(str(path) + ".sha256"))
 
     rows, seen = [], set()
     years, tags = Counter(), Counter()
-    for seq, line in enumerate(data.decode("utf8").splitlines(), 1):
+    for seq, line in enumerate(data.decode("utf8").removesuffix("\n").split("\n"), 1):
         try:
             row = json.loads(line)
             if not isinstance(row, dict):
@@ -172,8 +167,8 @@ def read_manifest(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path, help="one numeric project ID per line")
-    parser.add_argument("--evidence", type=Path, help="also compare the per-project records and their distribution")
+    parser.add_argument("config", type=Path, help="path to m1-project-ids.txt")
+    parser.add_argument("--evidence", type=Path, help="path to m1-1000.jsonl for checking the records and distribution")
     parser.add_argument("--ids", action="store_true", help="print only the validated IDs")
     args = parser.parse_args()
     ids = read_ids(args.config)

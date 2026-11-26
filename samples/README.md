@@ -1,6 +1,6 @@
 # M1 固定作品清单
 
-采集程序读取 [1,000 个作品 ID](../config/m1-project-ids.txt)，每行一个数字。每轮把这份 TXT 的 SHA-256 记入运行记录，团队就能用同一批作品比较两次采集结果。[摘要文件](../config/m1-project-ids.sha256) · [逐个作品的入样记录](m1-1000.jsonl) · [PR #10 的运行约定](https://github.com/goplus/rescratch/pull/10) · [M1 验收要求](https://github.com/goplus/rescratch/issues/4)
+采集程序读取 [1,000 个作品 ID](../config/m1-project-ids.txt)，每行一个数字。按 PR #10 的运行约定，采集端每轮应把这份 TXT 的 SHA-256 记入运行记录，团队就能用同一批作品比较两次采集结果。[摘要文件](../config/m1-project-ids.sha256) · [逐个作品的入样记录](m1-1000.jsonl) · [PR #10 的运行约定](https://github.com/goplus/rescratch/pull/10) · [M1 验收要求](https://github.com/goplus/rescratch/issues/4)
 
 2026-11-26 04:18–05:55 UTC，逐个匿名确认了清单中全部作品的公开状态。
 
@@ -18,7 +18,7 @@
 | 2026 | 1378390044–1442982255 | 2,148 | 160 |
 | **合计** | | **7,343** | **960** |
 
-其余 6,383 个候选在筛选时均返回 HTTP 404。以 2024 年为例，第 3 次抽到的 `1009978203` 创建于 2024-04-29，匿名查询返回公开，成为该段第一个入选作品。
+按筛选时的本地缓存统计，其余 6,383 个候选均返回 HTTP 404。入样记录按年份和抽样序号排列，`checked_at` 保留实际检查时间。以 2024 年为例，第 3 次抽到的 `1009978203` 创建于 2024-04-29，匿名查询返回公开，成为该段第一个入选作品。
 
 ## 40 个定向难例
 
@@ -42,10 +42,10 @@
 
 ## 团队怎么用
 
-在仓库根目录运行下面一条命令，可离线检查两份摘要、1,000 个 ID 的唯一性和顺序、随机抽样序号、年代分布及难例证据。GitHub Actions 在 PR 中运行同样的检查。
+在仓库根目录运行下面一条命令，可离线检查两份摘要、1,000 个 ID 的唯一性和顺序、随机抽样序号、年代分布，以及难例记录中的字段、计数和状态码。原件哈希与上游响应来自入样时的检查。GitHub Actions 在 PR 中运行同样的检查。
 
 ```shell
 python scripts/read_sample_manifest.py config/m1-project-ids.txt --evidence samples/m1-1000.jsonl
 ```
 
-首次联调运行 `python scripts/sample_manifest.py pilot`，会从正式清单离线取出 2024 年前两个入选作品，写入 `config/m1-pilot-2024.txt`。日常采集读取正式清单，作品后来下架仍保留原 ID，当轮按实际结果统计。
+日常采集读取正式清单，作品后来下架仍保留原 ID，当轮按实际结果统计。
