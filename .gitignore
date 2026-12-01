@@ -1,0 +1,6 @@
+# 本地配置和凭据；带注释的示例配置仍提交到仓库。
+/config/*.local.yaml
+/config/*.local.yml
+/.env
+/.env.*
+!/.env.example

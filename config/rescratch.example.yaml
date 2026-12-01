@@ -1,0 +1,44 @@
+# 本地开发配置示例。复制为 config/rescratch.local.yaml 后按实际环境修改。
+# 本文件仅配置连接参数，不会创建数据库、建表或执行迁移。
+database:
+  # PostgreSQL 主机名或 IP；默认 localhost。
+  host: localhost
+
+  # PostgreSQL 端口；默认 5432，取值范围 1～65535。
+  port: 5432
+
+  # 已存在的数据库名称；默认 rescratch，应用不会自动创建它。
+  name: rescratch
+
+  # 连接数据库使用的用户名；默认 rescratch。
+  user: rescratch
+
+  # 保存数据库密码的环境变量名称；默认 RESCRATCH_DATABASE_PASSWORD。
+  # 这里填写变量名而非密码，例如先在终端 export RESCRATCH_DATABASE_PASSWORD='...'
+  password_env: RESCRATCH_DATABASE_PASSWORD
+
+  # TLS 模式；默认 disable，仅适合本地开发。
+  # 支持 disable、allow、prefer、require、verify-ca、verify-full。
+  # 远程部署推荐 verify-full，同时提供可信 CA 证书。
+  ssl_mode: disable
+
+  # 验证服务器证书使用的 CA 根证书文件路径；默认空字符串。
+  # verify-ca 和 verify-full 模式下必须填写非空路径，由后续数据库客户端读取。
+  ssl_root_cert: ""
+
+  # 建立数据库连接的超时时间；默认 5s，必须大于 0。
+  # 时间字段使用 Go duration 格式，例如 500ms、5s、1m。
+  connect_timeout: 5s
+
+  # 单个应用进程的最大打开连接数；默认 10，必须大于 0。
+  max_open_conns: 10
+
+  # 单个进程保留的最大空闲连接数；默认 5，范围 0～max_open_conns。
+  # 0 表示不保留空闲连接。
+  max_idle_conns: 5
+
+  # 连接允许复用的最长时间；默认 30m，0 表示不按寿命淘汰。
+  conn_max_lifetime: 30m
+
+  # 连接允许空闲的最长时间；默认 5m，0 表示不按空闲时间淘汰。
+  conn_max_idle_time: 5m

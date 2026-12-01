@@ -1,0 +1,111 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestExampleConfig(t *testing.T) {
+	cfg, err := Load("rescratch.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg != Default() {
+		t.Fatal("example configuration and defaults differ")
+	}
+}
+
+func TestLoadOverrides(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rescratch.yaml")
+	if err := os.WriteFile(path, []byte(`database:
+  host: db.example.test
+  port: 5433
+  ssl_mode: verify-full
+  ssl_root_cert: /certs/ca.pem
+  connect_timeout: 750ms
+  max_open_conns: 3
+  max_idle_conns: 0
+  conn_max_lifetime: 0s
+  conn_max_idle_time: 1m
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := cfg.Database
+	if db.Host != "db.example.test" || db.Port != 5433 || db.Name != "rescratch" ||
+		db.ConnectTimeout != 750*time.Millisecond || db.MaxIdleConns != 0 ||
+		db.ConnMaxLifetime != 0 || db.ConnMaxIdleTime != time.Minute || db.SSLMode != "verify-full" {
+		t.Fatal("overrides, duration units, zero values or defaults were not preserved")
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
+		t.Fatal("missing configuration file must fail")
+	}
+}
+
+func TestDecodeRejectsInvalidConfig(t *testing.T) {
+	for name, input := range map[string]string{
+		"empty document":       "",
+		"null document":        "null",
+		"unknown section":      "databse: {}",
+		"unknown field":        "database: {porrt: 5432}",
+		"duplicate key":        "database: {port: 5432, port: 5433}",
+		"null database":        "database: null",
+		"scalar database":      "database: secret-scalar",
+		"inline password":      "database: {password: secret-inline}",
+		"invalid port type":    "database: {port: secret-value}",
+		"multiple documents":   "database: {}\n---\ndatabase: {}\n",
+		"blank host":           "database: {host: ' '}",
+		"blank name":           "database: {name: ''}",
+		"blank user":           "database: {user: ''}",
+		"blank password env":   "database: {password_env: ''}",
+		"port zero":            "database: {port: 0}",
+		"port too high":        "database: {port: 65536}",
+		"unknown TLS mode":     "database: {ssl_mode: secret-mode}",
+		"TLS missing CA":       "database: {ssl_mode: verify-full}",
+		"timeout zero":         "database: {connect_timeout: 0s}",
+		"bad duration":         "database: {connect_timeout: secret-duration}",
+		"unlimited open conns": "database: {max_open_conns: 0}",
+		"too many idle conns":  "database: {max_open_conns: 1, max_idle_conns: 2}",
+		"negative idle conns":  "database: {max_idle_conns: -1}",
+		"negative lifetime":    "database: {conn_max_lifetime: -1s}",
+		"negative idle time":   "database: {conn_max_idle_time: -1s}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decode(strings.NewReader(input))
+			if err == nil {
+				t.Fatal("invalid configuration was accepted")
+			}
+			if strings.Contains(err.Error(), "secret-") {
+				t.Fatal("error exposed a configuration value")
+			}
+		})
+	}
+}
+
+func TestPasswordEnvironment(t *testing.T) {
+	db := Default().Database
+	db.PasswordEnv = "RESCRATCH_CONFIG_TEST_PASSWORD"
+	t.Setenv(db.PasswordEnv, "test-password")
+	value, err := db.Password()
+	if err != nil || value != "test-password" {
+		t.Fatal("password environment variable was not resolved")
+	}
+	t.Setenv(db.PasswordEnv, "")
+	if value, err := db.Password(); err != nil || value != "" {
+		t.Fatal("explicit empty password should be preserved")
+	}
+	db.PasswordEnv = "RESCRATCH_CONFIG_TEST_PASSWORD_UNSET"
+	t.Setenv(db.PasswordEnv, "")
+	if err := os.Unsetenv(db.PasswordEnv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Password(); err == nil {
+		t.Fatal("missing password environment variable must fail")
+	}
+}
