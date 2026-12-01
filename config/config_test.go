@@ -48,7 +48,7 @@ func TestLoadOverrides(t *testing.T) {
 	}
 }
 
-func TestDecodeRejectsInvalidConfig(t *testing.T) {
+func TestLoadRejectsInvalidConfig(t *testing.T) {
 	for name, input := range map[string]string{
 		"empty document":       "",
 		"null document":        "null",
@@ -59,6 +59,12 @@ func TestDecodeRejectsInvalidConfig(t *testing.T) {
 		"scalar database":      "database: secret-scalar",
 		"inline password":      "database: {password: secret-inline}",
 		"invalid port type":    "database: {port: secret-value}",
+		"omitted TLS value":    "database:\n  host: db.example.test\n  ssl_mode:\n",
+		"null host":            "database: {host: null}",
+		"null timeout":         "database: {connect_timeout: ~}",
+		"fractional port":      "database: {port: 65535.99}",
+		"fractional open":      "database: {max_open_conns: 10.5}",
+		"fractional idle":      "database: {max_idle_conns: -0.5}",
 		"multiple documents":   "database: {}\n---\ndatabase: {}\n",
 		"blank host":           "database: {host: ' '}",
 		"blank name":           "database: {name: ''}",
@@ -77,7 +83,11 @@ func TestDecodeRejectsInvalidConfig(t *testing.T) {
 		"negative idle time":   "database: {conn_max_idle_time: -1s}",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := decode(strings.NewReader(input))
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
 			if err == nil {
 				t.Fatal("invalid configuration was accepted")
 			}

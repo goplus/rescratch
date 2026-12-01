@@ -1,10 +1,10 @@
 # 本地开发配置示例。复制为 config/rescratch.local.yaml 后按实际环境修改。
 # 本文件仅配置连接参数，不会创建数据库、建表或执行迁移。
 database:
-  # PostgreSQL 主机名或 IP；默认 localhost。
+  # 从宿主机连接 Compose 数据库使用 localhost。同一 Compose 网络内使用服务名 postgres。
   host: localhost
 
-  # PostgreSQL 端口；默认 5432，取值范围 1～65535。
+  # 默认端口 5432。宿主机若设置了 RESCRATCH_DATABASE_PORT，这里填写相同的端口。
   port: 5432
 
   # 已存在的数据库名称；默认 rescratch，应用不会自动创建它。

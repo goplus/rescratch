@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -54,21 +55,16 @@ func Default() Config {
 
 // Load 加载一个 YAML 文档，以默认值填充省略字段并校验；不读取密码或连接数据库。
 func Load(path string) (Config, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, fmt.Errorf("open configuration: %w", err)
+		return Config{}, fmt.Errorf("read configuration: %w", err)
 	}
-	defer f.Close()
-	return decode(f)
-}
-
-func decode(r io.Reader) (Config, error) {
 	cfg := Default()
 	// 顶层或 database 显式设为 null 时拒绝加载；省略字段沿用默认值。
 	input := &struct {
 		Database *Database `yaml:"database"`
 	}{Database: &cfg.Database}
-	decoder := yaml.NewDecoder(r)
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&input); err != nil {
 		// YAML 类型错误可能包含输入值，因此不回显解析器的原始错误。
@@ -81,10 +77,35 @@ func decode(r io.Reader) (Config, error) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return Config{}, errors.New("configuration must contain exactly one YAML document")
 	}
+	if err := validateDatabaseScalars(data); err != nil {
+		return Config{}, err
+	}
 	if err := cfg.Database.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// YAML 解码到带默认值的结构体时会忽略 null、将小数截为整数；按原始标签检查显式配置。
+func validateDatabaseScalars(data []byte) error {
+	var input struct {
+		Database map[string]yaml.Node `yaml:"database"`
+	}
+	if err := yaml.Unmarshal(data, &input); err != nil {
+		return errors.New("decode configuration: invalid database mapping")
+	}
+	for key, value := range input.Database {
+		if value.ShortTag() == "!!null" {
+			return fmt.Errorf("database.%s must not be null", key)
+		}
+		switch key {
+		case "port", "max_open_conns", "max_idle_conns":
+			if value.ShortTag() != "!!int" {
+				return fmt.Errorf("database.%s must be an integer", key)
+			}
+		}
+	}
+	return nil
 }
 
 // Validate 校验静态参数，不检查证书文件、密码或数据库是否实际可用。
