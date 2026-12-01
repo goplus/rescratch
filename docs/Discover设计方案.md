@@ -4,6 +4,8 @@
 
 M1 采用单机单进程。Discover 的运行入口读取固定的 1,000 个样本 ID，初始化本轮检查，按批领取项目并检查 Scratch 元数据。Sync 接收需要同步项目内容或补齐素材的 ID。Scheduler、`recent` 和 `backfill` 留到后续阶段。
 
+Discover 与 Sync 通过进程内批次交接。Sync 使用现有客户端直接写 Kodo 和 PostgreSQL，负责从下载、校验到提交逐项目终态的完整流程。M1 的存储路径在进程内完成，无需单独部署入库模块或新增存储 HTTP 接口。
+
 ### 运行记录与作品任务
 
 | 表 | 每轮写入 | 关键字段 |
@@ -16,7 +18,7 @@ M1 采用单机单进程。Discover 的运行入口读取固定的 1,000 个样�
 
 ### 检查、交接与结果
 
-Discover 在有处理容量时，将一批 `pending` 行原子更新为 `collecting`，经共享限速入口逐项读取元数据。每个项目按以下结果处理。作品终态和相关业务观察由入库逻辑统一提交。
+Discover 在有处理容量时，将一批 `pending` 行原子更新为 `collecting`，经共享限速入口逐项读取元数据。仅需结算的项目由 Discover 在进程内调用逐项提交函数；需下载或补件的项目由 Sync 准备对象后调用同一个函数。
 
 | 元数据检查结果 | 本轮处理 |
 | --- | --- |
@@ -35,20 +37,20 @@ Discover 首次检查和 Sync 每次刷新共用同一判定。只有公开元�
 | Discover | 本地清单读取与 PostgreSQL 运行入口 | 启动时读固定样本并初始化；续跑时从同一 `run_id` 的结果行领取 |
 | Discover | PostgreSQL 查询 `projects`、`crawl_state`、`project_versions` | 按本批 ID 读取当前版本、已同步的 `verified_modified_at` 和完整性，缺失记录按首次采集处理 |
 | Discover | `GET https://api.scratch.mit.edu/projects/{id}` | 每项调用一次元数据检查，重试另计。验证响应中的项目 ID，提取 `history.modified`、属性和互动指标，必要时在内存保留 `project_token` |
-| Discover | 进程内 Sync 工作队列 | 提交待同步 ID。只有未变且完整的作品可以直接按复用版本结算；不可访问及检查失败则直接提交对应终态 |
+| Discover | 进程内 Sync 工作队列或 PostgreSQL 逐项提交 | 提交待同步 ID。未变且完整的作品直接按复用版本结算；不可访问及检查失败直接提交对应终态 |
 | Sync | `GET https://api.scratch.mit.edu/projects/{id}` | 需要重新取得有效元数据或短期令牌时调用；立即交接可复用 Discover 的响应 |
 | Sync | `GET https://projects.scratch.mit.edu/{id}?token={project_token}` | 首采、内容可能已变或已有项目文件不可复用时调用。对原始文件字节计算 SHA-256 |
 | Sync | `GET https://assets.scratch.mit.edu/internalapi/asset/{md5ext}/get/` | 下载缺少或未核验的素材。主 CDN 未取得有效素材时按重试策略复核，并检查 `cdn.assets.scratch.mit.edu` 备用入口。仅补素材时使用现有版本的引用清单 |
 | 采集链路 | `GET https://cdn2.scratch.mit.edu/get_image/project/{id}_480x360.png` | 需要保存新缩略图时调用，已验证对象可复用 |
-| Sync 与入库逻辑 | Kodo 对象写入与 PostgreSQL 观察提交 | 先准备可校验对象，再提交观察、业务历史、适用的同步基线与本轮结果 |
+| Sync | Kodo 客户端与 PostgreSQL 客户端 | 先直接写入或复用已校验对象，再在一个 PostgreSQL 事务中提交观察、业务历史、适用的同步基线与本轮结果 |
 
-所有 Scratch 请求通过同一限速入口。批量指本地批量读取、领取和派发，元数据按项目 ID 请求。PR #10 的管理接口 `GET /api/v1/admin/collection-runs/{runId}`、`…/{runId}/results` 和 `…/{runId}/request-stats` 用于读回运行摘要、逐项状态和请求统计，M1 模块在进程内通过存储接口操作。 [技术设计 #2 附录 A](https://github.com/goplus/rescratch/issues/2) · [PR #10 管理接口 §5](https://github.com/goplus/rescratch/pull/10/changes)
+所有 Scratch 请求通过同一限速入口。批量指本地批量读取、领取和派发，元数据按项目 ID 请求。PR #10 的管理接口 `GET /api/v1/admin/collection-runs/{runId}`、`…/{runId}/results` 和 `…/{runId}/request-stats` 用于读回运行摘要、逐项状态和请求统计。 [技术设计 #2 附录 A](https://github.com/goplus/rescratch/issues/2) · [PR #10 管理接口 §5](https://github.com/goplus/rescratch/pull/10/changes)
 
 **批量实采的启动条件。** 先完成 #4 任务 1 的响应时间基线，确认各接口基线、总速率和降速阈值已写入配置并通过评审。此之前只做离线开发和少量手工验证。实采按 #2 §4.5 执行，收到 `429` 全局减半并遵守 `Retry-After`；任一接口最近 5 分钟 p95 超同小时基线 2 倍时降速，超 3 倍或 5xx 与超时合计超过 1% 时全局暂停 10 分钟。响应恢复至基线 1.2 倍以内并保持 10 分钟后，每 10 分钟恢复 10%，不超过配置上限；对照地址也变慢时暂缓加速。每次降速、暂停和恢复记录时间、触发接口及原因、调整前后速率，更新 `collection_runs.control_events` 和对应计数。 [M1 验收 #4 任务 1](https://github.com/goplus/rescratch/issues/4) · [技术设计 #2 §4.5](https://github.com/goplus/rescratch/issues/2)
 
 ### Discover 给 Sync 的批次字段
 
-以下 JSON 展示进程内载荷。样例中的 ID 仅用于说明字段形状。
+Discover 将下面的批次交给同进程的 Sync Worker。用 JSON 展示字段，进程内直接传值。
 
 ```json
 {
@@ -63,7 +65,7 @@ Discover 首次检查和 Sync 每次刷新共用同一判定。只有公开元�
 | `project_ids` | `bigint[]`，必填 | 非空正整数数组，批内无重复。每项都对应本轮一条已领取的 `collecting` 行 |
 | 进程内元数据 | 可选，按 `project_id` 关联 | 同进程立即交接时可传已校验的响应及 `observed_at`。Sync 复用响应时沿用原观察时间；恢复后重新请求时使用新响应的观察时间 |
 
-示例中的两项都需要 Sync 处理，具体是下载项目文件还是仅补素材，由元数据和持久化基线共同决定。数组为空时跳过派发。临时 token 仅从内存传递，写请求审计前移除。批次执行状态通过 `(run_id, project_id)` 下的逐项状态查询。每项持久化的处理结果包括 `status`、适用的 `observation_id`、`version_id`、`missing_asset_count`、`missing_assets`、`error_code` 和 `finished_at`。 [PR #10 模型 §5、§7、§18](https://github.com/goplus/rescratch/pull/10/changes)
+数组为空时跳过派发。Sync 用 `(run_id, project_id)` 从 PostgreSQL 读取逐项状态，并结合元数据与持久化基线决定下载源码或仅补素材。Sync 直接写入或复用 Kodo 对象，再在 PostgreSQL 中提交逐项结果，包含 `status`、适用的 `observation_id`、`version_id`、`missing_asset_count`、`missing_assets`、`error_code` 和 `finished_at`。逐项结果行就是批次进度。临时 token 仅在内存传递，写请求审计前移除。 [PR #10 模型 §5、§7、§18](https://github.com/goplus/rescratch/pull/10/changes)
 
 Sync 只有在立即使用 Discover 已确认公开的响应时才复用其元数据及 `observed_at`。只收到 ID、恢复执行或需刷新令牌时重新请求。项目文件返回 `403` 时允许刷新令牌并重试一次。收到新响应后，用该响应重新确认公开性、读取最新持久基线并选择动作。例如，Discover 原先只安排补素材，Sync 刷新发现 `modified` 已变，就重新下载源码并按新版本检查素材。刷新后若不可访问或检查失败，提交相应终态并停止内容下载。提交成功观察使用实际决定本次动作的响应及其接收时间。推进 `verified_modified_at` 使用与成功保存源码对应的该响应的 `history.modified`。
 
@@ -93,7 +95,7 @@ Sync 只有在立即使用 Discover 已确认公开的响应时才复用其元�
 | 项目终态 | PostgreSQL `crawl_state`、`collection_run_results` | 按源码水位判定表更新基线并持久化本轮结果。确认的素材缺项进入本轮结果快照 |
 | 首次未收录且不可访问或公开性检查失败 | PostgreSQL `request_attempts`、`collection_run_results` | 保留请求记录和对应终态。已有归档时另提交本轮观察 |
 
-网络下载和 Kodo 对象写入在数据库事务外完成。入库逻辑按 `(run_id, project_id)` 幂等提交观察和结果。本项目结果已到终态时复用原回执。临时 token 不进入 PostgreSQL、Kodo 或日志。 [PR #10 模型 §6–19](https://github.com/goplus/rescratch/pull/10/changes)
+网络下载和 Kodo 对象写入在数据库事务外完成。逐项提交函数按 `(run_id, project_id)` 锁定结果行，在一个短事务中幂等提交观察和终态。结果已到终态时读取已有结果。Kodo 写入成功但事务未提交时，续跑可按内容键复用已校验对象。临时 token 不进入 PostgreSQL、Kodo 或日志。 [PR #10 模型 §6–19](https://github.com/goplus/rescratch/pull/10/changes)
 
 ### 恢复与验收
 
@@ -101,7 +103,7 @@ Sync 只有在立即使用 Discover 已确认公开的响应时才复用其元�
 - 原运行数据不一致、无法按原清单和配置恢复时，记录原因并将旧轮次标为 `failed`，写 `finished_at`。数据库暂时不可用时停止派发，保留待恢复状态。正常轮次的 1,000 条结果全部到达终态后，标记运行 `succeeded` 并写 `finished_at`。单个作品失败计入本轮统计。
 - 用同一清单跑两轮，确认正常结算时四类终态之和为 1,000。按 `(run_id, project_id, endpoint_kind)` 查 `request_attempts`，离线正常响应下，完整且未变的作品只有一次 `metadata` 请求。模拟上轮源码下载失败且本轮 `modified` 与失败尝试相同，确认本轮仍有 `project_file` 请求。
 - 对 Discover 首次检查和 Sync 刷新分别模拟 `public=false`、缺少 `public` 及 ID 不匹配，核对终态、无内容请求和基线保留。模拟刷新后 `modified` 改变，核对从补件切换到下载源码，并使用新响应的观察时间及修改时间入库。
-- 分别在逐项事务提交前和提交后、回执前中断。重启后，前者重新处理，后者保留原观察和终态。另以离线慢响应和 `429` 验证降速、暂停、恢复、`Retry-After` 与控制事件记录。
+- 分别在逐项事务提交前和提交后、Worker 继续处理前中断。重启后，前者重新处理，后者保留原观察和终态。另以离线慢响应和 `429` 验证降速、暂停、恢复、`Retry-After` 与控制事件记录。
 
 #### 两轮联调用例 · 源码已入库，第二轮补齐素材
 
