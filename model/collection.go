@@ -84,10 +84,19 @@ type CollectionRunResult struct {
 	FinishedAt        *time.Time             `db:"finished_at"`         // 到达终态的时间。
 }
 
-// MissingAsset 定义每轮缺件快照。Reason 只能使用 missing、bad_hash、lost。
+// MissingAssetReason 表示缺件原因，与包含 ok 的 VersionAssetStatus 分开。
+type MissingAssetReason string
+
+const (
+	MissingAssetReasonMissing MissingAssetReason = "missing"  // 已确认上游缺失。
+	MissingAssetReasonBadHash MissingAssetReason = "bad_hash" // 下载内容 MD5 不匹配。
+	MissingAssetReasonLost    MissingAssetReason = "lost"     // 先前保存的本地对象丢失。
+)
+
+// MissingAsset 定义每轮缺件快照，原因使用独立的 MissingAssetReason 常量。
 type MissingAsset struct {
 	MD5Ext string             `json:"md5ext"` // 上游素材文件名。
-	Reason VersionAssetStatus `json:"reason"` // 缺失、MD5 不匹配或本地对象丢失。
+	Reason MissingAssetReason `json:"reason"` // 缺失、MD5 不匹配或本地对象丢失。
 }
 
 // EndpointKind 表示上游接口类型，与 HTTP 重试记录和响应时间统计对应。

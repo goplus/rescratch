@@ -29,10 +29,11 @@ const (
 )
 
 // BlobVerificationStatus 描述 Kodo 对象的校验状态，与 AssetStatus 独立。
+// M1 在上传并校验后登记 blob，正常首次入库使用 verified；Go 零值不等于默认值。
 type BlobVerificationStatus string
 
 const (
-	BlobVerificationPending  BlobVerificationStatus = "pending"  // 等待校验。
+	BlobVerificationPending  BlobVerificationStatus = "pending"  // 对象待重新校验，不作为正常首次登记状态。
 	BlobVerificationVerified BlobVerificationStatus = "verified" // 已校验。
 	BlobVerificationMissing  BlobVerificationStatus = "missing"  // Kodo 对象不存在。
 	BlobVerificationBadHash  BlobVerificationStatus = "bad_hash" // 对象内容校验不匹配。
