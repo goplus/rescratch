@@ -1,0 +1,67 @@
+# Web Server 健康检查 API
+
+实现依据：[handler](../../../internal/webserver/project.go)、[启动装配](../../../cmd/rescratch-server/main.go)。通用响应头和错误格式见 [API 入口](../README.md)。健康接口无 `/api/v1` 前缀，不要求认证。
+
+## 存活检查（GetLiveness）
+
+```text
+GET /health/live
+```
+
+无必需参数及请求正文，成功 `200`：
+
+```json
+{"status": "ok"}
+```
+
+仅表示进程可处理请求，不查询数据库，不保证业务查询、文件存储或 Sync 正常。
+
+```bash
+curl 'http://127.0.0.1:8080/health/live'
+```
+
+| HTTP | code | 说明 |
+| --- | --- | --- |
+| 405 | `METHOD_NOT_ALLOWED` | 非 GET 请求，响应带 Allow: GET |
+
+## 查询依赖就绪检查（GetReadiness）
+
+```text
+GET /health/ready
+```
+
+无必需参数及请求正文。执行当前装配的 ProjectReader.Check，最多等待 3 秒；可用时返回 `200`：
+
+```json
+{"status": "ok"}
+```
+
+不可用时返回 `503`：
+
+```json
+{
+  "code": "SERVICE_UNAVAILABLE",
+  "message": "project storage is unavailable",
+  "requestId": "00000000-0000-4000-8000-000000000001"
+}
+```
+
+| 模式 | 实际检查范围 |
+| --- | --- |
+| postgres | 执行项目查询的无结果版本，检查连接、必要表/列和权限；不只 Ping，不读取文件 |
+| fixture | 检查样例读取上下文未取消；JSON 在启动时已加载和验证，与 PG/Kodo 无关 |
+
+PostgreSQL 模式启动时也验证依赖；未就绪会退出，此时健康端点尚未监听。运行后查询依赖失效时，readiness 返回 HTTP 503。
+
+readiness 不检查全部十四张表、Git 发布、Kodo 文件、采集任务或下游转换。结合 X-Rescratch-Data-Source 判断数据来源，fixture 的 200 不能当作真实归档链路就绪。
+
+```bash
+curl -i 'http://127.0.0.1:8080/health/ready'
+```
+
+| HTTP | code | 说明 |
+| --- | --- | --- |
+| 405 | `METHOD_NOT_ALLOWED` | 非 GET 请求 |
+| 503 | `SERVICE_UNAVAILABLE` | Check 失败、超时或上下文取消 |
+
+健康接口当前不校验查询字符串，调用时省略即可；业务参数规则见 [项目查询](projects.md)。示例 requestId 为占位值。
