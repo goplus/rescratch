@@ -220,7 +220,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 ### 素材暂态失败
 
-原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中写入 `pending_source_retries`。该表以 `project_id` 为主键，保存 `modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
+原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中按项目写入 `pending_source_retries`。已有记录时，仅当本次 `observed_at` 严格晚于已有记录才原子替换。同一时间和更早的观察均保留已有记录。该表以 `project_id` 为主键，保存 `observed_at`、`modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
 
 下一轮先重新确认公开性。若当前 `modified` 非空、与该记录一致且对象可用，复用原件并只请求缺少的素材。若 `modified` 变化、为空或对象不可用，则重新获取原件。Discover 发现待补件记录时将公开项目交给 Sync 处理。在发布事务内，仅当待补记录的 `project_id`、`repo_id`、`modified` 和 `source_sha256` 均与本次成功发布的源码匹配时删除。`modified` 使用 PostgreSQL `IS NOT DISTINCT FROM` 比较。该记录仅供 Sync 恢复，其引用的对象纳入保留范围。
 
@@ -275,7 +275,7 @@ Storage 管理以下表。仓库内的提交和对象引用均使用带 `repo_id
 | 表 | 字段与约束 | 读写规则 |
 | --- | --- | --- |
 | `sync_commit_plans` | 主键 `(run_id, project_id)`，同时引用 `collection_run_results` 对应任务。`repo_id text`、`operation_id text`、`request jsonb` 和 `publication jsonb` 均非空。 | 请求保存 §3.4 的完整载荷。发布数据保存脱敏观察及其时间、上游 modified、源码版本和对象引用、素材清单与缺件、缩略图及脱敏元数据引用。Sync 在发出 PUT 前写入，重启或提交结果未知时原样重放。业务发布或确认失败结算时，在写任务终态的同一事务删除计划。 |
-| `pending_source_retries` | `project_id bigint` 为主键，`repo_id text` 和 `source_sha256` 非空，`modified timestamptz` 可空。源码摘要为 64 位小写十六进制。`project_id` 独立于 `projects`，对象引用通过 Storage API 解析。 | 素材暂态失败时随任务终态按项目写入或替换。下轮确认公开性和非空 modified 匹配后，按仓库和摘要取回源码。发布事务按 §4 的源码匹配条件清除对应记录。 |
+| `pending_source_retries` | `project_id bigint` 为主键，`repo_id text`、`source_sha256` 和 `observed_at timestamptz` 非空，`modified timestamptz` 可空。源码摘要为 64 位小写十六进制。`project_id` 独立于 `projects`，对象引用通过 Storage API 解析。 | 素材暂态失败时随任务终态写入，仅按 §4 的观察时间条件替换。下轮确认公开性和非空 modified 匹配后，按仓库和摘要取回源码。发布事务按 §4 的源码匹配条件清除对应记录。 |
 
 `sync_commit_plans` 和 `pending_source_retries` 的 Storage 标识由 Sync 通过 HTTP 使用。Go 行模型和 PostgreSQL 迁移按以上字段与约束实现。
 
@@ -316,7 +316,7 @@ M1 验收 Storage 私有 HTTP 的对象读写、提交和固定快照读取。Gi
 | 提交回包丢失 | 在 Storage 已提交后断开 HTTP 响应。重放原计划和原 `operationId` 返回 `200` 和原 `commitId`，该操作只产生一条提交和一次 ref 更新。 |
 | 同 modified 补件 | 用尚无 `projects` 行的作品首采，保存原件后模拟素材暂态失败。任务结算为 `failed`，已发布版本和水位保持原值。下一轮仍公开且 modified 相同、对象可用时，原件下载请求数为 0，补件后发布版本。 |
 | 同一时刻的源码切换 | 依次入库 A(t0)、A(t1)、B(t1)，再补录 t0 与 t1 之间的 C。重算后 A(t1) 新建历史事件，其 `historyId` 大于 B(t1) 的历史 ID。历史列表和 `~0` 仍以 B(t1) 为最新切换，`currentVersion` 为 B。 |
-| 旧版本发布与待补记录 | B 等待补件时成功归档较早的 A，B 的待补记录保留。发布与该记录匹配的 B 后，记录在同一业务事务内删除。 |
+| 旧版本与待补记录 | B 等待补件时，先补录观察时间更早的 A 并模拟素材暂态失败。A 结算为 `failed`，B 的待补记录保留。A 后续成功归档时仍保留 B 的记录。发布与该记录匹配的 B 后，记录在同一业务事务内删除。 |
 | 迟到观察归并历史 | 先入库 X，再入库 B 并记录 B 的 `historyId`。补录观察时间在两者之间、源码也为 B 的观察。原历史事件详情返回 `404 HISTORY_NOT_FOUND`，B 仍可按 `versionId` 读取。 |
 
 ### 验收顺序

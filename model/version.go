@@ -90,9 +90,9 @@ const (
 )
 
 // VersionHistory 对应 version_history，只记录源码内容切换。
-// A→B→A 有两个去重版本和三条历史；按 ObservedAt、HistoryID 排序。
+// A→B→A 有两个去重版本和三条历史。按 ObservedAt、ObservationID 排序。
 type VersionHistory struct {
-	HistoryID          int64                `db:"history_id"`           // 主键，只作相同观察时间的排序键。
+	HistoryID          int64                `db:"history_id"`           // 源码切换事件 ID，主键。
 	ProjectID          int64                `db:"project_id"`           // 所属项目 ID。
 	VersionID          string               `db:"version_id"`           // 本次切换到的源码 hash。
 	PreviousVersionID  *string              `db:"previous_version_id"`  // 切换前源码 hash，首次为空，不是历史事件指针。
