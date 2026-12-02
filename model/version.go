@@ -58,7 +58,7 @@ type ObservationResult string
 
 const (
 	ObservationResultOK    ObservationResult = "ok"    // 确认到有效源码版本，素材可以部分缺失。
-	ObservationResultGone  ObservationResult = "gone"  // 已收录项目本轮上游返回 404。
+	ObservationResultGone  ObservationResult = "gone"  // 已收录项目本轮上游元数据返回 404 或已确认作品非公开。
 	ObservationResultError ObservationResult = "error" // 本次观察失败。
 )
 

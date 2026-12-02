@@ -17,7 +17,7 @@
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
 | `thumbnailPath` | string | 否 | DTO 预留；当前 PostgreSQL 适配不生成，缩略图接口未实现 |
 
-active 只表示上游元数据可访问，不表示源码/素材完整；gone 表示最近上游返回 404；error 表示最近上游检查失败。gone/error 的已收录元数据仍可通过本 API 返回 200。
+active 只表示上游元数据可访问，不表示源码/素材完整；gone 表示最近上游元数据返回 404 或已确认作品非公开；error 表示最近上游检查失败。gone/error 的已收录元数据仍可通过本 API 返回 200。
 
 ### ProjectResponse
 
