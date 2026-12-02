@@ -75,6 +75,31 @@ func (s *historyTestReader) GetVersion(_ context.Context, id int64, prefix strin
 	}
 	return s.snapshot, nil
 }
+
+func (s *historyTestReader) GetVersionSource(ctx context.Context, id int64, prefix string) (SourceReference, error) {
+	snapshot, err := s.GetVersion(ctx, id, prefix)
+	if err != nil {
+		return SourceReference{}, err
+	}
+	return SourceReference{VersionID: snapshot.Detail.Version.VersionID, Format: snapshot.Detail.Version.Format, ByteSize: snapshot.Detail.Version.ByteSize, File: snapshot.Source}, nil
+}
+
+func (s *historyTestReader) GetVersionAsset(ctx context.Context, id int64, prefix, name string) (FileReference, error) {
+	snapshot, err := s.GetVersion(ctx, id, prefix)
+	if err != nil {
+		return FileReference{}, err
+	}
+	for _, asset := range snapshot.Detail.Assets {
+		if asset.MD5Ext == name && asset.Status == "ok" {
+			ref, ok := snapshot.Files[name]
+			if !ok {
+				return FileReference{}, ErrArchivedObjectLost
+			}
+			return ref, nil
+		}
+	}
+	return FileReference{}, ErrAssetNotFound
+}
 func (s *historyTestReader) GetThumbnail(_ context.Context, id int64, historyID *int64) (FileReference, error) {
 	if s.err != nil {
 		return FileReference{}, s.err

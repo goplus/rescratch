@@ -23,6 +23,8 @@ projectId 为正 int64；versionId 是完整小写 SHA-256 或至少 8 位唯一
 
 `ETag` 是带双引号的完整源码 hash。If-None-Match 按 GET 的弱比较匹配，支持多个标签、`W/"hash"` 和 `*`。匹配时返回 `304`，携带 ETag、无正文，不读取对象正文；仍先校验项目、版本及可信对象记录。
 
+成功文件及该 304 使用 `Cache-Control: private, no-cache`：浏览器可保存私有副本，复用前必须重新校验；CLI 也可保存 ETag 发条件请求。JSON 和错误响应保持 no-store，错误不会沿用成功文件的 ETag。
+
 ```bash
 curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb/raw' --output project.json
 ```
@@ -90,3 +92,9 @@ SVG 预览仅检查不超过 2 MiB 的文件：必须是 SVG 命名空间的 svg
 已登记可读对象在 Storage 中丢失时返回 503，可附 `details.reason=ARCHIVED_OBJECT_LOST`。HTTP 开始输出后发生读取失败或截断，会中断下载，不追加 JSON 错误；客户端应按 Content-Length 判断是否完整，不把部分数据作为成功文件发布。
 
 一次请求先固定对象引用再读取，下载期间不重新解析当前版本或素材映射。响应不暴露 blobId、Kodo key、凭据或预签名 URL。ZIP 导出、弱导出 ETag 及管理运行接口属于后续阶段。
+
+文件定位查询最多 10 秒，查完即释放短上下文；raw 只查询源码引用，素材只查询指定 `(projectId, versionId, md5ext)` 的引用与对象，不聚合整个版本清单，也不查询 sourceModifiedAt。完整素材清单仅由版本详情接口加载。
+
+文件正文沿用原请求的取消信号，独立使用 30 秒无读写进度的空闲超时。文件 handler 通过 ResponseController 解除普通响应的总 WriteTimeout，并为每次实际写入和 flush 设置 30 秒期限；持续有进度的下载可以超过 10 秒或 30 秒。首次读取或打开对象超时在发送正文前返回 503；输出后超时或截断会中断下载。客户端断开会取消 Storage 操作并关闭读取流，不以取消元数据查询的方式中断正常传输。
+
+素材和缩略图成功响应同样使用 private, no-cache。它们当前未提供 ETag/304，浏览器复用前需重新获取；raw 支持上述 ETag 重验证。没有采用 immutable 长缓存，以便重验证时检查版本引用和对象可用状态。

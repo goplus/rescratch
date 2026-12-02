@@ -53,7 +53,12 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 	if reader == nil || (reflect.ValueOf(reader).Kind() == reflect.Pointer && reflect.ValueOf(reader).IsNil()) {
 		return nil, errors.New("project reader is required")
 	}
-	s := &server{reader: reader, preview: preview}
+	s := &server{
+		reader:            reader,
+		preview:           preview,
+		queryTimeout:      10 * time.Second,
+		streamIdleTimeout: 30 * time.Second,
+	}
 	s.history, _ = reader.(HistoryReader)
 	for _, option := range options {
 		option(s)
@@ -63,13 +68,13 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 	}
 	mux := http.NewServeMux()
 	if !preview {
-		mux.HandleFunc("/api/v1/projects/{projectId}/versions", s.historyList)
-		mux.HandleFunc("/api/v1/projects/{projectId}/resolve", s.resolve)
-		mux.HandleFunc("/api/v1/projects/{projectId}/history/{historyId}", s.historyDetail)
-		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}", s.versionDetail)
+		mux.HandleFunc("/api/v1/projects/{projectId}/versions", s.query(s.historyList))
+		mux.HandleFunc("/api/v1/projects/{projectId}/resolve", s.query(s.resolve))
+		mux.HandleFunc("/api/v1/projects/{projectId}/history/{historyId}", s.query(s.historyDetail))
+		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}", s.query(s.versionDetail))
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/raw", s.rawFile)
-		mux.HandleFunc("/api/v1/projects", s.list)
-		mux.HandleFunc("/api/v1/projects/{projectId}", s.detail)
+		mux.HandleFunc("/api/v1/projects", s.query(s.list))
+		mux.HandleFunc("/api/v1/projects/{projectId}", s.query(s.detail))
 		mux.HandleFunc("/health/live", s.live)
 		mux.HandleFunc("/health/ready", s.ready)
 	}
@@ -79,9 +84,6 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 		writeError(w, r, http.StatusNotFound, "ROUTE_NOT_FOUND", "route not found")
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		r = r.WithContext(ctx)
 		// 不复用未验证的用户输入，防止将敏感或超长请求头回显到响应。
 		w.Header().Set("X-Request-ID", uuid.NewString())
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -96,10 +98,21 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 }
 
 type server struct {
-	reader  ProjectReader
-	history HistoryReader
-	archive BlobReader
-	preview bool
+	reader            ProjectReader
+	history           HistoryReader
+	archive           BlobReader
+	preview           bool
+	queryTimeout      time.Duration
+	streamIdleTimeout time.Duration
+}
+
+// query 只约束业务查询；文件 handler 为定位查询单独创建短上下文。
+func (s *server) query(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
+		defer cancel()
+		next(w, r.WithContext(ctx))
+	}
 }
 
 // HandlerOption 装配只读依赖，不改变业务协议。
@@ -280,6 +293,10 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, messag
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Cache-Control", "no-store")
+	if status >= 400 {
+		w.Header().Del("ETag")
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)

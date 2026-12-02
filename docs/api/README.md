@@ -22,7 +22,7 @@
 - marker 是不透明分页位置，原样回传，不解析或自行构造。
 - 当前只读 GET 均未要求认证；管理路由尚未开放，不将后续设计的 401/403 写成已实现行为。
 - 已注册接口使用 GET 以外方法（含 HEAD）返回 `405 METHOD_NOT_ALLOWED`，并带 `Allow: GET`；未注册路径返回 `404 ROUTE_NOT_FOUND`。
-- 业务查询上下文上限 10 秒，就绪依赖查询上限 3 秒。
+- 业务查询及文件定位查询上限 10 秒，就绪依赖查询上限 3 秒。文件正文使用独立的流上下文，按读写进度刷新 30 秒空闲超时，不受查询的 10 秒或普通响应的 30 秒总写入期限截断；客户端断开仍会取消读取。
 - 不要求请求正文，不触发 Scratch 请求、文件版本写入或自动补件。
 
 ### 响应头
@@ -32,12 +32,12 @@
 | `Content-Type` | 查询为 `application/json; charset=utf-8`，文件按专题规则设置；304 无正文 |
 | `X-Request-ID` | 每次请求新生成的 UUID，不回显用户提供的值 |
 | `X-Content-Type-Options` | `nosniff` |
-| `Cache-Control` | `no-store` |
+| `Cache-Control` | JSON、错误响应为 `no-store`；成功文件及 raw 的 304 为 `private, no-cache`，允许浏览器私有缓存并在复用前校验 |
 | `X-Rescratch-Data-Source` | `postgres` 或 `fixture`，表示装配的读取模式 |
 
 fixture 是显式离线合成数据；真实查询失败不会自动回退到 fixture。文档成功示例基于 [离线样例](../../testdata/web/projects.json)，不是真实 Scratch 归档。
 
-现有 `-fixture` 仅支持第一阶段列表和详情，不伪造历史事件或文件；阶段二样例位于自动化测试中。fixture 仅用于开发联调，正式上线前删除运行模式、相关参数和离线联调样例，同步调整测试与文档。
+现有 `-fixture` 仅提供第一阶段列表、详情及健康检查的样例能力。阶段二路由仍已注册，但未装配 HistoryReader，合法请求返回 `503 SERVICE_UNAVAILABLE`（参数错误仍返回 400，方法错误仍返回 405），不是路由不存在的 404；本地这类 503 表示没有历史查询能力，不代表数据库故障。fixture 的 `/health/ready` 只检查已装配的基础 reader，可返回 200，不表示历史或文件可用。阶段二样例位于自动化测试中。fixture 仅用于开发联调，正式上线前删除运行模式、相关参数和离线联调样例，同步调整测试与文档。
 
 ### 错误响应
 

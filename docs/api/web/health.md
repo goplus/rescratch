@@ -49,13 +49,15 @@ GET /health/ready
 | 模式 | 实际检查范围 |
 | --- | --- |
 | postgres | 执行基础查询及历史查询依赖的无结果检查，验证连接、必要表/列和权限；不只 Ping，不读取文件 |
-| fixture | 检查样例读取上下文未取消；JSON 在启动时已加载和验证，与 PG/Kodo 无关 |
+| fixture | 检查基础样例读取上下文未取消；JSON 在启动时已加载和验证，不装配 HistoryReader，与 PG/Kodo 无关 |
 
 PostgreSQL 模式启动时也验证依赖；未就绪会退出，此时健康端点尚未监听。运行后查询依赖失效时，readiness 返回 HTTP 503。
 
 readiness 不检查全部十四张表、Git 发布、Kodo 文件、采集任务或下游转换。结合 X-Rescratch-Data-Source 判断数据来源，fixture 的 200 不能当作真实归档链路就绪。
 
 当前 readiness 验证业务查询依赖，不表示 BlobReader 已装配或文件正文可读；命令行入口尚未装配生产 Storage，合法文件请求仍可能返回 503。内容预览 handler 不挂载健康检查和业务查询路由。
+
+在 `-fixture` 模式，阶段二路由已注册，合法历史/版本/文件请求因没有 HistoryReader 返回 503；readiness 可同时返回 200。这个组合表示基础离线样例可用、阶段二依赖未装配，不是数据库故障。
 
 ```bash
 curl -i 'http://127.0.0.1:8080/health/ready'

@@ -47,6 +47,8 @@ type HistoryReader interface {
 	ResolveRevision(context.Context, int64, Revision) (api.ResolveRevisionResponse, error)
 	GetHistoryEvent(context.Context, int64, int64) (api.ProjectHistoryDetailResponse, error)
 	GetVersion(context.Context, int64, string) (VersionSnapshot, error)
+	GetVersionSource(context.Context, int64, string) (SourceReference, error)
+	GetVersionAsset(context.Context, int64, string, string) (FileReference, error)
 	GetThumbnail(context.Context, int64, *int64) (FileReference, error)
 	CheckHistory(context.Context) error
 }

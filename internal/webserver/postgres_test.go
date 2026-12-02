@@ -29,6 +29,10 @@ CREATE TABLE mirror.project_versions (
 CREATE TABLE mirror.observations (
  observation_id bigint PRIMARY KEY, project_id bigint, version_id char(64), result text,
  observed_at timestamptz, upstream_modified_at timestamptz);
+CREATE INDEX observations_project_idx ON mirror.observations(project_id,observed_at DESC);
+CREATE INDEX observations_project_version_ok_idx
+ ON mirror.observations(project_id,version_id,observed_at DESC,observation_id DESC)
+ INCLUDE(upstream_modified_at) WHERE result='ok';
 CREATE TABLE mirror.project_metric_history (
  metric_id bigint PRIMARY KEY, project_id bigint, valid_to timestamptz,
  source_observation_id bigint, views bigint, loves bigint, favorites bigint, remixes bigint, comments bigint);

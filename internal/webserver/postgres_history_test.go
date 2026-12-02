@@ -255,3 +255,112 @@ func TestPostgreSQLHistoryTieAndAbsentResults(t *testing.T) {
 		t.Fatal("historical thumbnail must preserve missing event errors")
 	}
 }
+
+func TestPostgreSQLFileLookups(t *testing.T) {
+	reader, tx := historyDatabase(t)
+	ctx := context.Background()
+	source, err := reader.GetVersionSource(ctx, 100, "aaaaaaaa")
+	if err != nil || source.VersionID != strings.Repeat("a", 64) || source.File == nil || source.File.BlobID != 101 || source.ByteSize != 2147483648 {
+		t.Fatalf("narrow source lookup failed: %+v %v", source, err)
+	}
+	asset, err := reader.GetVersionAsset(ctx, 100, source.VersionID, strings.Repeat("c", 32)+".png")
+	if err != nil || asset.BlobID != 201 || asset.ByteSize != 24 {
+		t.Fatalf("narrow asset lookup failed: %+v %v", asset, err)
+	}
+	for _, tc := range []struct {
+		id            int64
+		version, name string
+		want          error
+	}{
+		{999, "aaaaaaaa", strings.Repeat("c", 32) + ".png", ErrProjectNotFound},
+		{200, "bbbbbbbb", strings.Repeat("c", 32) + ".png", ErrVersionNotFound},
+		{100, "aaaaaaaa", strings.Repeat("f", 32) + ".png", ErrAssetNotFound},
+		{100, "bbbbbbbb", strings.Repeat("e", 32) + ".svg", ErrAssetNotFound},
+	} {
+		if _, err := reader.GetVersionAsset(ctx, tc.id, tc.version, tc.name); !errors.Is(err, tc.want) {
+			t.Fatalf("expected %v got %v", tc.want, err)
+		}
+	}
+	// 同一次查询固定的引用不受随后数据库映射变更影响。
+	if _, err := tx.ExecContext(ctx, `UPDATE mirror.assets SET blob_id=302 WHERE md5ext=repeat('c',32)||'.png'`); err != nil {
+		t.Fatal(err)
+	}
+	if asset.BlobID != 201 {
+		t.Fatal("fixed file reference changed")
+	}
+	updated, err := reader.GetVersionAsset(ctx, 100, source.VersionID, strings.Repeat("c", 32)+".png")
+	if err != nil || updated.BlobID != 302 {
+		t.Fatal("a new request must resolve the updated file mapping")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mirror.assets SET blob_id=NULL WHERE md5ext=repeat('c',32)||'.png'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVersionAsset(ctx, 100, source.VersionID, strings.Repeat("c", 32)+".png"); !errors.Is(err, ErrArchivedObjectLost) {
+		t.Fatal("registered ok asset with absent object must be a storage error")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.project_versions VALUES (100,repeat('a',63)||'c','scratch3_json',1,now(),0,0,true,101)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVersionSource(ctx, 100, "aaaaaaaa"); !errors.Is(err, ErrAmbiguousVersion) {
+		t.Fatal("source prefix must reject ambiguity")
+	}
+	if _, err := reader.GetVersionAsset(ctx, 100, "aaaaaaaa", strings.Repeat("d", 32)+".wav"); !errors.Is(err, ErrAmbiguousVersion) {
+		t.Fatal("asset prefix must reject ambiguity before lookup")
+	}
+	// 下载定位完全不依赖完整素材聚合或观察记录。
+	if _, err := tx.ExecContext(ctx, `DROP TABLE mirror.observations`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVersionAsset(ctx, 100, source.VersionID, strings.Repeat("d", 32)+".wav"); err != nil {
+		t.Fatalf("single asset lookup must not read observation history: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE mirror.project_version_assets; DROP TABLE mirror.assets`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVersionSource(ctx, 100, source.VersionID); err != nil {
+		t.Fatalf("raw/304 must not load the asset manifest or observation history: %v", err)
+	}
+}
+
+func TestPostgreSQLSuccessfulVersionObservationIndex(t *testing.T) {
+	reader, tx := historyDatabase(t)
+	ctx := context.Background()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.observations(observation_id,project_id,version_id,result,observed_at,upstream_modified_at)
+ SELECT 10000+i,100,CASE WHEN i%2=0 THEN repeat('b',64) ELSE repeat('a',64) END,
+ CASE WHEN i%2=0 THEN 'ok' ELSE 'error' END,'2026-12-03T00:00:00Z'::timestamptz+i*interval '1 hour',NULL
+ FROM generate_series(1,12000) i;
+ ANALYZE mirror.observations;`); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, `EXPLAIN (ANALYZE,FORMAT JSON)
+ SELECT upstream_modified_at FROM mirror.observations
+ WHERE project_id=100 AND version_id=$1::char(64) AND result='ok'
+ ORDER BY observed_at DESC,observation_id DESC LIMIT 1`, strings.Repeat("a", 64)).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var explain []struct{ Plan map[string]any }
+	if err := json.Unmarshal(raw, &explain); err != nil {
+		t.Fatal(err)
+	}
+	var usesIndex func(map[string]any) bool
+	usesIndex = func(plan map[string]any) bool {
+		if plan["Index Name"] == "observations_project_version_ok_idx" {
+			return true
+		}
+		children, _ := plan["Plans"].([]any)
+		for _, child := range children {
+			if next, ok := child.(map[string]any); ok && usesIndex(next) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(explain) != 1 || !usesIndex(explain[0].Plan) {
+		t.Fatalf("old-version observation lookup did not use the partial index: %s", raw)
+	}
+	version, err := reader.GetVersion(ctx, 100, strings.Repeat("a", 64))
+	if err != nil || version.Detail.Version.SourceModifiedAt == nil || !version.Detail.Version.SourceModifiedAt.Equal(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)) {
+		t.Fatal("indexed lookup must retain latest successful observation semantics")
+	}
+}
