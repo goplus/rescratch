@@ -1,0 +1,13 @@
+---
+name: rescratch-development
+description: 开发或审查 rescratch 的 Go 模型、同步逻辑、HTTP 接口、数据库配置和项目文档时使用。
+---
+
+# rescratch 项目开发
+
+- 改 `model/` 时，对照 [M1 模型设计](../../../docs/M1模型设计.md) 核对列名、可空性和关联键。
+- 改同步逻辑时，源码水位、任务计数和素材补偿沿用 [架构讨论 #14](https://github.com/goplus/rescratch/issues/14) 中已确认的约定。
+- 改 HTTP 接口时，对照 [M1 接口文档设计](../../../docs/M1接口文档设计.md) 检查请求、响应和错误码。
+- 改 `config/` 或 `compose.yaml` 时，按 [PostgreSQL 配置说明](../../../docs/开发说明.md#8-postgresql-yaml-配置) 核对默认值、配置示例和启动方式。
+
+文档放置位置、验证命令和提交约定见 [开发说明](../../../docs/开发说明.md)。
