@@ -1,4 +1,4 @@
-# rescratch 团队协作指南（评审稿）
+# rescratch 团队协作指南
 
 从 M1 任务清单认领一项工作，向 `goplus/rescratch` 的 `main` 提交 PR。分支、提交和检查命令沿用仓库现行约定。本稿中的接口交接和评审分工供团队确认。[M1 任务清单](https://github.com/goplus/rescratch/issues/4) · [开发说明](docs/开发说明.md)
 
