@@ -25,14 +25,17 @@ var ErrProjectNotFound = errors.New("project not found")
 
 // ProjectFilter 是已验证且去掉传输游标的查询条件。
 type ProjectFilter struct {
-	Query   string
-	Status  string
-	AfterID int64
-	Limit   int // 包含用于判断下一页的一行，最大 201。
+	Query         string
+	Status        string
+	Source        string
+	Sort          string
+	AfterObserved *time.Time
+	AfterID       int64
+	Limit         int // 包含用于判断下一页的一行，最大 201。
 }
 
 // ProjectReader 只读 Scratch 业务数据，不暴露文件写入或 Git refs 操作。
-// ListProjects 按 ProjectID 严格升序返回不超过 Limit 项。
+// ListProjects 按请求顺序返回不超过 Limit 项。
 type ProjectReader interface {
 	ListProjects(context.Context, ProjectFilter) ([]api.ProjectListItemResponse, error)
 	GetProject(context.Context, int64) (api.ProjectResponse, error)
@@ -73,17 +76,20 @@ func NewHandler(reader ProjectReader, fixture bool) (http.Handler, error) {
 type server struct{ reader ProjectReader }
 
 type projectCursor struct {
-	Version int    `json:"v"`
-	AfterID int64  `json:"afterId"`
-	Query   string `json:"q"`
-	Status  string `json:"status"`
+	Version  int        `json:"v"`
+	AfterID  int64      `json:"afterId"`
+	Query    string     `json:"q"`
+	Status   string     `json:"status"`
+	Source   string     `json:"source,omitempty"`
+	Sort     string     `json:"sort,omitempty"`
+	Observed *time.Time `json:"observed,omitempty"`
 }
 
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	if !getOnly(w, r) {
 		return
 	}
-	params, err := queryValues(r, "q", "status", "limit", "marker")
+	params, err := queryValues(r, "q", "status", "source", "sort", "limit", "marker")
 	if err != nil {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid query parameters")
 		return
@@ -91,11 +97,18 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	filter := ProjectFilter{
 		Query:  strings.TrimSpace(params.Get("q")),
 		Status: params.Get("status"),
+		Source: params.Get("source"),
+		Sort:   params.Get("sort"),
 		Limit:  50,
 	}
-	if !utf8.ValidString(filter.Query) || len(filter.Query) > 512 ||
+	if filter.Sort == "id" {
+		filter.Sort = ""
+	}
+	if (filter.Sort != "" && filter.Sort != "observed") ||
+		(filter.Source != "" && filter.Source != "complete" && filter.Source != "partial" && filter.Source != "unarchived") ||
+		!utf8.ValidString(filter.Query) || len(filter.Query) > 512 ||
 		(filter.Status != "" && filter.Status != "active" && filter.Status != "gone" && filter.Status != "error") {
-		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid query or status")
+		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid project filter or sort")
 		return
 	}
 	if raw, exists := params["limit"]; exists {
@@ -114,11 +127,18 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		var cursor projectCursor
 		data, err := base64.RawURLEncoding.DecodeString(marker)
 		if err != nil || json.Unmarshal(data, &cursor) != nil ||
-			cursor.Version != 1 || cursor.AfterID <= 0 || cursor.Query != filter.Query || cursor.Status != filter.Status {
+			(cursor.Version != 1 && cursor.Version != 2) ||
+			(cursor.Version == 2 && (cursor.Source != filter.Source || cursor.Sort != filter.Sort)) ||
+			cursor.AfterID <= 0 || cursor.Query != filter.Query || cursor.Status != filter.Status {
 			writeError(w, r, 400, "INVALID_MARKER", "invalid pagination marker")
 			return
 		}
 		filter.AfterID = cursor.AfterID
+		filter.AfterObserved = cursor.Observed
+		// 旧游标只有 ID 位置，切换到观察时间排序时从该排序首页开始。
+		if cursor.Version == 1 && filter.Sort == "observed" {
+			filter.AfterID = 0
+		}
 	}
 	limit := filter.Limit
 	filter.Limit++
@@ -133,12 +153,18 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(items) > limit {
 		response.Items = items[:limit]
-		data, _ := json.Marshal(projectCursor{
-			Version: 1,
+		cursor := projectCursor{
+			Version: 2,
 			AfterID: items[limit-1].ProjectID,
 			Query:   filter.Query,
 			Status:  filter.Status,
-		})
+			Source:  filter.Source,
+			Sort:    filter.Sort,
+		}
+		if filter.Sort == "observed" {
+			cursor.Observed = items[limit-1].LastObservedAt
+		}
+		data, _ := json.Marshal(cursor)
 		response.NextMarker = base64.RawURLEncoding.EncodeToString(data)
 	}
 	if response.Items == nil {

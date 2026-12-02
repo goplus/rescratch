@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { UiIcon } from "../icons";
 import { FilterPanel } from "./FilterPanel";
 import { GallerySkeleton, ProjectResults } from "./ProjectResults";
-import { listUrl, loadMarkerAnchor, loadProjectCatalog, readListState, selectProjectPage, type ListState } from "./listModel";
+import { listUrl, loadProjectPage, readListState, type ListState } from "./listModel";
 import { DataSource, RequestFailure } from "./presentation";
 
 export function ProjectList() {
@@ -30,36 +30,34 @@ export function ProjectList() {
     setSearch(window.location.search);
   }
 
-  const catalog = useQuery({
-    queryKey: ["project-catalog", state.q],
-    queryFn: ({ signal }) => loadProjectCatalog(state.q, signal),
+  const query = useQuery({
+    queryKey: ["project-page", state.q, state.status, state.source, state.sort, state.marker, state.page],
+    queryFn: ({ signal }) => loadProjectPage(state, signal),
     staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
-  const anchor = useQuery({
-    queryKey: ["project-marker", state.q, state.status, state.marker],
-    queryFn: ({ signal }) => loadMarkerAnchor(state, signal),
-    enabled: Boolean(state.marker),
-  });
-  const page = useMemo(() => {
-    if (!catalog.data || (state.marker && !anchor.isSuccess)) return undefined;
-    return selectProjectPage(catalog.data.items, state, anchor.data);
-  }, [catalog.data, state, anchor.data, anchor.isSuccess]);
-  const failure = catalog.isError ? catalog : state.marker && anchor.isError ? anchor : undefined;
+  const page = query.data?.data;
+  const number = query.data?.page ?? state.page;
+  const previous = useRef(new Map<string, string>());
+  function pageKey(pageNumber: number) {
+    return JSON.stringify([state.q, state.status, state.source, state.sort, pageNumber]);
+  }
 
   const clear = () => change({ q: "", status: "", source: "", page: 1, marker: "" });
-  function goToPage(number: number) {
-    change({ page: number, marker: "" });
+  function goToPage(target: number, marker = "") {
+    previous.current.set(pageKey(number), state.marker);
+    change({ page: target, marker });
     document.getElementById("main-content")?.focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
   }
-  const filters = { state, statusCounts: page?.statusCounts, sourceCounts: page?.sourceCounts, change, clear };
+  const filters = { state, change, clear };
   const activeFilters = Number(Boolean(state.q)) + Number(Boolean(state.status)) + Number(Boolean(state.source));
 
   let results = <GallerySkeleton />;
-  if (failure?.error) {
-    results = <RequestFailure error={failure.error} retry={() => void failure.refetch()} />;
+  if (query.error) {
+    results = <RequestFailure error={query.error} retry={() => void query.refetch()} />;
   } else if (page) {
-    const pastLastItem = state.marker && page.total > 0 && page.items.length === 0;
+    const pastLastItem = state.marker && page.items.length === 0;
     results = pastLastItem ? <div className="gallery-empty">
       <p>已到列表末尾</p><button type="button" onClick={() => goToPage(1)}>回到首页</button>
     </div> : <ProjectResults items={page.items} view={state.view} sort={state.sort} search={search} onClear={clear} />;
@@ -78,8 +76,8 @@ export function ProjectList() {
     <main className="list-content" id="main-content" tabIndex={-1}>
       <header className="gallery-header">
         <div>
-          <div className="gallery-title"><h1>作品</h1><DataSource source={catalog.data?.source ?? null} /></div>
-          <p className="result-count" role="status">{failure ? "查询失败" : page ? `共 ${page.total} 部作品` : "正在查询作品…"}</p>
+          <div className="gallery-title"><h1>作品</h1><DataSource source={query.data?.source ?? null} /></div>
+          <p className="result-count" role="status">{query.isError ? "查询失败" : page ? `本页 ${page.items.length} 部作品` : "正在查询作品…"}</p>
         </div>
         <div className="gallery-controls">
           <button type="button" className="drawer-trigger toolbar-control" aria-haspopup="dialog"
@@ -99,13 +97,13 @@ export function ProjectList() {
           </div>
         </div>
       </header>
-      <section className="results-section" aria-label="作品查询结果" aria-busy={!failure && !page}>
+      <section className="results-section" aria-label="作品查询结果" aria-busy={!query.isError && !page}>
         {results}
       </section>
-      {page && page.pageCount > 1 && <nav className="page-links" aria-label="作品列表分页">
-        <button type="button" disabled={page.page <= 1} onClick={() => goToPage(page.page - 1)}>上一页</button>
-        <span>第 {page.page} / {page.pageCount} 页</span>
-        <button type="button" disabled={page.page >= page.pageCount} onClick={() => goToPage(page.page + 1)}>下一页</button>
+      {page && (number > 1 || state.marker || page.nextMarker) && <nav className="page-links" aria-label="作品列表分页">
+        <button type="button" disabled={number <= 1 && !state.marker} onClick={() => goToPage(Math.max(1, number - 1), previous.current.get(pageKey(number - 1)))}>{number === 1 && state.marker ? "首页" : "上一页"}</button>
+        <span>{state.marker && number === 1 ? "游标页" : `第 ${number} 页`}</span>
+        <button type="button" disabled={!page.nextMarker} onClick={() => goToPage(number + 1, page.nextMarker)}>下一页</button>
       </nav>}
     </main>
   </>;

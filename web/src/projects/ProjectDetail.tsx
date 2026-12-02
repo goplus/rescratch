@@ -23,7 +23,8 @@ const metrics = [
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false });
 
 function formatDate(value?: string) {
-  return value ? dateFormat.format(new Date(value)) : "—";
+  const timestamp = Date.parse(value ?? "");
+  return Number.isFinite(timestamp) ? dateFormat.format(timestamp) : "—";
 }
 
 export function ProjectDetail({ projectId }: { projectId: string }) {

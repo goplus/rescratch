@@ -9,17 +9,14 @@ const sources = { "": "全部", complete: "完整", partial: "缺素材", unarch
 
 type FilterPanelProps = {
   state: Filters;
-  statusCounts?: Record<ListState["status"], number>;
-  sourceCounts?: Record<ListState["source"], number>;
   change: (filters: Partial<Filters>) => void;
   clear: () => void;
   onClose?: () => void;
 };
 
-function FilterGroup<Value extends string>({ title, labels, counts, value, change }: {
+function FilterGroup<Value extends string>({ title, labels, value, change }: {
   title: string;
   labels: Record<Value, string>;
-  counts?: Record<Value, number>;
   value: Value;
   change: (choice: Value) => void;
 }) {
@@ -29,12 +26,12 @@ function FilterGroup<Value extends string>({ title, labels, counts, value, chang
     {Object.entries<string>(labels).map(([choice, label]) =>
       <button key={choice} type="button" aria-pressed={choice === value}
         onClick={() => change(choice as Value)}>
-        <span>{label}</span><span className="filter-count">{counts?.[choice as Value] ?? "—"}</span>
+        <span>{label}</span>
       </button>)}
   </section>;
 }
 
-export function FilterPanel({ state, statusCounts, sourceCounts, change, clear, onClose }: FilterPanelProps) {
+export function FilterPanel({ state, change, clear, onClose }: FilterPanelProps) {
   const searchId = useId();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -52,9 +49,9 @@ export function FilterPanel({ state, statusCounts, sourceCounts, change, clear, 
         placeholder="作品 ID 或标题" aria-label="作品 ID 或标题" />
     </form>
     <div className="filter-groups">
-      <FilterGroup title="上游状态" labels={statuses} counts={statusCounts}
+      <FilterGroup title="上游状态" labels={statuses}
         value={state.status} change={status => change({ status })} />
-      <FilterGroup title="当前源码" labels={sources} counts={sourceCounts}
+      <FilterGroup title="当前源码" labels={sources}
         value={state.source} change={source => change({ source })} />
     </div>
     <button className="clear-filters" type="reset" form={searchId}

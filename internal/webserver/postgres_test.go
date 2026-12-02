@@ -121,6 +121,9 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 		{name: "exact id", filter: ProjectFilter{Query: "300", Limit: 10}, ids: []int64{300}},
 		{name: "literal wildcard", filter: ProjectFilter{Query: "%_", Limit: 10}, ids: []int64{100}},
 		{name: "status and cursor", filter: ProjectFilter{Status: "gone", AfterID: 100, Limit: 10}, ids: []int64{200}},
+		{name: "after known observation", filter: ProjectFilter{Sort: "observed", AfterID: 100, AfterObserved: project.LastObservedAt, Limit: 10}, ids: []int64{200, 300}},
+		{name: "complete only", filter: ProjectFilter{Source: "complete", Limit: 10}, ids: []int64{100}},
+		{name: "observed metadata only", filter: ProjectFilter{Sort: "observed", Source: "unarchived", AfterID: 200, Limit: 10}, ids: []int64{300}},
 		{name: "page limit", filter: ProjectFilter{AfterID: 100, Limit: 1}, ids: []int64{200}},
 		{name: "SQL injection is text", filter: ProjectFilter{Query: "' OR true --", Limit: 10}, ids: []int64{}},
 	} {

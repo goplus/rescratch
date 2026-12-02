@@ -53,6 +53,8 @@ export interface ProjectPage {
 export interface ProjectFilters {
   q?: string;
   status?: ProjectStatus | "";
+  source?: string;
+  sort?: "id" | "observed";
   limit?: number;
   marker?: string;
 }
@@ -106,6 +108,8 @@ export function listProjects(filters: ProjectFilters, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (filters.q) params.set("q", filters.q);
   if (filters.status) params.set("status", filters.status);
+  if (filters.source) params.set("source", filters.source);
+  if (filters.sort === "observed") params.set("sort", filters.sort);
   if (filters.limit !== undefined) params.set("limit", String(filters.limit));
   if (filters.marker) params.set("marker", filters.marker);
   const url = params.size ? `${projectsPath}?${params}` : projectsPath;

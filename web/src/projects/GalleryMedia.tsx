@@ -12,34 +12,26 @@ function initial(value?: string) {
   return Array.from(value?.trim() ?? "")[0]?.toLocaleUpperCase() || "?";
 }
 
-function MediaImage({ src }: { src: string }) {
-  return <img key={src} src={src} alt="" loading="lazy" decoding="async"
-    onError={event => { event.currentTarget.hidden = true; }} />;
-}
-
 interface CoverProps {
   projectId: string;
   title?: string;
-  src?: string;
   unavailable?: boolean;
 }
 
-export function CoverFallback({ projectId, title, src, unavailable }: CoverProps) {
+export function CoverFallback({ projectId, title, unavailable }: CoverProps) {
   return (
     <span aria-hidden="true" className="gallery-cover" data-tone={paletteFor(projectId)}
       data-unavailable={unavailable || undefined}>
       <span className="gallery-monogram">{initial(title)}</span>
-      {src && <MediaImage src={src} />}
     </span>
   );
 }
 
-export function Avatar({ author, src }: { author?: string; src?: string }) {
+export function Avatar({ author }: { author?: string }) {
   const name = author?.trim();
   return (
     <span aria-hidden="true" className="gallery-avatar" data-tone={name ? paletteFor(name) : "neutral"}>
       {initial(name)}
-      {src && <MediaImage src={src} />}
     </span>
   );
 }
