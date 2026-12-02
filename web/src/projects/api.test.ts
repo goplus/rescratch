@@ -1,0 +1,48 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { getProject, listProjects } from "./api";
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("keeps the search, status and opaque marker when requesting another page", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ items: [], limit: 20 }));
+  vi.stubGlobal("fetch", fetch);
+  const filters = { q: "游&戏+%", status: "active", limit: 20, marker: "a+b/c=" } as const;
+  const { signal } = new AbortController();
+  const result = await listProjects(filters, signal);
+  const [path, options] = fetch.mock.calls[0];
+  const url = new URL(path, "http://localhost");
+  expect(url.pathname).toBe("/api/v1/projects");
+  expect(Object.fromEntries(url.searchParams)).toEqual({ ...filters, limit: "20" });
+  expect(options.signal).toBe(signal);
+  expect(result).toEqual({ data: { items: [], limit: 20 }, source: null });
+});
+
+it("preserves int64 IDs and metrics, known zero, unknown fields and fixture provenance", async () => {
+  const id = "9223372036854775807";
+  const body = `{"projectId":${id},"status":"active","metrics":{"observedAt":"2026-12-02T00:00:00Z","views":0,"loves":${id}}}`;
+  const fetch = vi.fn().mockResolvedValue(new Response(body, {
+    headers: { "X-Rescratch-Data-Source": "fixture" },
+  }));
+  vi.stubGlobal("fetch", fetch);
+  const { data, source } = await getProject(id);
+  expect(fetch.mock.calls[0][0]).toBe(`/api/v1/projects/${id}`);
+  expect(source).toBe("fixture");
+  expect(data.projectId).toBe(id);
+  expect(data.metrics?.views).toBe("0");
+  expect(data.metrics?.loves).toBe(id);
+  expect(data.metrics?.comments).toBeUndefined();
+});
+
+it("passes through the API error code and request ID", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    code: "PROJECT_NOT_FOUND", message: "project not found", requestId: "test-request",
+  }, { status: 404 })));
+  await expect(getProject("999")).rejects.toMatchObject({
+    status: 404, code: "PROJECT_NOT_FOUND", requestId: "test-request",
+  });
+});
+
+it("keeps the HTTP status when a proxy returns a non-JSON error", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 502 })));
+  await expect(listProjects({})).rejects.toMatchObject({ status: 502, message: "HTTP 502" });
+});
