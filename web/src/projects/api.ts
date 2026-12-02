@@ -1,54 +1,57 @@
-export type ProjectStatus = "active" | "gone" | "error";
+import * as v from "valibot";
 
-export interface ProjectVersion {
-  versionId: string;
-  format: string;
-  byteSize: string;
-  firstObservedAt: string;
-  sourceModifiedAt?: string;
-  assetCount: number;
-  missingAssetCount: number;
-  complete: boolean;
-}
+const status = v.picklist(["active", "gone", "error"]);
+const optionalText = v.optional(v.string());
+// preserveInt64 converts integer tokens before the schemas inspect them.
+const decimal = v.pipe(v.string(), v.regex(/^-?\d+$/));
+const optionalDecimal = v.optional(decimal);
+const version = v.object({
+  versionId: v.string(),
+  format: v.string(),
+  byteSize: decimal,
+  firstObservedAt: v.string(),
+  sourceModifiedAt: optionalText,
+  assetCount: v.pipe(v.number(), v.integer()),
+  missingAssetCount: v.pipe(v.number(), v.integer()),
+  complete: v.boolean(),
+});
+const metrics = v.object({
+  observedAt: v.string(),
+  views: optionalDecimal,
+  loves: optionalDecimal,
+  favorites: optionalDecimal,
+  remixes: optionalDecimal,
+  comments: optionalDecimal,
+});
+const project = {
+  projectId: v.pipe(v.string(), v.regex(/^[1-9]\d*$/)),
+  status,
+  title: optionalText,
+  authorUsername: optionalText,
+  currentVersion: v.optional(version),
+  lastObservedAt: optionalText,
+};
+const listItem = v.object({ ...project, versionCount: decimal });
+const page = v.object({
+  items: v.array(listItem),
+  limit: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(200)),
+  nextMarker: optionalText,
+});
+const detail = v.object({
+  ...project,
+  description: optionalText,
+  instructions: optionalText,
+  remixParentId: optionalDecimal,
+  remixRootId: optionalDecimal,
+  createdAt: optionalText,
+  sharedAt: optionalText,
+  firstSeenAt: optionalText,
+  metrics: v.optional(metrics),
+});
 
-export interface ProjectMetrics {
-  observedAt: string;
-  views?: string;
-  loves?: string;
-  favorites?: string;
-  remixes?: string;
-  comments?: string;
-}
-
-interface Project {
-  projectId: string;
-  status: ProjectStatus;
-  title?: string;
-  authorUsername?: string;
-  currentVersion?: ProjectVersion;
-  lastObservedAt?: string;
-}
-
-export interface ProjectListItem extends Project {
-  versionCount: string;
-}
-
-export interface ProjectDetail extends Project {
-  description?: string;
-  instructions?: string;
-  remixParentId?: string;
-  remixRootId?: string;
-  createdAt?: string;
-  sharedAt?: string;
-  firstSeenAt?: string;
-  metrics?: ProjectMetrics;
-}
-
-export interface ProjectPage {
-  items: ProjectListItem[];
-  limit: number;
-  nextMarker?: string;
-}
+export type ProjectStatus = v.InferOutput<typeof status>;
+export type ProjectVersion = v.InferOutput<typeof version>;
+export type ProjectListItem = v.InferOutput<typeof listItem>;
 
 export interface ProjectFilters {
   q?: string;
@@ -64,10 +67,13 @@ export class ApiError extends Error {
   readonly code?: string;
   readonly requestId?: string;
 
-  constructor(status: number, message: string, code?: string, requestId?: string) {
+  readonly source: string | null;
+
+  constructor(status: number, message: string, code?: string, requestId?: string, source: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.source = source;
     this.code = code;
     this.requestId = requestId;
   }
@@ -87,19 +93,32 @@ function preserveInt64(key: string, value: unknown, context?: { source?: string 
   throw new Error("请更新浏览器以读取完整的 64 位整数。");
 }
 
-async function request<T>(url: string, signal?: AbortSignal) {
+async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal) {
   const response = await fetch(url, { signal, headers: { Accept: "application/json" } });
+  const source = response.headers.get("X-Rescratch-Data-Source");
+  const requestId = response.headers.get("X-Request-ID") ?? undefined;
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     throw new ApiError(
       response.status,
-      error?.message ?? `HTTP ${response.status}`,
-      error?.code,
-      error?.requestId ?? response.headers.get("X-Request-ID") ?? undefined,
+      typeof error?.message === "string" ? error.message : `HTTP ${response.status}`,
+      typeof error?.code === "string" ? error.code : undefined,
+      typeof error?.requestId === "string" ? error.requestId : requestId,
+      source,
     );
   }
-  const data = JSON.parse(await response.text(), preserveInt64) as T;
-  return { data, source: response.headers.get("X-Rescratch-Data-Source") };
+  const body = await response.text();
+  const invalid = () => new ApiError(response.status, "查询服务返回的数据格式有误。", undefined, requestId, source);
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body, preserveInt64);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw invalid();
+    throw error;
+  }
+  const parsed = v.safeParse(schema, payload);
+  if (!parsed.success) throw invalid();
+  return { data: parsed.output, source };
 }
 
 const projectsPath = "/api/v1/projects";
@@ -113,9 +132,9 @@ export function listProjects(filters: ProjectFilters, signal?: AbortSignal) {
   if (filters.limit !== undefined) params.set("limit", String(filters.limit));
   if (filters.marker) params.set("marker", filters.marker);
   const url = params.size ? `${projectsPath}?${params}` : projectsPath;
-  return request<ProjectPage>(url, signal);
+  return request(url, page, signal);
 }
 
 export function getProject(projectId: string, signal?: AbortSignal) {
-  return request<ProjectDetail>(`${projectsPath}/${encodeURIComponent(projectId)}`, signal);
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}`, detail, signal);
 }

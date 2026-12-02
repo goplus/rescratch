@@ -150,6 +150,20 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 			}
 		})
 	}
+	// 依次查出时间相同的 200、400，再查出较早的 100，最后是没有观察时间的 300。
+	if _, err := tx.ExecContext(ctx, `UPDATE mirror.projects SET last_observed_at = '2026-12-03' WHERE project_id = 200;
+INSERT INTO mirror.projects(project_id,status,last_observed_at) VALUES (400,'active','2026-12-03')`); err != nil {
+		t.Fatal(err)
+	}
+	filter := ProjectFilter{Sort: "observed", Limit: 1}
+	for _, want := range []int64{200, 400, 100, 300} {
+		items, err := reader.ListProjects(ctx, filter)
+		if err != nil || len(items) != 1 || items[0].ProjectID != want {
+			t.Fatalf("expected %d after %d, got %+v (%v)", want, filter.AfterID, items, err)
+		}
+		filter.AfterID = items[0].ProjectID
+		filter.AfterObserved = items[0].LastObservedAt
+	}
 	// 真实查询适配也能通过相同 HTTP handler 返回消费 DTO。
 	h, err := NewHandler(reader, false)
 	if err != nil {

@@ -41,6 +41,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       return (
         <section className="query-state">
           <h2>作品未收录</h2>
+          <DataSource source={query.error.source} />
           <p>归档中没有找到 ID 为 {projectId} 的作品。</p>
         </section>
       );

@@ -46,14 +46,20 @@ export function listUrl(state: ListState, changes: Partial<ListState> = {}) {
   return params.size ? `/?${params}` : "/";
 }
 
+export const maxLegacyPage = 10;
+export class MissingPageCursor extends Error {}
+
 // 旧页码链接没有游标时逐页定位。普通翻页直接使用服务返回的游标。
 export async function loadProjectPage(state: ListState, signal?: AbortSignal) {
   const { q, status, source, sort } = state;
+  if (!state.marker && state.page > maxLegacyPage) throw new MissingPageCursor("此页码链接缺少游标，请从首页重新翻页。");
   let marker = state.marker;
+  let previousMarker: string | undefined;
   let page = marker ? state.page : 1;
   for (;;) {
     const result = await listProjects({ q, status, source, sort, marker, limit: 20 }, signal);
-    if (page >= state.page || !result.data.nextMarker) return { ...result, page };
+    if (page >= state.page || !result.data.nextMarker) return { ...result, page, marker, previousMarker };
+    previousMarker = marker;
     marker = result.data.nextMarker;
     page++;
   }

@@ -20,6 +20,7 @@ export function RequestFailure({ error, retry }: { error: Error; retry: () => vo
       <span>请求失败。{error instanceof ApiError && error.status >= 500 ? "查询服务暂时不可用。" : error.message}
         {error instanceof ApiError && error.requestId && <> 请求 ID <code>{error.requestId}</code></>}
       </span>
+      {error instanceof ApiError && <DataSource source={error.source} />}
       <button type="button" onClick={retry}>重试</button>
     </p>
   );

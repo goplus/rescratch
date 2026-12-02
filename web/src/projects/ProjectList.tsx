@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { UiIcon } from "../icons";
 import { FilterPanel } from "./FilterPanel";
 import { GallerySkeleton, ProjectResults } from "./ProjectResults";
-import { listUrl, loadProjectPage, readListState, type ListState } from "./listModel";
+import { listUrl, loadProjectPage, maxLegacyPage, MissingPageCursor, readListState, type ListState } from "./listModel";
 import { DataSource, RequestFailure } from "./presentation";
 
 export function ProjectList() {
@@ -38,14 +38,24 @@ export function ProjectList() {
   });
   const page = query.data?.data;
   const number = query.data?.page ?? state.page;
-  const previous = useRef(new Map<string, string>());
-  function pageKey(pageNumber: number) {
-    return JSON.stringify([state.q, state.status, state.source, state.sort, pageNumber]);
+  function cursorKey(pageNumber: number, marker: string) {
+    return "rescratch:previous:" + JSON.stringify([state.q, state.status, state.source, state.sort, pageNumber, marker]);
   }
+  let previousMarker = query.data?.previousMarker;
+  if (state.marker) {
+    try {
+      previousMarker = sessionStorage.getItem(cursorKey(number, state.marker)) ?? undefined;
+    } catch { /* Page-number links still work when browser storage is unavailable. */ }
+  }
+  const goHome = (number === 1 && Boolean(state.marker)) || (previousMarker === undefined && number - 1 > maxLegacyPage);
 
   const clear = () => change({ q: "", status: "", source: "", page: 1, marker: "" });
   function goToPage(target: number, marker = "") {
-    previous.current.set(pageKey(number), state.marker);
+    if (target === number + 1 && marker && query.data) {
+      try {
+        sessionStorage.setItem(cursorKey(target, marker), query.data.marker);
+      } catch { /* Pagination remains available without session storage. */ }
+    }
     change({ page: target, marker });
     document.getElementById("main-content")?.focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
@@ -54,7 +64,10 @@ export function ProjectList() {
   const activeFilters = Number(Boolean(state.q)) + Number(Boolean(state.status)) + Number(Boolean(state.source));
 
   let results = <GallerySkeleton />;
-  if (query.error) {
+  if (query.error instanceof MissingPageCursor) {
+    results = <div className="gallery-empty"><p>{query.error.message}</p>
+      <button type="button" onClick={() => goToPage(1)}>回到首页</button></div>;
+  } else if (query.error) {
     results = <RequestFailure error={query.error} retry={() => void query.refetch()} />;
   } else if (page) {
     const pastLastItem = state.marker && page.items.length === 0;
@@ -101,7 +114,7 @@ export function ProjectList() {
         {results}
       </section>
       {page && (number > 1 || state.marker || page.nextMarker) && <nav className="page-links" aria-label="作品列表分页">
-        <button type="button" disabled={number <= 1 && !state.marker} onClick={() => goToPage(Math.max(1, number - 1), previous.current.get(pageKey(number - 1)))}>{number === 1 && state.marker ? "首页" : "上一页"}</button>
+        <button type="button" disabled={number <= 1 && !state.marker} onClick={() => goToPage(goHome ? 1 : Math.max(1, number - 1), goHome ? "" : previousMarker)}>{goHome ? "首页" : "上一页"}</button>
         <span>{state.marker && number === 1 ? "游标页" : `第 ${number} 页`}</span>
         <button type="button" disabled={!page.nextMarker} onClick={() => goToPage(number + 1, page.nextMarker)}>下一页</button>
       </nav>}

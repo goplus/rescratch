@@ -35,6 +35,14 @@ it("opens a shared page directly and resets its cursor when a filter changes", a
 
 it("locates legacy page-number links and stops at the last available page", async () => {
   const fetch = mockPages("next", undefined);
-  expect((await loadProjectPage(readListState("?page=99"))).page).toBe(2);
+  expect((await loadProjectPage(readListState("?page=9"))).page).toBe(2);
   expect(fetch.mock.calls[1][0]).toContain("marker=next");
+});
+
+it("rejects distant page numbers without crawling and opens marked pages directly", async () => {
+  const fetch = mockPages(undefined);
+  await expect(loadProjectPage(readListState("?page=999999"))).rejects.toThrow("缺少游标");
+  expect(fetch).not.toHaveBeenCalled();
+  await loadProjectPage(readListState("?page=999999&marker=known"));
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

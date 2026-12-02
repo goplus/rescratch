@@ -36,13 +36,23 @@ it("preserves int64 IDs and metrics, known zero, unknown fields and fixture prov
 it("passes through the API error code and request ID", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
     code: "PROJECT_NOT_FOUND", message: "project not found", requestId: "test-request",
-  }, { status: 404 })));
+  }, { status: 404, headers: { "X-Rescratch-Data-Source": "fixture" } })));
   await expect(getProject("999")).rejects.toMatchObject({
-    status: 404, code: "PROJECT_NOT_FOUND", requestId: "test-request",
+    status: 404, source: "fixture", code: "PROJECT_NOT_FOUND", requestId: "test-request",
   });
 });
 
 it("keeps the HTTP status when a proxy returns a non-JSON error", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 502 })));
   await expect(listProjects({})).rejects.toMatchObject({ status: 502, message: "HTTP 502" });
+});
+
+it.each([{}, { items: [null], limit: 20 }, { items: [], limit: "20" }])("rejects invalid list responses", async body => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(body)));
+  await expect(listProjects({})).rejects.toThrow("数据格式");
+});
+
+it("validates nested fields before rendering details", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ projectId: 100, status: "active", title: {} })));
+  await expect(getProject("100")).rejects.toThrow("数据格式");
 });
