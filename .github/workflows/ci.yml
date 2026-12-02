@@ -11,6 +11,22 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rescratch
+          POSTGRES_PASSWORD: rescratch_test
+          POSTGRES_DB: rescratch_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rescratch -d rescratch_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://rescratch:rescratch_test@127.0.0.1:5432/rescratch_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
