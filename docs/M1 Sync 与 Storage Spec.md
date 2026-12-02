@@ -170,13 +170,13 @@ Sync 更新 `main` 前读取 Storage 的 `GET /refs/heads/main`，把返回的 `
 }
 ```
 
-首次提交成功返回 `201`。同一请求重放返回 `200` 和原回执。回执含 `operationId`、`commitId`、`treeDigest`、`ref` 和 `previousCommitId`。脱离 ref 时后两项为 `null`。同一操作 ID 的比较包含模式、对应的父提交条件和规范文件清单。
+首次提交成功返回 `201`。同一请求重放返回 `200` 和原回执。回执含 `operationId`、`commitId`、`treeDigest`、`ref` 和 `previousCommitId`。`main` 模式下 `ref` 为 `refs/heads/main`，`previousCommitId` 取该提交记录的父提交。脱离 ref 时后两项为 `null`。Storage 从不可变的提交行重建回执。
 
 #### 路径校验、幂等与事务
 
 - 文件使用 UTF-8 相对 POSIX 路径，按路径字节序排序。拒绝绝对路径、空段、`.`、`..`、反斜线、NUL、控制字符、重复路径、文件与目录前缀冲突及 Git 保留的 `.git` 路径段。接收端核验仓库权限。提交事务根据已校验的对象索引核对引用、大小和摘要。文件字节在上传时校验。只允许普通文件，统一文件模式。对象请求直接流式处理，清单只带引用。
 - 相同 `(repoId, operationId)` 和相同规范请求返回原回执，即使 ref 此后已移动。相同 operationId 携带不同规范请求返回冲突。不同 operationId 可以提交同树，例如 A → B → A 或独立归档迟到观察。提交 ID 由 Storage 分配并随回执固定。tree 摘要使用 SHA-256。按路径字节序排序后，用 Go `encoding/json.Marshal` 默认转义编码结构体切片。字段依声明顺序为 `path`、`sha256`、`size`，分别使用字符串、64 位小写十六进制摘要字符串和非负 `int64`。空清单编码为 `[]`。回执的请求比较使用同一规范清单。两者独立于原始源码 SHA-256 和未来 Git OID。
-- Storage 对仓库内写入和 ref CAS 使用 PostgreSQL 短事务。先查已有回执，再检查 ref 条件。CAS 失败时整个提交事务回滚。先校验对象再入事务，避免持有数据库事务传输大对象。M1 暂缓自动孤儿回收，Kodo 对象前缀停用自动过期。启用回收前须能识别历史提交、待提交计划和待补件记录引用的对象。
+- Storage 在 PostgreSQL 短事务中锁定仓库行，先按 `(repo_id, operation_id)` 查找提交。已有提交时，比较 `mode`、对应的 `expectedHead` 或 `parentCommitId` 与记录的父提交，以及完整规范文件清单。匹配时直接返回原回执。新操作在同一事务写入提交，`main` 模式按 `expectedHead` 对 `main_commit_id` 执行 CAS，比较时将两个 `null` 视为相等。CAS 失败时整个提交事务回滚。脱离 ref 的提交只写提交行。对象字节在入事务前校验，事务内只核对对象索引。M1 暂缓自动孤儿回收，Kodo 对象前缀停用自动过期。启用回收前须能识别历史提交、待提交计划和待补件记录引用的对象。
 
 #### 摘要测试向量
 
@@ -214,7 +214,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 ### 素材暂态失败
 
-原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中写入 `pending_source_retries`。该表以 `project_id` 为主键，保存 `modified` 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
+原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中写入 `pending_source_retries`。该表以 `project_id` 为主键，保存 `modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
 
 下一轮先重新确认公开性。若当前 `modified` 非空、与该记录一致且对象可用，复用原件并只请求缺少的素材。若 `modified` 变化、为空或对象不可用，则重新获取原件。Discover 发现待补件记录时将公开项目交给 Sync 处理。成功发布后清除对应记录。该记录仅供 Sync 恢复，其引用的对象纳入保留范围。
 
@@ -252,7 +252,26 @@ Sync 在下载前从校验过格式的 `md5ext` 提取 MD5，通过 `POST /objec
 | `project_attribute_history`、`project_metric_history`、`raw_metadata_snapshots` | 复用，分别保存元数据与指标历史。 |
 | `projects`、`project_versions`、`observations`、`version_history` | 保留原业务身份。增加项目仓库映射、版本当前可用提交和观察对应固定提交。历史事件经触发观察定位归档。保留 `project_versions.project_blob_id` 和 `observations.project_blob_id` 的现有约束。 |
 | `blobs`、`assets`、`project_version_assets` | 保留 `assets.blob_id` 和素材引用、查找及缺件诊断。共享 `blobs` 物理索引并扩充素材 SHA-256。 |
-| 新增 | 通用 Storage 表、Sync 待提交计划和 `pending_source_retries`。同步更新对应的 Go 行模型与 DDL。 |
+| 新增 | Storage 新增三张表，分别保存仓库及 `main`、仓库对象引用、提交及其操作标识。Sync 新增两张表，分别保存提交计划和待补件源码记录。 |
+
+#### Storage 表
+
+Storage 管理以下表。仓库内的提交和对象引用均使用带 `repo_id` 的键，保证引用属于同一仓库。`blobs` 继续作为唯一物理对象索引。
+
+| 表 | 字段与约束 | 写入规则 |
+| --- | --- | --- |
+| `repositories` | `repo_id text` 为主键。`main_commit_id text` 可空，`(repo_id, main_commit_id)` 引用 `repository_commits (repo_id, commit_id)`。 | 创建仓库时 `main_commit_id` 为 `null`。更新 `main` 时在提交事务中按 `expectedHead` 执行 CAS。 |
+| `repository_objects` | 主键 `(repo_id, sha256)`。`repo_id` 引用仓库，`blob_id bigint` 引用 `blobs.blob_id`。`sha256` 为 64 位小写十六进制。 | 上传成功或确认可复用对象时登记，可早于首个提交。按仓库读取对象时使用此关联，长度和物理位置从对应 blob 读取。 |
+| `repository_commits` | 主键 `(repo_id, commit_id)`，唯一键 `(repo_id, operation_id)`。`repo_id` 引用仓库。`operation_id text` 和 `mode text` 非空，`mode` 取 `main` 或 `detached`。`parent_commit_id text` 可空，存在时引用同一仓库的提交。`tree_digest` 为 64 位小写十六进制，`files jsonb` 保存完整规范文件清单。 | 创建后固定。写入时逐项校验清单路径、大小和 `(repo_id, sha256)` 对象引用，根据 §3.4 计算 `tree_digest`。重放时按操作唯一键读取提交，比较规范请求并重建回执。 |
+
+#### Sync 业务表
+
+| 表 | 字段与约束 | 读写规则 |
+| --- | --- | --- |
+| `sync_commit_plans` | 主键 `(run_id, project_id)`，同时引用 `collection_run_results` 对应任务。`repo_id text`、`operation_id text`、`request jsonb` 和 `publication jsonb` 均非空。 | 请求保存 §3.4 的完整载荷。发布数据保存脱敏观察及其时间、上游 modified、源码版本和对象引用、素材清单与缺件、缩略图及脱敏元数据引用。Sync 在发出 PUT 前写入，重启或提交结果未知时原样重放。业务发布或确认失败结算时，在写任务终态的同一事务删除计划。 |
+| `pending_source_retries` | `project_id bigint` 为主键，`repo_id text` 和 `source_sha256` 非空，`modified timestamptz` 可空。源码摘要为 64 位小写十六进制。`project_id` 独立于 `projects`，对象引用通过 Storage API 解析。 | 素材暂态失败时随任务终态按项目写入或替换。下轮确认公开性和非空 modified 匹配后，按仓库和摘要取回源码。成功发布后在业务事务中清除该项目的记录。 |
+
+`sync_commit_plans` 和 `pending_source_retries` 的 Storage 标识由 Sync 通过 HTTP 使用。Go 行模型和 PostgreSQL 迁移按以上字段与约束实现。
 
 ### 版本更新场景
 
@@ -280,7 +299,7 @@ M1 验收 Sync 调用 Storage 的私有 HTTP API。Git Smart HTTP、按 `history
 | --- | --- |
 | 通用文件树归档 | 用非 Scratch 的嵌套目录、文本及二进制文件提交两次，验证对象协商、替换、删除、CAS 冲突及按旧提交读原字节。通过私有 HTTP API 上传、提交和读取对象，通过 Web 的固定版本读取能力验证旧提交。首次上传返回 `201`，重复上传返回 `204`，首次提交返回 `201`。 |
 | 批次交接 | 用不同完成顺序的 Worker 跑两个批次。容量不足时返回 `ErrQueueFull`，该次提交不入队任何任务。重复交接和重启不重复结算，执行并发受 Worker 数量约束。 |
-| 跨失败点恢复 | 分别在上传后、计划持久化后、Storage 事务提交后、业务事务提交后中断；重启沿原轮次，每项只结算一次。验证同键异参冲突及 ref 推进后对原操作重放。 |
+| 跨失败点恢复 | 分别在上传后、计划持久化后、Storage 事务提交后、业务事务提交后中断；重启沿原轮次，每项只结算一次。验证同键异参冲突。首次更新 `main` 时以 `null` 为预期头，随后验证脱离 ref 的提交不移动 `main`。推进 `main` 后重放原操作，返回原提交及其原有回执字段。 |
 | 业务时间与版本 | 验证 A → B → A、相同原件但 modified 变化、仅指标变化、迟到观察、源码失败后同水位重试。依次入库 X、B、A，且观察顺序为 X、A、B。查询 A 与 B 之间的时点应得到 A，当前版本仍为 B。 |
 | 缺件及并发读取 | 部分缺件时默认 409。允许缺件可导出并有清单。补齐后持旧弱 ETag 得到 200 和新包，旧轮次仍显示缺件。并发发布时旧下载只读固定清单。模拟对象物理丢失和修复。 |
 | 素材跨项目复用 | 两个项目引用同一素材，第二个项目对该素材发出 0 次上游下载请求。模拟下载字节 MD5 不匹配，确认该对象无法登记为可用。 |
