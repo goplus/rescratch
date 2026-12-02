@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/webserver"
@@ -58,7 +59,7 @@ func run() error {
 	}
 	listener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
-		return errors.New("HTTP listener failed")
+		return fmt.Errorf("HTTP listener failed: %w", err)
 	}
 	defer listener.Close()
 	done := make(chan error, 1)
@@ -67,7 +68,7 @@ func run() error {
 	select {
 	case err := <-done:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return errors.New("HTTP server failed")
+			return fmt.Errorf("HTTP server failed: %w", err)
 		}
 		return nil
 	case <-ctx.Done():
@@ -75,7 +76,7 @@ func run() error {
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
 			_ = server.Close()
-			return errors.New("HTTP shutdown timed out")
+			return fmt.Errorf("HTTP shutdown failed: %w", err)
 		}
 		return nil
 	}
@@ -92,16 +93,22 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
-		return nil, nil, errors.New("configuration could not be loaded")
+		return nil, nil, fmt.Errorf("configuration could not be loaded: %w", err)
 	}
 	password, err := cfg.Database.Password()
 	if err != nil {
 		return nil, nil, err
 	}
-	db, err := sql.Open("postgres", databaseURL(cfg.Database, password))
+	// 先校验连接参数；驱动的 URL 解析错误可能含密码，去掉 URL 后再返回原因。
+	connector, err := pq.NewConnector(databaseURL(cfg.Database, password))
 	if err != nil {
-		return nil, nil, errors.New("database initialization failed")
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, nil, fmt.Errorf("database initialization failed: %w", err)
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(cfg.Database.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.Database.MaxIdleConns)
 	db.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
@@ -114,7 +121,7 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 	}
 	if err != nil {
 		_ = db.Close()
-		return nil, nil, errors.New("project database is unavailable or mirror schema is not ready")
+		return nil, nil, fmt.Errorf("project database is unavailable or mirror schema is not ready: %w", err)
 	}
 	return reader, func() { _ = db.Close() }, nil
 }

@@ -25,26 +25,16 @@ func NewPostgreSQLReader(db *sql.DB) (*PostgreSQLReader, error) {
 	return &PostgreSQLReader{db: db}, nil
 }
 
-// 只选择消费 DTO 字段，不将整行或原始元数据 JSON 暴露给 API。
-const projectProjection = `
-SELECT jsonb_strip_nulls(jsonb_build_object(
-  'projectId', p.project_id, 'title', p.title,
-  'description', p.description, 'instructions', p.instructions,
-  'authorUsername', p.author_username,
-  'remixParentId', p.remix_parent_id, 'remixRootId', p.remix_root_id,
-  'createdAt', p.created_at, 'sharedAt', p.shared_at,
-  'firstSeenAt', p.first_seen_at, 'lastObservedAt', p.last_observed_at,
-  'status', p.status,
+// 列表与详情仅复用当前源码版本的投影和关联，各自选择消费所需字段。
+const currentVersionProjection = `
   'currentVersion', CASE WHEN v.version_id IS NULL THEN NULL ELSE jsonb_build_object(
     'versionId', v.version_id, 'format', v.format, 'byteSize', v.byte_size,
     'firstObservedAt', v.first_seen_at, 'sourceModifiedAt', modified.upstream_modified_at,
     'assetCount', v.asset_count, 'missingAssetCount', v.missing_asset_count,
     'complete', v.complete) END,
-  'metrics', CASE WHEN m.metric_id IS NULL THEN NULL ELSE jsonb_build_object(
-    'observedAt', mo.observed_at,
-    'views', m.views, 'loves', m.loves, 'favorites', m.favorites,
-    'remixes', m.remixes, 'comments', m.comments) END
-)), (SELECT count(*) FROM mirror.project_versions cv WHERE cv.project_id = p.project_id)
+`
+
+const projectVersionJoins = `
 FROM mirror.projects p
 LEFT JOIN mirror.project_versions v
   ON v.project_id = p.project_id AND v.version_id = p.current_version_id
@@ -53,24 +43,58 @@ LEFT JOIN LATERAL (
   WHERE o.project_id = p.project_id AND o.version_id = p.current_version_id AND o.result = 'ok'
   ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1
 ) modified ON true
+`
+
+const projectListProjection = `
+SELECT jsonb_strip_nulls(jsonb_build_object(
+  'projectId', p.project_id, 'title', p.title,
+  'authorUsername', p.author_username, 'status', p.status,
+  'lastObservedAt', p.last_observed_at,
+` + currentVersionProjection + `
+  'versionCount', (SELECT count(*) FROM mirror.project_versions cv WHERE cv.project_id = p.project_id)
+))
+` + projectVersionJoins
+
+const projectDetailProjection = `
+SELECT jsonb_strip_nulls(jsonb_build_object(
+  'projectId', p.project_id, 'title', p.title,
+  'description', p.description, 'instructions', p.instructions,
+  'authorUsername', p.author_username,
+  'remixParentId', p.remix_parent_id, 'remixRootId', p.remix_root_id,
+  'createdAt', p.created_at, 'sharedAt', p.shared_at,
+  'firstSeenAt', p.first_seen_at, 'lastObservedAt', p.last_observed_at,
+  'status', p.status,
+` + currentVersionProjection + `
+  'metrics', CASE WHEN m.metric_id IS NULL THEN NULL ELSE jsonb_build_object(
+    'observedAt', mo.observed_at,
+    'views', m.views, 'loves', m.loves, 'favorites', m.favorites,
+    'remixes', m.remixes, 'comments', m.comments) END
+))
+` + projectVersionJoins + `
 LEFT JOIN mirror.project_metric_history m ON m.project_id = p.project_id AND m.valid_to IS NULL
 LEFT JOIN mirror.observations mo ON mo.observation_id = m.source_observation_id
 `
 
 func (s *PostgreSQLReader) Check(ctx context.Context) error {
 	// 不只是 Ping：基础业务 schema 未准备好时不能报告就绪。
-	rows, err := s.db.QueryContext(ctx, projectProjection+" WHERE false")
-	if err != nil {
-		return err
+	for _, projection := range []string{projectListProjection, projectDetailProjection} {
+		rows, err := s.db.QueryContext(ctx, projection+" WHERE false")
+		if err != nil {
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
 	}
-	defer rows.Close()
-	return rows.Err()
+	return nil
 }
 
 func (s *PostgreSQLReader) GetProject(ctx context.Context, id int64) (api.ProjectResponse, error) {
 	var raw []byte
-	var count int64
-	err := s.db.QueryRowContext(ctx, projectProjection+" WHERE p.project_id = $1", id).Scan(&raw, &count)
+	err := s.db.QueryRowContext(ctx, projectDetailProjection+" WHERE p.project_id = $1", id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.ProjectResponse{}, ErrProjectNotFound
 	}
@@ -86,7 +110,7 @@ func (s *PostgreSQLReader) GetProject(ctx context.Context, id int64) (api.Projec
 
 func (s *PostgreSQLReader) ListProjects(ctx context.Context, filter ProjectFilter) ([]api.ProjectListItemResponse, error) {
 	// strpos 实现字面子串，避免将用户的 %、_ 当作 SQL LIKE 通配符。
-	rows, err := s.db.QueryContext(ctx, projectProjection+`
+	rows, err := s.db.QueryContext(ctx, projectListProjection+`
 WHERE p.project_id > $1
   AND ($2 = '' OR p.status = $2)
   AND ($3 = '' OR strpos(lower(coalesce(p.title, '')), lower($3)) > 0 OR p.project_id::text = $3)
@@ -98,15 +122,14 @@ ORDER BY p.project_id ASC LIMIT $4`, filter.AfterID, filter.Status, filter.Query
 	items := make([]api.ProjectListItemResponse, 0)
 	for rows.Next() {
 		var raw []byte
-		var count int64
-		if err := rows.Scan(&raw, &count); err != nil {
+		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		var project api.ProjectResponse
-		if err := json.Unmarshal(raw, &project); err != nil {
+		var item api.ProjectListItemResponse
+		if err := json.Unmarshal(raw, &item); err != nil {
 			return nil, err
 		}
-		items = append(items, listItem(project, count))
+		items = append(items, item)
 	}
 	return items, rows.Err()
 }

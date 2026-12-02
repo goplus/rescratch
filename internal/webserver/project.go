@@ -1,4 +1,4 @@
-// Package webserver 实现 Git Server 内部的只读业务 HTTP 模块。
+// Package webserver 实现 rescratch-server 内的只读 Web API 模块。
 package webserver
 
 import (

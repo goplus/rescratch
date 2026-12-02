@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -35,13 +36,21 @@ INSERT INTO mirror.projects(project_id,title,status,current_version_id,first_see
  (100,'Alpha 100%_ game','active',repeat('a',64),'2026-12-02T00:00:00Z','2026-12-02T02:00:00Z',9999),
  (200,'alpha partial','gone',repeat('a',64),NULL,NULL,NULL),
  (300,NULL,'error',NULL,NULL,NULL,NULL);
+UPDATE mirror.projects SET description = 'Project details', instructions = '',
+ author_username = 'author-100', remix_root_id = 8888,
+ created_at = '2026-12-01T00:00:00Z', shared_at = '2026-12-01T01:00:00Z'
+ WHERE project_id = 100;
 INSERT INTO mirror.project_versions VALUES
  (100,repeat('a',64),'scratch3_json',2147483648,'2026-12-02T00:00:00Z',2,0,true),
  (100,repeat('b',64),'scratch3_json',12,'2026-12-02T01:00:00Z',2,1,false),
  (200,repeat('a',64),'scratch2_json',12,'2026-12-02T01:00:00Z',2,1,false);
 INSERT INTO mirror.observations VALUES
  (1,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z'),
- (2,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:00:00Z');
+ (2,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:00:00Z'),
+ (3,100,repeat('b',64),'ok','2026-12-02T03:00:00Z','2026-12-01T03:00:00Z'),
+ (4,100,repeat('a',64),'gone','2026-12-02T04:00:00Z','2026-12-01T04:00:00Z'),
+ (5,100,repeat('a',64),'error','2026-12-02T05:00:00Z','2026-12-01T05:00:00Z'),
+ (6,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:30:00Z');
 INSERT INTO mirror.project_metric_history VALUES
  (1,100,'2026-12-02T02:00:00Z',1,10,1,0,0,NULL),
  (2,100,NULL,2,0,2,0,0,NULL);
@@ -85,8 +94,15 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 	if project.Metrics == nil || project.Metrics.Views == nil || *project.Metrics.Views != 0 || project.Metrics.Comments != nil || project.Metrics.ObservedAt.Hour() != 2 {
 		t.Fatalf("current metrics and unknown values are incorrect: %+v", project.Metrics)
 	}
-	if project.CurrentVersion.SourceModifiedAt == nil || project.CurrentVersion.SourceModifiedAt.Hour() != 1 || project.RemixParentID == nil || *project.RemixParentID != 9999 {
-		t.Fatal("source modified timestamp or unmirrored remix ID was lost")
+	wantModified := time.Date(2026, 12, 1, 1, 30, 0, 0, time.UTC)
+	if project.CurrentVersion.SourceModifiedAt == nil || !project.CurrentVersion.SourceModifiedAt.Equal(wantModified) {
+		t.Fatal("source modified must use the latest successful observation for the current version, breaking ties by ID")
+	}
+	if project.Description == nil || *project.Description != "Project details" || project.Instructions == nil || *project.Instructions != "" || project.AuthorUsername == nil || *project.AuthorUsername != "author-100" {
+		t.Fatal("detail fields or known empty strings were lost")
+	}
+	if project.RemixParentID == nil || *project.RemixParentID != 9999 || project.RemixRootID == nil || *project.RemixRootID != 8888 || project.CreatedAt == nil || project.SharedAt == nil {
+		t.Fatal("unmirrored remix IDs or detail timestamps were lost")
 	}
 	if _, err := reader.GetProject(ctx, 999); !errors.Is(err, ErrProjectNotFound) {
 		t.Fatal("missing project must be distinguished from database error")
@@ -117,8 +133,16 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 				if items[i].ProjectID != id {
 					t.Fatalf("expected project %d, got %d", id, items[i].ProjectID)
 				}
-				if id == 100 && items[i].VersionCount != 2 {
-					t.Fatal("A-B-A must count two distinct content versions")
+				if id == 100 {
+					if items[i].VersionCount != 2 {
+						t.Fatal("A-B-A must count two distinct content versions")
+					}
+					if !reflect.DeepEqual(items[i].CurrentVersion, project.CurrentVersion) || !reflect.DeepEqual(items[i].AuthorUsername, project.AuthorUsername) || !reflect.DeepEqual(items[i].LastObservedAt, project.LastObservedAt) {
+						t.Fatal("list and detail disagree on the current project summary")
+					}
+				}
+				if id == 300 && (items[i].CurrentVersion != nil || items[i].Title != nil || items[i].VersionCount != 0) {
+					t.Fatal("list must preserve unknown fields and zero version count for metadata-only projects")
 				}
 			}
 		})

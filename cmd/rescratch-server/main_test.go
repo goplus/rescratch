@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -43,5 +46,42 @@ func TestOpenReaderModes(t *testing.T) {
 	}
 	if _, _, err := openReader(context.Background(), "not-found.yaml", ""); err == nil {
 		t.Fatal("missing database configuration must fail, not fall back to fixtures")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing configuration cause was lost: %v", err)
+	}
+}
+
+func TestOpenReaderConfigurationDiagnostics(t *testing.T) {
+	const password = "startup-secret"
+	t.Setenv("RESCRATCH_STARTUP_TEST_PASSWORD", password)
+	for _, tc := range []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{
+			name:   "invalid field",
+			config: "database:\n  port: 0\n",
+			want:   "database.port must be between 1 and 65535",
+		},
+		{
+			name:   "invalid URL",
+			config: "database:\n  host: bad host\n  password_env: RESCRATCH_STARTUP_TEST_PASSWORD\n",
+			want:   "invalid URL escape",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := openReader(context.Background(), path, "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected diagnostic %q, got %v", tc.want, err)
+			}
+			if strings.Contains(err.Error(), password) || strings.Contains(err.Error(), "postgres://") {
+				t.Fatal("startup error exposed database credentials or connection URL")
+			}
+		})
 	}
 }
