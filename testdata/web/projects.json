@@ -1,0 +1,50 @@
+[
+  {
+    "project": {
+      "projectId": 100,
+      "title": "Fixture: Complete Game",
+      "description": "Offline example, not a real Scratch archive.",
+      "instructions": "Click the green flag.",
+      "authorUsername": "fixture-author",
+      "status": "active",
+      "firstSeenAt": "2026-12-02T00:00:00Z",
+      "lastObservedAt": "2026-12-02T02:00:00Z",
+      "currentVersion": {
+        "versionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "format": "scratch3_json",
+        "byteSize": 1024,
+        "firstObservedAt": "2026-12-02T00:00:00Z",
+        "assetCount": 2,
+        "missingAssetCount": 0,
+        "complete": true
+      },
+      "metrics": {"observedAt": "2026-12-02T02:00:00Z", "views": 0, "loves": 10}
+    },
+    "versionCount": 2
+  },
+  {
+    "project": {
+      "projectId": 200,
+      "title": "Fixture: Partial Game",
+      "status": "active",
+      "currentVersion": {
+        "versionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "format": "scratch2_json",
+        "byteSize": 512,
+        "firstObservedAt": "2026-12-02T00:00:00Z",
+        "assetCount": 3,
+        "missingAssetCount": 1,
+        "complete": false
+      }
+    },
+    "versionCount": 1
+  },
+  {
+    "project": {"projectId": 300, "title": "Fixture: Gone", "status": "gone"},
+    "versionCount": 0
+  },
+  {
+    "project": {"projectId": 400, "title": "Fixture: Metadata Only", "status": "error"},
+    "versionCount": 0
+  }
+]

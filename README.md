@@ -11,9 +11,10 @@ rescratch 是 Scratch 社区公开作品的镜像，为 XBuilder 的回归测试
 
 ## 一期设计
 
+- [已实现 API 文档](docs/api/README.md)：按模块查看项目列表、详情及健康检查的调用说明。
 - [M1 模型设计](docs/M1模型设计.md)：固定 1,000 项目轮询、Kodo 内容寻址、版本管理和一期数据库表。
 - [M1 接口文档设计](docs/M1接口文档设计.md)：M1 的版本查询、原始文件、导出和采集运行报告接口。
 - [M1 Sync 与 Storage Spec](docs/M1%20Sync%20与%20Storage%20Spec.md) 定义采集交接、快照提交和故障恢复。
-- [开发说明](docs/开发说明.md) 包含 Docker Compose 启动本地 PostgreSQL 的步骤、Go 模型和验证命令。
+- [开发说明](docs/开发说明.md) 包含本地 PostgreSQL、Go 模型、[Web Server 启动与第一阶段查询](docs/开发说明.md#9-web-server-第一阶段)及验证命令。
 
-参与开发时，在 #4 里认领任务，按完成条件实现，再向 `main` 提交 PR，附上关联 issue 和验证结果。
+任务认领、接口交接和 PR 评审见[团队协作指南](CONTRIBUTING.md)。
