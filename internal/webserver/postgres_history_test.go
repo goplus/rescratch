@@ -1,0 +1,257 @@
+package webserver
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	api "github.com/goplus/rescratch/api/web"
+)
+
+const historyTestSchema = queryTestSchema + `
+ALTER TABLE mirror.observations ADD COLUMN run_id uuid;
+ALTER TABLE mirror.project_versions ADD COLUMN project_blob_id bigint;
+ALTER TABLE mirror.project_metric_history ADD COLUMN valid_from timestamptz;
+CREATE TABLE mirror.version_history(history_id bigint PRIMARY KEY,project_id bigint,version_id char(64),
+ previous_version_id char(64),observed_at timestamptz,upstream_modified_at timestamptz,reason text,observation_id bigint);
+CREATE TABLE mirror.collection_run_results(run_id uuid,project_id bigint,status text,missing_assets jsonb,PRIMARY KEY(run_id,project_id));
+CREATE TABLE mirror.blobs(blob_id bigint PRIMARY KEY,byte_size bigint,verification_status text);
+CREATE TABLE mirror.assets(md5ext text PRIMARY KEY,blob_id bigint);
+CREATE TABLE mirror.project_version_assets(project_id bigint,version_id char(64),md5ext text,status text,PRIMARY KEY(project_id,version_id,md5ext));
+INSERT INTO mirror.observations VALUES
+ (1001,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z','00000000-0000-0000-0000-000000000001'),
+ (1002,100,repeat('b',64),'ok','2026-12-02T01:00:00Z','2026-12-01T01:00:00Z','00000000-0000-0000-0000-000000000002'),
+ (1003,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T02:00:00Z','00000000-0000-0000-0000-000000000003');
+INSERT INTO mirror.collection_run_results VALUES
+ ('00000000-0000-0000-0000-000000000001',100,'partial','[{"md5ext":"dddddddddddddddddddddddddddddddd.wav","reason":"missing"}]'),
+ ('00000000-0000-0000-0000-000000000002',100,'partial','[{"md5ext":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.svg","reason":"bad_hash"}]'),
+ ('00000000-0000-0000-0000-000000000003',100,'complete','[]');
+INSERT INTO mirror.version_history VALUES
+ (300,100,repeat('a',64),NULL,'2026-12-02T00:00:00Z','2026-12-01T00:00:00Z','first_seen',1001),
+ (200,100,repeat('b',64),repeat('a',64),'2026-12-02T01:00:00Z','2026-12-01T01:00:00Z','content_changed',1002),
+ (100,100,repeat('a',64),repeat('b',64),'2026-12-02T02:00:00Z','2026-12-01T02:00:00Z','content_reverted',1003);
+INSERT INTO mirror.project_attribute_history VALUES
+ (1,100,'2026-12-02T00:00:00Z','2026-12-02T01:00:00Z','First title','Old description','',301),
+ (2,100,'2026-12-02T01:00:00Z','2026-12-02T02:00:00Z','Second title',NULL,NULL,302),
+ (3,100,'2026-12-02T02:00:00Z',NULL,'Current title',NULL,NULL,303);
+DELETE FROM mirror.project_metric_history;
+INSERT INTO mirror.project_metric_history VALUES
+ (1,100,'2026-12-02T01:00:00Z',1001,0,1,0,0,NULL,'2026-12-02T00:00:00Z'),
+ (2,100,'2026-12-02T02:00:00Z',1002,10,2,0,0,NULL,'2026-12-02T01:00:00Z'),
+ (3,100,NULL,1003,99,99,0,0,NULL,'2026-12-02T02:00:00Z');
+INSERT INTO mirror.blobs VALUES (101,2147483648,'verified'),(102,12,'verified'),
+ (201,24,'verified'),(202,10,'verified'),(301,24,'verified'),(302,24,'verified'),(303,24,'verified');
+UPDATE mirror.project_versions SET project_blob_id=CASE WHEN version_id=repeat('a',64) THEN 101 ELSE 102 END;
+INSERT INTO mirror.assets VALUES (repeat('c',32)||'.png',201),(repeat('d',32)||'.wav',202),(repeat('e',32)||'.svg',NULL);
+INSERT INTO mirror.project_version_assets VALUES
+ (100,repeat('a',64),repeat('c',32)||'.png','ok'),
+ (100,repeat('a',64),repeat('d',32)||'.wav','ok'),
+ (100,repeat('b',64),repeat('e',32)||'.svg','bad_hash');
+`
+
+func historyDatabase(t *testing.T) (*PostgreSQLReader, *sql.Tx) {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set TEST_DATABASE_URL to run PostgreSQL history integration tests")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal("invalid test database configuration")
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal("test database connection failed")
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	var clean bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regnamespace('mirror') IS NULL").Scan(&clean); err != nil || !clean {
+		t.Fatal("test requires a disposable database without mirror schema")
+	}
+	if _, err := tx.ExecContext(ctx, historyTestSchema); err != nil {
+		t.Fatal(err)
+	}
+	return &PostgreSQLReader{db: tx}, tx
+}
+
+func TestPostgreSQLHistoryQueries(t *testing.T) {
+	reader, tx := historyDatabase(t)
+	ctx := context.Background()
+	if err := reader.CheckHistory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	current, err := reader.GetProject(ctx, 100)
+	if err != nil || current.ThumbnailPath != "/api/v1/projects/100/thumbnail" {
+		t.Fatal("current project must link to its archived thumbnail")
+	}
+	events, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{Limit: 10})
+	if err != nil || len(events) != 3 || events[0].HistoryID != 100 || events[1].HistoryID != 200 || events[2].HistoryID != 300 || events[0].VersionID != events[2].VersionID || !events[0].ObservedComplete || events[2].ObservedComplete {
+		t.Fatalf("A-B-A history must retain three observation-ordered events and original completeness: %+v %v", events, err)
+	}
+	page, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{BeforeAt: events[0].ObservedAt, BeforeID: events[0].HistoryID, Limit: 1})
+	if err != nil || len(page) != 1 || page[0].HistoryID != 200 {
+		t.Fatal("history cursor lost position")
+	}
+	for _, date := range []string{"2026-12-01", "2026-12-03"} {
+		items, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{Date: date, Limit: 10})
+		if err != nil || len(items) != 0 {
+			t.Fatal("UTC day boundaries must exclude adjacent days")
+		}
+	}
+	if items, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{Date: "2026-12-02", Limit: 10}); err != nil || len(items) != 3 {
+		t.Fatal("UTC date query omitted an event")
+	}
+	for _, tc := range []struct {
+		rev       string
+		historyID int64
+		want      error
+	}{
+		{"", 100, nil}, {"~0", 100, nil}, {"~1", 200, nil}, {"~2", 300, nil}, {"~3", 0, ErrVersionNotFound},
+		{"@bbbbbbbb", 200, nil}, {"@" + strings.Repeat("a", 64), 100, nil},
+		{"@{2026-12-02T01:00:00Z}", 200, nil}, {"@{2026-12-02T08:30:00+08:00}", 300, nil},
+		{"@{2026-12-01T23:59:59Z}", 0, ErrVersionNotFound},
+	} {
+		t.Run("resolve "+tc.rev, func(t *testing.T) {
+			rev, err := parseRevision(tc.rev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := reader.ResolveRevision(ctx, 100, rev)
+			if !errors.Is(err, tc.want) || err == nil && result.HistoryID != tc.historyID {
+				t.Fatalf("unexpected resolve result %+v %v", result, err)
+			}
+		})
+	}
+	old, err := reader.GetHistoryEvent(ctx, 100, 300)
+	if err != nil || old.Attributes == nil || old.Attributes.Title == nil || *old.Attributes.Title != "First title" || old.Attributes.Instructions == nil || *old.Attributes.Instructions != "" {
+		t.Fatalf("historical attributes must come from the event interval: %+v %v", old, err)
+	}
+	if old.Metrics == nil || old.Metrics.Views == nil || *old.Metrics.Views != 0 || old.Metrics.Loves == nil || *old.Metrics.Loves != 1 || old.Metrics.Comments != nil || !old.Metrics.ObservedAt.Equal(events[2].ObservedAt) {
+		t.Fatal("historical metrics leaked current values or lost zero/unknown")
+	}
+	if len(old.MissingAssets) != 1 || old.MissingAssets[0].Reason != "missing" || old.Attributes.ThumbnailPath != "/api/v1/projects/100/thumbnail?historyId=300" || old.RunID != "00000000-0000-0000-0000-000000000001" {
+		t.Fatal("old run or thumbnail was replaced with current state")
+	}
+	boundary, err := reader.GetHistoryEvent(ctx, 100, 200)
+	if err != nil || *boundary.Attributes.Title != "Second title" || *boundary.Metrics.Loves != 2 {
+		t.Fatal("history intervals must be half-open")
+	}
+	version, err := reader.GetVersion(ctx, 100, strings.Repeat("a", 64))
+	if err != nil || version.Source == nil || version.Source.BlobID != 101 || version.Detail.Version.ByteSize != 2147483648 || len(version.Files) != 2 || len(version.Detail.MissingAssets) != 0 || !version.Detail.Version.Complete {
+		t.Fatalf("version snapshot or post-repair completeness is incorrect: %+v %v", version, err)
+	}
+	if !strings.HasPrefix(version.Detail.Assets[0].DownloadPath, "/api/v1/projects/100/versions/"+strings.Repeat("a", 64)) || version.Detail.Assets[0].ContentType != "image/png" {
+		t.Fatal("asset paths must use the resolved full version")
+	}
+	partial, err := reader.GetVersion(ctx, 100, "bbbbbbbb")
+	if err != nil || len(partial.Detail.MissingAssets) != 1 || partial.Detail.MissingAssets[0].Reason != "bad_hash" || partial.Detail.Assets[0].DownloadPath != "" {
+		t.Fatal("missing assets must remain listed without download paths")
+	}
+	historyID := int64(300)
+	ref, err := reader.GetThumbnail(ctx, 100, &historyID)
+	if err != nil || ref.BlobID != 301 {
+		t.Fatal("historical thumbnail must use old attributes")
+	}
+	ref, err = reader.GetThumbnail(ctx, 100, nil)
+	if err != nil || ref.BlobID != 303 {
+		t.Fatal("current thumbnail did not use the current interval")
+	}
+	// 查询结束后业务补件或映射变化，不得修改已经固定的文件引用。
+	if _, err := tx.ExecContext(ctx, "UPDATE mirror.assets SET blob_id=302 WHERE md5ext=repeat('c',32)||'.png'"); err != nil {
+		t.Fatal(err)
+	}
+	if version.Files[strings.Repeat("c", 32)+".png"].BlobID != 201 {
+		t.Fatal("a pinned snapshot changed after database update")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.project_versions VALUES (100,repeat('a',63)||'c','scratch3_json',1,now(),0,0,true,101)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVersion(ctx, 100, "aaaaaaaa"); !errors.Is(err, ErrAmbiguousVersion) {
+		t.Fatal("ambiguous version prefix must return a conflict")
+	}
+	if _, err := reader.ResolveRevision(ctx, 100, Revision{Prefix: "aaaaaaaa"}); !errors.Is(err, ErrAmbiguousVersion) {
+		t.Fatal("revision hash ambiguity must use distinct content versions")
+	}
+	if _, err := reader.GetVersion(ctx, 100, strings.Repeat("a", 64)); err != nil {
+		t.Fatal("a full hash must stay unambiguous")
+	}
+	// 已归并事件不再存在，但对应内容仍可按 hash 访问。
+	if _, err := tx.ExecContext(ctx, "DELETE FROM mirror.version_history WHERE history_id=200"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetHistoryEvent(ctx, 100, 200); !errors.Is(err, ErrHistoryNotFound) {
+		t.Fatal("removed events must not be reconstructed from current state")
+	}
+	if _, err := reader.GetVersion(ctx, 100, "bbbbbbbb"); err != nil {
+		t.Fatal("removing an event must not hide the content")
+	}
+	for _, id := range []int64{999, 300} {
+		_, err := reader.ResolveRevision(ctx, id, Revision{})
+		want := ErrVersionNotFound
+		if id == 999 {
+			want = ErrProjectNotFound
+		}
+		if !errors.Is(err, want) {
+			t.Fatalf("project/version absence confused: %v", err)
+		}
+	}
+	h, err := NewHandler(reader, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(t, h, "GET", "/api/v1/projects/100/history/300")
+	var response api.ProjectHistoryDetailResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || *response.Metrics.Loves != 1 {
+		t.Fatalf("real SQL HTTP history failed: %s", w.Body.String())
+	}
+	w = request(t, h, "GET", "/api/v1/projects/100/versions/"+strings.Repeat("a", 64)+"/raw")
+	assertError(t, w, 503, "SERVICE_UNAVAILABLE")
+}
+
+func TestPostgreSQLHistoryTieAndAbsentResults(t *testing.T) {
+	reader, tx := historyDatabase(t)
+	ctx := context.Background()
+	// 将两个事件设为相同时间，保证第二排序键控制分页和 ~N。
+	if _, err := tx.ExecContext(ctx, "UPDATE mirror.version_history SET observed_at='2026-12-02T02:00:00Z' WHERE history_id=200"); err != nil {
+		t.Fatal(err)
+	}
+	items, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{Limit: 1})
+	if err != nil || len(items) != 1 || items[0].HistoryID != 200 {
+		t.Fatal("history tie must sort by descending history ID")
+	}
+	next, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{BeforeAt: items[0].ObservedAt, BeforeID: items[0].HistoryID, Limit: 1})
+	if err != nil || len(next) != 1 || next[0].HistoryID != 100 {
+		t.Fatal("same-time history cursor skipped an event")
+	}
+	resolved, err := reader.ResolveRevision(ctx, 100, Revision{Offset: 1})
+	if err != nil || resolved.HistoryID != 100 {
+		t.Fatal("~N did not use the same tie ordering as history")
+	}
+	if _, err := reader.ListProjectVersions(ctx, 999, HistoryFilter{Limit: 10}); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatal("missing project must not look like an empty history")
+	}
+	if list, err := reader.ListProjectVersions(ctx, 300, HistoryFilter{Limit: 10}); err != nil || len(list) != 0 {
+		t.Fatal("metadata-only project must have an empty history")
+	}
+	if _, err := reader.GetHistoryEvent(ctx, 200, 300); !errors.Is(err, ErrHistoryNotFound) {
+		t.Fatal("history IDs must be scoped to their project")
+	}
+	if _, err := reader.GetVersion(ctx, 200, "bbbbbbbb"); !errors.Is(err, ErrVersionNotFound) {
+		t.Fatal("version hashes must be scoped to their project")
+	}
+	if _, err := reader.GetThumbnail(ctx, 300, nil); !errors.Is(err, ErrThumbnailNotFound) {
+		t.Fatal("no thumbnail must be distinguished from a missing project")
+	}
+	missing := int64(999)
+	if _, err := reader.GetThumbnail(ctx, 100, &missing); !errors.Is(err, ErrHistoryNotFound) {
+		t.Fatal("historical thumbnail must preserve missing event errors")
+	}
+}

@@ -40,16 +40,41 @@ type ProjectReader interface {
 }
 
 // NewHandler 要求显式装配查询依赖；fixture 为明确的离线模式标志，不自动回退。
-func NewHandler(reader ProjectReader, fixture bool) (http.Handler, error) {
+func NewHandler(reader ProjectReader, fixture bool, options ...HandlerOption) (http.Handler, error) {
+	return newHandler(reader, fixture, false, options...)
+}
+
+// NewContentHandler 仅挂载素材与缩略图预览，须部署在独立无 Cookie 的内容域。
+func NewContentHandler(reader ProjectReader, fixture bool, archive BlobReader) (http.Handler, error) {
+	return newHandler(reader, fixture, true, WithBlobReader(archive))
+}
+
+func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerOption) (http.Handler, error) {
 	if reader == nil || (reflect.ValueOf(reader).Kind() == reflect.Pointer && reflect.ValueOf(reader).IsNil()) {
 		return nil, errors.New("project reader is required")
 	}
-	s := &server{reader: reader}
+	s := &server{reader: reader, preview: preview}
+	s.history, _ = reader.(HistoryReader)
+	for _, option := range options {
+		option(s)
+	}
+	if s.archive != nil && reflect.ValueOf(s.archive).Kind() == reflect.Pointer && reflect.ValueOf(s.archive).IsNil() {
+		return nil, errors.New("blob reader must not be a typed nil")
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/projects", s.list)
-	mux.HandleFunc("/api/v1/projects/{projectId}", s.detail)
-	mux.HandleFunc("/health/live", s.live)
-	mux.HandleFunc("/health/ready", s.ready)
+	if !preview {
+		mux.HandleFunc("/api/v1/projects/{projectId}/versions", s.historyList)
+		mux.HandleFunc("/api/v1/projects/{projectId}/resolve", s.resolve)
+		mux.HandleFunc("/api/v1/projects/{projectId}/history/{historyId}", s.historyDetail)
+		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}", s.versionDetail)
+		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/raw", s.rawFile)
+		mux.HandleFunc("/api/v1/projects", s.list)
+		mux.HandleFunc("/api/v1/projects/{projectId}", s.detail)
+		mux.HandleFunc("/health/live", s.live)
+		mux.HandleFunc("/health/ready", s.ready)
+	}
+	mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/assets/{md5ext}", s.assetFile)
+	mux.HandleFunc("/api/v1/projects/{projectId}/thumbnail", s.thumbnail)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "ROUTE_NOT_FOUND", "route not found")
 	})
@@ -70,7 +95,18 @@ func NewHandler(reader ProjectReader, fixture bool) (http.Handler, error) {
 	}), nil
 }
 
-type server struct{ reader ProjectReader }
+type server struct {
+	reader  ProjectReader
+	history HistoryReader
+	archive BlobReader
+	preview bool
+}
+
+// HandlerOption 装配只读依赖，不改变业务协议。
+type HandlerOption func(*server)
+
+// WithBlobReader 注入 Storage 提供的不可变对象读取器；未装配时文件请求返回 503。
+func WithBlobReader(reader BlobReader) HandlerOption { return func(s *server) { s.archive = reader } }
 
 type projectCursor struct {
 	Version int    `json:"v"`
@@ -225,6 +261,12 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	if err := s.reader.Check(ctx); err != nil {
 		writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")
 		return
+	}
+	if s.history != nil {
+		if err := s.history.CheckHistory(ctx); err != nil {
+			s.readError(w, r, err)
+			return
+		}
 	}
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }

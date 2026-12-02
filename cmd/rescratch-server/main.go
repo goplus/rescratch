@@ -118,6 +118,9 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 		check, cancel := context.WithTimeout(ctx, cfg.Database.ConnectTimeout)
 		defer cancel()
 		err = reader.Check(check)
+		if err == nil {
+			err = reader.CheckHistory(check)
+		}
 	}
 	if err != nil {
 		_ = db.Close()

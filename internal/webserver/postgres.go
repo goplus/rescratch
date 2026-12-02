@@ -34,8 +34,10 @@ const currentVersionProjection = `
     'complete', v.complete) END,
 `
 
-const projectVersionJoins = `
+const projectCurrentJoins = `
 FROM mirror.projects p
+LEFT JOIN mirror.project_attribute_history thumb
+  ON thumb.project_id=p.project_id AND thumb.valid_to IS NULL
 LEFT JOIN mirror.project_versions v
   ON v.project_id = p.project_id AND v.version_id = p.current_version_id
 LEFT JOIN LATERAL (
@@ -50,10 +52,12 @@ SELECT jsonb_strip_nulls(jsonb_build_object(
   'projectId', p.project_id, 'title', p.title,
   'authorUsername', p.author_username, 'status', p.status,
   'lastObservedAt', p.last_observed_at,
+  'thumbnailPath', CASE WHEN thumb.thumbnail_blob_id IS NULL THEN NULL ELSE
+    '/api/v1/projects/'||p.project_id||'/thumbnail' END,
 ` + currentVersionProjection + `
   'versionCount', (SELECT count(*) FROM mirror.project_versions cv WHERE cv.project_id = p.project_id)
 ))
-` + projectVersionJoins
+` + projectCurrentJoins
 
 const projectDetailProjection = `
 SELECT jsonb_strip_nulls(jsonb_build_object(
@@ -64,13 +68,15 @@ SELECT jsonb_strip_nulls(jsonb_build_object(
   'createdAt', p.created_at, 'sharedAt', p.shared_at,
   'firstSeenAt', p.first_seen_at, 'lastObservedAt', p.last_observed_at,
   'status', p.status,
+  'thumbnailPath', CASE WHEN thumb.thumbnail_blob_id IS NULL THEN NULL ELSE
+    '/api/v1/projects/'||p.project_id||'/thumbnail' END,
 ` + currentVersionProjection + `
   'metrics', CASE WHEN m.metric_id IS NULL THEN NULL ELSE jsonb_build_object(
     'observedAt', mo.observed_at,
     'views', m.views, 'loves', m.loves, 'favorites', m.favorites,
     'remixes', m.remixes, 'comments', m.comments) END
 ))
-` + projectVersionJoins + `
+` + projectCurrentJoins + `
 LEFT JOIN mirror.project_metric_history m ON m.project_id = p.project_id AND m.valid_to IS NULL
 LEFT JOIN mirror.observations mo ON mo.observation_id = m.source_observation_id
 `

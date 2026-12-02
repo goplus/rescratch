@@ -1,0 +1,92 @@
+# 文件下载与内容预览 API
+
+供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/webserver/files.go)、[业务对象定位](../../../internal/webserver/postgres_history.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
+
+文件正文通过 Storage 注入的 BlobReader 读取不可变对象。当前 `rescratch-server` 命令入口尚未装配生产读取器：历史和版本元数据可查询，文件下载会返回 `503 SERVICE_UNAVAILABLE`。自动化测试注入内存对象验证真实 HTTP 行为，不宣称已经完成 Kodo 或 Sync/Storage 联调。
+
+## 原始项目文件
+
+```text
+GET /api/v1/projects/{projectId}/versions/{versionId}/raw
+```
+
+projectId 为正 int64；versionId 是完整小写 SHA-256 或至少 8 位唯一前缀。不接受查询参数，不要求请求正文。成功 `200` 返回归档时的原始字节，不重新序列化 JSON。外部素材缺失不影响读取原件。
+
+| 格式 | Content-Type | 下载文件名后缀 |
+| --- | --- | --- |
+| scratch3_json / scratch2_json | application/json | project.json |
+| sb2_zip | application/zip | project.sb2 |
+| scratch1_binary | application/octet-stream | project.sb |
+| unknown | application/octet-stream | project.bin |
+
+文件名带 projectId 和源码 hash 前 12 位。成功响应设置 `Content-Disposition: attachment`、`Content-Length`、`X-Content-Type-Options: nosniff`。Storage 若压缩对象，必须恢复原始字节，长度使用恢复后的大小。
+
+`ETag` 是带双引号的完整源码 hash。If-None-Match 按 GET 的弱比较匹配，支持多个标签、`W/"hash"` 和 `*`。匹配时返回 `304`，携带 ETag、无正文，不读取对象正文；仍先校验项目、版本及可信对象记录。
+
+```bash
+curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb/raw' --output project.json
+```
+
+## 版本素材
+
+```text
+GET /api/v1/projects/{projectId}/versions/{versionId}/assets/{md5ext}
+```
+
+不接受查询参数。URL 解码一次后，md5ext 必须完整匹配：
+
+```text
+^[a-f0-9]{32}[.][a-z0-9]{1,16}$
+```
+
+先唯一解析版本并检查该素材引用，随后读取该读视图已固定的对象。未引用或素材状态为 missing / bad_hash / lost，返回 `404 ASSET_NOT_FOUND`，不会尝试从 Scratch 或任意 Kodo key 获取文件。
+
+成功 `200`，原始字节不变。按扩展名白名单设置 PNG、JPEG、GIF、WebP、SVG、WAV、MP3 的 MIME；未知扩展名使用 application/octet-stream。业务 API 始终 attachment，文件名为已校验的 md5ext。SVG 额外设置：
+
+```text
+Content-Security-Policy: sandbox; default-src 'none'
+```
+
+下载路径由[版本详情](versions.md#projectversiondetailresponse)返回，其中使用完整源码 hash。不接受调用方指定对象地址、访问令牌或文件系统路径。
+
+## 当前或历史缩略图
+
+```text
+GET /api/v1/projects/{projectId}/thumbnail
+```
+
+| 查询参数 | 类型 | 说明 |
+| --- | --- | --- |
+| historyId | 正 int64，可选 | 省略时读取当前属性；指定时读取该事件时间点有效的归档缩略图 |
+
+显式空值、非正数、溢出、未知或重复参数返回 400。没有对应历史事件返回 `404 HISTORY_NOT_FOUND`，没有归档缩略图返回 `404 THUMBNAIL_NOT_FOUND`。历史路径中的 historyId 由[历史详情](versions.md#projecthistorydetailresponse)返回，不跟随当前缩略图变化。
+
+```bash
+curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --output thumbnail.bin
+```
+
+按文件签名识别 PNG、JPEG、GIF、WebP；其他格式（包括 SVG、HTML）使用 application/octet-stream。业务 API 的缩略图端点始终 attachment，并设置 nosniff。
+
+## 独立内容域
+
+`NewContentHandler` 提供仅包含素材和缩略图这两类路径的预览 handler，供同一服务的部署装配使用；它不挂载业务查询、raw、管理和健康接口。业务 API 与内容预览须使用不同源，内容域不得携带业务 Cookie。当前命令入口尚未装配该 handler 或内容域监听。
+
+内容 handler 保留相同的版本/素材引用校验。只有签名匹配扩展名白名单时使用 inline，否则作为 application/octet-stream 下载。缩略图只允许上述四类栅格图片 inline。
+
+SVG 预览仅检查不超过 2 MiB 的文件：必须是 SVG 命名空间的 svg 根元素、完整有效 XML，禁止 DTD、外部实体和额外根元素，并带 sandbox CSP。无效或超过预览上限的 SVG 作为二进制下载；业务 API 的原始 SVG 下载不受该预览上限限制。前端只能通过 `<img>` 展示 SVG，不注入 HTML。
+
+## 错误与流式读取
+
+| HTTP | code | 条件 |
+| --- | --- | --- |
+| 400 | INVALID_ARGUMENT | ID、hash、md5ext 或查询参数无效 |
+| 404 | PROJECT_NOT_FOUND / VERSION_NOT_FOUND | 项目或版本不存在 |
+| 404 | ASSET_NOT_FOUND | 所选版本不引用该素材或该素材已登记不可用 |
+| 404 | HISTORY_NOT_FOUND / THUMBNAIL_NOT_FOUND | 没有历史事件或没有归档缩略图 |
+| 409 | AMBIGUOUS_VERSION_PREFIX | 源码前缀不唯一 |
+| 405 | METHOD_NOT_ALLOWED | GET 以外的方法，含 HEAD |
+| 503 | SERVICE_UNAVAILABLE | 读取器未装配、数据库/Storage 不可用、未校验对象或首次读取失败 |
+
+已登记可读对象在 Storage 中丢失时返回 503，可附 `details.reason=ARCHIVED_OBJECT_LOST`。HTTP 开始输出后发生读取失败或截断，会中断下载，不追加 JSON 错误；客户端应按 Content-Length 判断是否完整，不把部分数据作为成功文件发布。
+
+一次请求先固定对象引用再读取，下载期间不重新解析当前版本或素材映射。响应不暴露 blobId、Kodo key、凭据或预签名 URL。ZIP 导出、弱导出 ETag 及管理运行接口属于后续阶段。
