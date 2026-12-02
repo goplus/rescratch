@@ -1,89 +1,112 @@
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { listProjects, type ProjectFilters } from "./api";
-import { DataSource, RequestFailure, projectTitle, statusLabels } from "./presentation";
+import { UiIcon } from "../icons";
+import { FilterPanel } from "./FilterPanel";
+import { GallerySkeleton, ProjectResults } from "./ProjectResults";
+import { listUrl, loadMarkerAnchor, loadProjectCatalog, readListState, selectProjectPage, type ListState } from "./listModel";
+import { DataSource, RequestFailure } from "./presentation";
 
 export function ProjectList() {
-  const params = new URLSearchParams(window.location.search);
-  const q = params.get("q") ?? "";
-  const status = params.get("status");
-  const filters: ProjectFilters = {
-    q,
-    status: status === "active" || status === "gone" || status === "error" ? status : "",
-    marker: params.get("marker") ?? "",
-  };
-  const query = useQuery({
-    queryKey: ["projects", filters],
-    queryFn: ({ signal }) => listProjects(filters, signal),
+  const [search, setSearch] = useState(window.location.search);
+  const state = useMemo(() => readListState(search), [search]);
+  const drawer = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const restore = () => setSearch(window.location.search);
+    const mobile = window.matchMedia("(width < 768px)");
+    const onResize = () => { if (!mobile.matches) drawer.current?.close(); };
+    window.addEventListener("popstate", restore);
+    mobile.addEventListener("change", onResize);
+    return () => {
+      window.removeEventListener("popstate", restore);
+      mobile.removeEventListener("change", onResize);
+    };
+  }, []);
+
+  function change(changes: Partial<ListState>) {
+    const url = listUrl(state, changes);
+    if (url === window.location.pathname + window.location.search) return;
+    window.history.pushState(null, "", url);
+    setSearch(window.location.search);
+  }
+
+  const catalog = useQuery({
+    queryKey: ["project-catalog", state.q],
+    queryFn: ({ signal }) => loadProjectCatalog(state.q, signal),
+    staleTime: 60_000,
   });
+  const anchor = useQuery({
+    queryKey: ["project-marker", state.q, state.status, state.marker],
+    queryFn: ({ signal }) => loadMarkerAnchor(state, signal),
+    enabled: Boolean(state.marker),
+  });
+  const page = useMemo(() => {
+    if (!catalog.data || (state.marker && !anchor.isSuccess)) return undefined;
+    return selectProjectPage(catalog.data.items, state, anchor.data);
+  }, [catalog.data, state, anchor.data, anchor.isSuccess]);
+  const failure = catalog.isError ? catalog : state.marker && anchor.isError ? anchor : undefined;
 
-  const page = query.data?.data;
-  const nextPage = new URLSearchParams(params);
-  if (page?.nextMarker) nextPage.set("marker", page.nextMarker);
+  const clear = () => change({ q: "", status: "", source: "", page: 1, marker: "" });
+  function goToPage(number: number) {
+    change({ page: number, marker: "" });
+    document.getElementById("main-content")?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0 });
+  }
+  const filters = { state, statusCounts: page?.statusCounts, sourceCounts: page?.sourceCounts, change, clear };
+  const activeFilters = Number(Boolean(state.q)) + Number(Boolean(state.status)) + Number(Boolean(state.source));
 
-  return (
-    <>
-      <header className="list-heading">
-        <h1>作品目录</h1>
-        <DataSource source={query.data?.source ?? null} />
-      </header>
-      <form className="filters" action="/" method="get" role="search">
-        <label>查找作品
-          <input type="search" name="q" defaultValue={q} placeholder="输入作品 ID 或标题" />
-        </label>
-        <label>上游状态
-          <select name="status" defaultValue={filters.status}>
-            <option value="">全部状态</option>
-            {Object.entries(statusLabels).map(([value, label]) =>
-              <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <button className="primary" type="submit">查询</button>
-      </form>
-      {query.isPending && <p className="query-state" role="status">正在查询作品…</p>}
-      {query.isError && <RequestFailure error={query.error} retry={() => void query.refetch()} />}
-      {page && !query.isError && (page.items.length ? (
-        <>
-          <div className="results">
-            <table>
-              <caption>作品查询结果</caption>
-              <thead><tr>
-                <th scope="col">作品 / 作者</th><th scope="col">上游状态</th>
-                <th scope="col">当前源码</th><th scope="col">版本数</th>
-              </tr></thead>
-              <tbody>{page.items.map(project => (
-                <tr key={project.projectId}>
-                  <td>
-                    <a className="project-link" href={`/projects/${project.projectId}${window.location.search}`}>
-                      {projectTitle(project.title)}
-                    </a>
-                    <small>#{project.projectId} · {project.authorUsername || "作者未知"}</small>
-                  </td>
-                  <td>{statusLabels[project.status]}</td>
-                  <td>{!project.currentVersion ? "尚未归档" : project.currentVersion.complete
-                    ? "完整" : `不完整（缺 ${project.currentVersion.missingAssetCount} 个素材）`}</td>
-                  <td className="count">{project.versionCount}</td>
-                </tr>
-              ))}</tbody>
-            </table>
+  let results = <GallerySkeleton />;
+  if (failure?.error) {
+    results = <RequestFailure error={failure.error} retry={() => void failure.refetch()} />;
+  } else if (page) {
+    const pastLastItem = state.marker && page.total > 0 && page.items.length === 0;
+    results = pastLastItem ? <div className="gallery-empty">
+      <p>已到列表末尾</p><button type="button" onClick={() => goToPage(1)}>回到首页</button>
+    </div> : <ProjectResults items={page.items} view={state.view} sort={state.sort} search={search} onClear={clear} />;
+  }
+
+  return <>
+    <aside className="filter-sidebar" aria-label="作品筛选"><FilterPanel {...filters} /></aside>
+    <dialog className="filter-drawer" ref={drawer} aria-label="作品筛选"
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (event.clientX >= bounds.right || event.clientY > bounds.bottom) event.currentTarget.close();
+      }}>
+      <div className="drawer-content"><FilterPanel {...filters} onClose={() => drawer.current?.close()} /></div>
+    </dialog>
+    <main className="list-content" id="main-content" tabIndex={-1}>
+      <header className="gallery-header">
+        <div>
+          <div className="gallery-title"><h1>作品</h1><DataSource source={catalog.data?.source ?? null} /></div>
+          <p className="result-count" role="status">{failure ? "查询失败" : page ? `共 ${page.total} 部作品` : "正在查询作品…"}</p>
+        </div>
+        <div className="gallery-controls">
+          <button type="button" className="drawer-trigger toolbar-control" aria-haspopup="dialog"
+            onClick={() => drawer.current?.showModal()}><UiIcon name="filter" />筛选{activeFilters > 0 && ` (${activeFilters})`}</button>
+          <label className="sort-control">
+            <UiIcon name="sort" />
+            <select aria-label="排序" value={state.sort} onChange={event => change({ sort: event.target.value === "observed" ? "observed" : "id" })}>
+              <option value="id">作品 ID</option>
+              <option value="observed">最近观察</option>
+            </select>
+            <UiIcon name="chevron" />
+          </label>
+          <div className="view-switch" role="group" aria-label="作品视图">
+            {([["gallery", "grid", "画廊"], ["table", "table", "表格"]] as const).map(([value, icon, label]) =>
+              <button type="button" key={value} aria-pressed={state.view === value} aria-label={label}
+                onClick={() => change({ view: value })}><UiIcon name={icon} /><span>{label}</span></button>)}
           </div>
-          <nav className="pagination" aria-label="作品列表分页">
-            <span>本页 {page.items.length} 个作品</span>
-            {filters.marker && <a href={firstPageUrl(params)}>回到首页</a>}
-            {page.nextMarker && <a href={`/?${nextPage}`}>下一页 →</a>}
-          </nav>
-        </>
-      ) : (
-        <section className="query-state">
-          <h2>没有找到作品</h2><p>可以更换作品 ID、标题或上游状态再查一次。</p>
-          <a href="/">查看全部作品</a>
-        </section>
-      ))}
-    </>
-  );
-}
-
-function firstPageUrl(params: URLSearchParams) {
-  const search = new URLSearchParams(params);
-  search.delete("marker");
-  return `/?${search}`;
+        </div>
+      </header>
+      <section className="results-section" aria-label="作品查询结果" aria-busy={!failure && !page}>
+        {results}
+      </section>
+      {page && page.pageCount > 1 && <nav className="page-links" aria-label="作品列表分页">
+        <button type="button" disabled={page.page <= 1} onClick={() => goToPage(page.page - 1)}>上一页</button>
+        <span>第 {page.page} / {page.pageCount} 页</span>
+        <button type="button" disabled={page.page >= page.pageCount} onClick={() => goToPage(page.page + 1)}>下一页</button>
+      </nav>}
+    </main>
+  </>;
 }

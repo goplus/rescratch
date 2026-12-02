@@ -1,4 +1,7 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { IconBookmark, IconEye, IconHeart, IconRemix } from "../icons";
 import { useQuery } from "@tanstack/react-query";
+import { ProjectThumb } from "../ProjectThumb";
 import { ApiError, getProject } from "./api";
 import { DataSource, RequestFailure, projectTitle, statusLabels } from "./presentation";
 
@@ -11,12 +14,17 @@ const formatLabels: Record<string, string> = {
 };
 
 const metrics = [
-  ["views", "浏览量"],
-  ["loves", "喜欢"],
-  ["favorites", "收藏"],
-  ["remixes", "改编"],
-  ["comments", "评论数"],
+  ["views", "浏览量", IconEye],
+  ["loves", "点赞", IconHeart],
+  ["favorites", "收藏", IconBookmark],
+  ["remixes", "改编", IconRemix],
 ] as const;
+
+const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false });
+
+function formatDate(value?: string) {
+  return value ? dateFormat.format(new Date(value)) : "—";
+}
 
 export function ProjectDetail({ projectId }: { projectId: string }) {
   const query = useQuery({
@@ -31,7 +39,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
     if (query.error instanceof ApiError && query.error.code === "PROJECT_NOT_FOUND") {
       return (
         <section className="query-state">
-          <h1>作品未收录</h1>
+          <h2>作品未收录</h2>
           <p>归档中没有找到 ID 为 {projectId} 的作品。</p>
         </section>
       );
@@ -41,52 +49,93 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
   const { data: project, source } = query.data;
   const version = project.currentVersion;
+  const author = project.authorUsername?.trim();
+
   return (
-    <article className="project-detail">
-      <header className="detail-heading">
-        <DataSource source={source} />
-        <h1>{projectTitle(project.title)}</h1>
-        <p className="detail-meta">作品 #{project.projectId} · {project.authorUsername || "作者未知"}</p>
-        <p>上游状态 · {statusLabels[project.status]}</p>
+    <article className="batch-detail">
+      <header className="batch-detail-header">
+        <div className="batch-identity">
+          <ProjectThumb title={project.title} size={36} />
+          <div className="batch-identity-copy">
+            <h1>{projectTitle(project.title)}</h1>
+            <p>{author ? `@${author}` : "作者未记录"} <span aria-hidden="true">·</span> #{project.projectId}</p>
+          </div>
+        </div>
+        <div className="batch-header-actions">
+          {project.metrics ? (
+            <dl className="batch-stats" aria-label="归档互动统计">
+              {metrics.map(([key, label, Icon]) => (
+                <div key={key}><dt><Icon />{label}</dt><dd>{project.metrics?.[key] ?? "未知"}</dd></div>
+              ))}
+              <div><dt>评论数</dt><dd>{project.metrics.comments ?? "未知"}</dd></div>
+            </dl>
+          ) : <span>尚无互动数据。</span>}
+          <DataSource source={source} />
+        </div>
       </header>
-
-      <section className="detail-section">
-        <h2>当前版本</h2>
-        {version ? (
-          <dl className="detail-facts">
-            <div><dt>归档状态</dt><dd>{version.complete ? "完整" : "不完整"}</dd></div>
-            <div><dt>文件格式</dt><dd>{formatLabels[version.format] ?? version.format}</dd></div>
-            <div><dt>源码大小</dt><dd>{version.byteSize} 字节</dd></div>
-            <div><dt>引用素材</dt><dd>{version.assetCount} 个</dd></div>
-            <div><dt>缺少素材</dt><dd>{version.missingAssetCount} 个</dd></div>
-            <div className="version-id"><dt>版本 ID（SHA-256）</dt><dd><code>{version.versionId}</code></dd></div>
+      <div className="batch-overview">
+        <div className="batch-copy">
+          <OverviewText title="作品介绍" text={project.description ?? ""} />
+          <OverviewText title="使用说明" text={project.instructions ?? ""} />
+        </div>
+        <aside className="batch-facts" aria-labelledby="archive-facts-title">
+          <h2 id="archive-facts-title">归档信息</h2>
+          <dl>
+            <div><dt>上游状态</dt><dd>{statusLabels[project.status]}</dd></div>
+            <div><dt>创建于</dt><dd>{formatDate(project.createdAt)}</dd></div>
+            <div><dt>公开于</dt><dd>{formatDate(project.sharedAt)}</dd></div>
+            <div><dt>最近观察</dt><dd>{formatDate(project.lastObservedAt)}</dd></div>
           </dl>
-        ) : <p>尚未归档源码。</p>}
-      </section>
-
-      <section className="detail-section">
-        <h2>互动指标</h2>
-        {project.metrics ? (
-          <dl className="detail-facts">
-            {metrics.map(([key, label]) => (
-              <div key={key}><dt>{label}</dt><dd>{project.metrics?.[key] ?? "未知"}</dd></div>
-            ))}
+          <dl>
+            <div><dt>当前版本</dt><dd>{version ? (version.complete ? "完整" : "不完整") : "尚未归档源码。"}</dd></div>
+            {version && <>
+              <div><dt>文件格式</dt><dd>{formatLabels[version.format] ?? version.format}</dd></div>
+              <div><dt>源码大小</dt><dd>{version.byteSize} 字节</dd></div>
+              <div><dt>引用素材</dt><dd>{version.assetCount} 个</dd></div>
+              <div><dt>缺少素材</dt><dd>{version.missingAssetCount} 个</dd></div>
+              <div><dt>SHA-256</dt><dd><code>{version.versionId}</code></dd></div>
+            </>}
           </dl>
-        ) : <p>尚无互动数据。</p>}
-      </section>
-
-      {project.description && (
-        <section className="detail-section">
-          <h2>作品介绍</h2>
-          <p className="detail-copy">{project.description}</p>
-        </section>
-      )}
-      {project.instructions && (
-        <section className="detail-section">
-          <h2>操作说明</h2>
-          <p className="detail-copy">{project.instructions}</p>
-        </section>
-      )}
+        </aside>
+      </div>
     </article>
+  );
+}
+
+function OverviewText({ title, text }: { title: string; text: string }) {
+  const id = useId();
+  const paragraph = useRef<HTMLParagraphElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  const content = text.trim();
+
+  useEffect(() => {
+    const element = paragraph.current;
+    if (!element || !content) return;
+    const observer = new ResizeObserver(() => {
+      const style = getComputedStyle(element);
+      const maxHeight = parseFloat(style.getPropertyValue("--batch-preview-lines")) * parseFloat(style.lineHeight);
+      setOverflow(element.getBoundingClientRect().height > maxHeight + 1);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [content]);
+
+  return (
+    <section>
+      <h2>{title}</h2>
+      <div id={id} className="batch-copy-preview" data-expanded={expanded}>
+        <p ref={paragraph} className={content ? undefined : "batch-copy-empty"}>{content || `暂无${title}`}</p>
+      </div>
+      {content && overflow && <button type="button" className="batch-copy-toggle" aria-expanded={expanded}
+        aria-controls={id} aria-label={`${expanded ? "收起" : "展开"}${title}`}
+        onClick={(event) => {
+          const button = event.currentTarget;
+          setExpanded(!expanded);
+          if (expanded) requestAnimationFrame(() => {
+            if (button.getBoundingClientRect().top < 0) button.scrollIntoView({ block: "center" });
+          });
+        }}>{expanded ? "收起全文" : "展开全文"}</button>}
+    </section>
   );
 }

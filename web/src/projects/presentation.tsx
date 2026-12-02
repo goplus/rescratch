@@ -11,16 +11,16 @@ export function projectTitle(title?: string) {
 }
 
 export function DataSource({ source }: { source: string | null }) {
-  return source === "fixture" ? <span className="fixture-note">离线样例数据</span> : null;
+  return source === "fixture" ? <span className="empty-note">离线样例数据</span> : null;
 }
 
 export function RequestFailure({ error, retry }: { error: Error; retry: () => void }) {
   return (
-    <section className="query-state" role="alert">
-      <h2>请求失败</h2>
-      <p>{error instanceof ApiError && error.status >= 500 ? "查询服务暂时不可用。" : error.message}</p>
-      {error instanceof ApiError && error.requestId && <p>请求 ID <code>{error.requestId}</code></p>}
+    <p className="banner" role="alert">
+      <span>请求失败。{error instanceof ApiError && error.status >= 500 ? "查询服务暂时不可用。" : error.message}
+        {error instanceof ApiError && error.requestId && <> 请求 ID <code>{error.requestId}</code></>}
+      </span>
       <button type="button" onClick={retry}>重试</button>
-    </section>
+    </p>
   );
 }
