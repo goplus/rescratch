@@ -81,6 +81,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   if (!files && sourceId && selectedVersion.isError) return <>{selector}<RequestFailure error={selectedVersion.error} retry={() => void selectedVersion.refetch()} /></>;
   const project = snapshot ? { ...current, title: snapshot.attributes?.title, thumbnailPath: snapshot.attributes?.thumbnailPath,
     description: snapshot.attributes?.description, instructions: snapshot.attributes?.instructions, metrics: snapshot.metrics } : current;
+  const useCurrentCover = Boolean(snapshot && !project.thumbnailPath && current.thumbnailPath);
   const version = sourceId ? selectedVersion.data?.data.version : current.currentVersion;
   const captureTimes = [
     ["镜像首次收录", project.firstSeenAt],
@@ -99,12 +100,12 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
       <header className="batch-detail-header">
         <div className="batch-identity">
           <span className="identity-thumb">
-            <ArchiveThumb path={project.thumbnailPath} title={project.title} />
+            <ArchiveThumb path={project.thumbnailPath ?? current.thumbnailPath} title={project.title} />
           </span>
           <div className="batch-identity-copy">
             <h1>{snapshot && project.title === undefined ? "当时未记录标题" : projectTitle(project.title)}</h1>
             <p>{author ? `@${author}` : "作者未记录"} <span aria-hidden="true">·</span> #{project.projectId}</p>
-            {snapshot && !project.thumbnailPath && <small>当时未记录封面</small>}
+            {snapshot && !project.thumbnailPath && <small>{useCurrentCover ? "当前作品封面（当时未记录）" : "当时未记录封面"}</small>}
             {versionId && <p>作品信息来自当前归档。选择采集记录可查看当时的作品信息。</p>}
             {(parent || root) && <p>{parent && parent !== root ? <>改编自作品 <SourceId id={parent} />{root && <> · 原作 <SourceId id={root} /></>}</> : <>改编自原作 <SourceId id={(root ?? parent)!} /></>}</p>}
           </div>
