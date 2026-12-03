@@ -218,8 +218,15 @@ func (p SnapshotPublisher) finish(ctx context.Context, run uuid.UUID, project in
 	if err != nil || status != model.CollectionResultCollecting {
 		return err
 	}
-	observation, err := p.Write(ctx, tx, run, project, result, commit)
+	write := p.Write
+	if write == nil {
+		write = writePublication
+	}
+	observation, err := write(ctx, tx, run, project, result, commit)
 	if err != nil {
+		return err
+	}
+	if err := updatePendingSource(ctx, tx, project, result, commit); err != nil {
 		return err
 	}
 	missing := result.Missing

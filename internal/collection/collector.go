@@ -43,6 +43,7 @@ type ProjectState struct {
 	Exists            bool // State 回调根据 projects 行是否存在填充。
 	RepoID            string
 	CommitID          string
+	Format            model.ProjectFormat
 	VerifiedModified  *time.Time
 	Source            File
 	Assets            []string
@@ -59,6 +60,7 @@ type Result struct {
 	ObservedAt        time.Time
 	Modified          *time.Time
 	Gone              bool
+	Format            model.ProjectFormat
 	RepoID            string
 	Source            File
 	Assets            []string
@@ -97,10 +99,13 @@ func (c Collector) runRoundLocked(ctx context.Context, pg Postgres, run uuid.UUI
 		return errors.New("positive worker count and queue capacity required")
 	}
 	if c.Snapshots != nil {
-		if c.Snapshots.Write == nil || c.Snapshots.Postgres.DB != pg.DB {
-			return errors.New("snapshot publication requires a writer and the collection database")
+		if c.Snapshots.Postgres.DB != pg.DB {
+			return errors.New("snapshot publication requires the collection database")
 		}
 		c.Publish = c.Snapshots.Publish
+		if c.State == nil {
+			c.State = pg.projectState
+		}
 	}
 	if c.MetadataTTL <= 0 || c.Archive == nil || c.State == nil || c.Publish == nil || c.PutThumbnail == nil {
 		return errors.New("collection requires positive metadata TTL, Storage and all publication callbacks")
@@ -233,7 +238,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 			return result, metadata, state, err
 		}
 	}
-	result.Source = state.Source
+	result.Source, result.Format = state.Source, state.Format
 	result.Thumbnail = state.Thumbnail
 	result.Status = model.CollectionResultComplete
 	result.FilesComplete = true
@@ -300,7 +305,10 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 			return nil
 		}
 		source = File{Path: path, Object: objectOf(data)}
+		r.Format = projectFormat(path, data)
 		assets = refs
+	} else {
+		r.Format = state.Format
 	}
 	for _, name := range assets {
 		if !assetName.MatchString(name) {
@@ -391,7 +399,7 @@ func (c Collector) source(ctx context.Context, key requestKey, metadata *Checked
 			}
 			if available {
 				data, ok, err := c.Archive.Read(ctx, pending.RepoID, pending.SourceSHA256)
-				if err != nil {
+				if err != nil && !errors.Is(err, errArchiveUnavailable) {
 					return nil, File{}, nil, err
 				}
 				if ok && objectOf(data).SHA256 == pending.SourceSHA256 {
