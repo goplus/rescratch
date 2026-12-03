@@ -36,35 +36,27 @@ jobs:
             -f state=open -f "head=$HEAD_OWNER:$HEAD_BRANCH" \
             --jq 'first(.[] | select(.head.sha == env.HEAD_SHA) |
               "number=\(.number)\nbranch=\(if .head.repo.full_name == .base.repo.full_name then .head.ref else .head.label end)")' >> "$GITHUB_OUTPUT"
-      # Git retains the entire tracked file list. Materialize only the source
-      # extensions Codecov reads for line fixes; keep fork tooling out of the upload.
-      - name: Check out source data for the tested commit
-        if: github.event.workflow_run.event == 'push' || steps.pr.outputs.number != ''
-        uses: actions/checkout@v7
-        env:
-          GIT_CONFIG_COUNT: 1
-          GIT_CONFIG_KEY_0: core.symlinks
-          GIT_CONFIG_VALUE_0: "false"
+      # Run the default branch script; fetch the tested commit only as data.
+      - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            *.go
-            *.kt
-            *.dart
-            *.php
-            *.c
-            *.cpp
-            *.cxx
-            *.h
-            *.hpp
-            *.m
-            *.swift
-            *.vala
+      - name: Prepare file list and line-fix data for the tested commit
+        if: github.event.workflow_run.event == 'push' || steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_SHA: ${{ github.event.workflow_run.head_sha }}
+          GIT_DIR: ${{ github.workspace }}/.git
+          GIT_WORK_TREE: ${{ runner.temp }}/codecov-source
+          GIT_INDEX_FILE: ${{ runner.temp }}/codecov-source.index
+        run: python3 .github/scripts/codecov-source.py
       - uses: codecov/codecov-action@v7
         if: github.event.workflow_run.event == 'push' || steps.pr.outputs.number != ''
+        env:
+          GIT_DIR: ${{ github.workspace }}/.git
+          GIT_WORK_TREE: ${{ runner.temp }}/codecov-source
+          GIT_INDEX_FILE: ${{ runner.temp }}/codecov-source.index
         with:
+          working-directory: ${{ runner.temp }}/codecov-source
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ runner.temp }}/go-coverage/coverage.txt
           disable_search: true
