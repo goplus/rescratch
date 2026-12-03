@@ -3,6 +3,8 @@ package collection
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -69,5 +71,47 @@ func TestHTTPArchiveContract(t *testing.T) {
 	body, ok, err := a.Read(t.Context(), "scratch-1", object.SHA256)
 	if err != nil || !ok || !bytes.Equal(body, data) {
 		t.Fatalf("object read: %v %t %v", body, ok, err)
+	}
+}
+
+func TestHTTPArchiveDistinguishesMissingFromUnavailable(t *testing.T) {
+	digest := objectOf([]byte("original bytes")).SHA256
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/v1/repos/missing/objects/check":
+			fmt.Fprintf(w, `{"available":[],"missing":[{"algorithm":"sha256","digest":%q}]}`, digest)
+		case "/internal/v1/repos/missing/objects/" + digest:
+			http.NotFound(w, r)
+		case "/internal/v1/repos/unavailable/objects/check", "/internal/v1/repos/unavailable/objects/" + digest:
+			http.Error(w, "storage offline", http.StatusServiceUnavailable)
+		case "/internal/v1/repos/malformed/objects/check":
+			io.WriteString(w, `{"available":`)
+		case "/internal/v1/repos/oversized/objects/" + digest:
+			io.WriteString(w, "12345")
+		default:
+			t.Errorf("unexpected Storage path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	a := HTTPArchive{Client: server.Client(), BaseURL: server.URL, Token: "test-token", MaxObjectBytes: 4}
+	ctx := t.Context()
+	if object, ok, err := a.Check(ctx, "missing", "sha256", digest); ok || err != nil || object != (Object{}) {
+		t.Fatalf("missing object check = %v, %t, %v", object, ok, err)
+	}
+	if body, ok, err := a.Read(ctx, "missing", digest); ok || err != nil || body != nil {
+		t.Fatalf("missing object read = %q, %t, %v", body, ok, err)
+	}
+	if _, ok, err := a.Check(ctx, "unavailable", "sha256", digest); ok || !errors.Is(err, errArchiveUnavailable) {
+		t.Fatalf("unavailable object check = %t, %v", ok, err)
+	}
+	if _, ok, err := a.Read(ctx, "unavailable", digest); ok || !errors.Is(err, errArchiveUnavailable) {
+		t.Fatalf("unavailable object read = %t, %v", ok, err)
+	}
+	if _, ok, err := a.Check(ctx, "malformed", "sha256", digest); ok || err == nil {
+		t.Fatalf("malformed object check = %t, %v", ok, err)
+	}
+	if body, ok, err := a.Read(ctx, "oversized", digest); ok || err == nil || body != nil {
+		t.Fatalf("oversized object read = %q, %t, %v", body, ok, err)
 	}
 }

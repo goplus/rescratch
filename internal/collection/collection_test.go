@@ -172,7 +172,8 @@ func TestCollectorOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable"} {
+	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable",
+		"unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only"} {
 		t.Run(scenario, func(t *testing.T) {
 			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 			archive := &archiveFixture{map[string][]byte{}, map[string]Object{}}
@@ -195,18 +196,30 @@ func TestCollectorOffline(t *testing.T) {
 				endpoint := strings.Split(r.URL.Path, "/")[1]
 				requestsMu.Lock()
 				requests[endpoint]++
+				attempt := requests[endpoint]
 				requestsMu.Unlock()
 				switch endpoint {
 				case "metadata":
 					id := int64(0)
 					_, _ = fmt.Sscan(path.Base(r.URL.Path), &id)
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "public": scenario != "private", "project_token": "token-never-persisted", "history": map[string]any{"modified": modified}})
+					if scenario == "wrong-metadata-id" || (scenario == "unconfirmed-on-refresh" && attempt > 1) {
+						id++
+					}
+					public := scenario != "private" && (scenario != "unshared-on-refresh" || attempt == 1)
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "public": public, "project_token": "token-never-persisted", "history": map[string]any{"modified": modified}})
 				case "project":
 					if r.URL.Query().Get("token") != "token-never-persisted" {
 						t.Error("missing token")
 					}
-					if scenario == "forbidden" {
+					if scenario == "forbidden" || scenario == "unshared-on-refresh" || scenario == "unconfirmed-on-refresh" {
 						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					if scenario == "empty-source" {
+						return
+					}
+					if scenario == "invalid-source" {
+						_, _ = w.Write([]byte("{"))
 						return
 					}
 					if scenario == "invalid-reference" {
@@ -281,8 +294,46 @@ func TestCollectorOffline(t *testing.T) {
 					Thumbnail: objectOf(thumbnail.Bytes()), ThumbnailModified: &modified}
 				collector.Archive = &unavailableArchive{Archive: archive}
 			}
+			if scenario == "unshared-on-refresh" || scenario == "missing-thumbnail-only" {
+				file := File{Path: "project.json", Object: objectOf(raw)}
+				archive.sha[file.SHA256] = raw
+				state = ProjectState{Source: file, Assets: names, VerifiedModified: &modified}
+				archive.md5[names[0][:32]] = objectOf(asset)
+				if scenario == "unshared-on-refresh" {
+					state.VerifiedModified = nil
+				}
+			}
 			process(1001)
 			switch scenario {
+			case "unshared-on-refresh":
+				if result.Status != model.CollectionResultInaccessible || !result.Gone || result.Metadata != nil ||
+					result.Modified != nil || endpoints["metadata"] != 2 || endpoints["project"] != 1 || endpoints["asset"] != 0 {
+					t.Fatalf("unshared during token refresh: %+v, %v", result, endpoints)
+				}
+			case "unconfirmed-on-refresh", "wrong-metadata-id":
+				wantProjectRequests := 0
+				if scenario == "unconfirmed-on-refresh" {
+					wantProjectRequests = 1
+				}
+				if result.Status != model.CollectionResultFailed || result.ErrorCode != "PUBLIC_STATUS_UNCONFIRMED" ||
+					result.Metadata != nil || endpoints["project"] != wantProjectRequests || endpoints["asset"] != 0 {
+					t.Fatalf("unconfirmed visibility: %+v, %v", result, endpoints)
+				}
+			case "empty-source":
+				lastAttempt := audit[len(audit)-1]
+				if result.Status != model.CollectionResultFailed || result.ErrorCode != "PROJECT_FILE_UNAVAILABLE" ||
+					lastAttempt.ErrorCode == nil || *lastAttempt.ErrorCode != "EMPTY_PROJECT_FILE" || endpoints["project"] != 2 || len(archive.sha) != 0 {
+					t.Fatalf("empty source: %+v, %v", result, endpoints)
+				}
+			case "invalid-source":
+				if result.Status != model.CollectionResultFailed || result.ErrorCode != "INVALID_PROJECT_FILE" || len(archive.sha) != 0 {
+					t.Fatalf("invalid source: %+v", result)
+				}
+			case "missing-thumbnail-only":
+				if result.Status != model.CollectionResultComplete || result.Source != state.Source ||
+					endpoints["metadata"] != 1 || endpoints["thumbnail"] != 1 || len(audit) != 2 {
+					t.Fatalf("thumbnail-only repair: %+v, %v", result, endpoints)
+				}
 			case "archive-unavailable":
 				if result.Status != model.CollectionResultFailed || result.ErrorCode != "ARCHIVE_UNAVAILABLE" ||
 					collector.Archive.(*unavailableArchive).checks != 2 || len(audit) != 1 {
