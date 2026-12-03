@@ -4,3 +4,4 @@
 /.env
 /.env.*
 !/.env.example
+/scripts/__pycache__/
