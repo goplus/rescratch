@@ -49,11 +49,12 @@ const (
 
 // ControlEvent 定义 control_events JSONB 内部格式，沿用设计文档的 snake_case 键。
 type ControlEvent struct {
-	At          time.Time     `json:"at"`           // 动作发生时间。
-	Action      ControlAction `json:"action"`       // 控制动作。
-	Reason      string        `json:"reason"`       // 触发原因。
-	PreviousRPS float64       `json:"previous_rps"` // 调整前请求速率。
-	NewRPS      float64       `json:"new_rps"`      // 调整后请求速率，暂停时为 0。
+	At          time.Time     `json:"at"`                  // 动作发生时间。
+	Action      ControlAction `json:"action"`              // 控制动作。
+	Reason      string        `json:"reason"`              // 触发原因。
+	PreviousRPS float64       `json:"previous_rps"`        // 调整前请求速率。
+	NewRPS      float64       `json:"new_rps"`             // 调整后请求速率，暂停时为 0。
+	ResumeAt    *time.Time    `json:"resume_at,omitempty"` // 上游允许恢复请求的时间，仅暂停事件填写。
 }
 
 // CollectionResultStatus 表示单项目在本轮中的任务状态。
