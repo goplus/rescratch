@@ -5,9 +5,10 @@ import "time"
 
 // APIErrorResponse 是统一错误响应；RequestID 同时出现在 X-Request-ID 响应头。
 type APIErrorResponse struct {
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	RequestID string `json:"requestId"`
+	Code      string            `json:"code"`
+	Message   string            `json:"message"`
+	RequestID string            `json:"requestId"`
+	Details   map[string]string `json:"details,omitempty"`
 }
 
 // ProjectVersionResponse 是当前去重源码版本摘要。

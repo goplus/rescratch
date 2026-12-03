@@ -15,7 +15,7 @@
 | `currentVersion` | object | 否 | [ProjectVersionResponse](#projectversionresponse)，未存源码时省略 |
 | `versionCount` | integer(int64) | 是 | 不同源码内容版本数；A→B→A 为 2，不是事件数 |
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
-| `thumbnailPath` | string | 否 | DTO 预留；当前 PostgreSQL 适配不生成，缩略图接口未实现 |
+| `thumbnailPath` | string | 否 | 当前属性有归档缩略图时返回本 API 路径；调用说明见[文件与预览](files.md) |
 
 active 只表示上游元数据可访问，不表示源码/素材完整；gone 表示最近上游元数据返回 404 或已确认作品非公开；error 表示最近上游检查失败。gone/error 的已收录元数据仍可通过本 API 返回 200。
 
@@ -39,7 +39,7 @@ active 只表示上游元数据可访问，不表示源码/素材完整；gone �
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
 | `currentVersion` | object | 否 | 当前源码版本；尚无源码时省略 |
 | `metrics` | object | 否 | [ProjectMetricsResponse](#projectmetricsresponse)，无快照时省略 |
-| `thumbnailPath` | string | 否 | 预留字段，当前实现规则同列表 |
+| `thumbnailPath` | string | 否 | 当前归档缩略图路径，生成规则同列表 |
 
 ### ProjectVersionResponse
 
@@ -216,4 +216,4 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100'
 
 ## 当前限制
 
-尚未实现历史、原始文件/素材/缩略图下载、Git commit 映射或导出；DTO 中的预留字段不代表路由存在。未注册路径（例如 `/api/v1/projects/100/versions`）返回 `404 ROUTE_NOT_FOUND`。示例来自 [固定样例](../../../testdata/web/projects.json)，启动见 [开发说明](../../开发说明.md#9-web-server-第一阶段)。
+历史与版本查询见[版本历史](versions.md)，原文件、素材和缩略图读取见[文件与预览](files.md)。Git commit 映射、Storage 生产适配和导出仍待接入；未注册路径（例如 `/api/v1/projects/100/versions/aaaaaaaa/export`）返回 `404 ROUTE_NOT_FOUND`。本页成功示例来自[固定样例](../../../testdata/web/projects.json)，启动见[开发说明](../../开发说明.md#9-web-server-第一阶段)。

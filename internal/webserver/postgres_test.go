@@ -29,9 +29,16 @@ CREATE TABLE mirror.project_versions (
 CREATE TABLE mirror.observations (
  observation_id bigint PRIMARY KEY, project_id bigint, version_id char(64), result text,
  observed_at timestamptz, upstream_modified_at timestamptz);
+CREATE INDEX observations_project_idx ON mirror.observations(project_id,observed_at DESC);
+CREATE INDEX observations_project_version_ok_idx
+ ON mirror.observations(project_id,version_id,observed_at DESC,observation_id DESC)
+ INCLUDE(upstream_modified_at) WHERE result='ok';
 CREATE TABLE mirror.project_metric_history (
  metric_id bigint PRIMARY KEY, project_id bigint, valid_to timestamptz,
  source_observation_id bigint, views bigint, loves bigint, favorites bigint, remixes bigint, comments bigint);
+CREATE TABLE mirror.project_attribute_history (
+ attribute_id bigint PRIMARY KEY, project_id bigint, valid_from timestamptz, valid_to timestamptz,
+ title text, description text, instructions text, thumbnail_blob_id bigint);
 INSERT INTO mirror.projects(project_id,title,status,current_version_id,first_seen_at,last_observed_at,remix_parent_id) VALUES
  (100,'Alpha 100%_ game','active',repeat('a',64),'2026-12-02T00:00:00Z','2026-12-02T02:00:00Z',9999),
  (200,'alpha partial','gone',repeat('a',64),NULL,NULL,NULL),

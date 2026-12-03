@@ -53,7 +53,7 @@ func run() error {
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      30 * time.Second, // JSON 响应上限；文件 handler 改为逐次写入期限。
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
@@ -118,6 +118,9 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 		check, cancel := context.WithTimeout(ctx, cfg.Database.ConnectTimeout)
 		defer cancel()
 		err = reader.Check(check)
+		if err == nil {
+			err = reader.CheckHistory(check)
+		}
 	}
 	if err != nil {
 		_ = db.Close()
