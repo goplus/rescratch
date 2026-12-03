@@ -52,7 +52,7 @@ type HistoryReader interface {
 	ListProjectVersions(context.Context, int64, HistoryFilter) ([]HistoryItem, error)
 	ResolveRevision(context.Context, int64, Revision) (api.ResolveRevisionResponse, error)
 	GetHistoryEvent(context.Context, int64, int64) (api.ProjectHistoryDetailResponse, error)
-	GetVersion(context.Context, int64, string) (VersionSnapshot, error)
+	GetVersion(context.Context, int64, string) (api.ProjectVersionDetailResponse, error)
 	GetVersionSource(context.Context, int64, string) (SourceReference, error)
 	GetVersionAsset(context.Context, int64, string, string) (FileReference, error)
 	GetThumbnail(context.Context, int64, *int64) (FileReference, error)
@@ -237,12 +237,12 @@ func (s *server) versionDetail(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	snapshot, err := s.history.GetVersion(r.Context(), id, prefix)
+	detail, err := s.history.GetVersion(r.Context(), id, prefix)
 	if err != nil {
 		s.readError(w, r, err)
 		return
 	}
-	writeJSON(w, 200, snapshot.Detail)
+	writeJSON(w, 200, detail)
 }
 
 func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {

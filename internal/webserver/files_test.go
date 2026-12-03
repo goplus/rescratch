@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	api "github.com/goplus/rescratch/api/web"
 )
 
 type blobReaderFunc func(context.Context, int64) (io.ReadCloser, error)
@@ -49,8 +51,8 @@ func (s *sourceReaderFunc) GetVersionSource(ctx context.Context, id int64, prefi
 }
 
 // GetVersion 不可用于文件下载；完整清单查询仅服务版本详情。
-func (s *sourceReaderFunc) GetVersion(context.Context, int64, string) (VersionSnapshot, error) {
-	return VersionSnapshot{}, errors.New("file download loaded the full manifest")
+func (s *sourceReaderFunc) GetVersion(context.Context, int64, string) (api.ProjectVersionDetailResponse, error) {
+	return api.ProjectVersionDetailResponse{}, errors.New("file download loaded the full manifest")
 }
 
 func TestDownloadOutlivesQueryAndServerWriteTimeout(t *testing.T) {

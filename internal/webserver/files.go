@@ -13,8 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	api "github.com/goplus/rescratch/api/web"
 )
 
 // BlobReader 由 Storage 适配器实现。必须读取指定不可变对象，恢复原始字节、
@@ -28,13 +26,6 @@ type FileReference struct {
 	BlobID             int64  `json:"blobId"`
 	ByteSize           int64  `json:"byteSize"`
 	VerificationStatus string `json:"verificationStatus"`
-}
-
-// VersionSnapshot 在同一读视图中固定源码、素材与缺件，读取正文时不再查当前状态。
-type VersionSnapshot struct {
-	Detail api.ProjectVersionDetailResponse `json:"detail"`
-	Source *FileReference                   `json:"source"`
-	Files  map[string]FileReference         `json:"files"`
 }
 
 // SourceReference 只包含 raw 定位所需信息，不加载素材清单或观察历史。
@@ -327,6 +318,9 @@ func thumbnailContentType(prefix []byte) string {
 
 func previewContentType(name string, prefix []byte) string {
 	kind := http.DetectContentType(prefix)
+	if path.Ext(name) == ".mp3" && mp3FrameHeader(prefix) {
+		kind = "audio/mpeg"
+	}
 	if kind == "audio/wave" {
 		kind = "audio/wav"
 	}
@@ -334,6 +328,17 @@ func previewContentType(name string, prefix []byte) string {
 		return kind
 	}
 	return "application/octet-stream"
+}
+
+// mp3FrameHeader 补充 DetectContentType 未识别的无 ID3 MPEG Layer III 帧头。
+// 仅检查文件开头的同步位及合法字段，不扫描正文寻找偶然匹配的字节。
+func mp3FrameHeader(prefix []byte) bool {
+	return len(prefix) >= 4 && prefix[0] == 0xff && prefix[1]&0xe0 == 0xe0 &&
+		(prefix[1]>>3)&3 != 1 && // MPEG 版本 01 为保留值。
+		(prefix[1]>>1)&3 == 1 && // Layer III，排除其他 MPEG 音频层。
+		prefix[2]>>4 != 15 && // 比特率 1111 为保留值，0000 允许自由格式。
+		(prefix[2]>>2)&3 != 3 && // 采样率 11 为保留值。
+		prefix[3]&3 != 2 // emphasis 10 为保留值。
 }
 
 func matchesETag(values []string, etag string) bool {
@@ -349,10 +354,13 @@ func matchesETag(values []string, etag string) bool {
 }
 
 func validSVG(data []byte) bool {
+	// UTF-8 BOM 不属于 XML 声明之前的文档内容。
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	d := xml.NewDecoder(bytes.NewReader(data))
 	depth := 0
 	root := false
 	for {
+		offset := d.InputOffset()
 		token, err := d.Token()
 		if err == io.EOF {
 			return root && depth == 0
@@ -364,6 +372,14 @@ func validSVG(data []byte) bool {
 		case xml.Directive:
 			return false
 		case xml.StartElement:
+			// encoding/xml 的严格模式不会拒绝同一元素上的重复属性。
+			attributes := make(map[xml.Name]struct{}, len(t.Attr))
+			for _, attr := range t.Attr {
+				if _, exists := attributes[attr.Name]; exists {
+					return false
+				}
+				attributes[attr.Name] = struct{}{}
+			}
 			if depth == 0 {
 				if root || t.Name.Local != "svg" || t.Name.Space != "http://www.w3.org/2000/svg" {
 					return false
@@ -378,7 +394,7 @@ func validSVG(data []byte) bool {
 				return false
 			}
 		case xml.ProcInst:
-			if t.Target != "xml" {
+			if t.Target != "xml" || offset != 0 {
 				return false
 			}
 		}

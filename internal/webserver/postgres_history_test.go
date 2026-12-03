@@ -145,14 +145,14 @@ func TestPostgreSQLHistoryQueries(t *testing.T) {
 		t.Fatal("history intervals must be half-open")
 	}
 	version, err := reader.GetVersion(ctx, 100, strings.Repeat("a", 64))
-	if err != nil || version.Source == nil || version.Source.BlobID != 101 || version.Detail.Version.ByteSize != 2147483648 || len(version.Files) != 2 || len(version.Detail.MissingAssets) != 0 || !version.Detail.Version.Complete {
-		t.Fatalf("version snapshot or post-repair completeness is incorrect: %+v %v", version, err)
+	if err != nil || version.Version.ByteSize != 2147483648 || len(version.Assets) != 2 || len(version.MissingAssets) != 0 || !version.Version.Complete {
+		t.Fatalf("version details or post-repair completeness is incorrect: %+v %v", version, err)
 	}
-	if !strings.HasPrefix(version.Detail.Assets[0].DownloadPath, "/api/v1/projects/100/versions/"+strings.Repeat("a", 64)) || version.Detail.Assets[0].ContentType != "image/png" {
+	if !strings.HasPrefix(version.Assets[0].DownloadPath, "/api/v1/projects/100/versions/"+strings.Repeat("a", 64)) || version.Assets[0].ContentType != "image/png" {
 		t.Fatal("asset paths must use the resolved full version")
 	}
 	partial, err := reader.GetVersion(ctx, 100, "bbbbbbbb")
-	if err != nil || len(partial.Detail.MissingAssets) != 1 || partial.Detail.MissingAssets[0].Reason != "bad_hash" || partial.Detail.Assets[0].DownloadPath != "" {
+	if err != nil || len(partial.MissingAssets) != 1 || partial.MissingAssets[0].Reason != "bad_hash" || partial.Assets[0].DownloadPath != "" {
 		t.Fatal("missing assets must remain listed without download paths")
 	}
 	historyID := int64(300)
@@ -164,12 +164,12 @@ func TestPostgreSQLHistoryQueries(t *testing.T) {
 	if err != nil || ref.BlobID != 303 {
 		t.Fatal("current thumbnail did not use the current interval")
 	}
-	// 查询结束后业务补件或映射变化，不得修改已经固定的文件引用。
+	// 素材对象映射更新不改变已查询的版本公开详情。
 	if _, err := tx.ExecContext(ctx, "UPDATE mirror.assets SET blob_id=302 WHERE md5ext=repeat('c',32)||'.png'"); err != nil {
 		t.Fatal(err)
 	}
-	if version.Files[strings.Repeat("c", 32)+".png"].BlobID != 201 {
-		t.Fatal("a pinned snapshot changed after database update")
+	if len(version.Assets) != 2 || version.Assets[0].MD5Ext != strings.Repeat("c", 32)+".png" {
+		t.Fatal("version detail changed after database update")
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.project_versions VALUES (100,repeat('a',63)||'c','scratch3_json',1,now(),0,0,true,101)`); err != nil {
 		t.Fatal(err)
@@ -341,6 +341,41 @@ func TestPostgreSQLFileLookups(t *testing.T) {
 	}
 }
 
+func TestPostgreSQLVersionDetailProjection(t *testing.T) {
+	reader, tx := historyDatabase(t)
+	ctx := context.Background()
+	// 页面详情不读取源码对象引用或整份对象映射，文件接口独立定位。
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE mirror.project_versions DROP COLUMN project_blob_id;
+ ALTER TABLE mirror.blobs DROP COLUMN verification_status`); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := reader.GetVersion(ctx, 100, "aaaaaaaa")
+	if err != nil || len(detail.Assets) != 2 || detail.Assets[0].ByteSize == nil || *detail.Assets[0].ByteSize != 24 || len(detail.MissingAssets) != 0 {
+		t.Fatalf("version detail lost its asset list: %+v %v", detail, err)
+	}
+	var exists bool
+	var count int64
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, versionDetailSQL, 100, "aaaaaaaa").Scan(&exists, &count, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if !exists || count != 1 || len(fields) != 3 || fields["projectId"] == nil || fields["version"] == nil || fields["assets"] == nil {
+		t.Fatalf("SQL must only transfer the public detail projection: %s", raw)
+	}
+	h, err := NewHandler(reader, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(t, h, "GET", "/api/v1/projects/100/versions/aaaaaaaa")
+	if w.Code != 200 || strings.Contains(w.Body.String(), "blobId") || strings.Contains(w.Body.String(), `"files"`) || strings.Contains(w.Body.String(), `"source"`) {
+		t.Fatalf("version HTTP response exposed unused object maps: %s", w.Body.String())
+	}
+}
+
 func TestPostgreSQLSuccessfulVersionObservationIndex(t *testing.T) {
 	reader, tx := historyDatabase(t)
 	ctx := context.Background()
@@ -379,7 +414,7 @@ func TestPostgreSQLSuccessfulVersionObservationIndex(t *testing.T) {
 		t.Fatalf("old-version observation lookup did not use the partial index: %s", raw)
 	}
 	version, err := reader.GetVersion(ctx, 100, strings.Repeat("a", 64))
-	if err != nil || version.Detail.Version.SourceModifiedAt == nil || !version.Detail.Version.SourceModifiedAt.Equal(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)) {
+	if err != nil || version.Version.SourceModifiedAt == nil || !version.Version.SourceModifiedAt.Equal(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)) {
 		t.Fatal("indexed lookup must retain latest successful observation semantics")
 	}
 }

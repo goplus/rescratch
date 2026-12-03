@@ -137,71 +137,67 @@ func (s *PostgreSQLReader) GetHistoryEvent(ctx context.Context, id, historyID in
 	return result, nil
 }
 
-const versionSnapshotSQL = `WITH matches AS (
- SELECT * FROM mirror.project_versions WHERE project_id=$1 AND left(version_id,length($2))=$2
+const versionDetailSQL = `WITH matches AS (
+ SELECT project_id,version_id,format,byte_size,first_seen_at,asset_count,missing_asset_count,complete
+ FROM mirror.project_versions WHERE project_id=$1 AND left(version_id,length($2))=$2
  ORDER BY version_id LIMIT 2), selected AS (SELECT * FROM matches LIMIT 1)
  SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),(SELECT count(*) FROM matches),
  (SELECT jsonb_strip_nulls(jsonb_build_object(
- 'detail',jsonb_build_object('projectId',v.project_id,'version',jsonb_build_object(
+ 'projectId',v.project_id,'version',jsonb_build_object(
  'versionId',v.version_id,'format',v.format,'byteSize',v.byte_size,'firstObservedAt',v.first_seen_at,
  'sourceModifiedAt',(SELECT upstream_modified_at FROM mirror.observations
  WHERE project_id=v.project_id AND version_id=v.version_id AND result='ok'
  ORDER BY observed_at DESC,observation_id DESC LIMIT 1),
  'assetCount',v.asset_count,'missingAssetCount',v.missing_asset_count,'complete',v.complete),
- 'assets',COALESCE(a.items,'[]'::jsonb)),
- 'source',CASE WHEN b.blob_id IS NULL THEN NULL ELSE jsonb_build_object(
- 'blobId',b.blob_id,'byteSize',b.byte_size,'verificationStatus',b.verification_status) END,
- 'files',COALESCE(a.files,'{}'::jsonb)))
- FROM selected v LEFT JOIN mirror.blobs b ON b.blob_id=v.project_blob_id
+ 'assets',COALESCE(a.items,'[]'::jsonb)))
+ FROM selected v
  LEFT JOIN LATERAL (
  SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('md5ext',va.md5ext,'status',va.status,
- 'byteSize',ab.byte_size)) ORDER BY va.md5ext) AS items,
- jsonb_object_agg(va.md5ext,jsonb_build_object('blobId',ab.blob_id,'byteSize',ab.byte_size,
- 'verificationStatus',ab.verification_status)) FILTER (WHERE va.status='ok' AND ab.blob_id IS NOT NULL) AS files
+ 'byteSize',ab.byte_size)) ORDER BY va.md5ext) AS items
  FROM mirror.project_version_assets va
  LEFT JOIN mirror.assets asset ON asset.md5ext=va.md5ext
  LEFT JOIN mirror.blobs ab ON ab.blob_id=asset.blob_id
  WHERE va.project_id=v.project_id AND va.version_id=v.version_id
  ) a ON true)`
 
-func (s *PostgreSQLReader) GetVersion(ctx context.Context, id int64, prefix string) (VersionSnapshot, error) {
+func (s *PostgreSQLReader) GetVersion(ctx context.Context, id int64, prefix string) (api.ProjectVersionDetailResponse, error) {
 	var exists bool
 	var count int64
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, versionSnapshotSQL, id, prefix).Scan(&exists, &count, &raw)
+	err := s.db.QueryRowContext(ctx, versionDetailSQL, id, prefix).Scan(&exists, &count, &raw)
 	if err != nil {
-		return VersionSnapshot{}, err
+		return api.ProjectVersionDetailResponse{}, err
 	}
 	if !exists {
-		return VersionSnapshot{}, ErrProjectNotFound
+		return api.ProjectVersionDetailResponse{}, ErrProjectNotFound
 	}
 	if count > 1 {
-		return VersionSnapshot{}, ErrAmbiguousVersion
+		return api.ProjectVersionDetailResponse{}, ErrAmbiguousVersion
 	}
 	if count == 0 {
-		return VersionSnapshot{}, ErrVersionNotFound
+		return api.ProjectVersionDetailResponse{}, ErrVersionNotFound
 	}
-	var snapshot VersionSnapshot
-	if err := json.Unmarshal(raw, &snapshot); err != nil {
-		return snapshot, err
+	var detail api.ProjectVersionDetailResponse
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		return detail, err
 	}
-	snapshot.Detail.MissingAssets = []api.MissingAssetResponse{}
-	for i := range snapshot.Detail.Assets {
-		asset := &snapshot.Detail.Assets[i]
+	detail.MissingAssets = []api.MissingAssetResponse{}
+	for i := range detail.Assets {
+		asset := &detail.Assets[i]
 		if !assetPattern.MatchString(asset.MD5Ext) {
-			return VersionSnapshot{}, ErrStorageUnavailable
+			return api.ProjectVersionDetailResponse{}, ErrStorageUnavailable
 		}
 		switch asset.Status {
 		case "ok":
-			asset.DownloadPath = fmt.Sprintf("/api/v1/projects/%d/versions/%s/assets/%s", id, snapshot.Detail.Version.VersionID, asset.MD5Ext)
+			asset.DownloadPath = fmt.Sprintf("/api/v1/projects/%d/versions/%s/assets/%s", id, detail.Version.VersionID, asset.MD5Ext)
 			asset.ContentType = assetContentType(asset.MD5Ext)
 		case "missing", "bad_hash", "lost":
-			snapshot.Detail.MissingAssets = append(snapshot.Detail.MissingAssets, api.MissingAssetResponse{MD5Ext: asset.MD5Ext, Reason: asset.Status})
+			detail.MissingAssets = append(detail.MissingAssets, api.MissingAssetResponse{MD5Ext: asset.MD5Ext, Reason: asset.Status})
 		default:
-			return VersionSnapshot{}, ErrStorageUnavailable
+			return api.ProjectVersionDetailResponse{}, ErrStorageUnavailable
 		}
 	}
-	return snapshot, nil
+	return detail, nil
 }
 
 func (s *PostgreSQLReader) GetThumbnail(ctx context.Context, id int64, historyID *int64) (FileReference, error) {

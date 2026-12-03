@@ -22,10 +22,17 @@ import (
 type historyTestReader struct {
 	ProjectReader
 	events       []api.VersionHistoryItemResponse
-	snapshot     VersionSnapshot
+	snapshot     testVersionSnapshot
 	revision     Revision
 	thumbnailRef FileReference
 	err          error
+}
+
+// testVersionSnapshot 仅为测试中的业务数据和对象读取器组织样例。
+type testVersionSnapshot struct {
+	Detail api.ProjectVersionDetailResponse
+	Source *FileReference
+	Files  map[string]FileReference
 }
 
 func (s *historyTestReader) CheckHistory(context.Context) error { return s.err }
@@ -64,17 +71,17 @@ func (s *historyTestReader) GetHistoryEvent(context.Context, int64, int64) (api.
 	}
 	return api.ProjectHistoryDetailResponse{}, ErrHistoryNotFound
 }
-func (s *historyTestReader) GetVersion(_ context.Context, id int64, prefix string) (VersionSnapshot, error) {
+func (s *historyTestReader) GetVersion(_ context.Context, id int64, prefix string) (api.ProjectVersionDetailResponse, error) {
 	if s.err != nil {
-		return VersionSnapshot{}, s.err
+		return api.ProjectVersionDetailResponse{}, s.err
 	}
 	if id != 100 {
-		return VersionSnapshot{}, ErrProjectNotFound
+		return api.ProjectVersionDetailResponse{}, ErrProjectNotFound
 	}
 	if !strings.HasPrefix(s.snapshot.Detail.Version.VersionID, prefix) {
-		return VersionSnapshot{}, ErrVersionNotFound
+		return api.ProjectVersionDetailResponse{}, ErrVersionNotFound
 	}
-	return s.snapshot, nil
+	return s.snapshot.Detail, nil
 }
 
 func (s *historyTestReader) GetVersionSource(ctx context.Context, id int64, prefix string) (SourceReference, error) {
@@ -82,7 +89,7 @@ func (s *historyTestReader) GetVersionSource(ctx context.Context, id int64, pref
 	if err != nil {
 		return SourceReference{}, err
 	}
-	return SourceReference{VersionID: snapshot.Detail.Version.VersionID, Format: snapshot.Detail.Version.Format, ByteSize: snapshot.Detail.Version.ByteSize, File: snapshot.Source}, nil
+	return SourceReference{VersionID: snapshot.Version.VersionID, Format: snapshot.Version.Format, ByteSize: snapshot.Version.ByteSize, File: s.snapshot.Source}, nil
 }
 
 func (s *historyTestReader) GetVersionAsset(ctx context.Context, id int64, prefix, name string) (FileReference, error) {
@@ -90,9 +97,9 @@ func (s *historyTestReader) GetVersionAsset(ctx context.Context, id int64, prefi
 	if err != nil {
 		return FileReference{}, err
 	}
-	for _, asset := range snapshot.Detail.Assets {
+	for _, asset := range snapshot.Assets {
 		if asset.MD5Ext == name && asset.Status == "ok" {
-			ref, ok := snapshot.Files[name]
+			ref, ok := s.snapshot.Files[name]
 			if !ok {
 				return FileReference{}, ErrArchivedObjectLost
 			}
@@ -151,7 +158,7 @@ func historyFixture(t *testing.T) (*historyTestReader, *blobTestReader) {
 		{HistoryID: 30, VersionID: hash, ObservedAt: at, Reason: "content_reverted", ObservedComplete: true},
 		{HistoryID: 20, VersionID: strings.Repeat("b", 64), ObservedAt: at.Add(-time.Hour), Reason: "content_changed"},
 		{HistoryID: 10, VersionID: hash, ObservedAt: at.Add(-2 * time.Hour), Reason: "first_seen"},
-	}, snapshot: VersionSnapshot{Detail: api.ProjectVersionDetailResponse{ProjectID: 100,
+	}, snapshot: testVersionSnapshot{Detail: api.ProjectVersionDetailResponse{ProjectID: 100,
 		Version: api.ProjectVersionResponse{VersionID: hash, Format: "scratch3_json", ByteSize: int64(len(raw)), FirstObservedAt: at, AssetCount: 1, Complete: true},
 		Assets:  []api.VersionAssetResponse{{MD5Ext: name, Status: "ok"}}, MissingAssets: []api.MissingAssetResponse{}},
 		Source: &FileReference{BlobID: 1, ByteSize: int64(len(raw)), VerificationStatus: "verified"},

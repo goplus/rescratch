@@ -144,7 +144,9 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/history/300'
 GET /api/v1/projects/{projectId}/versions/{versionId}
 ```
 
-不接受查询参数。成功 `200 ProjectVersionDetailResponse`。hash 前缀先唯一解析，再固定该源码的素材清单和对象引用；404 表示没有该版本，409 表示前缀不唯一。
+不接受查询参数。成功 `200 ProjectVersionDetailResponse`。hash 前缀先唯一解析，再读取同一视图下的源码摘要与素材清单；404 表示没有该版本，409 表示前缀不唯一。
+
+详情查询只读取页面需要的版本摘要与 assets 清单，不生成或解码各素材的对象引用映射，也不查询源码对象引用。文件下载通过独立的原件/单素材查询定位对象，HTTP 响应字段保持上述定义。
 
 ```bash
 curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb'

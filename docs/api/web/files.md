@@ -75,7 +75,11 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --outpu
 
 内容 handler 保留相同的版本/素材引用校验。只有签名匹配扩展名白名单时使用 inline，否则作为 application/octet-stream 下载。缩略图只允许上述四类栅格图片 inline。
 
+MP3 预览同时识别 ID3 标签和文件开头的 MPEG Layer III 帧头，支持 MPEG-1、MPEG-2、MPEG-2.5。帧头校验同步位、版本、音频层、比特率、采样率和保留字段；截断或非法帧头不内联，正文中偶然出现的同步字节也不作为识别依据。此处做格式识别，不执行完整音频解码。
+
 SVG 预览仅检查不超过 2 MiB 的文件：必须是 SVG 命名空间的 svg 根元素、完整有效 XML，禁止 DTD、外部实体和额外根元素，并带 sandbox CSP。无效或超过预览上限的 SVG 作为二进制下载；业务 API 的原始 SVG 下载不受该预览上限限制。前端只能通过 `<img>` 展示 SVG，不注入 HTML。
+
+SVG 校验额外拒绝同一元素上的重复属性（按命名空间与属性名判断）。XML 声明只能在文档开头，可在其前保留 UTF-8 BOM；根元素内部、根元素之后、重复声明或声明前有空白/注释均不可预览。不合格的文件仍返回原始字节，以 application/octet-stream 和 attachment 下载。
 
 ## 错误与流式读取
 
