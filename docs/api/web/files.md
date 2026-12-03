@@ -21,7 +21,7 @@ projectId 为正 int64；versionId 是完整小写 SHA-256 或至少 8 位唯一
 
 文件名带 projectId 和源码 hash 前 12 位。成功响应设置 `Content-Disposition: attachment`、`Content-Length`、`X-Content-Type-Options: nosniff`。Storage 若压缩对象，必须恢复原始字节，长度使用恢复后的大小。
 
-`ETag` 是带双引号的完整源码 hash。If-None-Match 按 GET 的弱比较匹配，支持多个标签、`W/"hash"` 和 `*`。匹配时返回 `304`，携带 ETag、无正文，不读取对象正文；仍先校验项目、版本及可信对象记录。
+`ETag` 是带双引号的完整源码 hash。If-None-Match 按 GET 的弱比较匹配，支持多个标签、`W/"hash"` 和 `*`。匹配时返回 `304`，携带 ETag、无正文，不读取对象正文；仍先校验项目、版本、可信对象记录及文件读取器是否已装配。没有读取器时，普通 GET 和条件 GET 均返回 `503 SERVICE_UNAVAILABLE`，不返回 ETag 或 304。
 
 成功文件及该 304 使用 `Cache-Control: private, no-cache`：浏览器可保存私有副本，复用前必须重新校验；CLI 也可保存 ETag 发条件请求。JSON 和错误响应保持 no-store，错误不会沿用成功文件的 ETag。
 
@@ -94,6 +94,8 @@ SVG 校验额外拒绝同一元素上的重复属性（按命名空间与属性�
 | 503 | SERVICE_UNAVAILABLE | 读取器未装配、数据库/Storage 不可用、未校验对象或首次读取失败 |
 
 已登记可读对象在 Storage 中丢失时返回 503，可附 `details.reason=ARCHIVED_OBJECT_LOST`。HTTP 开始输出后发生读取失败或截断，会中断下载，不追加 JSON 错误；客户端应按 Content-Length 判断是否完整，不把部分数据作为成功文件发布。
+
+Storage Read 同时返回数据和校验错误时，该段数据不发送给客户端。达到登记长度后仍会确认 EOF，只有长度匹配且读取校验成功才发送最后一段；多余字节、短读、最后一次 Read 的校验错误或紧随足量数据后的错误都属于失败。错误在响应前发现时返回 503，已输出时中断并保持响应长度不完整；客户端须检查读取错误及 Content-Length。空文件同样验证 EOF，不因长度为 0 跳过校验。
 
 一次请求先固定对象引用再读取，下载期间不重新解析当前版本或素材映射。响应不暴露 blobId、Kodo key、凭据或预签名 URL。ZIP 导出、弱导出 ETag 及管理运行接口属于后续阶段。
 

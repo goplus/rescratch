@@ -17,6 +17,7 @@ import (
 
 // BlobReader 由 Storage 适配器实现。必须读取指定不可变对象，恢复原始字节、
 // 响应上下文取消；对象已丢失时返回 ErrArchivedObjectLost，不得转读最新 refs。
+// 读取校验失败须由 Read 返回（可同时返回数据）；只有校验成功才返回 EOF。
 type BlobReader interface {
 	OpenBlob(context.Context, int64) (io.ReadCloser, error)
 }
@@ -58,6 +59,10 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := checkFile(*source.File); err != nil {
 		s.readError(w, r, err)
+		return
+	}
+	if s.archive == nil {
+		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
 	etag := `"` + source.VersionID + `"`
@@ -173,12 +178,21 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	defer closeBody()
 	stopClose := context.AfterFunc(ctx, closeBody)
 	defer stopClose()
-	reader := &progressReader{reader: body, ctx: ctx, touch: touch}
+	reader := &validatedFileReader{
+		reader:    &progressReader{reader: body, ctx: ctx, touch: touch},
+		remaining: ref.ByteSize,
+	}
 	// 只预读少量字节用于签名识别，并在发送响应头前捕获首段读取失败。
 	prefix := make([]byte, min(ref.ByteSize, 512))
 	if _, err := io.ReadFull(reader, prefix); err != nil {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
+	}
+	if ref.ByteSize == 0 {
+		if err := reader.finish(); err != nil {
+			s.readError(w, r, err)
+			return
+		}
 	}
 	var source io.Reader = io.MultiReader(bytes.NewReader(prefix), reader)
 	disposition := "attachment"
@@ -227,6 +241,61 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 		// 已输出 200 后不能追加 JSON，也不能让客户端误以为短文件已完整返回。
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// validatedFileReader 在确认末段的校验与 EOF 前不交出该段字节。
+// io.ReadFull/CopyN 会忽略“读够字节时的错误”，因此不能直接读取 Storage 流。
+type validatedFileReader struct {
+	reader    io.Reader
+	remaining int64
+	done      bool
+}
+
+func (r *validatedFileReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.done {
+		return 0, io.EOF
+	}
+	if r.remaining == 0 {
+		if err := r.finish(); err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	n, err := r.reader.Read(p[:min(int64(len(p)), r.remaining)])
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	r.remaining -= int64(n)
+	if err == io.EOF {
+		if r.remaining != 0 {
+			return 0, io.ErrUnexpectedEOF
+		}
+		r.done = true
+		return n, io.EOF
+	}
+	if r.remaining == 0 {
+		if err := r.finish(); err != nil {
+			return 0, err
+		}
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (r *validatedFileReader) finish() error {
+	var extra [1]byte
+	n, err := io.ReadFull(r.reader, extra[:])
+	if n > 0 {
+		return errors.New("archived object exceeds declared size")
+	}
+	if err != io.EOF {
+		return err
+	}
+	r.done = true
+	return nil
 }
 
 type progressReader struct {
