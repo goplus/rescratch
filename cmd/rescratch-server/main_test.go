@@ -1,0 +1,87 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goplus/rescratch/config"
+)
+
+func TestDatabaseURL(t *testing.T) {
+	db := config.Default().Database
+	db.Host = "::1"
+	db.Name = "test db"
+	db.User = "user@name"
+	db.SSLMode = "verify-full"
+	db.SSLRootCert = "/certs/root cert.pem"
+	db.ConnectTimeout = 750 * time.Millisecond
+	password := "special:@/?#% password"
+	u, err := url.Parse(databaseURL(db, password))
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, _ := u.User.Password()
+	if actual != password || u.User.Username() != db.User || u.Host != "[::1]:5432" || u.Path != "/test db" {
+		t.Fatal("credentials or database address were not escaped correctly")
+	}
+	if u.Query().Get("connect_timeout") != "1" || u.Query().Get("sslmode") != "verify-full" || u.Query().Get("sslrootcert") != db.SSLRootCert || !strings.Contains(u.Query().Get("options"), "default_transaction_read_only=on") {
+		t.Fatal("TLS, timeout or read-only settings missing")
+	}
+}
+
+func TestOpenReaderModes(t *testing.T) {
+	reader, closeReader, err := openReader(context.Background(), "not-used.yaml", "../../testdata/web/projects.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeReader()
+	if err := reader.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openReader(context.Background(), "not-found.yaml", ""); err == nil {
+		t.Fatal("missing database configuration must fail, not fall back to fixtures")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing configuration cause was lost: %v", err)
+	}
+}
+
+func TestOpenReaderConfigurationDiagnostics(t *testing.T) {
+	const password = "startup-secret"
+	t.Setenv("RESCRATCH_STARTUP_TEST_PASSWORD", password)
+	for _, tc := range []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{
+			name:   "invalid field",
+			config: "database:\n  port: 0\n",
+			want:   "database.port must be between 1 and 65535",
+		},
+		{
+			name:   "invalid URL",
+			config: "database:\n  host: bad host\n  password_env: RESCRATCH_STARTUP_TEST_PASSWORD\n",
+			want:   "invalid URL escape",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := openReader(context.Background(), path, "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected diagnostic %q, got %v", tc.want, err)
+			}
+			if strings.Contains(err.Error(), password) || strings.Contains(err.Error(), "postgres://") {
+				t.Fatal("startup error exposed database credentials or connection URL")
+			}
+		})
+	}
+}
