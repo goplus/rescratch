@@ -1,0 +1,125 @@
+package collection
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/goplus/rescratch/model"
+	"github.com/lib/pq"
+)
+
+type Postgres struct{ DB *sql.DB }
+
+func manifestIDs(raw []byte) ([]int64, error) {
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
+	ids := make([]int64, 0, len(lines))
+	seen := make(map[int64]struct{}, len(lines))
+	for i, line := range lines {
+		id, err := strconv.ParseInt(string(bytes.TrimSuffix(line, []byte("\r"))), 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("invalid project ID at line %d", i+1)
+		}
+		if _, ok := seen[id]; ok {
+			return nil, fmt.Errorf("duplicate project ID at line %d", i+1)
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func (p Postgres) Start(ctx context.Context, path string, raw []byte, expectedSHA256 string, rps float64, workers int32) (uuid.UUID, error) {
+	if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) || workers <= 0 {
+		return uuid.Nil, errors.New("invalid collection settings")
+	}
+	// 清单摘要按原始字节计算，换行转换也会改变摘要。
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	if digest != expectedSHA256 {
+		return uuid.Nil, errors.New("collection manifest SHA-256 mismatch")
+	}
+	ids, err := manifestIDs(raw)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	run := uuid.New()
+	tx, err := p.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO mirror.collection_runs (run_id,config_path,config_sha256,configured_project_count,status,started_at,requested_rps,worker_count)
+		VALUES ($1,$2,$3,$4,'running',NOW(),$5,$6)`, run, path, digest, len(ids), rps, workers)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO mirror.collection_run_results (run_id,project_id,status)
+		SELECT $1, project_id, 'pending' FROM unnest($2::bigint[]) AS items(project_id)`, run, pq.Array(ids))
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return run, tx.Commit()
+}
+
+func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]ProjectTask, error) {
+	rows, err := p.DB.QueryContext(ctx, `
+		UPDATE mirror.collection_run_results
+		SET status='collecting', attempt_count=attempt_count+1, started_at=NOW()
+		WHERE (run_id,project_id) IN (
+			SELECT r.run_id,r.project_id FROM mirror.collection_run_results r
+			JOIN mirror.collection_runs c USING (run_id)
+			WHERE r.run_id=$1 AND r.status='pending' AND c.status='running'
+			ORDER BY r.project_id LIMIT $2 FOR UPDATE OF r SKIP LOCKED
+		)
+		RETURNING project_id`, run, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var tasks []ProjectTask
+	for rows.Next() {
+		var task ProjectTask
+		if err := rows.Scan(&task.ProjectID); err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, rows.Err()
+}
+
+func (p Postgres) Status(ctx context.Context, run uuid.UUID, project int64) (model.CollectionResultStatus, error) {
+	var status model.CollectionResultStatus
+	err := p.DB.QueryRowContext(ctx, `SELECT status FROM mirror.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, project).Scan(&status)
+	return status, err
+}
+
+func (p Postgres) Audit(ctx context.Context, a model.RequestAttempt) error {
+	_, err := p.DB.ExecContext(ctx, `
+		INSERT INTO mirror.request_attempts (run_id,project_id,endpoint_kind,target_identifier,requested_at,
+			first_byte_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, a.RunID, a.ProjectID, a.EndpointKind, a.TargetIdentifier,
+		a.RequestedAt, a.FirstByteMS, a.DurationMS, a.HTTPStatus, a.ResponseBytes, a.RetryNumber, a.ErrorCode, a.CacheStatus, a.Succeeded)
+	return err
+}
+
+func (p Postgres) Finish(ctx context.Context, run uuid.UUID) (bool, error) {
+	result, err := p.DB.ExecContext(ctx, `
+		UPDATE mirror.collection_runs SET status='succeeded',finished_at=$2
+		WHERE run_id=$1 AND status='running' AND NOT EXISTS (
+			SELECT 1 FROM mirror.collection_run_results WHERE run_id=$1 AND status IN ('pending','collecting')
+		)`, run, time.Now().UTC())
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
+}

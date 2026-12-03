@@ -1,0 +1,298 @@
+package collection
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/goplus/rescratch/model"
+)
+
+func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	run := uuid.New()
+	var mu sync.Mutex
+	completed := map[int64]int{9: 1}
+	q := NewQueue(2, func(_ context.Context, _ uuid.UUID, id int64) (model.CollectionResultStatus, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if completed[id] != 0 {
+			return model.CollectionResultComplete, nil
+		}
+		return model.CollectionResultCollecting, nil
+	})
+	if err := q.SubmitBatch(ctx, run, []ProjectTask{{ProjectID: 1}, {ProjectID: 2}, {ProjectID: 3}}); !errors.Is(err, ErrQueueFull) || len(q.jobs) != 0 {
+		t.Fatalf("oversized batch: %v, queued = %d", err, len(q.jobs))
+	}
+	if err := q.SubmitBatch(ctx, run, []ProjectTask{{ProjectID: 1}, {ProjectID: 1}, {ProjectID: 2}, {ProjectID: 9}}); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan int64, 3)
+	release := make(chan struct{})
+	var running, peak atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		claimed := false
+		done <- q.Run(ctx, run, 2, func(_ context.Context, _ uuid.UUID, _ int) ([]ProjectTask, error) {
+			if claimed {
+				return nil, nil
+			}
+			claimed = true
+			return []ProjectTask{{ProjectID: 1}, {ProjectID: 3}}, nil
+		}, func(ctx context.Context, _ uuid.UUID, task ProjectTask) error {
+			n := running.Add(1)
+			defer running.Add(-1)
+			for prev := peak.Load(); n > prev && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
+			}
+			started <- task.ProjectID
+			if task.ProjectID == 1 {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-release:
+				}
+			}
+			mu.Lock()
+			completed[task.ProjectID]++
+			mu.Unlock()
+			return nil
+		})
+	}()
+	for range 3 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("workers did not start all three tasks")
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if peak.Load() != 2 || completed[1] != 1 || completed[2] != 1 || completed[3] != 1 || completed[9] != 1 {
+		t.Fatalf("peak = %d, completed = %v", peak.Load(), completed)
+	}
+}
+
+type testGate struct{ attempted int }
+
+func (g *testGate) Wait(context.Context) error                { g.attempted++; return nil }
+func (*testGate) Observe(model.RequestAttempt, time.Duration) {}
+
+type archiveFixture struct {
+	sha map[string][]byte
+	md5 map[string]Object
+}
+
+func TestSourceLayoutKeepsSB2EmbeddedAssets(t *testing.T) {
+	data, err := os.ReadFile("../../testdata/m1/scratch/project.sb2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, assets, err := sourceLayout(data)
+	if err != nil || name != "project.sb2" || len(assets) != 0 {
+		t.Fatalf("Scratch 2 layout: path = %q, external assets = %v, error = %v", name, assets, err)
+	}
+	if _, _, err := sourceLayout(data[:8]); err == nil {
+		t.Fatal("truncated Scratch 2 archive accepted")
+	}
+}
+
+func (*archiveFixture) EnsureRepo(context.Context, string) error { return nil }
+func (a *archiveFixture) Check(_ context.Context, _ string, algorithm, digest string) (Object, bool, error) {
+	if algorithm == "md5" {
+		obj, ok := a.md5[digest]
+		return obj, ok, nil
+	}
+	data, ok := a.sha[digest]
+	return objectOf(data), ok, nil
+}
+func (a *archiveFixture) Read(_ context.Context, _, sha string) ([]byte, bool, error) {
+	data, ok := a.sha[sha]
+	return data, ok, nil
+}
+func (a *archiveFixture) Put(_ context.Context, _ string, obj Object, md5sum string, data []byte) error {
+	a.sha[obj.SHA256] = data
+	if md5sum != "" {
+		a.md5[md5sum] = obj
+	}
+	return nil
+}
+
+func TestCollectorOffline(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/m1/scratch/project-a.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, names, err := sourceLayout(raw)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("fixture asset list: %v (%v)", names, err)
+	}
+	asset, err := os.ReadFile("../../testdata/m1/scratch/assets/" + names[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var thumbnail bytes.Buffer
+	if err = png.Encode(&thumbnail, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, scenario := range []string{"reuse", "pending", "missing", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private"} {
+		t.Run(scenario, func(t *testing.T) {
+			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+			archive := &archiveFixture{map[string][]byte{}, map[string]Object{}}
+			endpoints := map[string]int{}
+			requests := map[string]int{}
+			var requestsMu sync.Mutex
+			var assetStatus atomic.Int32
+			assetStatus.Store(http.StatusOK)
+			if scenario == "missing" {
+				assetStatus.Store(http.StatusNotFound)
+			}
+			if scenario == "pending" {
+				assetStatus.Store(http.StatusServiceUnavailable)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				endpoint := strings.Split(r.URL.Path, "/")[1]
+				requestsMu.Lock()
+				requests[endpoint]++
+				requestsMu.Unlock()
+				switch endpoint {
+				case "metadata":
+					id := int64(0)
+					_, _ = fmt.Sscan(path.Base(r.URL.Path), &id)
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "public": scenario != "private", "project_token": "token-never-persisted", "history": map[string]any{"modified": modified}})
+				case "project":
+					if r.URL.Query().Get("token") != "token-never-persisted" {
+						t.Error("missing token")
+					}
+					if scenario == "forbidden" {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					if scenario == "invalid-reference" {
+						_, _ = w.Write(bytes.ReplaceAll(raw, []byte(names[0]), []byte("../invalid")))
+						return
+					}
+					_, _ = w.Write(raw)
+				case "asset", "backup":
+					w.WriteHeader(int(assetStatus.Load()))
+					if scenario == "bad-hash" {
+						_, _ = w.Write([]byte("incorrect"))
+						return
+					}
+					_, _ = w.Write(asset)
+				case "thumbnail":
+					if scenario == "thumbnail" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					_, _ = w.Write(thumbnail.Bytes())
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			var audit []model.RequestAttempt
+			var result Result
+			var state ProjectState
+			gate := &testGate{}
+			collector := Collector{
+				Scratch: Scratch{Client: server.Client(), Gate: gate, Attempts: 2, MaxBytes: 1 << 20,
+					MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
+					BackupURL: server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
+					Audit: func(_ context.Context, a model.RequestAttempt) error { audit = append(audit, a); return nil }},
+				Archive: archive, MetadataTTL: time.Minute,
+				State:        func(context.Context, int64) (ProjectState, error) { return state, nil },
+				PutThumbnail: func(context.Context, Object, []byte) error { return nil },
+				Publish:      func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { result = r; return nil },
+			}
+			process := func(id int64) {
+				t.Helper()
+				if err := collector.Process(t.Context(), uuid.New(), ProjectTask{ProjectID: id}); err != nil {
+					t.Fatal(err)
+				}
+				requestsMu.Lock()
+				for endpoint, count := range requests {
+					endpoints[endpoint] = count
+				}
+				requestsMu.Unlock()
+			}
+			process(1001)
+			switch scenario {
+			case "reuse":
+				if result.Status != model.CollectionResultComplete || endpoints["asset"] != 1 {
+					t.Fatalf("first run: %+v, %v", result, endpoints)
+				}
+				process(1002)
+				if result.Status != model.CollectionResultComplete || endpoints["asset"] != 1 {
+					t.Fatalf("cross-project reuse: %+v, %v", result, endpoints)
+				}
+				state = ProjectState{RepoID: result.RepoID, VerifiedModified: &modified, Source: result.Source, Assets: result.Assets,
+					Files: result.Files, Thumbnail: result.Thumbnail, ThumbnailModified: &modified}
+				metadataCount := endpoints["metadata"]
+				attemptCount := len(audit)
+				process(1002)
+				if !result.ReuseSnapshot || endpoints["metadata"] != metadataCount+1 || len(audit) != attemptCount+1 {
+					t.Fatalf("unchanged project fetched more than metadata: %+v, %v", result, endpoints)
+				}
+			case "pending":
+				if result.Status != model.CollectionResultFailed || !result.KeepPendingSource || result.Source.SHA256 == "" {
+					t.Fatalf("temporary failure: %+v", result)
+				}
+				state.Pending = &model.PendingSourceRetry{RepoID: result.RepoID, SourceSHA256: result.Source.SHA256, Modified: &modified}
+				assetStatus.Store(http.StatusOK)
+				process(1001)
+				if result.Status != model.CollectionResultComplete || endpoints["project"] != 1 {
+					t.Fatalf("source not reused: %+v, %v", result, endpoints)
+				}
+			case "missing", "bad-hash":
+				digest := fmt.Sprintf("%x", md5.Sum(asset))
+				_, stored := archive.md5[digest]
+				if result.Status != model.CollectionResultPartial || len(result.Missing) != 1 || stored || endpoints["backup"] != 2 {
+					t.Fatalf("confirmed missing: %+v, %v", result, endpoints)
+				}
+			case "thumbnail":
+				if result.Status != model.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" || !result.FilesComplete {
+					t.Fatalf("file completeness was lost: %+v", result)
+				}
+			case "invalid-reference":
+				if result.ErrorCode != "INVALID_ASSET_REFERENCE" || len(archive.sha) != 0 || endpoints["asset"] != 0 {
+					t.Fatalf("invalid asset: %+v, %v", result, endpoints)
+				}
+			case "forbidden":
+				if result.ErrorCode != "PROJECT_FILE_FORBIDDEN" || endpoints["metadata"] != 2 || endpoints["project"] != 2 {
+					t.Fatalf("refresh count: %+v, %v", result, endpoints)
+				}
+			case "private":
+				if result.Status != model.CollectionResultInaccessible || len(audit) != 1 {
+					t.Fatalf("private project: %+v, %v", result, endpoints)
+				}
+			}
+			if gate.attempted != len(audit) {
+				t.Fatalf("gate count = %d, audit count = %d", gate.attempted, len(audit))
+			}
+			audited, _ := json.Marshal(audit)
+			if bytes.Contains(audited, []byte("token-never-persisted")) || bytes.Contains(result.Metadata, []byte("token-never-persisted")) {
+				t.Fatal("token persisted")
+			}
+		})
+	}
+}

@@ -1,0 +1,175 @@
+package collection
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"github.com/google/uuid"
+	"github.com/goplus/rescratch/model"
+)
+
+var ErrQueueFull = errors.New("collection queue full")
+
+type ProjectTask struct {
+	ProjectID int64
+	Metadata  *CheckedScratchMetadata
+}
+
+type taskKey struct {
+	run     uuid.UUID
+	project int64
+}
+
+type queuedTask struct {
+	key  taskKey
+	task ProjectTask
+}
+
+type Queue struct {
+	mu         sync.Mutex
+	active     map[taskKey]struct{}
+	jobs       chan queuedTask
+	space      chan struct{}
+	started    bool
+	closed     bool
+	taskStatus func(context.Context, uuid.UUID, int64) (model.CollectionResultStatus, error)
+}
+
+func NewQueue(capacity int, status func(context.Context, uuid.UUID, int64) (model.CollectionResultStatus, error)) *Queue {
+	return &Queue{active: make(map[taskKey]struct{}), jobs: make(chan queuedTask, capacity), space: make(chan struct{}, 1), taskStatus: status}
+}
+
+func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []ProjectTask) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if q.closed {
+		return errors.New("collection queue closed")
+	}
+	batch := make([]queuedTask, 0, len(tasks))
+	seen := make(map[taskKey]struct{}, len(tasks))
+	for _, task := range tasks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		key := taskKey{run, task.ProjectID}
+		if _, found := q.active[key]; found {
+			continue
+		}
+		if _, found := seen[key]; found {
+			continue
+		}
+		status, err := q.taskStatus(ctx, run, task.ProjectID)
+		if err != nil {
+			return err
+		}
+		switch status {
+		case model.CollectionResultComplete, model.CollectionResultPartial, model.CollectionResultInaccessible, model.CollectionResultFailed:
+			continue
+		case model.CollectionResultCollecting:
+		default:
+			return errors.New("project task has not been claimed")
+		}
+		seen[key] = struct{}{}
+		batch = append(batch, queuedTask{key, task})
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// 先核对去重后整批容量，拒绝时不留下部分队列状态。
+	if len(batch) > cap(q.jobs)-len(q.jobs) {
+		return ErrQueueFull
+	}
+	for _, job := range batch {
+		q.active[job.key] = struct{}{}
+		q.jobs <- job
+	}
+	return nil
+}
+
+// Run 由单轮采集入口调用。领取和业务发布均通过回调连接到持久层。
+func (q *Queue) Run(ctx context.Context, run uuid.UUID, workers int,
+	claim func(context.Context, uuid.UUID, int) ([]ProjectTask, error),
+	process func(context.Context, uuid.UUID, ProjectTask) error,
+) error {
+	if workers <= 0 || cap(q.jobs) == 0 {
+		return errors.New("positive worker count and queue capacity required")
+	}
+	q.mu.Lock()
+	if q.started {
+		q.mu.Unlock()
+		return errors.New("collection queue already started")
+	}
+	q.started = true
+	q.mu.Unlock()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var group sync.WaitGroup
+	for range workers {
+		group.Go(func() {
+			for job := range q.jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				select {
+				case q.space <- struct{}{}:
+				default:
+				}
+				err := process(ctx, job.key.run, job.task)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				q.mu.Lock()
+				delete(q.active, job.key)
+				q.mu.Unlock()
+			}
+		})
+	}
+	err := q.dispatch(ctx, run, claim)
+	if err != nil {
+		cancel(err)
+	}
+	q.mu.Lock()
+	q.closed = true
+	close(q.jobs)
+	q.mu.Unlock()
+	group.Wait()
+	return context.Cause(ctx)
+}
+
+func (q *Queue) dispatch(ctx context.Context, run uuid.UUID, claim func(context.Context, uuid.UUID, int) ([]ProjectTask, error)) error {
+	for ctx.Err() == nil {
+		free := cap(q.jobs) - len(q.jobs)
+		if free == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-q.space:
+			}
+			continue
+		}
+		tasks, err := claim(ctx, run, free)
+		if err != nil || len(tasks) == 0 {
+			return err
+		}
+		for {
+			err = q.SubmitBatch(ctx, run, tasks)
+			if !errors.Is(err, ErrQueueFull) {
+				if err != nil {
+					return err
+				}
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-q.space:
+			}
+		}
+	}
+	return ctx.Err()
+}

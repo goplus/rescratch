@@ -1,0 +1,59 @@
+package collection
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestHTTPArchiveContract(t *testing.T) {
+	data := []byte("original bytes")
+	object := objectOf(data)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Error("missing service identity")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "PUT /internal/v1/repos/scratch-1":
+			w.WriteHeader(http.StatusCreated)
+		case "POST /internal/v1/repos/scratch-1/objects/check":
+			var q struct{ Objects []map[string]string }
+			if err := json.NewDecoder(r.Body).Decode(&q); err != nil || len(q.Objects) != 1 || q.Objects[0]["digest"] != object.SHA256 {
+				t.Errorf("object check request: %v, %v", q, err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"available": []map[string]any{
+				{"algorithm": "sha256", "digest": object.SHA256, "sha256": object.SHA256, "size": object.Size},
+			}, "missing": []any{}})
+		case "PUT /internal/v1/repos/scratch-1/objects/" + object.SHA256:
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !bytes.Equal(body, data) || r.ContentLength != object.Size || r.Header.Get("Content-Type") != "application/octet-stream" {
+				t.Errorf("object upload: %s, length %d, %v", body, r.ContentLength, err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /internal/v1/repos/scratch-1/objects/" + object.SHA256:
+			_, _ = w.Write(data)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	a := HTTPArchive{Client: srv.Client(), BaseURL: srv.URL, Token: "test-token", MaxObjectBytes: 100}
+	if err := a.EnsureRepo(t.Context(), "scratch-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Put(t.Context(), "scratch-1", object, "", data); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := a.Check(t.Context(), "scratch-1", "sha256", object.SHA256)
+	if err != nil || !ok || got != object {
+		t.Fatalf("object check: %v %t %v", got, ok, err)
+	}
+	body, ok, err := a.Read(t.Context(), "scratch-1", object.SHA256)
+	if err != nil || !ok || !bytes.Equal(body, data) {
+		t.Fatalf("object read: %v %t %v", body, ok, err)
+	}
+}
