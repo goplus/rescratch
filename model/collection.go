@@ -1,6 +1,6 @@
 // Package model 定义 Scratch Mirror M1 的持久化数据模型。
 //
-// 结构体与设计文档中的十四张表对应，db tag 表示列名，不绑定 ORM。
+// 结构体与 mirror 迁移中的表对应，db tag 表示列名，不绑定 ORM。
 // SQL NULL 使用指针表示，时间统一使用 UTC；HTTP DTO 由接口层另行定义。
 // 源码和素材字节保存在 Kodo，模型只保存索引、引用和历史。
 package model

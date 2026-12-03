@@ -7,10 +7,11 @@ function hasPatchLines(patch) {
 function summary(patch, changedGo) {
   if (!changedGo) return '本次未改动 Go 代码。';
   if (!hasPatchLines(patch)) return '本次改动覆盖率暂不可用。';
+  const target = Number.parseFloat(process.env.PATCH_COVERAGE_TARGET);
+  if (!Number.isFinite(target)) throw new Error('Codecov 增量覆盖率目标必须是数值。');
+  const verdict = Number(patch.coverage) >= target ? '已达到' : '未达到';
   const { misses, partials } = patch;
-  if (misses + partials === 0) return '本次改动已全部覆盖。';
-
-  const details = [];
+  const details = [`${verdict} ${target}%`];
   if (misses) details.push(`${misses} 行未覆盖`);
   if (partials) details.push(`${partials} 行部分覆盖`);
   return `本次改动覆盖 **${patch.coverage}%**，${details.join('，')}。`;

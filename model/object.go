@@ -10,6 +10,7 @@ const (
 	BlobKindAsset       BlobKind = "asset"        // 图片、声音等素材。
 	BlobKindThumbnail   BlobKind = "thumbnail"    // 项目缩略图。
 	BlobKindRawMetadata BlobKind = "raw_metadata" // 去除 token 后的元数据原文。
+	BlobKindRepository  BlobKind = "repository"
 )
 
 // HashAlgorithm 表示对象的内容 hash 算法。

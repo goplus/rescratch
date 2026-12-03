@@ -12,8 +12,11 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	api "github.com/goplus/rescratch/api/web"
 	pack "github.com/goplus/rescratch/internal/export"
@@ -21,6 +24,54 @@ import (
 
 const run1 = "00000000-0000-0000-0000-000000000001"
 const run4 = "00000000-0000-0000-0000-000000000004"
+
+func TestStage3ReadersAgainstMigrations(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set TEST_DATABASE_URL to run migration compatibility checks")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal("invalid test database configuration")
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal("test database connection failed")
+	}
+	defer tx.Rollback()
+	files, err := filepath.Glob("../../migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatal("migration files missing")
+	}
+	for _, name := range files {
+		body, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, string(body)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	reader := &PostgreSQLReader{db: tx}
+	for _, check := range []func(context.Context) error{reader.Check, reader.CheckHistory, reader.CheckExport, reader.CheckAdmin} {
+		if err := check(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := reader.ListCollectionRuns(ctx, RunFilter{Limit: 1})
+	if err != nil || len(items) != 0 {
+		t.Fatal("empty migrated run query failed")
+	}
+	if _, err := reader.GetRunRequestStats(ctx, run1); !errors.Is(err, ErrCollectionRunNotFound) {
+		t.Fatalf("migrated audit query failed: %v", err)
+	}
+	if _, err := reader.GetExportPlan(ctx, 1000, strings.Repeat("a", 64)); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("migrated export query failed: %v", err)
+	}
+}
 
 const stage3TestSchema = `
 ALTER TABLE mirror.blobs ADD COLUMN blob_kind text, ADD COLUMN hash_algorithm text, ADD COLUMN content_hash text;

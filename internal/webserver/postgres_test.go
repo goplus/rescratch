@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -13,54 +14,37 @@ import (
 	_ "github.com/lib/pq"
 )
 
-// 测试 DDL 只定义查询所需列，全部在事务结束时回滚，不是业务迁移。
-const queryTestSchema = `
+const queryTestData = `
 SET LOCAL TIME ZONE 'UTC';
-CREATE SCHEMA mirror;
-CREATE TABLE mirror.projects (
- project_id bigint PRIMARY KEY, title text, description text, instructions text,
- author_username text, remix_parent_id bigint, remix_root_id bigint,
- created_at timestamptz, shared_at timestamptz, first_seen_at timestamptz,
- last_observed_at timestamptz, status text, current_version_id char(64));
-CREATE TABLE mirror.project_versions (
- project_id bigint, version_id char(64), format text, byte_size bigint,
- first_seen_at timestamptz, asset_count integer, missing_asset_count integer, complete boolean,
- PRIMARY KEY(project_id,version_id));
-CREATE TABLE mirror.observations (
- observation_id bigint PRIMARY KEY, project_id bigint, version_id char(64), result text,
- observed_at timestamptz, upstream_modified_at timestamptz);
-CREATE INDEX observations_project_idx ON mirror.observations(project_id,observed_at DESC);
-CREATE INDEX observations_project_version_ok_idx
- ON mirror.observations(project_id,version_id,observed_at DESC,observation_id DESC)
- INCLUDE(upstream_modified_at) WHERE result='ok';
-CREATE TABLE mirror.project_metric_history (
- metric_id bigint PRIMARY KEY, project_id bigint, valid_to timestamptz,
- source_observation_id bigint, views bigint, loves bigint, favorites bigint, remixes bigint, comments bigint);
-CREATE TABLE mirror.project_attribute_history (
- attribute_id bigint PRIMARY KEY, project_id bigint, valid_from timestamptz, valid_to timestamptz,
- title text, description text, instructions text, thumbnail_blob_id bigint);
-INSERT INTO mirror.projects(project_id,title,status,current_version_id,first_seen_at,last_observed_at,remix_parent_id) VALUES
- (100,'Alpha 100%_ game','active',repeat('a',64),'2026-12-02T00:00:00Z','2026-12-02T02:00:00Z',9999),
- (200,'alpha partial','gone',repeat('a',64),NULL,NULL,NULL),
- (300,NULL,'error',NULL,NULL,NULL,NULL);
+INSERT INTO mirror.projects (project_id,title,status,current_version_id,status_since,first_seen_at,last_observed_at,remix_parent_id) VALUES
+ (100,'Alpha 100%_ game','active',repeat('a',64),now(),'2026-12-02T00:00:00Z','2026-12-02T02:00:00Z',9999),
+ (200,'alpha partial','gone',repeat('a',64),'2026-12-02T01:00:00Z','2026-12-02T01:00:00Z','2026-12-02T01:00:00Z',NULL),
+ (300,NULL,'error',NULL,'2026-12-02T00:00:00Z','2026-12-02T00:00:00Z','2026-12-02T00:00:00Z',NULL);
 UPDATE mirror.projects SET description = 'Project details', instructions = '',
  author_username = 'author-100', remix_root_id = 8888,
  created_at = '2026-12-01T00:00:00Z', shared_at = '2026-12-01T01:00:00Z'
  WHERE project_id = 100;
-INSERT INTO mirror.project_versions VALUES
- (100,repeat('a',64),'scratch3_json',2147483648,'2026-12-02T00:00:00Z',2,0,true),
- (100,repeat('b',64),'scratch3_json',12,'2026-12-02T01:00:00Z',2,1,false),
- (200,repeat('a',64),'scratch2_json',12,'2026-12-02T01:00:00Z',2,1,false);
-INSERT INTO mirror.observations VALUES
- (1,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z'),
- (2,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:00:00Z'),
- (3,100,repeat('b',64),'ok','2026-12-02T03:00:00Z','2026-12-01T03:00:00Z'),
- (4,100,repeat('a',64),'gone','2026-12-02T04:00:00Z','2026-12-01T04:00:00Z'),
- (5,100,repeat('a',64),'error','2026-12-02T05:00:00Z','2026-12-01T05:00:00Z'),
- (6,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:30:00Z');
-INSERT INTO mirror.project_metric_history VALUES
- (1,100,'2026-12-02T02:00:00Z',1,10,1,0,0,NULL),
- (2,100,NULL,2,0,2,0,0,NULL);
+INSERT INTO mirror.blobs (blob_kind,hash_algorithm,content_hash,object_key,byte_size,first_seen_at,last_seen_at) VALUES
+ ('project','sha256',repeat('a',64),'project/a',2147483648,now(),now()),
+ ('project','sha256',repeat('b',64),'project/b',12,now(),now());
+INSERT INTO mirror.project_versions
+ (project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete) VALUES
+ (100,repeat('a',64),'scratch3_json',2147483648,1,'2026-12-02T00:00:00Z',2,0,true),
+ (100,repeat('b',64),'scratch3_json',12,2,'2026-12-02T01:00:00Z',2,1,false),
+ (200,repeat('a',64),'scratch2_json',12,1,'2026-12-02T01:00:00Z',2,1,false);
+INSERT INTO mirror.collection_runs (run_id,config_path,config_sha256,configured_project_count,status,started_at,requested_rps,worker_count)
+SELECT md5(n::text)::uuid,'fixture',repeat('a',64),1,'succeeded',now(),1,1 FROM generate_series(1,6) n;
+INSERT INTO mirror.observations (run_id,project_id,version_id,result,observed_at,upstream_modified_at) VALUES
+ (md5('1')::uuid,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z'),
+ (md5('2')::uuid,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:00:00Z'),
+ (md5('3')::uuid,100,repeat('b',64),'ok','2026-12-02T03:00:00Z','2026-12-01T03:00:00Z'),
+ (md5('4')::uuid,100,repeat('a',64),'gone','2026-12-02T04:00:00Z','2026-12-01T04:00:00Z'),
+ (md5('5')::uuid,100,repeat('a',64),'error','2026-12-02T05:00:00Z','2026-12-01T05:00:00Z'),
+ (md5('6')::uuid,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:30:00Z');
+INSERT INTO mirror.project_metric_history
+ (project_id,valid_from,valid_to,source_observation_id,views,loves,favorites,remixes,comments) VALUES
+ (100,'2026-12-02T00:00:00Z','2026-12-02T02:00:00Z',1,10,1,0,0,NULL),
+ (100,'2026-12-02T02:00:00Z',NULL,2,0,2,0,0,NULL);
 `
 
 func TestPostgreSQLProjectQueries(t *testing.T) {
@@ -80,11 +64,20 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 		t.Fatal("test database connection failed")
 	}
 	defer tx.Rollback()
-	var clean bool
-	if err := tx.QueryRowContext(ctx, "SELECT to_regnamespace('mirror') IS NULL").Scan(&clean); err != nil || !clean {
-		t.Fatal("test requires a disposable database without mirror schema")
+	migrations, err := filepath.Glob("../../migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := tx.ExecContext(ctx, queryTestSchema); err != nil {
+	for _, name := range migrations {
+		migration, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, string(migration)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, queryTestData); err != nil {
 		t.Fatal(err)
 	}
 	reader := &PostgreSQLReader{db: tx}
@@ -118,6 +111,7 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 	if err != nil || metadataOnly.CurrentVersion != nil || metadataOnly.Metrics != nil || metadataOnly.Title != nil {
 		t.Fatal("metadata-only NULL values must remain unknown")
 	}
+	afterProject200 := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name   string
 		filter ProjectFilter
@@ -130,7 +124,7 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 		{name: "status and cursor", filter: ProjectFilter{Status: "gone", AfterID: 100, Limit: 10}, ids: []int64{200}},
 		{name: "after known observation", filter: ProjectFilter{Sort: "observed", AfterID: 100, AfterObserved: project.LastObservedAt, Limit: 10}, ids: []int64{200, 300}},
 		{name: "complete only", filter: ProjectFilter{Source: "complete", Limit: 10}, ids: []int64{100}},
-		{name: "observed metadata only", filter: ProjectFilter{Sort: "observed", Source: "unarchived", AfterID: 200, Limit: 10}, ids: []int64{300}},
+		{name: "observed metadata only", filter: ProjectFilter{Sort: "observed", Source: "unarchived", AfterID: 200, AfterObserved: &afterProject200, Limit: 10}, ids: []int64{300}},
 		{name: "page limit", filter: ProjectFilter{AfterID: 100, Limit: 1}, ids: []int64{200}},
 		{name: "SQL injection is text", filter: ProjectFilter{Query: "' OR true --", Limit: 10}, ids: []int64{}},
 	} {
@@ -157,9 +151,10 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 			}
 		})
 	}
-	// 依次查出时间相同的 200、400，再查出较早的 100，最后是没有观察时间的 300。
+	// 依次查出时间相同的 200、400，再按观察时间倒序查出 100、300。
 	if _, err := tx.ExecContext(ctx, `UPDATE mirror.projects SET last_observed_at = '2026-12-03' WHERE project_id = 200;
-INSERT INTO mirror.projects(project_id,status,last_observed_at) VALUES (400,'active','2026-12-03')`); err != nil {
+INSERT INTO mirror.projects(project_id,status,status_since,first_seen_at,last_observed_at)
+VALUES (400,'active','2026-12-03','2026-12-03','2026-12-03')`); err != nil {
 		t.Fatal(err)
 	}
 	filter := ProjectFilter{Sort: "observed", Limit: 1}
