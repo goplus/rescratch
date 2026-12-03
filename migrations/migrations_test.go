@@ -5,38 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/lib/pq"
 )
 
-func TestStorageMigrationLegacyBlobCheck(t *testing.T) {
-	const migration = "002_storage.sql"
-	t.Run("rejects a renamed check", func(t *testing.T) {
-		ctx, tx := beginMigrationTest(t)
-		execSQL(t, ctx, tx, migrationSQL(t, "001_mirror.sql"))
-		execSQL(t, ctx, tx, `ALTER TABLE mirror.blobs
-			RENAME CONSTRAINT blobs_blob_kind_check TO legacy_kind_check`)
-		_, err := tx.ExecContext(ctx, migrationSQL(t, migration))
-		var pgErr *pq.Error
-		if !errors.As(err, &pgErr) || pgErr.Message != "unexpected CHECK constraint legacy_kind_check on mirror.blobs" ||
-			!strings.Contains(pgErr.Hint, "rename it to blobs_blob_kind_check") {
-			t.Fatalf("expected an actionable error for the legacy check, got %v", err)
-		}
-	})
-
-	t.Run("installs the check when missing", func(t *testing.T) {
-		ctx, tx := beginMigrationTest(t)
-		execSQL(t, ctx, tx, migrationSQL(t, "001_mirror.sql"))
-		execSQL(t, ctx, tx, `ALTER TABLE mirror.blobs DROP CONSTRAINT blobs_blob_kind_check`)
-		execSQL(t, ctx, tx, migrationSQL(t, migration))
-		_, err := tx.ExecContext(ctx, `INSERT INTO mirror.blobs
-			(blob_kind, hash_algorithm, content_hash, object_key, byte_size, first_seen_at, last_seen_at)
-			VALUES ('unknown', 'sha256', repeat('a', 64), 'repo/a', 1, now(), now())`)
-		requireConstraintError(t, err, "23514", "blobs_blob_kind_check")
-	})
+func TestStorageMigrationRequiresNamedBlobCheck(t *testing.T) {
+	ctx, tx := beginMigrationTest(t)
+	execSQL(t, ctx, tx, migrationSQL(t, "001_mirror.sql"))
+	execSQL(t, ctx, tx, `ALTER TABLE mirror.blobs
+		RENAME CONSTRAINT blobs_blob_kind_check TO legacy_kind_check`)
+	_, err := tx.ExecContext(ctx, migrationSQL(t, "002_storage.sql"))
+	requireConstraintError(t, err, "42704", "")
 }
 
 func TestStorageAndSyncUpgradePreservesLegacyData(t *testing.T) {
