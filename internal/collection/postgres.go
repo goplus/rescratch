@@ -143,8 +143,8 @@ func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event model
 	}
 	_, err = p.DB.ExecContext(ctx, `
 		UPDATE mirror.collection_runs
-		SET throttle_count=throttle_count+1, control_events=control_events || jsonb_build_array($2::jsonb)
-		WHERE run_id=$1`, run, string(data))
+		SET throttle_count=throttle_count+CASE WHEN $3='throttle' THEN 1 ELSE 0 END, pause_count=pause_count+CASE WHEN $3='pause' THEN 1 ELSE 0 END, control_events=control_events || jsonb_build_array($2::jsonb)
+		WHERE run_id=$1`, run, string(data), event.Action)
 	return err
 }
 

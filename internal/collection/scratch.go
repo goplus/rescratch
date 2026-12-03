@@ -24,6 +24,7 @@ type RequestGate interface {
 }
 
 type Scratch struct {
+	UserAgent                                                  string
 	Client                                                     *http.Client
 	Gate                                                       RequestGate
 	Audit                                                      func(context.Context, model.RequestAttempt) error
@@ -96,6 +97,9 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 		if err != nil {
 			return upstreamResponse{}, errors.New("invalid Scratch endpoint")
+		}
+		if s.UserAgent != "" {
+			req.Header.Set("User-Agent", s.UserAgent)
 		}
 		if err = s.Gate.Wait(ctx); err != nil {
 			return upstreamResponse{}, err
