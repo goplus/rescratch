@@ -7,9 +7,11 @@
 | 模块 | 文档 | 当前范围 |
 | --- | --- | --- |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
+| Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
+| Web Server | [文件与预览](web/files.md) | 原始项目文件、素材、当前与历史缩略图；Storage 读取依赖需注入 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 
-这四个接口由 [PR #23](https://github.com/goplus/rescratch/pull/23) 引入。[M1 接口文档设计](../M1接口文档设计.md) 包含后续历史、文件和导出等设计，不表示全部路由已实现。启动及数据库/fixture 配置见 [开发说明](../开发说明.md#9-web-server-第一阶段)。
+项目基础查询与健康检查由 [PR #23](https://github.com/goplus/rescratch/pull/23) 引入；阶段二补充历史与文件读取。业务查询已有 PostgreSQL 实现，文件正文通过注入的 Storage 读取器取得，当前命令行入口尚未装配生产 Storage。完整范围及联调限制见[阶段二开发说明](../开发说明.md#10-web-server-第二阶段)。[M1 接口文档设计](../M1接口文档设计.md) 中的导出和管理路由仍待实现。
 
 ## 通用约定
 
@@ -18,22 +20,24 @@
 - ID 和计数为 JSON 整数，客户端须保留 int64 精度，避免 JavaScript Number 对大整数的精度损失。
 - 列表数据放 `items`，空集合为 `[]`。未知可选字段省略，真实 0 和 false 保留。
 - marker 是不透明分页位置，原样回传，不解析或自行构造。
-- 本阶段四个 GET 均未要求认证；管理路由尚未开放，不将后续设计的 401/403 写成已实现行为。
+- 当前只读 GET 均未要求认证；管理路由尚未开放，不将后续设计的 401/403 写成已实现行为。
 - 已注册接口使用 GET 以外方法（含 HEAD）返回 `405 METHOD_NOT_ALLOWED`，并带 `Allow: GET`；未注册路径返回 `404 ROUTE_NOT_FOUND`。
-- 业务查询上下文上限 10 秒，就绪依赖查询上限 3 秒。
+- 业务查询及文件定位查询上限 10 秒，就绪依赖查询上限 3 秒。文件正文使用独立的流上下文，按读写进度刷新 30 秒空闲超时，不受查询的 10 秒或普通响应的 30 秒总写入期限截断；客户端断开仍会取消读取。
 - 不要求请求正文，不触发 Scratch 请求、文件版本写入或自动补件。
 
 ### 响应头
 
 | 响应头 | 当前值或含义 |
 | --- | --- |
-| `Content-Type` | `application/json; charset=utf-8` |
+| `Content-Type` | 查询为 `application/json; charset=utf-8`，文件按专题规则设置；304 无正文 |
 | `X-Request-ID` | 每次请求新生成的 UUID，不回显用户提供的值 |
 | `X-Content-Type-Options` | `nosniff` |
-| `Cache-Control` | `no-store` |
+| `Cache-Control` | JSON、错误响应为 `no-store`；成功文件及 raw 的 304 为 `private, no-cache`，允许浏览器私有缓存并在复用前校验 |
 | `X-Rescratch-Data-Source` | `postgres` 或 `fixture`，表示装配的读取模式 |
 
 fixture 是显式离线合成数据；真实查询失败不会自动回退到 fixture。文档成功示例基于 [离线样例](../../testdata/web/projects.json)，不是真实 Scratch 归档。
+
+现有 `-fixture` 仅提供第一阶段列表、详情及健康检查的样例能力。阶段二路由仍已注册，但未装配 HistoryReader，合法请求返回 `503 SERVICE_UNAVAILABLE`（参数错误仍返回 400，方法错误仍返回 405），不是路由不存在的 404；本地这类 503 表示没有历史查询能力，不代表数据库故障。fixture 的 `/health/ready` 只检查已装配的基础 reader，可返回 200，不表示历史或文件可用。阶段二样例位于自动化测试中。fixture 仅用于开发联调，正式上线前删除运行模式、相关参数和离线联调样例，同步调整测试与文档。
 
 ### 错误响应
 
@@ -50,6 +54,7 @@ fixture 是显式离线合成数据；真实查询失败不会自动回退到 fi
 | `code` | string | 稳定错误码，客户端据此判断 |
 | `message` | string | 英文错误说明，不回显数据库错误或凭据 |
 | `requestId` | string | 与本次 `X-Request-ID` 响应头一致；示例为占位值 |
+| `details` | object，可省略 | 已登记对象丢失时可返回 `reason: ARCHIVED_OBJECT_LOST`，不包含存储位置或凭据 |
 
 HTTP 状态和错误码见各专题。客户端不要依赖 message 的固定文字。
 

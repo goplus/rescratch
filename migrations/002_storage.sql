@@ -31,3 +31,8 @@ ALTER TABLE mirror.assets ADD COLUMN IF NOT EXISTS content_sha256 char(64);
 ALTER TABLE mirror.blobs
     DROP CONSTRAINT IF EXISTS blobs_blob_kind_check,
     ADD CHECK (blob_kind IN ('project', 'asset', 'thumbnail', 'raw_metadata', 'repository'));
+
+CREATE INDEX IF NOT EXISTS observations_project_version_ok_idx
+    ON mirror.observations (project_id, version_id, observed_at DESC, observation_id DESC)
+    INCLUDE (upstream_modified_at)
+    WHERE result = 'ok';

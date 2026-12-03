@@ -1,0 +1,72 @@
+name: Codecov
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  upload:
+    outputs:
+      pr: ${{ steps.pr.outputs.number }}
+    if: github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    steps:
+      # Use the trusted base repository checkout. Only the report comes from the CI run.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-coverage
+          path: ${{ runner.temp }}/go-coverage
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Find the pull request for a fork or branch
+        id: pr
+        if: github.event.workflow_run.event == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f "head=$HEAD_OWNER:$HEAD_BRANCH" \
+            --jq 'first(.[] | select(.head.sha == env.HEAD_SHA) |
+              "number=\(.number)\nbranch=\(if .head.repo.full_name == .base.repo.full_name then .head.ref else .head.label end)")' >> "$GITHUB_OUTPUT"
+      - uses: codecov/codecov-action@v7
+        if: github.event.workflow_run.event == 'push' || steps.pr.outputs.number != ''
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ${{ runner.temp }}/go-coverage/coverage.txt
+          disable_search: true
+          override_commit: ${{ github.event.workflow_run.head_sha }}
+          override_branch: ${{ steps.pr.outputs.branch || github.event.workflow_run.head_branch }}
+          override_pr: ${{ steps.pr.outputs.number }}
+          fail_ci_if_error: true
+
+  comment:
+    needs: upload
+    if: needs.upload.outputs.pr != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency: coverage-comment-${{ needs.upload.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ needs.upload.outputs.pr }}
+          CODECOV_API_TOKEN: ${{ secrets.CODECOV_API_TOKEN }}
+        with:
+          script: |
+            await require('./.github/scripts/coverage-comment.cjs')({ github, context, core })
