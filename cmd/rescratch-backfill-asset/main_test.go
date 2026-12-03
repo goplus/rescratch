@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -63,7 +65,7 @@ VALUES (md5('abc')||'.svg',md5('abc'),'svg',1,now(),now()),
 	ctx := context.Background()
 	const key = "asset/90/test"
 	t.Run("rejects the entire group on a wrong blob link", func(t *testing.T) {
-		if err := backfill(ctx, db, key, file); err == nil {
+		if err := backfill(ctx, db, key, file, io.Discard); err == nil {
 			t.Error("backfill accepted an asset linked to the wrong object")
 		}
 		var count int
@@ -82,7 +84,7 @@ VALUES (md5('abc')||'.svg',md5('abc'),'svg',1,now(),now()),
 		if err := os.WriteFile(wrongFile, []byte("xyz"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := backfill(ctx, db, key, wrongFile); err == nil || err.Error() != "no matching asset object: check the key, MD5, and size" {
+		if err := backfill(ctx, db, key, wrongFile, io.Discard); err == nil || err.Error() != "no matching asset object: check the key, MD5, and size" {
 			t.Fatalf("expected an object mismatch, got %v", err)
 		}
 		var count int
@@ -97,7 +99,7 @@ VALUES (md5('abc')||'.svg',md5('abc'),'svg',1,now(),now()),
 		if _, err := db.Exec(`UPDATE mirror.assets SET content_sha256 = repeat('f', 64) WHERE data_format = 'svg'`); err != nil {
 			t.Fatal(err)
 		}
-		if err := backfill(ctx, db, key, file); err == nil || err.Error() != "an asset already has a different SHA-256" {
+		if err := backfill(ctx, db, key, file, io.Discard); err == nil || err.Error() != "an asset already has a different SHA-256" {
 			t.Fatalf("expected a conflicting digest error, got %v", err)
 		}
 		var count int
@@ -113,9 +115,18 @@ WHERE (data_format = 'svg' AND content_sha256 = repeat('f', 64))
 	if _, err := db.Exec("UPDATE mirror.assets SET content_sha256 = NULL WHERE data_format = 'svg'"); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("fills both matching rows and succeeds on retry", func(t *testing.T) {
-		if err := backfill(ctx, db, key, file); err != nil {
-			t.Fatal(err)
+	password, _ := testURL.User.Password()
+	t.Setenv("PGHOST", testURL.Hostname())
+	t.Setenv("PGPORT", testURL.Port())
+	t.Setenv("PGUSER", testURL.User.Username())
+	t.Setenv("PGPASSWORD", password)
+	t.Setenv("PGDATABASE", name)
+	t.Setenv("PGSSLMODE", testURL.Query().Get("sslmode"))
+	args := []string{key, file}
+	t.Run("CLI fills both matching rows and succeeds on retry", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run(ctx, args, &stdout, &stderr); code != 0 || stdout.String() != "Updated 2 asset rows\n" || stderr.Len() != 0 {
+			t.Fatalf("CLI returned %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 		}
 		var count int
 		if err := db.QueryRow(`SELECT count(*) FROM mirror.assets
@@ -125,8 +136,18 @@ WHERE content_sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61
 		if count != 2 {
 			t.Fatalf("filled %d rows, want 2", count)
 		}
-		if err := backfill(ctx, db, key, file); err != nil {
+		stdout.Reset()
+		if code := run(ctx, args, &stdout, &stderr); code != 0 || stdout.String() != "Asset digests already up to date\n" || stderr.Len() != 0 {
+			t.Fatalf("CLI retry returned %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+		}
+	})
+	t.Run("CLI rejects an object with no asset references", func(t *testing.T) {
+		if _, err := db.Exec("DELETE FROM mirror.assets WHERE blob_id = 1"); err != nil {
 			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run(ctx, args, &stdout, &stderr); code != 1 || stdout.Len() != 0 || stderr.String() != "no assets reference this object\n" {
+			t.Fatalf("CLI returned %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 		}
 	})
 }

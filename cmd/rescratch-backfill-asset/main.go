@@ -16,25 +16,31 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: rescratch-backfill-asset <kodo-object-key> <local-file>")
-		os.Exit(2)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	db, err := sql.Open("postgres", "")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "invalid PostgreSQL connection configuration")
-		os.Exit(1)
-	}
-	defer db.Close()
-	if err := backfill(ctx, db, os.Args[1], os.Args[2]); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
-func backfill(ctx context.Context, db *sql.DB, key, path string) error {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 2 {
+		fmt.Fprintln(stderr, "usage: rescratch-backfill-asset <kodo-object-key> <local-file>")
+		return 2
+	}
+	db, err := sql.Open("postgres", "")
+	if err != nil {
+		fmt.Fprintln(stderr, "invalid PostgreSQL connection configuration")
+		return 1
+	}
+	defer db.Close()
+	if err := backfill(ctx, db, args[0], args[1], stdout); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func backfill(ctx context.Context, db *sql.DB, key, path string, stdout io.Writer) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open downloaded object: %w", err)
@@ -91,9 +97,9 @@ SELECT coalesce((SELECT status FROM checked), 'no_blob'), (SELECT count(*) FROM 
 		return errors.New("an asset already has a different SHA-256")
 	}
 	if count == 0 {
-		fmt.Println("Asset digests already up to date")
+		fmt.Fprintln(stdout, "Asset digests already up to date")
 		return nil
 	}
-	fmt.Printf("Updated %d asset rows\n", count)
+	fmt.Fprintf(stdout, "Updated %d asset rows\n", count)
 	return nil
 }
