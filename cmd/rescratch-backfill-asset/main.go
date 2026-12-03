@@ -50,30 +50,49 @@ func backfill(ctx context.Context, db *sql.DB, key, path string) error {
 	md5Digest := hex.EncodeToString(md5sum.Sum(nil))
 	sha256Digest := hex.EncodeToString(sha256sum.Sum(nil))
 
-	// 同一个物理对象可被多个素材文件名引用。已有摘要冲突时，跳过整组回填。
+	// 核对同一物理对象的全部素材引用，再统一回填空摘要。
 	var count int64
+	var status string
 	err = db.QueryRowContext(ctx, `
 WITH source AS (
     SELECT blob_id FROM mirror.blobs
     WHERE object_key = $1 AND blob_kind = 'asset' AND hash_algorithm = 'md5'
       AND storage_encoding = 'identity' AND content_hash = $2 AND byte_size = $3
     FOR UPDATE
+), checked AS (
+    SELECT CASE
+        WHEN count(a.blob_id) = 0 THEN 'no_assets'
+        WHEN bool_or(a.asset_id <> $2) THEN 'wrong_asset'
+        WHEN bool_or(a.content_sha256 <> $4) THEN 'digest_conflict'
+        ELSE 'ok'
+    END AS status
+    FROM source LEFT JOIN mirror.assets AS a USING (blob_id)
+    GROUP BY source.blob_id
 ), updated AS (
     UPDATE mirror.assets AS a SET content_sha256 = $4
-    FROM source
+    FROM source, checked
     WHERE a.blob_id = source.blob_id AND a.content_sha256 IS NULL
-      AND NOT EXISTS (
-          SELECT 1 FROM mirror.assets
-          WHERE blob_id = source.blob_id AND content_sha256 <> $4
-      )
+      AND checked.status = 'ok'
     RETURNING 1
 )
-SELECT count(*) FROM updated`, key, md5Digest, size, sha256Digest).Scan(&count)
+SELECT coalesce((SELECT status FROM checked), 'no_blob'), (SELECT count(*) FROM updated)`,
+		key, md5Digest, size, sha256Digest).Scan(&status, &count)
 	if err != nil {
 		return errors.New("could not update asset digests in PostgreSQL")
 	}
+	switch status {
+	case "no_blob":
+		return errors.New("no matching asset object: check the key, MD5, and size")
+	case "no_assets":
+		return errors.New("no assets reference this object")
+	case "wrong_asset":
+		return errors.New("an asset's MD5 does not match the object")
+	case "digest_conflict":
+		return errors.New("an asset already has a different SHA-256")
+	}
 	if count == 0 {
-		return errors.New("no asset rows updated: check the object key, content, and existing digests")
+		fmt.Println("Asset digests already up to date")
+		return nil
 	}
 	fmt.Printf("Updated %d asset rows\n", count)
 	return nil
