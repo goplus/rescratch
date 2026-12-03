@@ -83,7 +83,7 @@ func (s *Snapshots) Commit(ctx context.Context, repoID, operationID string, requ
 		(request.ParentCommitID != nil && !identifierPattern.MatchString(*request.ParentCommitID)) {
 		return Receipt{}, false, ErrInvalidArgument
 	}
-	manifest, digest, err := canonicalManifest(request.Files)
+	manifest, digest, err := CanonicalManifest(request.Files)
 	if err != nil {
 		return Receipt{}, false, err
 	}

@@ -50,7 +50,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := t.Context()
-	for _, name := range []string{"001_mirror.sql", "003_sync.sql", "004_storage_objects.sql"} {
+	for _, name := range []string{"001_mirror.sql", "003_sync.sql", "004_storage_objects.sql", "005_collection_runs_cursor.sql", "006_thumbnail_verification.sql"} {
 		migration, err := os.ReadFile(filepath.Join("../../migrations", name))
 		if err != nil {
 			t.Fatal(err)
@@ -128,6 +128,8 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 	t.Run("pending source publication", func(t *testing.T) { testPendingPublication(t, p) })
 	t.Run("version publication", func(t *testing.T) { testVersionPublication(t, p) })
 	t.Run("older version asset coverage", func(t *testing.T) { testOlderVersionAssets(t, p) })
+	t.Run("snapshot object repair", func(t *testing.T) { testSnapshotObjectRepair(t, p) })
+	t.Run("unchanged publication", func(t *testing.T) { testUnchangedPublication(t, p) })
 }
 
 func testCollectorWithStorage(t *testing.T, db *sql.DB) {

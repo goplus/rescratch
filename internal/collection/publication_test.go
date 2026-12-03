@@ -3,6 +3,7 @@ package collection
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -53,7 +54,17 @@ func testSnapshotPublication(t *testing.T, pg Postgres, manifest []byte, digest 
 		handler.ServeHTTP(recorder, r)
 		replayed <- recorder.Code
 		w.WriteHeader(recorder.Code)
-		if len(replayed) > 3 {
+		switch len(replayed) {
+		case 1:
+			var receipt storage.Receipt
+			if err := json.Unmarshal(recorder.Body.Bytes(), &receipt); err != nil {
+				t.Errorf("decode Storage receipt: %v", err)
+				return
+			}
+			receipt.TreeDigest = strings.Repeat("0", 64)
+			_ = json.NewEncoder(w).Encode(receipt)
+		case 2, 3:
+		default:
 			_, _ = w.Write(recorder.Body.Bytes())
 		}
 	}))

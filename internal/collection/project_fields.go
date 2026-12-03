@@ -42,7 +42,8 @@ func publishProjectFields(ctx context.Context, tx *sql.Tx, project, observation 
 		WITH previous AS (
 			SELECT * FROM mirror.project_attribute_history WHERE project_id=$1 AND valid_to IS NULL
 		), changed AS (
-			SELECT COALESCE($8::bigint,(SELECT thumbnail_blob_id FROM previous)) AS thumbnail
+			SELECT COALESCE($8::bigint,(SELECT thumbnail_blob_id FROM previous)) AS thumbnail,
+			       CASE WHEN $8 IS NOT NULL THEN $2::bigint ELSE (SELECT thumbnail_observation_id FROM previous) END AS verification
 			WHERE NOT EXISTS (
 				SELECT 1 FROM previous WHERE metadata_hash=$7 AND ($8 IS NULL OR thumbnail_blob_id=$8)
 			)
@@ -51,12 +52,12 @@ func publishProjectFields(ctx context.Context, tx *sql.Tx, project, observation 
 			  AND valid_from<$3 AND EXISTS (SELECT 1 FROM changed) RETURNING attribute_id
 		), corrected AS (
 			UPDATE mirror.project_attribute_history SET title=$4,description=$5,instructions=$6,metadata_hash=$7,
-				thumbnail_blob_id=changed.thumbnail,source_observation_id=$2 FROM changed
+				thumbnail_blob_id=changed.thumbnail,source_observation_id=$2,thumbnail_observation_id=changed.verification FROM changed
 			WHERE attribute_id=(SELECT attribute_id FROM previous) AND valid_from=$3 RETURNING attribute_id
 		)
 		INSERT INTO mirror.project_attribute_history
-			(project_id,source_observation_id,valid_from,title,description,instructions,metadata_hash,thumbnail_blob_id)
-		SELECT $1,$2,$3,$4,$5,$6,$7,thumbnail FROM changed
+			(project_id,source_observation_id,valid_from,title,description,instructions,metadata_hash,thumbnail_blob_id,thumbnail_observation_id)
+		SELECT $1,$2,$3,$4,$5,$6,$7,thumbnail,verification FROM changed
 		WHERE NOT EXISTS (SELECT 1 FROM corrected)
 		  AND (NOT EXISTS (SELECT 1 FROM previous) OR EXISTS (SELECT 1 FROM closed))`,
 		project, observation, result.ObservedAt, metadata.Title, metadata.Description, metadata.Instructions, objectOf(attributes).SHA256, thumbnail)
@@ -66,7 +67,7 @@ func publishProjectFields(ctx context.Context, tx *sql.Tx, project, observation 
 	if thumbnail != nil {
 		// 内容未变的缩略图仍以本次成功验证时的 modified 为复用依据。
 		if _, err = tx.ExecContext(ctx, `
-			UPDATE mirror.project_attribute_history SET source_observation_id=$2
+			UPDATE mirror.project_attribute_history SET thumbnail_observation_id=$2
 			WHERE project_id=$1 AND valid_to IS NULL AND thumbnail_blob_id=$3`, project, observation, thumbnail); err != nil {
 			return err
 		}

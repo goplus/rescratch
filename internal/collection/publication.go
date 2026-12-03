@@ -20,6 +20,7 @@ import (
 type SnapshotPublisher struct {
 	Postgres Postgres
 	Archive  HTTPArchive
+	repair   func(context.Context, model.SyncCommitPlan, []model.RepositoryFile, File) error
 	// Write 在同一事务中写业务映射，返回本轮观察 ID。没有观察时返回 nil。
 	Write func(context.Context, *sql.Tx, uuid.UUID, int64, Result, *string) (*int64, error)
 }
@@ -177,22 +178,48 @@ func (p SnapshotPublisher) submit(ctx context.Context, plan model.SyncCommitPlan
 	if err := json.Unmarshal(plan.Publication, &result); err != nil {
 		return fmt.Errorf("decode saved publication: %w", err)
 	}
-	return retryPublication(ctx, func(err error) bool {
+	files, digest, err := snapshotManifest(plan)
+	if err != nil {
+		return err
+	}
+	err = retryPublication(ctx, func(err error) bool {
 		return errors.Is(err, errArchiveUnavailable) || transientPG(err)
 	}, func() error {
-		commit, err := p.Archive.commitSnapshot(ctx, plan)
-		switch {
-		case errors.Is(err, errSnapshotRefConflict):
-			// CAS 冲突已有明确结果，可以结算任务并删除计划。
-			failed := Result{Status: model.CollectionResultFailed, ErrorCode: "REF_CONFLICT",
-				ObservedAt: result.ObservedAt, Modified: result.Modified, Metadata: result.Metadata, RepoID: result.RepoID}
-			return p.finish(ctx, plan.RunID, plan.ProjectID, failed, nil)
-		case err != nil:
-			return err
-		default:
-			return p.finish(ctx, plan.RunID, plan.ProjectID, result, &commit)
+		commit, err := p.Archive.commitSnapshot(ctx, plan, digest)
+		if errors.Is(err, errSnapshotObjectRequired) && p.repair != nil {
+			repairErr := retryPublication(ctx, func(err error) bool {
+				return errors.Is(err, errArchiveUnavailable) || transientPG(err)
+			}, func() error {
+				return p.repair(ctx, plan, files, result.Source)
+			})
+			var pause *RetryAfterError
+			if errors.As(repairErr, &pause) || ctx.Err() != nil || transientPG(repairErr) {
+				return repairErr
+			}
+			if repairErr != nil {
+				return errSnapshotObjectRequired
+			}
+			// 补传只恢复计划中的对象，仍用原请求和 operationId 提交。
+			commit, err = p.Archive.commitSnapshot(ctx, plan, digest)
 		}
+		if err != nil {
+			return err
+		}
+		return p.finish(ctx, plan.RunID, plan.ProjectID, result, &commit)
 	})
+	var code string
+	switch {
+	case errors.Is(err, errSnapshotRefConflict):
+		code = "REF_CONFLICT"
+	case errors.Is(err, errSnapshotObjectRequired):
+		code = "OBJECT_REQUIRED"
+	default:
+		return err
+	}
+	// Storage 已明确拒绝提交，可结算失败并继续原轮次。
+	failed := Result{Status: model.CollectionResultFailed, ErrorCode: code,
+		ObservedAt: result.ObservedAt, Modified: result.Modified, Metadata: result.Metadata, RepoID: result.RepoID}
+	return p.finishWithRetry(ctx, plan.RunID, plan.ProjectID, failed, nil)
 }
 
 func (p SnapshotPublisher) finishWithRetry(ctx context.Context, run uuid.UUID, project int64, result Result, commit *string) error {

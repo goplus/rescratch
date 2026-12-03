@@ -19,7 +19,7 @@ var (
 	sha256Pattern     = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
-func canonicalManifest(files []model.RepositoryFile) ([]byte, string, error) {
+func CanonicalManifest(files []model.RepositoryFile) ([]byte, string, error) {
 	if files == nil {
 		return nil, "", fmt.Errorf("%w: files must be an array", ErrInvalidArgument)
 	}

@@ -35,7 +35,7 @@ func (p Postgres) projectState(ctx context.Context, project int64) (ProjectState
 		) a ON true
 		LEFT JOIN mirror.project_attribute_history h ON h.project_id=p.project_id AND h.valid_to IS NULL
 		LEFT JOIN mirror.blobs b ON b.blob_id=h.thumbnail_blob_id AND b.verification_status='verified'
-		LEFT JOIN mirror.observations t ON t.observation_id=h.source_observation_id
+		LEFT JOIN mirror.observations t ON t.observation_id=h.thumbnail_observation_id
 		LEFT JOIN mirror.pending_source_retries pending ON pending.project_id=target.project_id`, project).
 		Scan(&state.Exists, &state.RepoID, &state.CommitID, &version, &state.Format, &state.VerifiedModified, &files, &assets,
 			&thumbnail, &thumbnailSize, &state.ThumbnailModified,

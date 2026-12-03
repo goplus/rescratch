@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/goplus/rescratch/internal/storage"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -24,6 +25,16 @@ type HTTPArchive struct {
 
 var repositoryID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 var objectDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func snapshotManifest(plan model.SyncCommitPlan) ([]model.RepositoryFile, string, error) {
+	var request snapshotRequest
+	if err := json.Unmarshal(plan.Request, &request); err != nil {
+		return nil, "", fmt.Errorf("decode saved snapshot request: %w", err)
+	}
+	_, digest, err := storage.CanonicalManifest(request.Files)
+	return request.Files, digest, err
+}
+
 var errArchiveUnavailable = errors.New("Storage temporarily unavailable")
 
 func storageStatus(operation string, status int) error {
@@ -211,7 +222,7 @@ func (a HTTPArchive) mainHead(ctx context.Context, repo string) (*string, error)
 	return id, nil
 }
 
-func (a HTTPArchive) commitSnapshot(ctx context.Context, plan model.SyncCommitPlan) (string, error) {
+func (a HTTPArchive) commitSnapshot(ctx context.Context, plan model.SyncCommitPlan, treeDigest string) (string, error) {
 	if !repositoryID.MatchString(plan.OperationID) {
 		return "", errors.New("invalid Storage operation ID")
 	}
@@ -229,7 +240,7 @@ func (a HTTPArchive) commitSnapshot(ctx context.Context, plan model.SyncCommitPl
 			TreeDigest  string `json:"treeDigest"`
 		}
 		if err := decoder.Decode(&receipt); err != nil || receipt.OperationID != plan.OperationID ||
-			!repositoryID.MatchString(receipt.CommitID) || !objectDigest.MatchString(receipt.TreeDigest) {
+			!repositoryID.MatchString(receipt.CommitID) || receipt.TreeDigest != treeDigest {
 			// 收不到完整回执时，Storage 可能已经提交，必须用原操作重试。
 			return "", fmt.Errorf("%w: invalid Storage commit receipt", errArchiveUnavailable)
 		}

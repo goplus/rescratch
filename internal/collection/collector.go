@@ -102,12 +102,11 @@ func (c Collector) runRoundLocked(ctx context.Context, pg Postgres, run uuid.UUI
 		if c.Snapshots.Postgres.DB != pg.DB {
 			return errors.New("snapshot publication requires the collection database")
 		}
-		c.Publish = c.Snapshots.Publish
 		if c.State == nil {
 			c.State = pg.projectState
 		}
 	}
-	if c.MetadataTTL <= 0 || c.Archive == nil || c.State == nil || c.Publish == nil || c.PutThumbnail == nil {
+	if c.MetadataTTL <= 0 || c.Archive == nil || c.State == nil || (c.Publish == nil && c.Snapshots == nil) || c.PutThumbnail == nil {
 		return errors.New("collection requires positive metadata TTL, Storage and all publication callbacks")
 	}
 	// 整轮持有同一把锁，确保恢复不会重置仍在执行的任务。
@@ -132,6 +131,12 @@ func (c Collector) runRoundLocked(ctx context.Context, pg Postgres, run uuid.UUI
 			resumeAt = until
 		}
 		pauseMu.Unlock()
+	}
+	if c.Snapshots != nil {
+		publisher := *c.Snapshots
+		publisher.repair = c.repairSnapshot
+		c.Snapshots = &publisher
+		c.Publish = publisher.Publish
 	}
 	queue := NewQueue(capacity, pg.Statuses)
 	err = queue.Run(ctx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
@@ -220,7 +225,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 		}
 	}
 	result.setMetadata(metadata)
-	if state.Pending != nil || !sameModified(state.VerifiedModified, metadata.modified) || len(state.Files) != len(state.Assets)+1 ||
+	if pendingMatches(state.Pending, metadata.modified) || !sameModified(state.VerifiedModified, metadata.modified) || len(state.Files) != len(state.Assets)+1 ||
 		state.Source.SHA256 == "" || (c.Snapshots != nil && state.CommitID == "") || !sameModified(state.ThumbnailModified, metadata.modified) || state.Thumbnail.SHA256 == "" {
 		return result, metadata, state, nil
 	}
@@ -252,6 +257,10 @@ func (r *Result) setMetadata(metadata *CheckedScratchMetadata) {
 	r.Metadata = metadata.snapshot
 	r.ObservedAt = metadata.observedAt
 	r.Modified = metadata.modified
+}
+
+func pendingMatches(pending *model.PendingSourceRetry, modified *time.Time) bool {
+	return pending != nil && sameModified(pending.Modified, modified)
 }
 
 func sameModified(a, b *time.Time) bool { return a != nil && b != nil && a.Equal(*b) }
@@ -331,7 +340,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 	r.Files = []File{source}
 	r.Assets = assets
 	for _, name := range assets {
-		object, missing, err := c.asset(ctx, key, r.RepoID, name)
+		object, missing, err := c.asset(ctx, key, r.RepoID, name, nil)
 		if err != nil && !errors.Is(err, errArchiveUnavailable) {
 			return err
 		}
@@ -391,20 +400,18 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 }
 
 func (c Collector) source(ctx context.Context, key requestKey, metadata *CheckedScratchMetadata, state ProjectState, r *Result) ([]byte, File, []string, error) {
-	if pending := state.Pending; pending != nil {
-		if sameModified(pending.Modified, metadata.modified) {
-			_, available, err := c.Archive.Check(ctx, pending.RepoID, "sha256", pending.SourceSHA256)
-			if err != nil {
+	if pending := state.Pending; pendingMatches(pending, metadata.modified) {
+		_, available, err := c.Archive.Check(ctx, pending.RepoID, "sha256", pending.SourceSHA256)
+		if err != nil {
+			return nil, File{}, nil, err
+		}
+		if available {
+			data, ok, err := c.Archive.Read(ctx, pending.RepoID, pending.SourceSHA256)
+			if err != nil && !errors.Is(err, errArchiveUnavailable) {
 				return nil, File{}, nil, err
 			}
-			if available {
-				data, ok, err := c.Archive.Read(ctx, pending.RepoID, pending.SourceSHA256)
-				if err != nil && !errors.Is(err, errArchiveUnavailable) {
-					return nil, File{}, nil, err
-				}
-				if ok && objectOf(data).SHA256 == pending.SourceSHA256 {
-					return data, File{}, nil, nil
-				}
+			if ok && objectOf(data).SHA256 == pending.SourceSHA256 {
+				return data, File{}, nil, nil
 			}
 		}
 		// 待补源码无法复用时以当前上游原件重新核验。
@@ -455,10 +462,10 @@ func (c Collector) source(ctx context.Context, key requestKey, metadata *Checked
 
 var assetName = regexp.MustCompile(`^[a-f0-9]{32}[.][a-z0-9]{1,16}$`)
 
-func (c Collector) asset(ctx context.Context, key requestKey, repo, name string) (Object, model.MissingAssetReason, error) {
+func (c Collector) asset(ctx context.Context, key requestKey, repo, name string, expected *Object) (Object, model.MissingAssetReason, error) {
 	digest := name[:32]
 	object, ok, err := c.Archive.Check(ctx, repo, "md5", digest)
-	if err != nil || ok {
+	if err != nil || ok && (expected == nil || object == *expected) {
 		return object, "", err
 	}
 	type location struct {
@@ -470,6 +477,9 @@ func (c Collector) asset(ctx context.Context, key requestKey, repo, name string)
 	for _, loc := range []location{{model.EndpointAsset, c.Scratch.AssetURL}, {model.EndpointAssetBackup, c.Scratch.BackupURL}} {
 		out, err := c.Scratch.get(ctx, key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) string {
 			if fmt.Sprintf("%x", md5.Sum(data)) != digest {
+				return "ASSET_HASH_MISMATCH"
+			}
+			if expected != nil && objectOf(data) != *expected {
 				return "ASSET_HASH_MISMATCH"
 			}
 			return ""
