@@ -55,6 +55,10 @@ module.exports = async function ({ github, context, core }) {
   }
   if (coverage == null) coverage = (await report(`/commits/${sha}/`))?.totals?.coverage;
 
+  if (hasPatchLines(patch)) {
+    core.info(`Codecov ${sha}: patch=${patch.coverage}% hits=${patch.hits} misses=${patch.misses} partials=${patch.partials}`);
+  }
+
   const issue = { owner, repo, issue_number: number };
   const comments = await github.paginate(github.rest.issues.listComments, issue);
   const existing = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker));
