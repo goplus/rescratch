@@ -76,7 +76,11 @@ func run() error {
 		return err
 	}
 	defer closeReader()
-	handler, err := webserver.NewHandler(reader, *fixture != "")
+	adminAuth, err := administratorAuthorizer()
+	if err != nil {
+		return err
+	}
+	handler, err := webserver.NewHandler(reader, *fixture != "", webserver.WithAdminAuthorizer(adminAuth))
 	if err != nil {
 		return err
 	}
@@ -163,12 +167,27 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 		if err == nil {
 			err = reader.CheckHistory(check)
 		}
+		if err == nil {
+			err = reader.CheckExport(check)
+		}
+		if err == nil {
+			err = reader.CheckAdmin(check)
+		}
 	}
 	if err != nil {
 		_ = db.Close()
 		return nil, nil, fmt.Errorf("project database is unavailable or mirror schema is not ready: %w", err)
 	}
 	return reader, func() { _ = db.Close() }, nil
+}
+
+// 管理 token 仅从部署环境读取；未配置时管理请求拒绝认证。
+func administratorAuthorizer() (webserver.AdminAuthorizer, error) {
+	token, ok := os.LookupEnv("RESCRATCH_ADMIN_TOKEN")
+	if !ok {
+		return nil, nil
+	}
+	return webserver.NewTokenAuthorizer(token)
 }
 
 func openDatabase(path string, readOnly bool) (*sql.DB, time.Duration, error) {

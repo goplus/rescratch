@@ -125,3 +125,33 @@ func TestOpenReaderConfigurationDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestAdministratorTokenEnvironment(t *testing.T) {
+	t.Setenv("RESCRATCH_ADMIN_TOKEN", "test-token")
+	if err := os.Unsetenv("RESCRATCH_ADMIN_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := administratorAuthorizer()
+	if err != nil || auth != nil {
+		t.Fatal("absent token must leave administration unauthenticated")
+	}
+	t.Setenv("RESCRATCH_ADMIN_TOKEN", "")
+	if _, err := administratorAuthorizer(); err == nil {
+		t.Fatal("explicit empty token must fail startup")
+	}
+	t.Setenv("RESCRATCH_ADMIN_TOKEN", "short")
+	if _, err := administratorAuthorizer(); err == nil {
+		t.Fatal("short administrator token must fail startup")
+	}
+	t.Setenv("RESCRATCH_ADMIN_TOKEN", "temporary-admin-token")
+	auth, err = administratorAuthorizer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := auth.Authorize(context.Background(), "temporary-admin-token"); err != nil || !ok {
+		t.Fatal("configured token not accepted")
+	}
+	if _, err := auth.Authorize(context.Background(), "other-token"); err == nil {
+		t.Fatal("wrong token accepted")
+	}
+}
