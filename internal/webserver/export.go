@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,18 +54,22 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, err)
 		return
 	}
+	if plan.Manifest.ProjectID != id || !strings.HasPrefix(plan.Manifest.VersionID, prefix) {
+		s.readError(w, r, ErrStorageUnavailable)
+		return
+	}
 	archive, err := pack.Prepare(plan)
 	if err != nil {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	// 完整性优先于条件请求，即使客户端已有旧缓存也不能绕过缺件判断。
-	if archive.Incomplete() && !allow {
-		writeError(w, r, 409, "VERSION_INCOMPLETE", "version contains unavailable assets")
-		return
-	}
 	if s.archive == nil {
 		s.readError(w, r, ErrStorageUnavailable)
+		return
+	}
+	// 已有清单先确认读取器装配；缺件判断仍早于缓存条件比较。
+	if archive.Incomplete() && !allow {
+		writeError(w, r, 409, "VERSION_INCOMPLETE", "version contains unavailable assets")
 		return
 	}
 	w.Header().Set("ETag", archive.ETag())

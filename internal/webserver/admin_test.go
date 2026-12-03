@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	api "github.com/goplus/rescratch/api/web"
 )
 
 type authorizerFunc func(context.Context, string) (bool, error)
@@ -79,16 +82,88 @@ func TestAdminAuthenticationAndParameterBoundary(t *testing.T) {
 	assertError(t, request(t, content, "GET", "/api/v1/admin/collection-runs"), 404, "ROUTE_NOT_FOUND")
 }
 
+func TestAdminTokenLengthLimits(t *testing.T) {
+	for _, length := range []int{0, 1, adminTokenMinBytes - 1, adminTokenMaxBytes + 1} {
+		if _, err := NewTokenAuthorizer(strings.Repeat("x", length)); err == nil {
+			t.Fatalf("invalid token length accepted: %d", length)
+		}
+	}
+	for _, length := range []int{adminTokenMinBytes, adminTokenMaxBytes} {
+		token := strings.Repeat("x", length)
+		auth, err := NewTokenAuthorizer(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := auth.Authorize(context.Background(), token); err != nil || !ok {
+			t.Fatal("boundary-length token rejected")
+		}
+		reader, _ := historyFixture(t)
+		h, err := NewHandler(reader, false, WithAdminAuthorizer(auth))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/api/v1/admin/collection-runs", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		assertError(t, w, 503, "SERVICE_UNAVAILABLE")
+	}
+}
+
+func TestPostgreSQLRequestStatsRefreshCache(t *testing.T) {
+	reader, tx, _ := stage3Database(t)
+	auth, err := NewTokenAuthorizer("audit-token-123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s *server
+	h, err := NewHandler(reader, false, WithAdminAuthorizer(auth), func(value *server) { s = value })
+	if err != nil {
+		t.Fatal(err)
+	}
+	getCount := func() int64 {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/api/v1/admin/collection-runs/"+run1+"/request-stats", nil)
+		r.Header.Set("Authorization", "Bearer audit-token-123456")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var result api.GetRunRequestStatsResponse
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("stats HTTP failed: %d %s", w.Code, w.Body.String())
+		}
+		for _, item := range result.Items {
+			if item.EndpointKind == "metadata" {
+				return item.RequestCount
+			}
+		}
+		t.Fatal("metadata group not found")
+		return 0
+	}
+	before := getCount()
+	if _, err := tx.Exec(`INSERT INTO mirror.request_attempts VALUES(900,'00000000-0000-0000-0000-000000000001','metadata',200,0,0,0,0,'internal target')`); err != nil {
+		t.Fatal(err)
+	}
+	if getCount() != before {
+		t.Fatal("repeated refresh bypassed the short-lived audit cache")
+	}
+	s.statsCache.mu.Lock()
+	s.statsCache.entries[run1].expires = time.Time{}
+	s.statsCache.mu.Unlock()
+	if getCount() != before+1 {
+		t.Fatal("expired statistics must include newly written real audit rows")
+	}
+}
+
 func TestPostgreSQLAdminHTTPPagination(t *testing.T) {
 	reader, _, _ := stage3Database(t)
-	auth, _ := NewTokenAuthorizer("audit-token")
+	auth, _ := NewTokenAuthorizer("audit-token-123456")
 	h, err := NewHandler(reader, false, WithAdminAuthorizer(auth))
 	if err != nil {
 		t.Fatal(err)
 	}
 	get := func(path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", path, nil)
-		r.Header.Set("Authorization", "Bearer audit-token")
+		r.Header.Set("Authorization", "Bearer audit-token-123456")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w

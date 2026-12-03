@@ -28,7 +28,7 @@ curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaa
 
 | 条件 | HTTP / code | 行为 |
 | --- | --- | --- |
-| 有已登记缺件，未允许缺件 | 409 VERSION_INCOMPLETE | 不读取文件正文；即使 If-None-Match 匹配也返回 409 |
+| 读取器已装配，有已登记缺件，未允许缺件 | 409 VERSION_INCOMPLETE | 不读取文件正文；即使 If-None-Match 匹配也返回 409 |
 | 可以导出且 If-None-Match 匹配 | 304 | 返回本次弱 ETag，无正文，不打开 Storage 对象 |
 | 可以导出且无匹配缓存 | 200 | 流式 ZIP，包含原件、可用素材、版本说明及存在的脱敏元数据 |
 
@@ -42,7 +42,7 @@ Cache-Control: private, no-cache
 X-Content-Type-Options: nosniff
 ```
 
-304 也返回 ETag 和 private, no-cache。原件的强 ETag 与 ZIP 的弱 ETag 不是同一个值。条件比较支持弱/强形式、多个标签和 `*`，仍先检查完整性、对象记录和读取器装配。未装配文件读取器时，普通与条件导出均返回 503。
+304 也返回 ETag 和 private, no-cache。原件的强 ETag 与 ZIP 的弱 ETag 不是同一个值。条件比较支持弱/强形式、多个标签和 `*`。有效清单先检查读取器装配，再判断完整性，最后比较缓存条件。未装配读取器时，完整或缺件清单的普通与条件导出均为 503；项目/版本未找到仍保留对应 404。
 
 ## 固定清单、版本说明与布局
 
@@ -60,7 +60,7 @@ X-Content-Type-Options: nosniff
 | source/project.json | 首次观察该源码时有效的脱敏非 stats 元数据快照；没有快照时省略 |
 | source/version.json | 本服务生成的版本说明，始终存在 |
 
-元数据取 `raw_metadata_snapshots.observed_at <= project_versions.first_seen_at` 的最近记录，不用当前元数据覆盖历史。上游 token 必须已由写入方移除；Web 只消费已归档并校验的对象，不接受客户端指定原始元数据或 Kodo key。
+元数据取 `raw_metadata_snapshots.observed_at <= project_versions.first_seen_at` 的最近记录，不用当前元数据覆盖历史。上游 token 必须已由写入方移除；Web 只消费已归档并校验的对象，不接受客户端指定原始元数据或 Kodo key。source/project.json 限制 8 MiB，在写 ZIP 条目前核对大小、摘要并解析为单个 JSON 对象；拒绝任意层级的 project_token 键（含 Unicode 转义），不重新序列化安全的原始字节。这是写入侧脱敏之外的防线，源码和素材仍流式传输，不适用该元数据大小限制。
 
 source/version.json：
 
@@ -78,7 +78,7 @@ source/version.json：
 }
 ```
 
-assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost。两者按 md5ext 排序，空值为 []；旧轮次的缺件快照不随补件更新。包内所有条目按路径排序，统一时间戳为 1980-01-01 UTC、权限为 0644、压缩为 Deflate 默认级别。路径只允许格式对应的原件路径、两条 source 路径和完整校验的 md5ext，拒绝重复路径与路径穿越。
+assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost。两者按 md5ext 排序，空值为 []；导出说明反映请求时已固定的素材状态，补件后下一次导出会更新。历史轮次的缺件仍独立保存在采集结果中。包内条目按路径排序，时间戳为 1980-01-01 UTC、权限为 0644，使用 archive/zip 默认的 Deflate 压缩器。路径只允许格式对应的原件路径、两条 source 路径和已校验 md5ext，拒绝重复路径与路径穿越；导出计划仅接受文档列出的五种格式，素材摘要必须为文件名 MD5，源码与元数据为 SHA-256。
 
 弱 ETag 的输入使用固定字段顺序 JSON：layoutVersion、按路径排序的 files（每项 path、hashAlgorithm、contentHash），以及完整版本说明 manifest，再计算 SHA-256。只使用数据库登记的内容身份，不读对象正文；blobId、物理地址和 ZIP 编码细节不参与。素材补齐时，即使源码 hash 不变，文件清单与缺件说明变化仍生成新 ETag 和新包。
 
@@ -90,7 +90,8 @@ assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost
 | 404 | PROJECT_NOT_FOUND / VERSION_NOT_FOUND | 项目或源码版本不存在 |
 | 409 | AMBIGUOUS_VERSION_PREFIX | 前缀不唯一 |
 | 409 | VERSION_INCOMPLETE | 默认不允许缺件导出 |
-| 503 | SERVICE_UNAVAILABLE | 查询/文件读取器未装配，查询失败，引用不一致，未验证或已丢失对象 |
+| 503 | SERVICE_UNAVAILABLE | 查询/文件读取器未装配，查询失败，引用不一致，未验证对象 |
+| 503 | SERVICE_UNAVAILABLE + `details.reason=ARCHIVED_OBJECT_LOST` | 已登记可读对象在 Storage 中丢失 |
 
 已登记可读对象丢失按存储故障处理，不当作允许缺件的省略项。首个对象打开前失败且响应尚未输出时返回 503；输出后失败中断下载，不追加 JSON，不写完整 ZIP 中央目录。打包逐文件核对原始大小与 SHA-256/MD5；数据伴随读取校验错误、长度或摘要不符都不能完成 ZIP。客户端须先写临时文件，完整校验 ZIP（含结束目录及各条目 CRC）后再发布目标文件。
 

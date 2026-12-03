@@ -23,7 +23,6 @@ var (
 	ErrStorageUnavailable = errors.New("archive reader unavailable")
 	ErrArchivedObjectLost = errors.New("archived object lost")
 	versionPattern        = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
-	assetPattern          = regexp.MustCompile(`^[0-9a-f]{32}[.][a-z0-9]{1,16}$`)
 )
 
 // HistoryFilter 的 BeforeAt/BeforeObservationID 是倒序分页完整排序键，Limit 包含探测下一页的一行。

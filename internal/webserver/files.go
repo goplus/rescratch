@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
 // BlobReader 由 Storage 适配器实现。必须读取指定不可变对象，恢复原始字节、
@@ -82,7 +84,7 @@ func (s *server) assetFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("md5ext")
-	if !assetPattern.MatchString(name) {
+	if !scratch.ValidMD5Ext(name) {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid asset filename")
 		return
 	}

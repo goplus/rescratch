@@ -3,7 +3,7 @@ package export
 
 import (
 	"archive/zip"
-	"compress/flate"
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -17,10 +17,13 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
 var hex256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
-var assetName = regexp.MustCompile(`^[0-9a-f]{32}[.][a-z0-9]{1,16}$`)
+
+// MaxMetadataBytes 限制公开元数据的内存预检大小，源码与素材仍流式读取。
+const MaxMetadataBytes = 8 << 20
 
 // File 固定包内路径、内容身份及本地对象引用；不输出到客户端。
 type File struct {
@@ -52,6 +55,11 @@ func Prepare(plan Plan) (*Archive, error) {
 	if m.LayoutVersion != 1 || m.ProjectID <= 0 || !hex256.MatchString(m.VersionID) || m.FirstObservedAt.IsZero() {
 		return nil, errors.New("invalid export manifest")
 	}
+	switch m.Format {
+	case "scratch3_json", "scratch2_json", "sb2_zip", "scratch1_binary", "unknown":
+	default:
+		return nil, errors.New("unsupported project format")
+	}
 	m.FirstObservedAt = m.FirstObservedAt.UTC()
 	m.Assets = append([]string{}, m.Assets...)
 	m.MissingAssets = append([]api.MissingAssetResponse{}, m.MissingAssets...)
@@ -60,7 +68,7 @@ func Prepare(plan Plan) (*Archive, error) {
 	assets := map[string]bool{}
 	missing := map[string]bool{}
 	for _, name := range m.Assets {
-		if !assetName.MatchString(name) || assets[name] {
+		if !scratch.ValidMD5Ext(name) || assets[name] {
 			return nil, errors.New("invalid asset list")
 		}
 		assets[name] = true
@@ -86,7 +94,7 @@ func Prepare(plan Plan) (*Archive, error) {
 				return nil, errors.New("invalid file digest")
 			}
 		case "md5":
-			if len(f.ContentHash) != 32 || !assetName.MatchString(f.ContentHash+".x") {
+			if !scratch.ValidMD5Ext(f.ContentHash + ".x") {
 				return nil, errors.New("invalid file digest")
 			}
 		default:
@@ -97,12 +105,12 @@ func Prepare(plan Plan) (*Archive, error) {
 				return nil, errors.New("source identity mismatch")
 			}
 		} else if f.Path == "source/project.json" {
-			if f.HashAlgorithm != "sha256" {
+			if f.HashAlgorithm != "sha256" || f.ByteSize > MaxMetadataBytes {
 				return nil, errors.New("metadata identity mismatch")
 			}
 		} else if !assets[f.Path] || missing[f.Path] {
 			return nil, errors.New("unexpected export path")
-		} else if f.HashAlgorithm == "md5" && f.ContentHash != f.Path[:32] {
+		} else if f.HashAlgorithm != "md5" || f.ContentHash != f.Path[:32] {
 			return nil, errors.New("asset identity mismatch")
 		}
 	}
@@ -158,7 +166,7 @@ func (a *Archive) Incomplete() bool { return a.incomplete }
 // Write 逐文件读取并验证摘要、长度；任何错误都不写 ZIP 中央目录，避免伪成功。
 func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Context, File) (io.ReadCloser, error)) error {
 	z := zip.NewWriter(out)
-	z.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) { return flate.NewWriter(w, flate.DefaultCompression) })
+	buf := make([]byte, 32<<10)
 	// 生成的版本说明也参与按路径排序。
 	entries := append([]File{}, a.files...)
 	entries = append(entries, File{Path: "source/version.json"})
@@ -178,6 +186,24 @@ func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Co
 				return errors.New("nil object stream")
 			}
 		}
+		// 公开元数据在写入 ZIP 前完成摘要、JSON 和敏感键检查，避免失败包泄露字节。
+		var metadata []byte
+		if file.Path == "source/project.json" {
+			var checked bytes.Buffer
+			err := writeObject(ctx, &checked, body, file, buf)
+			closeErr := body.Close()
+			if err != nil {
+				return err
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			metadata = checked.Bytes()
+			if err := validateMetadata(metadata); err != nil {
+				return err
+			}
+			body = nil
+		}
 		header := &zip.FileHeader{Name: file.Path, Method: zip.Deflate}
 		header.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
 		header.SetMode(0644)
@@ -188,13 +214,19 @@ func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Co
 			}
 			return err
 		}
+		if metadata != nil {
+			if _, err := entry.Write(metadata); err != nil {
+				return err
+			}
+			continue
+		}
 		if body == nil {
 			if _, err := entry.Write(a.manifest); err != nil {
 				return err
 			}
 			continue
 		}
-		err = writeObject(ctx, entry, body, file)
+		err = writeObject(ctx, entry, body, file, buf)
 		closeErr := body.Close()
 		if err != nil {
 			return err
@@ -206,14 +238,13 @@ func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Co
 	return z.Close()
 }
 
-func writeObject(ctx context.Context, out io.Writer, body io.Reader, file File) error {
+func writeObject(ctx context.Context, out io.Writer, body io.Reader, file File, buf []byte) error {
 	var digest hash.Hash
 	if file.HashAlgorithm == "md5" {
 		digest = md5.New()
 	} else {
 		digest = sha256.New()
 	}
-	buf := make([]byte, 32<<10)
 	var size int64
 	for {
 		if err := ctx.Err(); err != nil {

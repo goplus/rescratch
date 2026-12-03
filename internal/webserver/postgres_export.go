@@ -116,6 +116,8 @@ func (s *PostgreSQLReader) CheckExport(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	return rows.Err()
 }

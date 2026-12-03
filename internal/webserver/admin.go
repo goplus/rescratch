@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ import (
 var ErrUnauthenticated = errors.New("unauthenticated")
 var ErrCollectionRunNotFound = errors.New("collection run not found")
 
+const adminTokenMinBytes = 16
+const adminTokenMaxBytes = 4096
+
 // AdminAuthorizer 验证身份并返回管理查询权限；无效身份返回 ErrUnauthenticated。
 type AdminAuthorizer interface {
 	Authorize(context.Context, string) (bool, error)
@@ -27,7 +31,7 @@ type tokenAuthorizer struct{ digest [32]byte }
 
 // NewTokenAuthorizer 仅在内存保存摘要，原始 token 不进入日志或响应。
 func NewTokenAuthorizer(token string) (AdminAuthorizer, error) {
-	if token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n") {
+	if len(token) < adminTokenMinBytes || len(token) > adminTokenMaxBytes || strings.ContainsAny(token, " \t\r\n") {
 		return nil, errors.New("invalid administrator token configuration")
 	}
 	return &tokenAuthorizer{digest: sha256.Sum256([]byte(token))}, nil
@@ -78,7 +82,7 @@ func (s *server) adminHandler() http.Handler {
 	})
 	return s.query(func(w http.ResponseWriter, r *http.Request) {
 		values := r.Header.Values("Authorization")
-		if s.authorizer == nil || len(values) != 1 || len(values[0]) > 4103 {
+		if s.authorizer == nil || len(values) != 1 || len(values[0]) > len("Bearer ")+adminTokenMaxBytes {
 			s.unauthenticated(w, r)
 			return
 		}
@@ -204,23 +208,24 @@ func (s *server) runList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, response)
 }
 
-func (s *server) runRequest(w http.ResponseWriter, r *http.Request, allowed ...string) (string, bool) {
+func (s *server) runRequest(w http.ResponseWriter, r *http.Request, allowed ...string) (string, url.Values, bool) {
 	if !getOnly(w, r) {
-		return "", false
+		return "", nil, false
 	}
 	id := r.PathValue("runId")
 	if !validRunID(id) {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "runId must be a canonical nonzero UUID")
-		return "", false
+		return "", nil, false
 	}
-	if _, err := queryValues(r, allowed...); err != nil {
+	values, err := queryValues(r, allowed...)
+	if err != nil {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid query parameters")
-		return "", false
+		return "", nil, false
 	}
-	return id, true
+	return id, values, true
 }
 func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.runRequest(w, r)
+	id, _, ok := s.runRequest(w, r)
 	if !ok {
 		return
 	}
@@ -236,11 +241,10 @@ func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 func (s *server) runResults(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.runRequest(w, r, "limit", "marker", "status")
+	id, q, ok := s.runRequest(w, r, "limit", "marker", "status")
 	if !ok {
 		return
 	}
-	q, _ := queryValues(r, "limit", "marker", "status")
 	_, present := q["limit"]
 	limit, err := parsePageLimit(q.Get("limit"), present)
 	status := q.Get("status")
@@ -277,7 +281,7 @@ func (s *server) runResults(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, response)
 }
 func (s *server) runStats(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.runRequest(w, r)
+	id, _, ok := s.runRequest(w, r)
 	if !ok {
 		return
 	}
@@ -285,7 +289,9 @@ func (s *server) runStats(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	result, err := s.admin.GetRunRequestStats(r.Context(), id)
+	result, err := s.statsCache.load(r.Context(), id, 128, 5*time.Second, func(ctx context.Context) (api.GetRunRequestStatsResponse, error) {
+		return s.admin.GetRunRequestStats(ctx, id)
+	})
 	if err != nil {
 		s.readError(w, r, err)
 		return

@@ -117,6 +117,8 @@ type server struct {
 	preview           bool
 	queryTimeout      time.Duration
 	streamIdleTimeout time.Duration
+	readyCache        queryCache[struct{}]
+	statsCache        queryCache[api.GetRunRequestStatsResponse]
 }
 
 // query 只约束业务查询；文件 handler 为定位查询单独创建短上下文。
@@ -307,29 +309,34 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	if err := s.reader.Check(ctx); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")
 		return
 	}
-	if s.history != nil {
-		if err := s.history.CheckHistory(ctx); err != nil {
-			s.readError(w, r, err)
-			return
-		}
-	}
-	if s.exports != nil {
-		if err := s.exports.CheckExport(ctx); err != nil {
-			s.readError(w, r, err)
-			return
-		}
-	}
-	if s.admin != nil {
-		if err := s.admin.CheckAdmin(ctx); err != nil {
-			s.readError(w, r, err)
-			return
-		}
-	}
 	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+// checkReady 五秒内复用探针结果，并将并发探针合并为同一次依赖检查。
+func (s *server) checkReady(ctx context.Context) error {
+	_, err := s.readyCache.load(ctx, "ready", 1, 5*time.Second, func(ctx context.Context) (struct{}, error) {
+		checks := []func(context.Context) error{s.reader.Check}
+		if s.history != nil {
+			checks = append(checks, s.history.CheckHistory)
+		}
+		if s.exports != nil {
+			checks = append(checks, s.exports.CheckExport)
+		}
+		if s.admin != nil {
+			checks = append(checks, s.admin.CheckAdmin)
+		}
+		for _, check := range checks {
+			if err := check(ctx); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, status int, code, message string) {

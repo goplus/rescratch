@@ -79,7 +79,7 @@ func TestExportHTTPFailureDoesNotFinishArchive(t *testing.T) {
 			defer srv.Close()
 			response, err := srv.Client().Get(srv.URL + "/api/v1/projects/1000/versions/" + reader.plan.Manifest.VersionID + "/export")
 			if err != nil {
-				return
+				t.Fatal(err)
 			}
 			defer response.Body.Close()
 			body, readErr := io.ReadAll(response.Body)
@@ -133,4 +133,57 @@ func TestExportETagVariantsAndMissingDependencies(t *testing.T) {
 	assertError(t, request(t, fixtureHandler(t), "GET", path), 503, "SERVICE_UNAVAILABLE")
 	content, _ := NewContentHandler(reader, false, blobs)
 	assertError(t, request(t, content, "GET", path), 404, "ROUTE_NOT_FOUND")
+}
+
+func TestExportRejectsMismatchedProjectPlan(t *testing.T) {
+	reader, data := testExportReader(t)
+	reader.plan.Manifest.ProjectID = 999
+	blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data[id])), nil
+	})
+	h, _ := NewHandler(reader, false, WithBlobReader(blobs))
+	assertError(t, request(t, h, "GET", "/api/v1/projects/1000/versions/"+reader.plan.Manifest.VersionID+"/export"), 503, "SERVICE_UNAVAILABLE")
+}
+
+func TestExportMissingReaderPrecedesIncompleteAndCacheChecks(t *testing.T) {
+	reader, _ := testExportReader(t)
+	name := strings.Repeat("d", 32) + ".svg"
+	reader.plan.Manifest.Assets = []string{name}
+	reader.plan.Manifest.MissingAssets = []api.MissingAssetResponse{{MD5Ext: name, Reason: "missing"}}
+	h, err := NewHandler(reader, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := "/api/v1/projects/1000/versions/" + reader.plan.Manifest.VersionID + "/export"
+	for _, suffix := range []string{"", "?allowIncomplete=true"} {
+		for _, tag := range []string{"", "*"} {
+			r := httptest.NewRequest("GET", route+suffix, nil)
+			if tag != "" {
+				r.Header.Set("If-None-Match", tag)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			assertError(t, w, 503, "SERVICE_UNAVAILABLE")
+			if w.Header().Get("ETag") != "" || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("unavailable export must not advertise a usable cache")
+			}
+		}
+	}
+}
+
+func TestExportRejectsMismatchedVersionPlan(t *testing.T) {
+	reader, data := testExportReader(t)
+	opened := false
+	blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
+		opened = true
+		return io.NopCloser(bytes.NewReader(data[id])), nil
+	})
+	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertError(t, request(t, h, "GET", "/api/v1/projects/1000/versions/"+strings.Repeat("f", 64)+"/export"), 503, "SERVICE_UNAVAILABLE")
+	if opened {
+		t.Fatal("mismatched source identity reached object storage")
+	}
 }

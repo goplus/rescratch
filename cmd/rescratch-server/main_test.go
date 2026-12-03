@@ -99,6 +99,10 @@ func TestAdministratorTokenEnvironment(t *testing.T) {
 	if _, err := administratorAuthorizer(); err == nil {
 		t.Fatal("explicit empty token must fail startup")
 	}
+	t.Setenv("RESCRATCH_ADMIN_TOKEN", "short")
+	if _, err := administratorAuthorizer(); err == nil {
+		t.Fatal("short administrator token must fail startup")
+	}
 	t.Setenv("RESCRATCH_ADMIN_TOKEN", "temporary-admin-token")
 	auth, err = administratorAuthorizer()
 	if err != nil {

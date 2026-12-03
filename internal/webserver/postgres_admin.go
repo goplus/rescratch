@@ -90,15 +90,13 @@ func (s *PostgreSQLReader) ListCollectionRunResults(ctx context.Context, id stri
 const requestStatsSQL = `SELECT EXISTS(SELECT 1 FROM mirror.collection_runs WHERE run_id=$1::uuid),
  COALESCE((SELECT jsonb_agg(jsonb_build_object('endpointKind',endpoint_kind,'requestCount',requests,
  'status2xxCount',s2xx,'status404Count',s404,'status429Count',s429,'status5xxCount',s5xx,
- 'firstByteP50Ms',fb50,'firstByteP95Ms',fb95,'durationP50Ms',d50,'durationP95Ms',d95,
+ 'firstByteP50Ms',fb[1],'firstByteP95Ms',fb[2],'durationP50Ms',duration[1],'durationP95Ms',duration[2],
  'responseBytes',bytes,'retryCount',retries) ORDER BY endpoint_kind)
  FROM (SELECT endpoint_kind,count(*) requests,count(*) FILTER(WHERE http_status BETWEEN 200 AND 299) s2xx,
  count(*) FILTER(WHERE http_status=404) s404,count(*) FILTER(WHERE http_status=429) s429,
  count(*) FILTER(WHERE http_status BETWEEN 500 AND 599) s5xx,
- percentile_disc(0.50) WITHIN GROUP(ORDER BY first_byte_ms) FILTER(WHERE first_byte_ms>=0) fb50,
- percentile_disc(0.95) WITHIN GROUP(ORDER BY first_byte_ms) FILTER(WHERE first_byte_ms>=0) fb95,
- percentile_disc(0.50) WITHIN GROUP(ORDER BY duration_ms) FILTER(WHERE duration_ms>=0) d50,
- percentile_disc(0.95) WITHIN GROUP(ORDER BY duration_ms) FILTER(WHERE duration_ms>=0) d95,
+ percentile_disc(ARRAY[0.50,0.95]) WITHIN GROUP(ORDER BY first_byte_ms) FILTER(WHERE first_byte_ms>=0) fb,
+ percentile_disc(ARRAY[0.50,0.95]) WITHIN GROUP(ORDER BY duration_ms) FILTER(WHERE duration_ms>=0) duration,
  COALESCE(sum(response_bytes),0) bytes,count(*) FILTER(WHERE retry_number>0) retries
  FROM mirror.request_attempts WHERE run_id=$1::uuid GROUP BY endpoint_kind) groups),'[]'::jsonb)`
 

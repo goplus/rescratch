@@ -146,6 +146,100 @@ func TestUnsafeAndInconsistentPlans(t *testing.T) {
 	}
 }
 
+func TestRejectUnknownFormatAndUnboundAssetDigest(t *testing.T) {
+	for _, format := range []string{"", "bad", "Scratch3", "zip"} {
+		plan, _ := exportFixture()
+		plan.Manifest.Format = format
+		if _, err := Prepare(plan); err == nil {
+			t.Fatalf("unsupported format accepted: %q", format)
+		}
+	}
+	plan, data := exportFixture()
+	digest := sha256.Sum256(data[2])
+	plan.Files[1].HashAlgorithm = "sha256"
+	plan.Files[1].ContentHash = hex.EncodeToString(digest[:])
+	if _, err := Prepare(plan); err == nil {
+		t.Fatal("SHA-256 cannot replace the md5ext identity check")
+	}
+	plan, _ = exportFixture()
+	plan.Files[1].ContentHash = strings.Repeat("0", 32)
+	if _, err := Prepare(plan); err == nil {
+		t.Fatal("asset digest must match its filename")
+	}
+	plan, _ = exportFixture()
+	plan.Files[2].ByteSize = MaxMetadataBytes + 1
+	if _, err := Prepare(plan); err == nil {
+		t.Fatal("metadata preflight must have a bounded size")
+	}
+}
+
+func TestMetadataRedactionBeforeWritingEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name, metadata string
+		valid          bool
+	}{
+		{"safe", ` {"id":100,"description":"project_token is a field name"} `, true},
+		{"safe nested", `{"targets":[{"name":"sprite"}],"zero":0}`, true},
+		{"literal key", `{"id":100,"project_token":"secret"}`, false},
+		{"escaped key", `{"project_\u0074oken":"secret"}`, false},
+		{"nested key", `{"nested":[{"project_token":"secret"}]}`, false},
+		{"key across read boundary", `{"pad":"` + strings.Repeat("x", (32<<10)-16) + `","project_token":"secret"}`, false},
+		{"malformed", `{"id":`, false},
+		{"two objects", `{} {}`, false},
+		{"non object", `[]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, data := exportFixture()
+			payload := []byte(tc.metadata)
+			data[3] = payload
+			digest := sha256.Sum256(payload)
+			plan.Files[2].ByteSize = int64(len(payload))
+			plan.Files[2].ContentHash = hex.EncodeToString(digest[:])
+			a, err := Prepare(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			err = a.Write(context.Background(), &out, func(_ context.Context, f File) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(data[f.BlobID])), nil
+			})
+			if tc.valid {
+				if err != nil {
+					t.Fatal(err)
+				}
+				z, e := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
+				if e != nil {
+					t.Fatal(e)
+				}
+				for _, entry := range z.File {
+					if entry.Name == "source/project.json" {
+						r, e := entry.Open()
+						if e != nil {
+							t.Fatal(e)
+						}
+						body, e := io.ReadAll(r)
+						_ = r.Close()
+						if e != nil || !bytes.Equal(body, payload) {
+							t.Fatal("metadata bytes changed")
+						}
+						return
+					}
+				}
+				t.Fatal("metadata entry missing")
+			}
+			if err == nil {
+				t.Fatal("unsafe metadata generated a complete archive")
+			}
+			if bytes.Contains(out.Bytes(), []byte("source/project.json")) {
+				t.Fatal("metadata ZIP entry was written before preflight")
+			}
+			if _, e := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len())); e == nil {
+				t.Fatal("unsafe metadata completed the ZIP")
+			}
+		})
+	}
+}
+
 type errorReader struct{ body []byte }
 
 func (r *errorReader) Read(p []byte) (int, error) {
