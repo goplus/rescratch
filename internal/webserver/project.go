@@ -124,7 +124,7 @@ type server struct {
 // query 只约束业务查询；文件 handler 为定位查询单独创建短上下文。
 func (s *server) query(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
+		ctx, cancel := context.WithTimeoutCause(r.Context(), s.queryTimeout, errServerQueryTimeout)
 		defer cancel()
 		next(w, r.WithContext(ctx))
 	}
@@ -307,7 +307,7 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	if !getOnly(w, r) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeoutCause(r.Context(), 3*time.Second, errServerQueryTimeout)
 	defer cancel()
 	if err := s.checkReady(ctx); err != nil {
 		writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")

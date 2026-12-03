@@ -24,8 +24,14 @@ const runSummaryProjection = `SELECT jsonb_strip_nulls(jsonb_build_object(
  FROM mirror.collection_run_results WHERE run_id=r.run_id) c ON true`
 
 func (s *PostgreSQLReader) ListCollectionRuns(ctx context.Context, f RunFilter) ([]api.CollectionRunSummaryResponse, error) {
-	rows, err := s.db.QueryContext(ctx, runSummaryProjection+` WHERE ($1::timestamptz IS NULL OR (r.started_at,r.run_id)<($1,$2::uuid))
- ORDER BY r.started_at DESC,r.run_id DESC LIMIT $3`, f.BeforeAt, nullableUUID(f.BeforeID), f.Limit)
+	args := []any{f.Limit}
+	where := ""
+	if f.BeforeAt != nil {
+		where = ` WHERE (r.started_at,r.run_id)<($2,$3::uuid)`
+		args = append(args, f.BeforeAt, f.BeforeID)
+	}
+	rows, err := s.db.QueryContext(ctx, runSummaryProjection+where+`
+ ORDER BY r.started_at DESC,r.run_id DESC LIMIT $1`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -44,13 +50,6 @@ func (s *PostgreSQLReader) ListCollectionRuns(ctx context.Context, f RunFilter) 
 	}
 	return items, rows.Err()
 }
-func nullableUUID(raw string) any {
-	if raw == "" {
-		return nil
-	}
-	return raw
-}
-
 func (s *PostgreSQLReader) GetCollectionRun(ctx context.Context, id string) (api.CollectionRunSummaryResponse, error) {
 	var raw []byte
 	err := s.db.QueryRowContext(ctx, runSummaryProjection+` WHERE r.run_id=$1::uuid`, id).Scan(&raw)

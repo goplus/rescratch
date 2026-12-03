@@ -7,7 +7,8 @@ import (
 
 // 完整 hash 使用主键条件；前缀最多取两项，只为区分唯一和冲突。
 const fileVersionCTE = `WITH matches AS (
- SELECT version_id,format,byte_size,project_blob_id FROM mirror.project_versions
+ SELECT project_id,version_id,format,byte_size,project_blob_id,first_seen_at,
+ asset_count,missing_asset_count,complete FROM mirror.project_versions
  WHERE project_id=$1 AND (version_id=$2 OR (length($2)<64 AND left(version_id,length($2))=$2))
  ORDER BY version_id LIMIT 2), selected AS (SELECT * FROM matches LIMIT 1)
 `

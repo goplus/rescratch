@@ -180,6 +180,7 @@ func TestMetadataRedactionBeforeWritingEntry(t *testing.T) {
 	}{
 		{"safe", ` {"id":100,"description":"project_token is a field name"} `, true},
 		{"safe nested", `{"targets":[{"name":"sprite"}],"zero":0}`, true},
+		{"too deeply nested", `{"a":` + strings.Repeat("[", maxMetadataDepth) + `0` + strings.Repeat("]", maxMetadataDepth) + `}`, false},
 		{"literal key", `{"id":100,"project_token":"secret"}`, false},
 		{"escaped key", `{"project_\u0074oken":"secret"}`, false},
 		{"nested key", `{"nested":[{"project_token":"secret"}]}`, false},
@@ -241,6 +242,25 @@ func TestMetadataRedactionBeforeWritingEntry(t *testing.T) {
 }
 
 type errorReader struct{ body []byte }
+
+type failingArchiveWriter struct{ err error }
+
+func (w failingArchiveWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestArchiveReportsFinalFlushFailure(t *testing.T) {
+	plan, data := exportFixture()
+	a, err := Prepare(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("download write failed")
+	err = a.Write(t.Context(), failingArchiveWriter{err: failure}, func(_ context.Context, f File) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data[f.BlobID])), nil
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("buffered output swallowed the final write failure: %v", err)
+	}
+}
 
 func (r *errorReader) Read(p []byte) (int, error) {
 	n := copy(p, r.body)

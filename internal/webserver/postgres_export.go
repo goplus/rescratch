@@ -10,12 +10,9 @@ import (
 )
 
 // 一次 SQL 固定源码、当前素材状态及首次源码观察时有效的脱敏元数据快照。
-const exportPlanSQL = `WITH matches AS (
- SELECT * FROM mirror.project_versions WHERE project_id=$1
- AND (version_id=$2 OR (length($2)<64 AND left(version_id,length($2))=$2))
- ORDER BY version_id LIMIT 2), selected AS (SELECT * FROM matches LIMIT 1)
+const exportPlanSQL = fileVersionCTE + `
  SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),(SELECT count(*) FROM matches),
- (SELECT jsonb_build_object('versionId',v.version_id,'format',v.format,'firstObservedAt',v.first_seen_at,
+ (SELECT jsonb_build_object('projectId',v.project_id,'versionId',v.version_id,'format',v.format,'firstObservedAt',v.first_seen_at,
  'assetCount',v.asset_count,'missingAssetCount',v.missing_asset_count,'complete',v.complete,
  'source',CASE WHEN b.blob_id IS NULL OR b.blob_kind<>'project' OR b.byte_size<>v.byte_size THEN NULL ELSE jsonb_build_object(
  'blobId',b.blob_id,'byteSize',b.byte_size,'hashAlgorithm',b.hash_algorithm,'contentHash',b.content_hash,'verificationStatus',b.verification_status) END,
@@ -47,6 +44,7 @@ func (s *PostgreSQLReader) GetExportPlan(ctx context.Context, id int64, prefix s
 		return pack.Plan{}, err
 	}
 	var data struct {
+		ProjectID         int64      `json:"projectId"`
 		VersionID         string     `json:"versionId"`
 		Format            string     `json:"format"`
 		FirstObservedAt   time.Time  `json:"firstObservedAt"`
@@ -70,7 +68,7 @@ func (s *PostgreSQLReader) GetExportPlan(ctx context.Context, id int64, prefix s
 	plan := pack.Plan{
 		Manifest: api.ExportManifest{
 			LayoutVersion:   1,
-			ProjectID:       id,
+			ProjectID:       data.ProjectID,
 			VersionID:       data.VersionID,
 			Format:          data.Format,
 			FirstObservedAt: data.FirstObservedAt,
@@ -110,9 +108,8 @@ func (s *PostgreSQLReader) GetExportPlan(ctx context.Context, id int64, prefix s
 }
 
 func (s *PostgreSQLReader) CheckExport(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT v.project_blob_id,b.blob_kind,b.hash_algorithm,b.content_hash,b.byte_size,b.verification_status,
- rm.observed_at,rm.blob_id FROM mirror.project_versions v JOIN mirror.blobs b ON b.blob_id=v.project_blob_id
- LEFT JOIN mirror.raw_metadata_snapshots rm ON rm.project_id=v.project_id WHERE false`)
+	// 使用真实导出投影检查全部依赖和列权限，但不读取业务记录。
+	rows, err := s.db.QueryContext(ctx, exportPlanSQL+` WHERE false`, int64(0), "")
 	if err != nil {
 		return err
 	}

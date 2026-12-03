@@ -3,6 +3,7 @@ package export
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -20,7 +21,10 @@ import (
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
-var hex256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	hex256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hex128 = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
 
 // MaxMetadataBytes 限制公开元数据的内存预检大小，源码与素材仍流式读取。
 const MaxMetadataBytes = 8 << 20
@@ -94,7 +98,7 @@ func Prepare(plan Plan) (*Archive, error) {
 				return nil, errors.New("invalid file digest")
 			}
 		case "md5":
-			if !scratch.ValidMD5Ext(f.ContentHash + ".x") {
+			if !hex128.MatchString(f.ContentHash) {
 				return nil, errors.New("invalid file digest")
 			}
 		default:
@@ -148,16 +152,8 @@ func Prepare(plan Plan) (*Archive, error) {
 }
 
 func SourcePath(format string) string {
-	switch format {
-	case "scratch3_json", "scratch2_json":
-		return "project.json"
-	case "sb2_zip":
-		return "project.sb2"
-	case "scratch1_binary":
-		return "project.sb"
-	default:
-		return "project.bin"
-	}
+	name, _ := scratch.SourceFile(format)
+	return name
 }
 
 func (a *Archive) ETag() string     { return a.etag }
@@ -165,7 +161,8 @@ func (a *Archive) Incomplete() bool { return a.incomplete }
 
 // Write 逐文件读取并验证摘要、长度；任何错误都不写 ZIP 中央目录，避免伪成功。
 func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Context, File) (io.ReadCloser, error)) error {
-	z := zip.NewWriter(out)
+	buffered := bufio.NewWriterSize(out, 32<<10)
+	z := zip.NewWriter(buffered)
 	buf := make([]byte, 32<<10)
 	// 生成的版本说明也参与按路径排序。
 	entries := append([]File{}, a.files...)
@@ -189,8 +186,8 @@ func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Co
 		// 公开元数据在写入 ZIP 前完成摘要、JSON 和敏感键检查，避免失败包泄露字节。
 		var metadata []byte
 		if file.Path == "source/project.json" {
-			var checked bytes.Buffer
-			err := writeObject(ctx, &checked, body, file, buf)
+			checked := bytes.NewBuffer(make([]byte, 0, int(file.ByteSize)))
+			err := writeObject(ctx, checked, body, file, buf)
 			closeErr := body.Close()
 			if err != nil {
 				return err
@@ -235,7 +232,10 @@ func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Co
 			return closeErr
 		}
 	}
-	return z.Close()
+	if err := z.Close(); err != nil {
+		return err
+	}
+	return buffered.Flush()
 }
 
 func writeObject(ctx context.Context, out io.Writer, body io.Reader, file File, buf []byte) error {

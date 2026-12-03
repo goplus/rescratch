@@ -4,11 +4,11 @@ import "time"
 
 // CollectionControlEventResponse 将内部控制事件转换为消费侧命名。
 type CollectionControlEventResponse struct {
-	At          time.Time `json:"at"`
-	Action      string    `json:"action"`
-	Reason      string    `json:"reason"`
-	PreviousRPS float64   `json:"previousRps"`
-	NewRPS      float64   `json:"newRps"`
+	At          *time.Time `json:"at,omitempty"`
+	Action      string     `json:"action"`
+	Reason      string     `json:"reason"`
+	PreviousRPS *float64   `json:"previousRps,omitempty"`
+	NewRPS      *float64   `json:"newRps,omitempty"`
 }
 
 // CollectionRunSummaryResponse 的项目状态计数来自逐项运行记录。

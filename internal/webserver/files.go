@@ -345,16 +345,7 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 }
 
 func sourceFile(format string) (string, string) {
-	switch format {
-	case "scratch3_json", "scratch2_json":
-		return "project.json", "application/json"
-	case "sb2_zip":
-		return "project.sb2", "application/zip"
-	case "scratch1_binary":
-		return "project.sb", "application/octet-stream"
-	default:
-		return "project.bin", "application/octet-stream"
-	}
+	return scratch.SourceFile(format)
 }
 
 func assetContentType(name string) string {
@@ -414,15 +405,38 @@ func mp3FrameHeader(prefix []byte) bool {
 
 func matchesETag(values []string, etag string) bool {
 	etag = strings.TrimPrefix(etag, "W/")
-	for _, value := range values {
-		for _, tag := range strings.Split(value, ",") {
-			tag = strings.TrimSpace(tag)
-			if tag == "*" || strings.TrimPrefix(tag, "W/") == etag {
-				return true
+	value := strings.Trim(strings.Join(values, ","), " \t")
+	if value == "*" {
+		return true
+	}
+	matched := false
+	for value != "" {
+		value = strings.TrimLeft(value, " \t,")
+		if value == "" {
+			break
+		}
+		value = strings.TrimPrefix(value, "W/")
+		if len(value) < 2 || value[0] != '"' {
+			return false
+		}
+		end := 1
+		for end < len(value) && value[end] != '"' {
+			// RFC 9110 entity-tag：逗号与反斜杠均是引号内的普通字符。
+			if value[end] < 0x21 || value[end] == 0x7f {
+				return false
 			}
+			end++
+		}
+		if end == len(value) {
+			return false
+		}
+		matched = matched || value[:end+1] == etag
+		value = strings.TrimLeft(value[end+1:], " \t")
+		if value != "" && value[0] != ',' {
+			return false
 		}
 	}
-	return false
+	return matched
 }
 
 func validSVG(data []byte) bool {

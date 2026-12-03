@@ -7,8 +7,8 @@
 所有 `/api/v1/admin/*` 路由先校验 `Authorization: Bearer <token>`，再处理参数和查询。
 
 - 命令行服务从环境变量 `RESCRATCH_ADMIN_TOKEN` 读取 token，不接受 URL、命令行 token 值或 JSON 正文传入凭据。
-- token 长度为 16～4096 字节，不能包含空格或换行；Authorization 长度上限为 `Bearer ` 前缀长度加 4096 字节。部署应生成足够随机的 token，长度校验不代表随机性验证。
-- 未配置时管理接口拒绝访问，返回 401。显式配置为空或包含空白的 token 会使启动失败，错误不回显内容。
+- token 长度为 16～4096 字节，不能包含空格、制表符或换行；Authorization 长度上限为 `Bearer ` 前缀长度加 4096 字节。部署应生成足够随机的 token，长度校验不代表随机性验证。
+- 未配置时管理接口拒绝访问，返回 401。显式配置为空、长度不在上述范围或包含上述空白字符的 token 会使启动失败，错误不回显内容。
 - 缺少/错误/重复 Authorization 返回 `401 UNAUTHENTICATED`，带 `WWW-Authenticate: Bearer`。内存 token 比较使用定长摘要和常量时间比较。
 - 默认配置 token 代表管理员身份。同服务可注入 AdminAuthorizer，身份有效但无管理权限时返回 `403 PERMISSION_DENIED`，认证依赖故障返回 503。
 - 正式部署通过 HTTPS 提供服务，TLS 可在部署网关终止；本地仍默认监听 127.0.0.1。内容域 handler 不挂载管理路由。
@@ -28,7 +28,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" 'http://127.0.0.1:8080/
 | GET /api/v1/admin/collection-runs | 管理端运行列表，查看每轮规模、进度和结果 |
 | GET /api/v1/admin/collection-runs/{runId} | 查看单轮的状态计数和限速/暂停事件 |
 
-运行列表参数：limit 默认 50，1～200；marker 首页省略，后续原样回传 nextMarker，最多 4096 字符。按 `(startedAt DESC, runId DESC)` 排序，游标包含两项排序键。运行详情不接受查询参数。
+运行列表参数：limit 默认 50，1～200；marker 首页省略或为空，后续原样回传 nextMarker，最多 4096 字符。按 `(startedAt DESC, runId DESC)` 排序，游标包含两项排序键。运行详情不接受查询参数。
 
 运行列表返回 `{"items": [...], "limit": 50, "nextMarker": "..."}`，无结果为 []，末页省略 nextMarker；详情直接返回下面的运行对象。
 
@@ -46,7 +46,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" 'http://127.0.0.1:8080/
 | throttleCount / pauseCount | integer(int64) | 本轮记录的降速/暂停次数 |
 | controlEvents | object[] | 按存储顺序返回控制事件，没有为 [] |
 
-六种状态计数从 collection_run_results 聚合，正常初始化后合计为 configuredProjectCount；不按成功率倒推数量。控制事件字段为 at、action、reason、previousRps、newRps，action 为 throttle / pause / resume。响应不返回配置路径、内部 notes、对象位置或 token。
+六种状态计数从 collection_run_results 聚合，正常初始化后合计为 configuredProjectCount；不按成功率倒推数量。控制事件字段为 at、action、reason、previousRps、newRps，action 为 throttle / pause / resume。未记录的 at、previousRps、newRps 省略；真实速率 0 保留，不补造零时间或零速率。响应不返回配置路径、内部 notes、对象位置或 token。
 
 ## 运行内项目结果
 
@@ -86,7 +86,7 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 
 分位数使用 PostgreSQL percentile_disc，排除 NULL/无效负值；四个分位数字段始终返回，无样本为 null，实测 0 毫秒为 0。首字节与总耗时分别计算，不用一个字段推断另一个。响应不返回审计目标、上游 URL、token 或原始错误文本。
 
-为避免刷新重复排序，同一服务内按 runId 缓存成功统计 5 秒、查询错误 1 秒，最多保存 128 个键，同键并发查询共用一次计算。新写入的审计可在缓存到期后出现，因此本接口允许最多约 5 秒延迟；运行列表与项目结果不使用统计缓存。缓存首次/到期计算仍扫描该轮全部审计，不截断样本或伪造分位数，后续大规模运行可再由采集工作线预计算。
+为避免刷新重复排序，同一服务内按 runId 缓存成功统计 5 秒、查询错误（包括服务端 10 秒超时）1 秒，最多保存 128 个键，同键并发查询共用一次计算。客户端取消或客户端期限不进入缓存。新写入的审计可在缓存到期后出现，因此本接口允许最多约 5 秒延迟；运行列表与项目结果不使用统计缓存。缓存首次/到期计算仍扫描该轮全部审计，不截断样本或伪造分位数，后续大规模运行可再由采集工作线预计算。
 
 ## 错误与对接
 

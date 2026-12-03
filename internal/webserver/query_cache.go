@@ -2,9 +2,13 @@ package webserver
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
+
+// errServerQueryTimeout 区分服务端查询预算与客户端取消或客户端期限。
+var errServerQueryTimeout = errors.New("server query deadline exceeded")
 
 // queryCache 仅在本服务内复用短期只读结果，并合并同一键的并发查询。
 // 不缓存客户端取消；失败最多复用一秒。返回值由调用方只读使用。
@@ -69,10 +73,17 @@ func (c *queryCache[T]) load(ctx context.Context, key string, capacity int, ttl 
 		entry := &queryCacheEntry[T]{loading: make(chan struct{})}
 		c.entries[key] = entry
 		c.mu.Unlock()
-		value, err := fetch(ctx)
+		return c.fetch(ctx, key, entry, ttl, fetch)
+	}
+}
+
+func (c *queryCache[T]) fetch(ctx context.Context, key string, entry *queryCacheEntry[T], ttl time.Duration, fetch func(context.Context) (T, error)) (value T, err error) {
+	completed := false
+	defer func() {
 		c.mu.Lock()
-		if ctx.Err() != nil {
-			err = ctx.Err()
+		defer c.mu.Unlock()
+		// panic 仍交给上层处理，但必须删除占位条目并唤醒等待者。
+		if !completed || (ctx.Err() != nil && context.Cause(ctx) != errServerQueryTimeout) {
 			delete(c.entries, key)
 		} else {
 			cacheFor := ttl
@@ -83,7 +94,11 @@ func (c *queryCache[T]) load(ctx context.Context, key string, capacity int, ttl 
 		}
 		close(entry.loading)
 		entry.loading = nil
-		c.mu.Unlock()
-		return value, err
+	}()
+	value, err = fetch(ctx)
+	if ctx.Err() != nil {
+		err = ctx.Err()
 	}
+	completed = true
+	return value, err
 }

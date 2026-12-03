@@ -17,7 +17,7 @@ GET /api/v1/projects/{projectId}/versions/{versionId}/export
 
 ## 页面与 CLI 用法
 
-页面可在版本详情的“下载 ZIP”操作调用本接口。默认不导出缺件版本；显示缺件信息后，可让用户显式选择允许缺件。CLI 应先通过 resolve 固定源码版本，再调用导出。
+规划中的页面版本详情“下载 ZIP”操作可调用本接口，当前前端尚未接入。默认不导出缺件版本；显示缺件信息后，可让用户显式选择允许缺件。CLI 应先通过 resolve 固定源码版本，再调用导出。
 
 ```bash
 curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaaaaa/export' --output project.zip
@@ -36,13 +36,13 @@ curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaa
 
 ```text
 Content-Type: application/zip
-Content-Disposition: attachment; filename="1000-aaaaaaaaaaaa.zip"
+Content-Disposition: attachment; filename=1000-aaaaaaaaaaaa.zip
 ETag: W/"<64位清单SHA-256>"
 Cache-Control: private, no-cache
 X-Content-Type-Options: nosniff
 ```
 
-304 也返回 ETag 和 private, no-cache。原件的强 ETag 与 ZIP 的弱 ETag 不是同一个值。条件比较支持弱/强形式、多个标签和 `*`。有效清单先检查读取器装配，再判断完整性，最后比较缓存条件。未装配读取器时，完整或缺件清单的普通与条件导出均为 503；项目/版本未找到仍保留对应 404。
+304 也返回 ETag 和 private, no-cache。原件的强 ETag 与 ZIP 的弱 ETag 不是同一个值。条件比较支持弱/强形式和多个完整标签，引号内的逗号属于标签内容；只有整个字段值为 `*` 时才作为通配符。有效清单先检查读取器装配，再判断完整性，最后比较缓存条件。未装配读取器时，完整或缺件清单的普通与条件导出均为 503；项目/版本未找到仍保留对应 404。
 
 ## 固定清单、版本说明与布局
 

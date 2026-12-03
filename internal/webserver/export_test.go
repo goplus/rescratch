@@ -124,6 +124,18 @@ func TestExportETagVariantsAndMissingDependencies(t *testing.T) {
 			t.Fatalf("weak ETag comparison failed for %s: %d", tag, w.Code)
 		}
 	}
+	for _, tag := range []string{`"other,*,label"`, `W/"other,*,label"`, `"*"`, `"other", *`} {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("If-None-Match", tag)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 || w.Header().Get("ETag") != archive.ETag() {
+			t.Fatalf("nonmatching tag %s incorrectly returned %d", tag, w.Code)
+		}
+		if _, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len())); err != nil {
+			t.Fatalf("nonmatching tag %s did not return a complete ZIP: %v", tag, err)
+		}
+	}
 	withoutStorage, _ := NewHandler(reader, false)
 	r := httptest.NewRequest("GET", path, nil)
 	r.Header.Set("If-None-Match", "*")

@@ -21,7 +21,7 @@ projectId 为正 int64；versionId 是完整小写 SHA-256 或至少 8 位唯一
 
 文件名带 projectId 和源码 hash 前 12 位。成功响应设置 `Content-Disposition: attachment`、`Content-Length`、`X-Content-Type-Options: nosniff`。Storage 若压缩对象，必须恢复原始字节，长度使用恢复后的大小。
 
-`ETag` 是带双引号的完整源码 hash。If-None-Match 按 GET 的弱比较匹配，支持多个标签、`W/"hash"` 和 `*`。匹配时返回 `304`，携带 ETag、无正文，不读取对象正文；仍先校验项目、版本、可信对象记录及文件读取器是否已装配。没有读取器时，普通 GET 和条件 GET 均返回 `503 SERVICE_UNAVAILABLE`，不返回 ETag 或 304。
+`ETag` 是带双引号的完整源码 hash。If-None-Match 按 GET 的弱比较匹配，支持多个完整标签和 `W/"hash"`；引号内的逗号属于标签内容，只有整个字段值为 `*` 时才作为通配符。匹配时返回 `304`，携带 ETag、无正文，不读取对象正文；仍先校验项目、版本、可信对象记录及文件读取器是否已装配。没有读取器时，普通 GET 和条件 GET 均返回 `503 SERVICE_UNAVAILABLE`，不返回 ETag 或 304。
 
 成功文件及该 304 使用 `Cache-Control: private, no-cache`：浏览器可保存私有副本，复用前必须重新校验；CLI 也可保存 ETag 发条件请求。JSON 和错误响应保持 no-store，错误不会沿用成功文件的 ETag。
 

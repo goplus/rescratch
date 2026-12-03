@@ -3,10 +3,13 @@ package webserver
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	api "github.com/goplus/rescratch/api/web"
 )
 
 func TestQueryCacheCoalescesAndExpires(t *testing.T) {
@@ -48,6 +51,125 @@ func TestQueryCacheCoalescesAndExpires(t *testing.T) {
 	}
 	if len(cache.entries) > 4 {
 		t.Fatal("cache exceeded its capacity")
+	}
+}
+
+func TestQueryCachePanicUnblocksWaiters(t *testing.T) {
+	var cache queryCache[int]
+	entered, release := make(chan struct{}), make(chan struct{})
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _ = cache.load(context.Background(), "ready", 1, time.Minute, func(context.Context) (int, error) {
+			close(entered)
+			<-release
+			panic("dependency panic")
+		})
+	}()
+	<-entered
+	cache.mu.Lock()
+	wait := cache.entries["ready"].loading
+	cache.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	completed := make(chan error, 1)
+	go func() {
+		value, err := cache.load(ctx, "ready", 1, time.Minute, func(context.Context) (int, error) { return 42, nil })
+		if err == nil && value != 42 {
+			err = errors.New("recovered cache returned an incorrect value")
+		}
+		completed <- err
+	}()
+	close(release)
+	if got := <-panicked; got != "dependency panic" {
+		t.Fatalf("panic must propagate to the caller, got %v", got)
+	}
+	select {
+	case <-wait:
+	default:
+		t.Fatal("panic left the cache loading channel open")
+	}
+	if err := <-completed; err != nil {
+		t.Fatalf("waiter did not recover after the dependency panic: %v", err)
+	}
+}
+
+func TestQueryCacheClientDeadlineIsNotCached(t *testing.T) {
+	var cache queryCache[int]
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	_, err := cache.load(ctx, "ready", 1, time.Minute, func(ctx context.Context) (int, error) {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	value, err := cache.load(t.Context(), "ready", 1, time.Minute, func(context.Context) (int, error) { return 42, nil })
+	if err != nil || value != 42 {
+		t.Fatal("a client deadline must not leave a cached dependency failure")
+	}
+}
+
+type timeoutQueryReader struct {
+	*readinessReader
+	checkCalls, statsCalls int
+}
+
+func (r *timeoutQueryReader) Check(ctx context.Context) error {
+	r.checkCalls++
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (r *timeoutQueryReader) GetRunRequestStats(ctx context.Context, id string) (api.GetRunRequestStatsResponse, error) {
+	r.statsCalls++
+	<-ctx.Done()
+	return api.GetRunRequestStatsResponse{}, ctx.Err()
+}
+
+func TestServerQueryTimeoutsAreBrieflyCached(t *testing.T) {
+	reader := &timeoutQueryReader{readinessReader: &readinessReader{}}
+	authorizer, err := NewTokenAuthorizer("test-admin-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s *server
+	handler, err := NewHandler(reader, false, WithAdminAuthorizer(authorizer), func(value *server) {
+		s = value
+		s.queryTimeout = 10 * time.Millisecond
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path, key string
+		calls           *int
+	}{
+		{"readiness", "/health/ready", "ready", &reader.checkCalls},
+		{"request stats", "/api/v1/admin/collection-runs/" + run1 + "/request-stats", run1, &reader.statsCalls},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 2 {
+				r := httptest.NewRequest("GET", tc.path, nil)
+				r.Header.Set("Authorization", "Bearer test-admin-secret")
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				assertError(t, w, 503, "SERVICE_UNAVAILABLE")
+			}
+			if *tc.calls != 1 {
+				t.Fatalf("server timeout triggered %d queries instead of one", *tc.calls)
+			}
+			var expires time.Time
+			if tc.key == "ready" {
+				expires = s.readyCache.entries[tc.key].expires
+			} else {
+				expires = s.statsCache.entries[tc.key].expires
+			}
+			if remaining := time.Until(expires); remaining <= 0 || remaining > time.Second {
+				t.Fatalf("expected a one-second failure cache, remaining=%s", remaining)
+			}
+		})
 	}
 }
 

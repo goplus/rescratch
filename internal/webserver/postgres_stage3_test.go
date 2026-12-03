@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/lib/pq"
+
 	api "github.com/goplus/rescratch/api/web"
 	pack "github.com/goplus/rescratch/internal/export"
 )
@@ -25,7 +29,8 @@ import (
 const run1 = "00000000-0000-0000-0000-000000000001"
 const run4 = "00000000-0000-0000-0000-000000000004"
 
-func TestStage3ReadersAgainstMigrations(t *testing.T) {
+func migratedStage3Database(t *testing.T) (*PostgreSQLReader, *sql.Tx) {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set TEST_DATABASE_URL to run migration compatibility checks")
@@ -34,14 +39,14 @@ func TestStage3ReadersAgainstMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal("invalid test database configuration")
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal("test database connection failed")
 	}
-	defer tx.Rollback()
+	t.Cleanup(func() { _ = tx.Rollback() })
 	files, err := filepath.Glob("../../migrations/*.sql")
 	if err != nil || len(files) == 0 {
 		t.Fatal("migration files missing")
@@ -55,7 +60,12 @@ func TestStage3ReadersAgainstMigrations(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	reader := &PostgreSQLReader{db: tx}
+	return &PostgreSQLReader{db: tx}, tx
+}
+
+func TestStage3ReadersAgainstMigrations(t *testing.T) {
+	reader, _ := migratedStage3Database(t)
+	ctx := t.Context()
 	for _, check := range []func(context.Context) error{reader.Check, reader.CheckHistory, reader.CheckExport, reader.CheckAdmin} {
 		if err := check(ctx); err != nil {
 			t.Fatal(err)
@@ -70,6 +80,111 @@ func TestStage3ReadersAgainstMigrations(t *testing.T) {
 	}
 	if _, err := reader.GetExportPlan(ctx, 1000, strings.Repeat("a", 64)); !errors.Is(err, ErrProjectNotFound) {
 		t.Fatalf("migrated export query failed: %v", err)
+	}
+}
+
+func TestExportColumnPrivilegesAndReadiness(t *testing.T) {
+	reader, tx := migratedStage3Database(t)
+	ctx := t.Context()
+	source := []byte(`{"targets":[]}`)
+	hash := fmt.Sprintf("%x", sha256.Sum256(source))
+	var blobID int64
+	if err := tx.QueryRowContext(ctx, `INSERT INTO mirror.blobs
+ (blob_kind,hash_algorithm,content_hash,object_key,byte_size,first_seen_at,last_seen_at)
+ VALUES('project','sha256',$1,'project/'||$1,$2,now(),now()) RETURNING blob_id`, hash, len(source)).Scan(&blobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.projects
+ (project_id,status_since,first_seen_at,last_observed_at) VALUES(1000,now(),now(),now());`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.project_versions
+ (project_id,version_id,format,byte_size,project_blob_id,first_seen_at,complete)
+ VALUES(1000,$1,'scratch3_json',$2,$3,now(),true)`, hash, len(source), blobID); err != nil {
+		t.Fatal(err)
+	}
+	role := pq.QuoteIdentifier("export_reader_" + strings.ReplaceAll(uuid.NewString(), "-", ""))
+	if _, err := tx.ExecContext(ctx, `CREATE ROLE `+role+`;
+ GRANT USAGE ON SCHEMA mirror TO `+role+`;
+ GRANT SELECT ON ALL TABLES IN SCHEMA mirror TO `+role+`;
+ REVOKE SELECT ON mirror.project_versions FROM `+role+`;
+ GRANT SELECT(project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete)
+ ON mirror.project_versions TO `+role+`;
+ SET LOCAL ROLE `+role); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []func(context.Context) error{reader.Check, reader.CheckHistory, reader.CheckExport, reader.CheckAdmin} {
+		if err := check(ctx); err != nil {
+			t.Fatalf("readiness rejected the required column grants: %v", err)
+		}
+	}
+	plan, err := reader.GetExportPlan(ctx, 1000, hash[:8])
+	if err != nil || plan.Manifest.ProjectID != 1000 || plan.Manifest.VersionID != hash {
+		t.Fatalf("export planning with column grants failed: %+v %v", plan.Manifest, err)
+	}
+	if _, err := pack.Prepare(plan); err != nil {
+		t.Fatal(err)
+	}
+	blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
+		if id != blobID {
+			return nil, ErrArchivedObjectLost
+		}
+		return io.NopCloser(bytes.NewReader(source)), nil
+	})
+	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/projects/1000/versions/"+hash+"/export", nil))
+	if w.Code != 200 {
+		t.Fatalf("export with column privileges returned %d: %s", w.Code, w.Body)
+	}
+	if _, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len())); err != nil {
+		t.Fatalf("column-authorized export did not produce a ZIP: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `RESET ROLE;
+ REVOKE SELECT ON mirror.project_version_assets FROM `+role+`;
+ SET LOCAL ROLE `+role); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.CheckExport(ctx); err == nil {
+		t.Fatal("readiness must reject missing export asset permissions")
+	}
+}
+
+func TestCollectionRunCursorIndexAfterMigration(t *testing.T) {
+	reader, tx := migratedStage3Database(t)
+	ctx := t.Context()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.collection_runs
+ (run_id,config_path,config_sha256,configured_project_count,status,started_at,requested_rps,worker_count)
+ SELECT md5(n::text)::uuid,'fixture',repeat('a',64),1,'succeeded',
+ '2026-12-03T00:00:00Z'::timestamptz-(n/10)*interval '1 second',1,1
+ FROM generate_series(1,3000) n;
+ ANALYZE mirror.collection_runs;`); err != nil {
+		t.Fatal(err)
+	}
+	first, err := reader.ListCollectionRuns(ctx, RunFilter{Limit: 200})
+	if err != nil || len(first) != 200 {
+		t.Fatalf("first page: %d items, %v", len(first), err)
+	}
+	last := first[len(first)-1]
+	next, err := reader.ListCollectionRuns(ctx, RunFilter{BeforeAt: &last.StartedAt, BeforeID: last.RunID, Limit: 200})
+	if err != nil || len(next) != 200 {
+		t.Fatalf("next page: %d items, %v", len(next), err)
+	}
+	if next[0].StartedAt.After(last.StartedAt) ||
+		(next[0].StartedAt.Equal(last.StartedAt) && next[0].RunID >= last.RunID) {
+		t.Fatal("cursor repeated or reordered runs at the page boundary")
+	}
+	var plan string
+	if err := tx.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) `+runSummaryProjection+`
+ WHERE (r.started_at,r.run_id)<($1,$2::uuid)
+ ORDER BY r.started_at DESC,r.run_id DESC LIMIT 50`, last.StartedAt, last.RunID).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "collection_runs_cursor_idx") || !strings.Contains(plan, "Index Cond") {
+		t.Fatalf("cursor did not seek using the full sort key: %s", plan)
 	}
 }
 
@@ -184,7 +299,8 @@ func TestPostgreSQLAdminAuditQueries(t *testing.T) {
 	if err != nil || run.ConfiguredProjectCount != 6 || run.PendingCount != 1 || run.CollectingCount != 1 || run.CompleteCount != 1 || run.PartialCount != 1 || run.InaccessibleCount != 1 || run.FailedCount != 1 {
 		t.Fatalf("audit state totals incorrect: %+v %v", run, err)
 	}
-	if len(run.ControlEvents) != 1 || run.ControlEvents[0].PreviousRPS != 4 || run.ControlEvents[0].NewRPS != 2 || run.FinishedAt != nil {
+	if len(run.ControlEvents) != 1 || run.ControlEvents[0].PreviousRPS == nil || *run.ControlEvents[0].PreviousRPS != 4 ||
+		run.ControlEvents[0].NewRPS == nil || *run.ControlEvents[0].NewRPS != 2 || run.FinishedAt != nil {
 		t.Fatal("control events/unknown finish were lost")
 	}
 	filter := RunFilter{Limit: 1}
@@ -230,6 +346,39 @@ func TestPostgreSQLAdminAuditQueries(t *testing.T) {
 	}
 	if _, err := reader.GetRunRequestStats(ctx, unknown); !errors.Is(err, ErrCollectionRunNotFound) {
 		t.Fatal("missing stats run not detected")
+	}
+}
+
+func TestRunControlEventsPreserveUnknownAndZero(t *testing.T) {
+	reader, tx, _ := stage3Database(t)
+	if _, err := tx.Exec(`UPDATE mirror.collection_runs SET control_events='[
+ {"action":"pause","reason":"upstream"},
+ {"at":"2026-12-03T00:01:00Z","action":"pause","reason":"manual","previous_rps":1,"new_rps":0}
+ ]' WHERE run_id=$1::uuid`, run1); err != nil {
+		t.Fatal(err)
+	}
+	run, err := reader.GetCollectionRun(t.Context(), run1)
+	if err != nil || len(run.ControlEvents) != 2 {
+		t.Fatalf("control events: %+v %v", run, err)
+	}
+	unknown, known := run.ControlEvents[0], run.ControlEvents[1]
+	if unknown.At != nil || unknown.PreviousRPS != nil || unknown.NewRPS != nil ||
+		known.At == nil || known.NewRPS == nil || *known.NewRPS != 0 {
+		t.Fatal("unknown event fields and observed zero must remain distinct")
+	}
+	raw, err := json.Marshal(run.ControlEvents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []map[string]any
+	if err := json.Unmarshal(raw, &events); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := events[0]["at"]; ok {
+		t.Fatal("unknown event time must be omitted")
+	}
+	if _, ok := events[0]["newRps"]; ok || events[1]["newRps"] != float64(0) {
+		t.Fatal("unknown event rate must be omitted while a known zero is returned")
 	}
 }
 
