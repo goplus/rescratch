@@ -68,6 +68,12 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   const overviewPath = historyId || versionId ? filePath + "/info" : base;
   const selector = <VersionSelector projectId={projectId} historyId={historyId} versionId={versionId}
     navigate={to => navigate(files ? to : to === base + "/history" ? base : to + "/info")} />;
+  if (historyId && historical.error instanceof ApiError && historical.error.code === "HISTORY_NOT_FOUND") {
+    return <section className="query-state">
+      <p role="alert">找不到这条采集记录。请返回历史列表查看最新记录。</p>
+      <a href={base + "/history"}>返回历史列表</a>
+    </section>;
+  }
   if (historyId && !snapshot) return <>{selector}{historical.isError ?
     <><RequestFailure error={historical.error} retry={() => void historical.refetch()} /><a href={base + "/history"}>返回历史列表</a></> :
     <p role="status">正在读取历史记录…</p>}</>;

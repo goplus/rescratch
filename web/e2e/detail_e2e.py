@@ -32,6 +32,7 @@ def verify(page, base):
     requests = []
     fault = None
     version_fault = False
+    available_events = events.copy()
 
     def serve(route):
         url = urlsplit(route.request.url)
@@ -42,11 +43,13 @@ def verify(page, base):
         elif path == "/versions":
             if url.query and fault:
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
-            body = dict(items=events[2:], limit=2) if url.query else dict(items=events[:2], limit=2, nextMarker="next")
+            body = dict(items=available_events[2:] if url.query else available_events[:2], limit=2)
+            if not url.query and len(available_events) > 2:
+                body["nextMarker"] = "next"
         elif path == "/resolve":
             body = events[0]
         elif path.startswith("/history/"):
-            event = next((e for e in events if str(e["historyId"]) == path.split("/")[-1]), None)
+            event = next((e for e in available_events if str(e["historyId"]) == path.split("/")[-1]), None)
             if not event:
                 return route.fulfill(status=404, json={"code": "HISTORY_NOT_FOUND"})
             body = dict(event=event, projectId=100, attributes={"title": "Archived title", "description": "Archived description"},
@@ -116,7 +119,7 @@ def verify(page, base):
     version_fault = False
     page.get_by_role("button", name="重试").click()
     expect(page.get_by_text("所选版本", exact=True)).to_be_visible()
-    selector = page.get_by_role("combobox")
+    selector = page.get_by_role("combobox", name="选择版本或采集记录", exact=False)
     expect(selector).to_contain_text("源码版本 · " + B[:12])
     selector.click()
     page.get_by_role("option", name="源码变更", exact=False).click()
@@ -130,6 +133,21 @@ def verify(page, base):
     selector.click()
     page.get_by_role("option", name="当前作品", exact=False).click()
     expect(page.get_by_role("heading", name="Fixture")).to_be_visible()
+    # Revisit a cached event after the server has merged it out of the history.
+    available_events.remove(events[0])
+    selector.click()
+    with page.expect_response(lambda r: r.url.endswith("/history/100") and r.status == 404):
+        page.get_by_role("option", name="恢复旧版", exact=False).click()
+    expect(page.get_by_role("alert")).to_contain_text("找不到这条采集记录")
+    expect(page.get_by_role("heading", name="Archived title")).to_have_count(0)
+    before = len(requests)
+    page.get_by_role("link", name="返回历史列表").click()
+    expect(page).to_have_url(base + "/projects/100/history")
+    selector.click()
+    expect(page.get_by_role("option", name="首次收录", exact=False)).to_be_visible()
+    expect(page.get_by_role("option", name="恢复旧版", exact=False)).to_have_count(0)
+    assert [query for path, query in requests[before:] if path == "/versions"] == [""]
+    available_events[:] = events
     page.goto(base + "/projects/100/history/999")
     page.get_by_role("link", name="返回历史列表").click()
     expect(page.get_by_text("已加载 2 条")).to_be_visible()
