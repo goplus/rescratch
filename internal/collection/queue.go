@@ -12,8 +12,9 @@ import (
 var ErrQueueFull = errors.New("collection queue full")
 
 type ProjectTask struct {
-	ProjectID int64
-	Metadata  *CheckedScratchMetadata
+	ProjectID    int64
+	Metadata     *CheckedScratchMetadata
+	checkedState *ProjectState
 }
 
 type taskKey struct {
@@ -27,17 +28,17 @@ type queuedTask struct {
 }
 
 type Queue struct {
-	mu         sync.Mutex
-	active     map[taskKey]struct{}
-	jobs       chan queuedTask
-	space      chan struct{}
-	started    bool
-	closed     bool
-	taskStatus func(context.Context, uuid.UUID, int64) (model.CollectionResultStatus, error)
+	mu           sync.Mutex
+	active       map[taskKey]struct{}
+	jobs         chan queuedTask
+	space        chan struct{}
+	started      bool
+	closed       bool
+	taskStatuses func(context.Context, uuid.UUID, []int64) (map[int64]model.CollectionResultStatus, error)
 }
 
-func NewQueue(capacity int, status func(context.Context, uuid.UUID, int64) (model.CollectionResultStatus, error)) *Queue {
-	return &Queue{active: make(map[taskKey]struct{}), jobs: make(chan queuedTask, capacity), space: make(chan struct{}, 1), taskStatus: status}
+func NewQueue(capacity int, statuses func(context.Context, uuid.UUID, []int64) (map[int64]model.CollectionResultStatus, error)) *Queue {
+	return &Queue{active: make(map[taskKey]struct{}), jobs: make(chan queuedTask, capacity), space: make(chan struct{}, 1), taskStatuses: statuses}
 }
 
 func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []ProjectTask) error {
@@ -50,6 +51,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []ProjectT
 		return errors.New("collection queue closed")
 	}
 	batch := make([]queuedTask, 0, len(tasks))
+	ids := make([]int64, 0, len(tasks))
 	seen := make(map[taskKey]struct{}, len(tasks))
 	for _, task := range tasks {
 		if err := ctx.Err(); err != nil {
@@ -62,28 +64,36 @@ func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []ProjectT
 		if _, found := seen[key]; found {
 			continue
 		}
-		status, err := q.taskStatus(ctx, run, task.ProjectID)
-		if err != nil {
-			return err
-		}
-		switch status {
+		seen[key] = struct{}{}
+		batch = append(batch, queuedTask{key, task})
+		ids = append(ids, task.ProjectID)
+	}
+	if len(ids) == 0 {
+		return ctx.Err()
+	}
+	statuses, err := q.taskStatuses(ctx, run, ids)
+	if err != nil {
+		return err
+	}
+	ready := batch[:0]
+	for _, job := range batch {
+		switch statuses[job.key.project] {
 		case model.CollectionResultComplete, model.CollectionResultPartial, model.CollectionResultInaccessible, model.CollectionResultFailed:
 			continue
 		case model.CollectionResultCollecting:
+			ready = append(ready, job)
 		default:
 			return errors.New("project task has not been claimed")
 		}
-		seen[key] = struct{}{}
-		batch = append(batch, queuedTask{key, task})
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// 先核对去重后整批容量，拒绝时不留下部分队列状态。
-	if len(batch) > cap(q.jobs)-len(q.jobs) {
+	if len(ready) > cap(q.jobs)-len(q.jobs) {
 		return ErrQueueFull
 	}
-	for _, job := range batch {
+	for _, job := range ready {
 		q.active[job.key] = struct{}{}
 		q.jobs <- job
 	}

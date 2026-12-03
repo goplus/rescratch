@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -17,6 +18,8 @@ import (
 )
 
 type Postgres struct{ DB *sql.DB }
+
+const manifestProjectCount = 1000
 
 func manifestIDs(raw []byte) ([]int64, error) {
 	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
@@ -48,6 +51,9 @@ func (p Postgres) Start(ctx context.Context, path string, raw []byte, expectedSH
 	ids, err := manifestIDs(raw)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if len(ids) != manifestProjectCount {
+		return uuid.Nil, fmt.Errorf("collection manifest must contain %d project IDs, got %d", manifestProjectCount, len(ids))
 	}
 	run := uuid.New()
 	tx, err := p.DB.BeginTx(ctx, nil)
@@ -96,10 +102,24 @@ func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]Projec
 	return tasks, rows.Err()
 }
 
-func (p Postgres) Status(ctx context.Context, run uuid.UUID, project int64) (model.CollectionResultStatus, error) {
-	var status model.CollectionResultStatus
-	err := p.DB.QueryRowContext(ctx, `SELECT status FROM mirror.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, project).Scan(&status)
-	return status, err
+func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64) (map[int64]model.CollectionResultStatus, error) {
+	rows, err := p.DB.QueryContext(ctx, `
+		SELECT project_id,status FROM mirror.collection_run_results
+		WHERE run_id=$1 AND project_id=ANY($2::bigint[])`, run, pq.Array(projects))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	statuses := make(map[int64]model.CollectionResultStatus, len(projects))
+	for rows.Next() {
+		var project int64
+		var status model.CollectionResultStatus
+		if err := rows.Scan(&project, &status); err != nil {
+			return nil, err
+		}
+		statuses[project] = status
+	}
+	return statuses, rows.Err()
 }
 
 func (p Postgres) Audit(ctx context.Context, a model.RequestAttempt) error {
@@ -108,6 +128,18 @@ func (p Postgres) Audit(ctx context.Context, a model.RequestAttempt) error {
 			first_byte_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, a.RunID, a.ProjectID, a.EndpointKind, a.TargetIdentifier,
 		a.RequestedAt, a.FirstByteMS, a.DurationMS, a.HTTPStatus, a.ResponseBytes, a.RetryNumber, a.ErrorCode, a.CacheStatus, a.Succeeded)
+	return err
+}
+
+func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event model.ControlEvent) error {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	_, err = p.DB.ExecContext(ctx, `
+		UPDATE mirror.collection_runs
+		SET throttle_count=throttle_count+1, control_events=control_events || jsonb_build_array($2::jsonb)
+		WHERE run_id=$1`, run, string(data))
 	return err
 }
 

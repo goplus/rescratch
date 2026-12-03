@@ -78,7 +78,10 @@ type Collector struct {
 
 // RunRound 将已就绪项目直接结算，只把需要归档的项目交给 Sync Worker。
 func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, capacity, workers int) error {
-	queue := NewQueue(capacity, pg.Status)
+	if c.Scratch.RecordThrottle == nil {
+		c.Scratch.RecordThrottle = pg.RecordThrottle
+	}
+	queue := NewQueue(capacity, pg.Statuses)
 	err := queue.Run(ctx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
 		for {
 			tasks, err := pg.Claim(ctx, run, n)
@@ -87,7 +90,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			}
 			var handoff []ProjectTask
 			for _, task := range tasks {
-				result, metadata, _, err := c.inspect(ctx, run, task)
+				result, metadata, state, err := c.inspect(ctx, run, task)
 				if err != nil {
 					return nil, err
 				}
@@ -98,6 +101,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 					continue
 				}
 				task.Metadata = metadata
+				task.checkedState = &state
 				handoff = append(handoff, task)
 			}
 			if len(handoff) > 0 {
@@ -125,7 +129,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 	}
 	result := Result{RepoID: state.RepoID, ObservedAt: time.Now().UTC()}
 	metadata := task.Metadata
-	if metadata == nil || metadata.projectID != task.ProjectID || time.Since(metadata.observedAt) >= c.MetadataTTL {
+	if !c.metadataFresh(task) {
 		var status model.CollectionResultStatus
 		metadata, status, err = c.Scratch.metadata(ctx, requestKey{run, task.ProjectID})
 		if err != nil {
@@ -147,6 +151,13 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 	}
 	for _, file := range state.Files {
 		object, ok, err := c.Archive.Check(ctx, state.RepoID, "sha256", file.SHA256)
+		if errors.Is(err, errArchiveUnavailable) {
+			object, ok, err = c.Archive.Check(ctx, state.RepoID, "sha256", file.SHA256)
+		}
+		if errors.Is(err, errArchiveUnavailable) {
+			result.Status, result.ErrorCode = model.CollectionResultFailed, "ARCHIVE_UNAVAILABLE"
+			return result, nil, state, nil
+		}
 		ok = ok && object == file.Object
 		if err != nil || !ok {
 			return result, metadata, state, err
@@ -168,14 +179,28 @@ func (r *Result) setMetadata(metadata *CheckedScratchMetadata) {
 
 func sameModified(a, b *time.Time) bool { return a != nil && b != nil && a.Equal(*b) }
 
+func (c Collector) metadataFresh(task ProjectTask) bool {
+	return task.Metadata != nil && task.Metadata.projectID == task.ProjectID &&
+		time.Since(task.Metadata.observedAt) < c.MetadataTTL
+}
+
 func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask) error {
-	result, metadata, state, err := c.inspect(ctx, run, task)
-	if err != nil {
-		return err
+	var result Result
+	var state ProjectState
+	metadata := task.Metadata
+	if task.checkedState != nil && c.metadataFresh(task) {
+		state = *task.checkedState
+		result.RepoID = state.RepoID
+		result.setMetadata(metadata)
+	} else {
+		var err error
+		result, metadata, state, err = c.inspect(ctx, run, task)
+		if err != nil {
+			return err
+		}
 	}
 	if metadata != nil {
-		err = c.collect(ctx, requestKey{run, task.ProjectID}, metadata, state, &result)
-		if err != nil {
+		if err := c.collect(ctx, requestKey{run, task.ProjectID}, metadata, state, &result); err != nil {
 			return err
 		}
 	}
@@ -403,11 +428,20 @@ func sourceLayout(data []byte) (string, []string, error) {
 			Costumes []asset
 			Sounds   []asset
 		}
-		var project struct{ Targets []target }
+		var project struct {
+			Targets []target
+			scratch2Target
+		}
 		if err := json.Unmarshal(data, &project); err != nil {
 			return "", nil, err
 		}
 		var names []string
+		if project.Targets == nil {
+			if project.Name == "" {
+				return "", nil, errors.New("unrecognized Scratch JSON project")
+			}
+			names = project.assetNames(nil)
+		}
 		for _, target := range project.Targets {
 			for _, asset := range target.Costumes {
 				names = append(names, asset.MD5Ext)
@@ -421,4 +455,38 @@ func sourceLayout(data []byte) (string, []string, error) {
 	default:
 		return "project.bin", nil, nil
 	}
+}
+
+type scratch2Target struct {
+	Name     string `json:"objName"`
+	Costumes []struct {
+		Base string `json:"baseLayerMD5"`
+		Text string `json:"textLayerMD5"`
+	}
+	Sounds []struct {
+		MD5 string `json:"md5"`
+	}
+	Children []scratch2Target
+	PenLayer string `json:"penLayerMD5"`
+}
+
+func (t scratch2Target) assetNames(names []string) []string {
+	if t.PenLayer != "" {
+		names = append(names, t.PenLayer)
+	}
+	for _, costume := range t.Costumes {
+		names = append(names, costume.Base)
+		if costume.Text != "" {
+			names = append(names, costume.Text)
+		}
+	}
+	for _, sound := range t.Sounds {
+		names = append(names, sound.MD5)
+	}
+	for _, child := range t.Children {
+		if child.Name != "" {
+			names = child.assetNames(names)
+		}
+	}
+	return names
 }

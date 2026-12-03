@@ -77,6 +77,10 @@ type Sync interface {
 
 ### 项目结算状态
 
+采集阶段用 `INVALID_PROJECT_FILE` 表示原件格式解析失败，`PROJECT_FILE_UNAVAILABLE` 表示原件在重试后仍不可用，`ASSET_UNCONFIRMED` 表示两路尝试后仍无法确认素材可用或缺失，`ARCHIVE_UNAVAILABLE` 表示 Discover 预检重试后仍无法检查归档对象。空原件响应的单次请求审计记 `EMPTY_PROJECT_FILE`，重试耗尽时项目结算记 `PROJECT_FILE_UNAVAILABLE`。
+
+采集进程共用限速入口。同一波 429 只降速一次，降速写入轮次控制事件，调节后的请求间隔最多为 10 秒，低于该速率的初始配置继续使用自身间隔。上游要求等待超过 10 分钟时中止本轮执行，返回可恢复请求的时间并保留未终态任务。恢复时须等待到该时间。
+
 | 状态 | 结算条件 |
 | --- | --- |
 | `complete` | 已验证原件和全部要求的外部素材可用，所需缩略图归档成功或可复用。 |

@@ -29,19 +29,28 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 	run := uuid.New()
 	var mu sync.Mutex
 	completed := map[int64]int{9: 1}
-	q := NewQueue(2, func(_ context.Context, _ uuid.UUID, id int64) (model.CollectionResultStatus, error) {
+	queries := 0
+	q := NewQueue(2, func(_ context.Context, _ uuid.UUID, ids []int64) (map[int64]model.CollectionResultStatus, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if completed[id] != 0 {
-			return model.CollectionResultComplete, nil
+		queries++
+		statuses := make(map[int64]model.CollectionResultStatus, len(ids))
+		for _, id := range ids {
+			statuses[id] = model.CollectionResultCollecting
+			if completed[id] != 0 {
+				statuses[id] = model.CollectionResultComplete
+			}
 		}
-		return model.CollectionResultCollecting, nil
+		return statuses, nil
 	})
 	if err := q.SubmitBatch(ctx, run, []ProjectTask{{ProjectID: 1}, {ProjectID: 2}, {ProjectID: 3}}); !errors.Is(err, ErrQueueFull) || len(q.jobs) != 0 {
 		t.Fatalf("oversized batch: %v, queued = %d", err, len(q.jobs))
 	}
 	if err := q.SubmitBatch(ctx, run, []ProjectTask{{ProjectID: 1}, {ProjectID: 1}, {ProjectID: 2}, {ProjectID: 9}}); err != nil {
 		t.Fatal(err)
+	}
+	if queries != 2 {
+		t.Fatalf("queries for two batches = %d", queries)
 	}
 	started := make(chan int64, 3)
 	release := make(chan struct{})
@@ -92,8 +101,8 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 
 type testGate struct{ attempted int }
 
-func (g *testGate) Wait(context.Context) error                { g.attempted++; return nil }
-func (*testGate) Observe(model.RequestAttempt, time.Duration) {}
+func (g *testGate) Wait(context.Context) error                                    { g.attempted++; return nil }
+func (*testGate) Observe(model.RequestAttempt, time.Duration) *model.ControlEvent { return nil }
 
 type archiveFixture struct {
 	sha map[string][]byte
@@ -135,6 +144,16 @@ func (a *archiveFixture) Put(_ context.Context, _ string, obj Object, md5sum str
 	return nil
 }
 
+type unavailableArchive struct {
+	Archive
+	checks int
+}
+
+func (a *unavailableArchive) Check(context.Context, string, string, string) (Object, bool, error) {
+	a.checks++
+	return Object{}, false, errArchiveUnavailable
+}
+
 func TestCollectorOffline(t *testing.T) {
 	raw, err := os.ReadFile("../../testdata/m1/scratch/project-a.json")
 	if err != nil {
@@ -153,7 +172,7 @@ func TestCollectorOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, scenario := range []string{"reuse", "pending", "missing", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private"} {
+	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable"} {
 		t.Run(scenario, func(t *testing.T) {
 			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 			archive := &archiveFixture{map[string][]byte{}, map[string]Object{}}
@@ -162,11 +181,15 @@ func TestCollectorOffline(t *testing.T) {
 			var requestsMu sync.Mutex
 			var assetStatus atomic.Int32
 			assetStatus.Store(http.StatusOK)
-			if scenario == "missing" {
+			if scenario == "missing" || scenario == "sb2-json" {
 				assetStatus.Store(http.StatusNotFound)
 			}
 			if scenario == "pending" {
 				assetStatus.Store(http.StatusServiceUnavailable)
+			}
+			projectBytes := raw
+			if scenario == "sb2-json" {
+				projectBytes = fmt.Appendf(nil, `{"objName":"Stage","costumes":[{"baseLayerMD5":"%s","textLayerMD5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"}],"children":[{"listName":"ignored"},{"objName":"Sprite","sounds":[{"md5":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wav"}]}]}`, names[0])
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				endpoint := strings.Split(r.URL.Path, "/")[1]
@@ -190,8 +213,12 @@ func TestCollectorOffline(t *testing.T) {
 						_, _ = w.Write(bytes.ReplaceAll(raw, []byte(names[0]), []byte("../invalid")))
 						return
 					}
-					_, _ = w.Write(raw)
+					_, _ = w.Write(projectBytes)
 				case "asset", "backup":
+					if scenario == "sb2-json" && strings.Contains(r.URL.Path, names[0]) {
+						_, _ = w.Write(asset)
+						return
+					}
 					w.WriteHeader(int(assetStatus.Load()))
 					if scenario == "bad-hash" {
 						_, _ = w.Write([]byte("incorrect"))
@@ -213,6 +240,7 @@ func TestCollectorOffline(t *testing.T) {
 			var audit []model.RequestAttempt
 			var result Result
 			var state ProjectState
+			stateCalls := 0
 			gate := &testGate{}
 			collector := Collector{
 				Scratch: Scratch{Client: server.Client(), Gate: gate, Attempts: 2, MaxBytes: 1 << 20,
@@ -220,13 +248,25 @@ func TestCollectorOffline(t *testing.T) {
 					BackupURL: server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
 					Audit: func(_ context.Context, a model.RequestAttempt) error { audit = append(audit, a); return nil }},
 				Archive: archive, MetadataTTL: time.Minute,
-				State:        func(context.Context, int64) (ProjectState, error) { return state, nil },
+				State:        func(context.Context, int64) (ProjectState, error) { stateCalls++; return state, nil },
 				PutThumbnail: func(context.Context, Object, []byte) error { return nil },
 				Publish:      func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { result = r; return nil },
 			}
 			process := func(id int64) {
 				t.Helper()
-				if err := collector.Process(t.Context(), uuid.New(), ProjectTask{ProjectID: id}); err != nil {
+				run := uuid.New()
+				task := ProjectTask{ProjectID: id}
+				if scenario == "handoff" || scenario == "expired-handoff" {
+					_, metadata, state, err := collector.inspect(t.Context(), run, task)
+					if err != nil || metadata == nil {
+						t.Fatalf("pre-inspection = %v, %v", metadata, err)
+					}
+					task.Metadata, task.checkedState = metadata, &state
+					if scenario == "expired-handoff" {
+						task.Metadata.observedAt = time.Now().Add(-2 * collector.MetadataTTL)
+					}
+				}
+				if err := collector.Process(t.Context(), run, task); err != nil {
 					t.Fatal(err)
 				}
 				requestsMu.Lock()
@@ -235,8 +275,34 @@ func TestCollectorOffline(t *testing.T) {
 				}
 				requestsMu.Unlock()
 			}
+			if scenario == "archive-unavailable" {
+				file := File{Path: "project.json", Object: objectOf(raw)}
+				state = ProjectState{Source: file, Files: []File{file}, VerifiedModified: &modified,
+					Thumbnail: objectOf(thumbnail.Bytes()), ThumbnailModified: &modified}
+				collector.Archive = &unavailableArchive{Archive: archive}
+			}
 			process(1001)
 			switch scenario {
+			case "archive-unavailable":
+				if result.Status != model.CollectionResultFailed || result.ErrorCode != "ARCHIVE_UNAVAILABLE" ||
+					collector.Archive.(*unavailableArchive).checks != 2 || len(audit) != 1 {
+					t.Fatalf("archive pre-inspection failure: %+v, requests = %v", result, endpoints)
+				}
+			case "sb2-json":
+				if result.Status != model.CollectionResultPartial || result.FilesComplete || len(result.Missing) != 2 ||
+					result.Missing[0].MD5Ext != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png" ||
+					result.Missing[1].MD5Ext != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wav" || len(result.Files) != 2 ||
+					!bytes.Equal(archive.sha[result.Source.SHA256], projectBytes) {
+					t.Fatalf("Scratch 2 JSON result: %+v", result)
+				}
+			case "handoff", "expired-handoff":
+				want := 1
+				if scenario == "expired-handoff" {
+					want = 2
+				}
+				if stateCalls != want || endpoints["metadata"] != want || result.Status != model.CollectionResultComplete {
+					t.Fatalf("handoff: state calls = %d, requests = %v, status = %s", stateCalls, endpoints, result.Status)
+				}
 			case "reuse":
 				if result.Status != model.CollectionResultComplete || endpoints["asset"] != 1 {
 					t.Fatalf("first run: %+v, %v", result, endpoints)

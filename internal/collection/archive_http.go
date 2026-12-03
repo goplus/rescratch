@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -23,6 +22,19 @@ type HTTPArchive struct {
 
 var repositoryID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 var objectDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var errArchiveUnavailable = errors.New("Storage temporarily unavailable")
+
+func storageStatus(operation string, status int) error {
+	if status == http.StatusTooManyRequests || status >= 500 {
+		return fmt.Errorf("%w: %s returned HTTP %d", errArchiveUnavailable, operation, status)
+	}
+	return fmt.Errorf("Storage %s returned HTTP %d", operation, status)
+}
+
+func closeSmallResponse(body io.ReadCloser) {
+	defer body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
+}
 
 func (a HTTPArchive) request(ctx context.Context, method, repo, path, contentType, md5 string, body []byte) (*http.Response, error) {
 	if a.Client == nil || a.Token == "" || !repositoryID.MatchString(repo) {
@@ -32,8 +44,7 @@ func (a HTTPArchive) request(ctx context.Context, method, repo, path, contentTyp
 	if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return nil, errors.New("invalid Storage base URL")
 	}
-	// 仅离线回环测试允许 HTTP，服务令牌在其余场景通过 HTTPS 传输。
-	if base.Scheme != "https" && (base.Scheme != "http" || !net.ParseIP(base.Hostname()).IsLoopback()) {
+	if base.Scheme != "https" {
 		return nil, errors.New("Storage requires HTTPS")
 	}
 	endpoint := strings.TrimRight(base.String(), "/") + "/internal/v1/repos/" + repo + path
@@ -55,7 +66,7 @@ func (a HTTPArchive) request(ctx context.Context, method, repo, path, contentTyp
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("Storage request failed")
+		return nil, errArchiveUnavailable
 	}
 	return resp, nil
 }
@@ -65,11 +76,11 @@ func (a HTTPArchive) EnsureRepo(ctx context.Context, repo string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer closeSmallResponse(resp.Body)
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
 		return nil
 	}
-	return fmt.Errorf("Storage create repository returned HTTP %d", resp.StatusCode)
+	return storageStatus("create repository", resp.StatusCode)
 }
 
 func (a HTTPArchive) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
@@ -87,9 +98,9 @@ func (a HTTPArchive) Check(ctx context.Context, repo, algorithm, digest string) 
 	if err != nil {
 		return Object{}, false, err
 	}
-	defer resp.Body.Close()
+	defer closeSmallResponse(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return Object{}, false, fmt.Errorf("Storage object check returned HTTP %d", resp.StatusCode)
+		return Object{}, false, storageStatus("object check", resp.StatusCode)
 	}
 	var result struct {
 		Available []struct {
@@ -123,13 +134,14 @@ func (a HTTPArchive) Read(ctx context.Context, repo, digest string) ([]byte, boo
 	if err != nil {
 		return nil, false, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, false, nil
-	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("Storage object read returned HTTP %d", resp.StatusCode)
+		defer closeSmallResponse(resp.Body)
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, false, nil
+		}
+		return nil, false, storageStatus("object read", resp.StatusCode)
 	}
+	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, a.MaxObjectBytes+1))
 	if err != nil {
 		return nil, false, err
@@ -148,9 +160,9 @@ func (a HTTPArchive) Put(ctx context.Context, repo string, object Object, md5 st
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer closeSmallResponse(resp.Body)
 	if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	return fmt.Errorf("Storage object upload returned HTTP %d", resp.StatusCode)
+	return storageStatus("object upload", resp.StatusCode)
 }

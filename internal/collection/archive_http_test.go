@@ -6,19 +6,21 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"testing"
 )
 
 func TestHTTPArchiveContract(t *testing.T) {
 	data := []byte("original bytes")
 	object := objectOf(data)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-token" {
 			t.Error("missing service identity")
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "PUT /internal/v1/repos/scratch-1":
 			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"repoId":"scratch-1"}`)
 		case "POST /internal/v1/repos/scratch-1/objects/check":
 			var q struct{ Objects []map[string]string }
 			if err := json.NewDecoder(r.Body).Decode(&q); err != nil || len(q.Objects) != 1 || q.Objects[0]["digest"] != object.SHA256 {
@@ -42,11 +44,23 @@ func TestHTTPArchiveContract(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := HTTPArchive{Client: srv.Client(), BaseURL: srv.URL, Token: "test-token", MaxObjectBytes: 100}
+	insecure := a
+	insecure.BaseURL = "http" + srv.URL[len("https"):]
+	if err := insecure.EnsureRepo(t.Context(), "scratch-1"); err == nil || err.Error() != "Storage requires HTTPS" {
+		t.Fatalf("plaintext Storage URL: %v", err)
+	}
 	if err := a.EnsureRepo(t.Context(), "scratch-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Put(t.Context(), "scratch-1", object, "", data); err != nil {
+	reused := false
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(conn httptrace.GotConnInfo) {
+		reused = conn.Reused
+	}})
+	if err := a.Put(ctx, "scratch-1", object, "", data); err != nil {
 		t.Fatal(err)
+	}
+	if !reused {
+		t.Fatal("Storage connection was not reused after the JSON response")
 	}
 	got, ok, err := a.Check(t.Context(), "scratch-1", "sha256", object.SHA256)
 	if err != nil || !ok || got != object {

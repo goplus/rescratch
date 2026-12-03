@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -20,13 +21,14 @@ import (
 
 type RequestGate interface {
 	Wait(context.Context) error
-	Observe(model.RequestAttempt, time.Duration)
+	Observe(model.RequestAttempt, time.Duration) *model.ControlEvent
 }
 
 type Scratch struct {
 	Client                                                     *http.Client
 	Gate                                                       RequestGate
 	Audit                                                      func(context.Context, model.RequestAttempt) error
+	RecordThrottle                                             func(context.Context, uuid.UUID, model.ControlEvent) error
 	Attempts                                                   int32
 	Backoff                                                    time.Duration
 	MaxBytes                                                   int64
@@ -110,7 +112,9 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 			resp.Body.Close()
 			size := int64(len(out.body))
 			a.ResponseBytes = &size
-			delay = retryAfter(resp.Header.Get("Retry-After"), time.Now())
+			if out.status != http.StatusOK {
+				delay = retryAfter(resp.Header.Get("Retry-After"), time.Now())
+			}
 			switch {
 			case err != nil:
 				out.code = "UPSTREAM_NETWORK_ERROR"
@@ -131,21 +135,27 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		if !a.Succeeded {
 			a.ErrorCode = &out.code
 		}
-		s.Gate.Observe(a, delay)
+		event := s.Gate.Observe(a, delay)
 		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		err = s.Audit(auditCtx, a)
+		if err == nil && event != nil && s.RecordThrottle != nil {
+			err = s.RecordThrottle(auditCtx, key.run, *event)
+		}
 		cancel()
 		if err != nil {
-			return upstreamResponse{}, fmt.Errorf("record Scratch request attempt: %w", err)
+			return upstreamResponse{}, fmt.Errorf("record Scratch request audit: %w", err)
 		}
 		if err = ctx.Err(); err != nil {
 			return upstreamResponse{}, err
+		}
+		if delay > maxInlineRetryAfter {
+			return upstreamResponse{}, &RetryAfterError{ResumeAt: time.Now().Add(delay)}
 		}
 		if a.Succeeded || retry+1 == s.Attempts || out.status == http.StatusForbidden ||
 			(out.status == http.StatusNotFound && endpoint == model.EndpointMetadata) {
 			return out, nil
 		}
-		timer := time.NewTimer(max(delay, s.Backoff))
+		timer := time.NewTimer(s.Backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -157,8 +167,12 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 }
 
 func retryAfter(value string, now time.Time) time.Duration {
-	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil && seconds <= uint64(math.MaxInt64/int64(time.Second)) {
 		return time.Duration(seconds) * time.Second
+	}
+	if value != "" && strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) == -1 {
+		return time.Duration(math.MaxInt64)
 	}
 	if at, err := http.ParseTime(value); err == nil {
 		return max(0, at.Sub(now))
