@@ -10,9 +10,9 @@ const historyTime = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai"
 const reasons = { first_seen: "首次收录", content_changed: "源码变更", content_reverted: "恢复旧版" };
 const missingReasons: Record<string, string> = { missing: "缺失", bad_hash: "校验失败", lost: "归档文件丢失" };
 
-type Selection = { projectId: string; historyId?: string; versionId?: string; navigate: (path: string) => void };
+type Selection = { projectId: string; currentVersionId?: string; historyId?: string; versionId?: string; navigate: (path: string) => void };
 
-export function VersionSelector({ projectId, versionId, historyId, navigate }: Selection) {
+export function VersionSelector({ projectId, currentVersionId, versionId, historyId, navigate }: Selection) {
   const client = useQueryClient();
   const queryKey = ["project-history", projectId];
   const history = useInfiniteQuery({
@@ -33,17 +33,19 @@ export function VersionSelector({ projectId, versionId, historyId, navigate }: S
   const items = [...new Map(history.data.pages.flatMap(page => page.data.items.map(item => [item.historyId,item] as const))).values()];
   const staleMarker = history.error instanceof ApiError && history.error.code === "INVALID_MARKER";
   const base = `/projects/${projectId}/history`;
+  const latest = items[0];
+  const currentEventId = latest?.versionId === currentVersionId ? latest?.historyId : undefined;
   const cachedEvent = client.getQueryData<Awaited<ReturnType<typeof getHistory>>>(["project-history-event", projectId, historyId])?.data.event;
   if (cachedEvent && !items.some(item => item.historyId === historyId)) items.push(cachedEvent);
   const selected = items.find(item => item.historyId === historyId);
-  const value = historyId ? `event-${historyId}` : versionId ? "source" : "current";
-  const sourceLabel = versionId ? `源码版本 · ${versionId.slice(0, 12)}` : "当前作品";
-  const label = selected ? historyTime.format(new Date(selected.observedAt)) : historyId ? "采集记录" : sourceLabel;
+  const value = historyId ?? "";
+  const label = selected && selected.historyId !== currentEventId ? historyTime.format(new Date(selected.observedAt))
+    : versionId ? `源码版本 · ${versionId.slice(0, 12)}`
+    : historyId && !selected ? "采集记录" : "当前版本";
+  if (!items.length && !history.hasNextPage) return <span className="version-selector">{label}</span>;
   return (
     <div className="version-selector">
-      <Select.Root value={value} onValueChange={key => {
-        if (key !== value) navigate(key === "current" ? base : `${base}/${key.slice(6)}`);
-      }}>
+      <Select.Root value={value} onValueChange={id => navigate(`${base}/${id}`)}>
         <Select.Trigger asChild aria-label={`选择版本或采集记录，${label}`}>
           <Button variant="ghost" size="sm" className="version-trigger">
             <History aria-hidden="true" /><span>{label}</span><UiIcon name="chevron" />
@@ -51,15 +53,10 @@ export function VersionSelector({ projectId, versionId, historyId, navigate }: S
         </Select.Trigger>
         <Select.Portal><Select.Content className="list-select-menu" position="popper" align="start" sideOffset={4} collisionPadding={8}>
           <Select.Viewport>
-            <Select.Item className="list-select-item" value="current"><Select.ItemText>当前作品</Select.ItemText><Select.ItemIndicator>✓</Select.ItemIndicator></Select.Item>
-            {versionId && <Select.Item className="list-select-item" value="source"><Select.ItemText>{sourceLabel}</Select.ItemText><Select.ItemIndicator>✓</Select.ItemIndicator></Select.Item>}
-            {items.length > 0 && <Select.Group>
-              <Select.Label className="version-group-label">版本记录</Select.Label>
-              {items.map(event => <Select.Item key={event.historyId} className="list-select-item" value={`event-${event.historyId}`}>
-                <Select.ItemText>{historyTime.format(new Date(event.observedAt))} <small className="version-reason">{reasons[event.reason]} · {event.versionId.slice(0, 12)}{!event.observedComplete && " · 当时不完整"}</small></Select.ItemText>
+              {items.map(event => <Select.Item key={event.historyId} className="list-select-item" value={event.historyId}>
+                <Select.ItemText>{event.historyId === currentEventId && "当前版本 · "}{historyTime.format(new Date(event.observedAt))} <small className="version-reason">{reasons[event.reason]} · {event.versionId.slice(0, 12)}{!event.observedComplete && " · 当时不完整"}</small></Select.ItemText>
                 <Select.ItemIndicator>✓</Select.ItemIndicator>
               </Select.Item>)}
-            </Select.Group>}
           </Select.Viewport>
         </Select.Content></Select.Portal>
       </Select.Root>

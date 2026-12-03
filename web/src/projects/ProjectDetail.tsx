@@ -66,8 +66,8 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   const base = `/projects/${projectId}`;
   const filePath = historyId ? `${base}/history/${historyId}` : versionId ? `${base}/versions/${versionId}` : `${base}/history`;
   const overviewPath = historyId || versionId ? filePath + "/info" : base;
-  const selector = <VersionSelector projectId={projectId} historyId={historyId} versionId={versionId}
-    navigate={to => navigate(files ? to : to === base + "/history" ? base : to + "/info")} />;
+  const selector = <VersionSelector currentVersionId={current.currentVersion?.versionId} projectId={projectId} historyId={historyId} versionId={versionId}
+    navigate={to => navigate(files ? to : to + "/info")} />;
   if (historyId && historical.error instanceof ApiError && historical.error.code === "HISTORY_NOT_FOUND") {
     return <section className="query-state">
       <p role="alert">找不到这条采集记录。请返回历史列表查看最新记录。</p>
