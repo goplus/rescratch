@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/goplus/rescratch/model"
 )
 
 type HTTPArchive struct {
@@ -180,4 +182,71 @@ func (a HTTPArchive) Put(ctx context.Context, repo string, object Object, md5 st
 		return nil
 	}
 	return storageStatus("object upload", resp.StatusCode)
+}
+
+var (
+	errSnapshotRefConflict    = errors.New("Storage ref conflict")
+	errSnapshotObjectRequired = errors.New("Storage requires a verified object")
+)
+
+func (a HTTPArchive) mainHead(ctx context.Context, repo string) (*string, error) {
+	resp, err := a.request(ctx, http.MethodGet, repo, "/refs/heads/main", "", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer closeSmallResponse(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, storageStatus("read main ref", resp.StatusCode)
+	}
+	var head struct {
+		CommitID json.RawMessage `json:"commitId"`
+	}
+	var id *string
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&head); err != nil {
+		return nil, fmt.Errorf("%w: read main ref response: %w", errArchiveUnavailable, err)
+	}
+	if json.Unmarshal(head.CommitID, &id) != nil || (id != nil && !repositoryID.MatchString(*id)) {
+		return nil, errors.New("invalid Storage main ref response")
+	}
+	return id, nil
+}
+
+func (a HTTPArchive) commitSnapshot(ctx context.Context, plan model.SyncCommitPlan) (string, error) {
+	if !repositoryID.MatchString(plan.OperationID) {
+		return "", errors.New("invalid Storage operation ID")
+	}
+	resp, err := a.request(ctx, http.MethodPut, plan.RepoID, "/operations/"+plan.OperationID, "application/json", "", plan.Request)
+	if err != nil {
+		return "", err
+	}
+	defer closeSmallResponse(resp.Body)
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 64<<10))
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated:
+		var receipt struct {
+			OperationID string `json:"operationId"`
+			CommitID    string `json:"commitId"`
+			TreeDigest  string `json:"treeDigest"`
+		}
+		if err := decoder.Decode(&receipt); err != nil || receipt.OperationID != plan.OperationID ||
+			!repositoryID.MatchString(receipt.CommitID) || !objectDigest.MatchString(receipt.TreeDigest) {
+			// 收不到完整回执时，Storage 可能已经提交，必须用原操作重试。
+			return "", fmt.Errorf("%w: invalid Storage commit receipt", errArchiveUnavailable)
+		}
+		return receipt.CommitID, nil
+	case http.StatusConflict:
+		var body struct {
+			Code string `json:"code"`
+		}
+		if err := decoder.Decode(&body); err != nil {
+			return "", fmt.Errorf("%w: read Storage commit response: %w", errArchiveUnavailable, err)
+		}
+		switch body.Code {
+		case "REF_CONFLICT":
+			return "", errSnapshotRefConflict
+		case "OBJECT_REQUIRED":
+			return "", errSnapshotObjectRequired
+		}
+	}
+	return "", storageStatus("submit snapshot", resp.StatusCode)
 }

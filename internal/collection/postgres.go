@@ -78,15 +78,20 @@ func (p Postgres) Start(ctx context.Context, path string, raw []byte, expectedSH
 
 func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]ProjectTask, error) {
 	rows, err := p.DB.QueryContext(ctx, `
-		UPDATE mirror.collection_run_results
-		SET status='collecting', attempt_count=attempt_count+1, started_at=NOW()
-		WHERE (run_id,project_id) IN (
-			SELECT r.run_id,r.project_id FROM mirror.collection_run_results r
-			JOIN mirror.collection_runs c USING (run_id)
+		WITH next_tasks AS (
+			SELECT r.run_id,r.project_id,EXISTS (
+				SELECT 1 FROM mirror.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id
+			) AS has_plan
+			FROM mirror.collection_run_results r JOIN mirror.collection_runs c USING (run_id)
 			WHERE r.run_id=$1 AND r.status='pending' AND c.status='running'
-			ORDER BY r.project_id LIMIT $2 FOR UPDATE OF r SKIP LOCKED
+			ORDER BY has_plan DESC,r.project_id LIMIT $2 FOR UPDATE OF r SKIP LOCKED
+		), claimed AS (
+			UPDATE mirror.collection_run_results r
+			SET status='collecting',attempt_count=r.attempt_count+1,started_at=NOW()
+			FROM next_tasks n WHERE r.run_id=n.run_id AND r.project_id=n.project_id
+			RETURNING r.project_id,n.has_plan
 		)
-		RETURNING project_id`, run, limit)
+		SELECT project_id FROM claimed ORDER BY has_plan DESC,project_id`, run, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -169,4 +174,61 @@ func (p Postgres) Finish(ctx context.Context, run uuid.UUID) (bool, error) {
 	}
 	count, err := result.RowsAffected()
 	return count == 1, err
+}
+
+// PostgreSQL 在事务结束或连接断开时会自动释放采集锁。
+func (p Postgres) lockRound(ctx context.Context) (func(), error) {
+	if p.DB.Stats().MaxOpenConnections == 1 {
+		return nil, errors.New("collection requires a database pool with at least two connections")
+	}
+	conn, err := p.DB.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	release := func() {
+		tx.Rollback()
+		conn.Close()
+	}
+	var locked bool
+	err = tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(1381188434, 1)").Scan(&locked)
+	if err == nil && locked {
+		return release, nil
+	}
+	release()
+	if err != nil {
+		return nil, err
+	}
+	return nil, errors.New("another collection round is running")
+}
+
+func (p Postgres) resume(ctx context.Context, run uuid.UUID, manifest []byte) error {
+	var digest, status string
+	var resumeAt sql.NullTime
+	err := p.DB.QueryRowContext(ctx, `
+		SELECT config_sha256,status,(
+			SELECT max((event->>'resume_at')::timestamptz)
+			FROM jsonb_array_elements(control_events) AS event WHERE event->>'action'='pause'
+		)
+		FROM mirror.collection_runs WHERE run_id=$1`, run).Scan(&digest, &status, &resumeAt)
+	if err != nil {
+		return err
+	}
+	if digest != fmt.Sprintf("%x", sha256.Sum256(manifest)) {
+		return errors.New("collection manifest SHA-256 mismatch")
+	}
+	if status != string(model.CollectionRunStatusRunning) {
+		return errors.New("collection round is not running")
+	}
+	if resumeAt.Valid && time.Now().Before(resumeAt.Time) {
+		return &RetryAfterError{ResumeAt: resumeAt.Time}
+	}
+	_, err = p.DB.ExecContext(ctx, `
+		UPDATE mirror.collection_run_results SET status='pending',started_at=NULL
+		WHERE run_id=$1 AND status='collecting'`, run)
+	return err
 }

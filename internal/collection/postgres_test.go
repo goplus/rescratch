@@ -124,6 +124,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) { testRunRound(t, p, raw, digest, scenario) })
 	}
 	t.Run("real Storage", func(t *testing.T) { testCollectorWithStorage(t, db) })
+	t.Run("snapshot publication recovery", func(t *testing.T) { testSnapshotPublication(t, p, raw, digest) })
 }
 
 func testCollectorWithStorage(t *testing.T, db *sql.DB) {

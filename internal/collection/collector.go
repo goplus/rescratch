@@ -42,6 +42,7 @@ type File struct {
 type ProjectState struct {
 	Exists            bool // State 回调根据 projects 行是否存在填充。
 	RepoID            string
+	CommitID          string
 	VerifiedModified  *time.Time
 	Source            File
 	Assets            []string
@@ -66,6 +67,7 @@ type Result struct {
 	Thumbnail         Object
 	FilesComplete     bool
 	ReuseSnapshot     bool
+	ReusedCommitID    string
 	KeepPendingSource bool
 }
 
@@ -75,16 +77,44 @@ type Collector struct {
 	State        func(context.Context, int64) (ProjectState, error)
 	PutThumbnail func(context.Context, Object, []byte) error
 	Publish      func(context.Context, uuid.UUID, int64, Result) error
+	Snapshots    *SnapshotPublisher
 	MetadataTTL  time.Duration
 }
 
 // RunRound 将已就绪项目直接结算，只把需要归档的项目交给 Sync Worker。
 func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, capacity, workers int) error {
+	return c.runRoundLocked(ctx, pg, run, capacity, workers, nil)
+}
+
+func (c Collector) ResumeRound(ctx context.Context, pg Postgres, run uuid.UUID, capacity, workers int, manifest []byte) error {
+	return c.runRoundLocked(ctx, pg, run, capacity, workers, func() error {
+		return pg.resume(ctx, run, manifest)
+	})
+}
+
+func (c Collector) runRoundLocked(ctx context.Context, pg Postgres, run uuid.UUID, capacity, workers int, resume func() error) error {
 	if capacity <= 0 || workers <= 0 {
 		return errors.New("positive worker count and queue capacity required")
 	}
+	if c.Snapshots != nil {
+		if c.Snapshots.Write == nil || c.Snapshots.Postgres.DB != pg.DB {
+			return errors.New("snapshot publication requires a writer and the collection database")
+		}
+		c.Publish = c.Snapshots.Publish
+	}
 	if c.MetadataTTL <= 0 || c.Archive == nil || c.State == nil || c.Publish == nil || c.PutThumbnail == nil {
 		return errors.New("collection requires positive metadata TTL, Storage and all publication callbacks")
+	}
+	// 整轮持有同一把锁，确保恢复不会重置仍在执行的任务。
+	release, err := pg.lockRound(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if resume != nil {
+		if err := resume(); err != nil {
+			return err
+		}
 	}
 	if c.Scratch.RecordThrottle == nil {
 		c.Scratch.RecordThrottle = pg.RecordThrottle
@@ -99,7 +129,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 		pauseMu.Unlock()
 	}
 	queue := NewQueue(capacity, pg.Statuses)
-	err := queue.Run(ctx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
+	err = queue.Run(ctx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
 		for {
 			tasks, err := pg.Claim(ctx, run, n)
 			if err != nil || len(tasks) == 0 {
@@ -107,6 +137,15 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			}
 			var handoff []ProjectTask
 			for _, task := range tasks {
+				if c.Snapshots != nil {
+					handled, err := c.Snapshots.Replay(ctx, run, task.ProjectID)
+					if err != nil {
+						return nil, err
+					}
+					if handled {
+						continue
+					}
+				}
 				result, metadata, state, err := c.inspect(ctx, run, task)
 				if err != nil {
 					return nil, err
@@ -177,7 +216,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 	}
 	result.setMetadata(metadata)
 	if state.Pending != nil || !sameModified(state.VerifiedModified, metadata.modified) || len(state.Files) != len(state.Assets)+1 ||
-		state.Source.SHA256 == "" || !sameModified(state.ThumbnailModified, metadata.modified) || state.Thumbnail.SHA256 == "" {
+		state.Source.SHA256 == "" || (c.Snapshots != nil && state.CommitID == "") || !sameModified(state.ThumbnailModified, metadata.modified) || state.Thumbnail.SHA256 == "" {
 		return result, metadata, state, nil
 	}
 	for _, file := range state.Files {
@@ -199,6 +238,8 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 	result.Status = model.CollectionResultComplete
 	result.FilesComplete = true
 	result.ReuseSnapshot = true
+	result.ReusedCommitID = state.CommitID
+	result.Files, result.Assets = state.Files, state.Assets
 	return result, nil, state, nil
 }
 
