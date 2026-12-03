@@ -20,6 +20,8 @@ const (
 // ProjectVersion 对应 project_versions，复合主键为 ProjectID、VersionID。
 // 源码内容身份不可变；Complete 等完整性字段可因素材补齐或丢失而变化。
 type ProjectVersion struct {
+	RepoID            *string       `db:"repo_id"`
+	CommitID          *string       `db:"commit_id"`
 	ProjectID         int64         `db:"project_id"`          // 所属项目 ID。
 	VersionID         string        `db:"version_id"`          // 原始项目文件字节的 SHA-256。
 	Format            ProjectFormat `db:"format"`              // 原始文件格式。
@@ -65,6 +67,8 @@ const (
 // Observation 对应 observations，RunID、ProjectID 是幂等键。
 // 同轮重放不新增观察；首次收到有效元数据时确定 ObservedAt，不用提交时间代替。
 type Observation struct {
+	RepoID             *string           `db:"repo_id"`
+	CommitID           *string           `db:"commit_id"`
 	ObservationID      int64             `db:"observation_id"`       // 内部观察 ID，主键。
 	ProjectID          int64             `db:"project_id"`           // 关联的已收录项目。
 	RunID              uuid.UUID         `db:"run_id"`               // 所属运行。
