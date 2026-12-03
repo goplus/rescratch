@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	api "github.com/goplus/rescratch/api/web"
 )
@@ -75,14 +76,46 @@ func (s *FixtureReader) ListProjects(ctx context.Context, filter ProjectFilter) 
 		if p.Title != nil {
 			title = *p.Title
 		}
-		if p.ProjectID <= filter.AfterID || (filter.Status != "" && p.Status != filter.Status) ||
+		source := "unarchived"
+		if p.CurrentVersion != nil {
+			source = "partial"
+			if p.CurrentVersion.Complete {
+				source = "complete"
+			}
+		}
+		after := p.ProjectID > filter.AfterID
+		if filter.Sort == "observed" && filter.AfterID != 0 {
+			cmp := observedOrder(p.LastObservedAt, filter.AfterObserved)
+			after = cmp > 0 || (cmp == 0 && after)
+		}
+		if !after || (filter.Source != "" && source != filter.Source) || (filter.Status != "" && p.Status != filter.Status) ||
 			(filter.Query != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(filter.Query)) && strconv.FormatInt(p.ProjectID, 10) != filter.Query) {
 			continue
 		}
 		items = append(items, listItem(p, item.VersionCount))
-		if len(items) == filter.Limit {
+		if filter.Sort != "observed" && len(items) == filter.Limit {
 			break
 		}
 	}
+	if filter.Sort == "observed" {
+		sort.SliceStable(items, func(i, j int) bool { return observedOrder(items[i].LastObservedAt, items[j].LastObservedAt) < 0 })
+		if len(items) > filter.Limit {
+			items = items[:filter.Limit]
+		}
+	}
 	return items, nil
+}
+
+// observedOrder 按时间降序排列，未记录时间排在最后。
+func observedOrder(a, b *time.Time) int {
+	if a == nil && b == nil {
+		return 0
+	}
+	if a == nil {
+		return 1
+	}
+	if b == nil {
+		return -1
+	}
+	return b.Compare(*a)
 }

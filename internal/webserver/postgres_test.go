@@ -121,6 +121,9 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 		{name: "exact id", filter: ProjectFilter{Query: "300", Limit: 10}, ids: []int64{300}},
 		{name: "literal wildcard", filter: ProjectFilter{Query: "%_", Limit: 10}, ids: []int64{100}},
 		{name: "status and cursor", filter: ProjectFilter{Status: "gone", AfterID: 100, Limit: 10}, ids: []int64{200}},
+		{name: "after known observation", filter: ProjectFilter{Sort: "observed", AfterID: 100, AfterObserved: project.LastObservedAt, Limit: 10}, ids: []int64{200, 300}},
+		{name: "complete only", filter: ProjectFilter{Source: "complete", Limit: 10}, ids: []int64{100}},
+		{name: "observed metadata only", filter: ProjectFilter{Sort: "observed", Source: "unarchived", AfterID: 200, Limit: 10}, ids: []int64{300}},
 		{name: "page limit", filter: ProjectFilter{AfterID: 100, Limit: 1}, ids: []int64{200}},
 		{name: "SQL injection is text", filter: ProjectFilter{Query: "' OR true --", Limit: 10}, ids: []int64{}},
 	} {
@@ -146,6 +149,20 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 				}
 			}
 		})
+	}
+	// 依次查出时间相同的 200、400，再查出较早的 100，最后是没有观察时间的 300。
+	if _, err := tx.ExecContext(ctx, `UPDATE mirror.projects SET last_observed_at = '2026-12-03' WHERE project_id = 200;
+INSERT INTO mirror.projects(project_id,status,last_observed_at) VALUES (400,'active','2026-12-03')`); err != nil {
+		t.Fatal(err)
+	}
+	filter := ProjectFilter{Sort: "observed", Limit: 1}
+	for _, want := range []int64{200, 400, 100, 300} {
+		items, err := reader.ListProjects(ctx, filter)
+		if err != nil || len(items) != 1 || items[0].ProjectID != want {
+			t.Fatalf("expected %d after %d, got %+v (%v)", want, filter.AfterID, items, err)
+		}
+		filter.AfterID = items[0].ProjectID
+		filter.AfterObserved = items[0].LastObservedAt
 	}
 	// 真实查询适配也能通过相同 HTTP handler 返回消费 DTO。
 	h, err := NewHandler(reader, false)

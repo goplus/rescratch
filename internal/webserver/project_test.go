@@ -165,3 +165,31 @@ func assertError(t *testing.T, response *httptest.ResponseRecorder, status int, 
 		t.Fatalf("expected %d %s, got %d %s", status, code, response.Code, response.Body.String())
 	}
 }
+
+func TestFilteredObservedCursor(t *testing.T) {
+	h := fixtureHandler(t)
+	readPage := func(query string) api.ListProjectsResponse {
+		t.Helper()
+		w := request(t, h, "GET", "/api/v1/projects?"+query)
+		var page api.ListProjectsResponse
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil {
+			t.Fatal(w.Body.String())
+		}
+		return page
+	}
+	const query = "source=unarchived&sort=observed&limit=1"
+	first := readPage(query)
+	if len(first.Items) != 1 || first.Items[0].ProjectID != 300 || first.NextMarker == "" {
+		t.Fatal(first)
+	}
+	next := readPage(query + "&marker=" + first.NextMarker)
+	if len(next.Items) != 1 || next.Items[0].ProjectID != 400 || next.NextMarker != "" {
+		t.Fatal(next)
+	}
+	assertError(t, request(t, h, "GET", "/api/v1/projects?source=complete&sort=observed&marker="+first.NextMarker), 400, "INVALID_MARKER")
+	old := "eyJ2IjoxLCJhZnRlcklkIjoxMDAsInEiOiIiLCJzdGF0dXMiOiIifQ"
+	legacy := readPage("source=unarchived&marker=" + old)
+	if len(legacy.Items) != 2 || legacy.Items[0].ProjectID != 300 {
+		t.Fatal(legacy)
+	}
+}
