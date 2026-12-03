@@ -9,10 +9,12 @@
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 原始项目文件、素材、当前与历史缩略图；Storage 读取依赖需注入 |
+| Web Server | [单版本导出](web/export.md) | 固定清单 ZIP、缺件说明与弱 ETag |
+| Web Server | [采集运行管理](web/collection-runs.md) | Bearer 鉴权、运行列表/详情/结果和真实请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Storage | [私有归档接口](storage.md) | 本地或 Kodo 对象、快照提交、固定版本读取 |
 
-项目基础查询与健康检查由 [PR #23](https://github.com/goplus/rescratch/pull/23) 引入，阶段二补充历史与文件读取。业务查询已有 PostgreSQL 实现。命令行入口可启用[私有 Storage API](storage.md)，Web 文件正文所需的 `BlobReader` 和独立内容域监听仍待装配。完整范围及联调限制见[阶段二开发说明](../开发说明.md#10-web-server-第二阶段)。[M1 接口文档设计](../M1接口文档设计.md) 中的导出和管理路由仍待实现。
+项目基础查询与健康检查由 [PR #23](https://github.com/goplus/rescratch/pull/23) 引入；阶段二补充历史与文件读取，阶段三补充 ZIP 导出和管理运行查询。业务查询已有 PostgreSQL 实现。命令行入口可启用[私有 Storage API](storage.md)，Web 文件正文所需的 `BlobReader` 和独立内容域监听仍待装配。完整范围及联调限制见[阶段三开发说明](../开发说明.md#11-web-server-第三阶段)。[M1 接口文档设计](../M1接口文档设计.md) 仍作为完整协议依据，真实 Sync/Storage/Web/CLI 联调需另行验收。
 
 下述通用约定适用于 Web 接口。Storage 私有路由使用 [归档接口专题](storage.md) 中的约定。
 
@@ -23,8 +25,8 @@
 - ID 和计数为 JSON 整数，客户端须保留 int64 精度，避免 JavaScript Number 对大整数的精度损失。
 - 列表数据放 `items`，空集合为 `[]`。未知可选字段省略，真实 0 和 false 保留。
 - marker 是不透明分页位置，原样回传，不解析或自行构造。
-- 当前只读 GET 均未要求认证；管理路由尚未开放，不将后续设计的 401/403 写成已实现行为。
-- 已注册接口使用 GET 以外方法（含 HEAD）返回 `405 METHOD_NOT_ALLOWED`，并带 `Allow: GET`；未注册路径返回 `404 ROUTE_NOT_FOUND`。
+- 公开项目 GET 不要求认证；`/api/v1/admin/*` 先进行 Bearer 认证，返回 401/403/503 的规则见管理专题。未设置 RESCRATCH_ADMIN_TOKEN 时管理查询拒绝访问。
+- 已注册接口使用 GET 以外方法（含 HEAD）返回 `405 METHOD_NOT_ALLOWED`，并带 `Allow: GET`；未注册路径返回 `404 ROUTE_NOT_FOUND`。管理前缀 `/api/v1/admin/*` 先鉴权：未认证时优先返回 401，认证通过后才适用上述 404/405 规则。
 - 业务查询及文件定位查询上限 10 秒，就绪依赖查询上限 3 秒。文件正文使用独立的流上下文，按读写进度刷新 30 秒空闲超时，不受查询的 10 秒或普通响应的 30 秒总写入期限截断；客户端断开仍会取消读取。
 - 不要求请求正文，不触发 Scratch 请求、文件版本写入或自动补件。
 
@@ -35,12 +37,14 @@
 | `Content-Type` | 查询为 `application/json; charset=utf-8`，文件按专题规则设置；304 无正文 |
 | `X-Request-ID` | 每次请求新生成的 UUID，不回显用户提供的值 |
 | `X-Content-Type-Options` | `nosniff` |
-| `Cache-Control` | JSON、错误响应为 `no-store`；成功文件及 raw 的 304 为 `private, no-cache`，允许浏览器私有缓存并在复用前校验 |
+| `Cache-Control` | JSON、错误响应为 `no-store`；成功文件及 raw/ZIP 的 304 为 `private, no-cache`，允许浏览器私有缓存并在复用前校验 |
 | `X-Rescratch-Data-Source` | `postgres` 或 `fixture`，表示装配的读取模式 |
 
 fixture 是显式离线合成数据；真实查询失败不会自动回退到 fixture。文档成功示例基于 [离线样例](../../testdata/web/projects.json)，不是真实 Scratch 归档。
 
 现有 `-fixture` 仅提供第一阶段列表、详情及健康检查的样例能力。阶段二路由仍已注册，但未装配 HistoryReader，合法请求返回 `503 SERVICE_UNAVAILABLE`（参数错误仍返回 400，方法错误仍返回 405），不是路由不存在的 404；本地这类 503 表示没有历史查询能力，不代表数据库故障。fixture 的 `/health/ready` 只检查已装配的基础 reader，可返回 200，不表示历史或文件可用。阶段二样例位于自动化测试中。fixture 仅用于开发联调，正式上线前删除运行模式、相关参数和离线联调样例，同步调整测试与文档。
+
+fixture 也不提供导出或采集运行假数据：合法导出请求因没有 ExportReader 返回 503；管理请求未认证为 401，有效认证后因没有 AdminReader 返回 503。
 
 ### 错误响应
 

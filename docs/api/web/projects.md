@@ -216,4 +216,4 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100'
 
 ## 当前限制
 
-历史与版本查询见[版本历史](versions.md)，原文件、素材和缩略图读取见[文件与预览](files.md)。Git commit 映射、Storage 生产适配和导出仍待接入；未注册路径（例如 `/api/v1/projects/100/versions/aaaaaaaa/export`）返回 `404 ROUTE_NOT_FOUND`。本页成功示例来自[固定样例](../../../testdata/web/projects.json)，启动见[开发说明](../../开发说明.md#9-web-server-第一阶段)。
+历史与版本查询见[版本历史](versions.md)，原文件、素材和缩略图读取见[文件与预览](files.md)，ZIP 见[单版本导出](export.md)。Git commit 映射、Storage 生产适配与真实客户端联调仍待接入；未注册路径返回 `404 ROUTE_NOT_FOUND`。本页成功示例来自[固定样例](../../../testdata/web/projects.json)，启动见[开发说明](../../开发说明.md#9-web-server-第一阶段)。
