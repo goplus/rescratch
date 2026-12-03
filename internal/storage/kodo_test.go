@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,4 +158,66 @@ func TestKodoRequiresExplicitPrefixAndCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = store.Close()
+}
+
+func TestKodoRejectsFailedOrMismatchedUploadReceipt(t *testing.T) {
+	const key = "repository/aa/object"
+	for _, tc := range []struct {
+		name, receiptKey, hash string
+		err                    error
+	}{
+		{"upload failed", "sandbox/" + key, "etag", errors.New("SDK error with signed URL")},
+		{"wrong key", "sandbox/wrong", "etag", nil},
+		{"missing hash", "sandbox/" + key, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &kodoBackend{
+				config:      KodoConfig{Bucket: "test-bucket", Prefix: "sandbox"},
+				credentials: auth.New("test-access-key", "test-secret-key"),
+				upload: func(_ context.Context, _ string, _ *uploader.ObjectOptions, result any) error {
+					*result.(*kodo.PutRet) = kodo.PutRet{Key: tc.receiptKey, Hash: tc.hash}
+					return tc.err
+				},
+			}
+			if err := backend.put(t.Context(), key, "unused"); err != ErrUnavailable {
+				t.Fatalf("expected sanitized upload failure, got %v", err)
+			}
+		})
+	}
+}
+
+func TestKodoDownloadClosesFailedResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"size mismatch", nil, ErrUnavailable},
+		{"object disappeared", &client.ErrorInfo{Code: 404}, fs.ErrNotExist},
+		{"SDK error", errors.New("SDK error with signed URL"), ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			responseBody := &closeTrackingBody{Reader: strings.NewReader("truncated")}
+			backend := &kodoBackend{
+				config: KodoConfig{Bucket: "test-bucket", Prefix: "sandbox"},
+				get: func(_, _ string, _ *kodo.GetObjectInput) (*kodo.GetObjectOutput, error) {
+					return &kodo.GetObjectOutput{Body: responseBody, ContentLength: 9}, tc.err
+				},
+			}
+			body, err := backend.open(t.Context(), "repository/aa/object", 10)
+			if body != nil || err != tc.want || !responseBody.closed {
+				t.Fatalf("expected closed failed download, got body=%v err=%v closed=%v", body, err, responseBody.closed)
+			}
+		})
+	}
+}
+
+type closeTrackingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closeTrackingBody) Close() error {
+	b.closed = true
+	return nil
 }

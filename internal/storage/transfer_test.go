@@ -75,11 +75,12 @@ func TestStorageTransfersOutliveServerDeadlines(t *testing.T) {
 	const token = "test-service-token"
 	handler := &storageHTTP{
 		objects: objects, tokenDigest: sha256.Sum256([]byte(token)),
-		allowed: map[string]bool{"demo": true}, idleTimeout: 300 * time.Millisecond,
+		allowed: map[string]bool{"demo": true}, idleTimeout: 2 * time.Second,
 	}
 	server := httptest.NewUnstartedServer(handler.routes())
-	server.Config.ReadTimeout = 250 * time.Millisecond
-	server.Config.WriteTimeout = 250 * time.Millisecond
+	// 14 个字节各间隔 50 ms，传输仍会跨过服务器的总时限。
+	server.Config.ReadTimeout = 500 * time.Millisecond
+	server.Config.WriteTimeout = 500 * time.Millisecond
 	server.Start()
 	defer server.Close()
 	client := server.Client()

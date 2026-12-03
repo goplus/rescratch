@@ -18,11 +18,17 @@ import (
 func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, repositories, want string
+		flags                           []string
 	}{
-		{"missing token", "", "demo", "RESCRATCH_STORAGE_TOKEN must be set"},
-		{"invalid repository", "test-token", "demo, bad/id", `invalid repository ID "bad/id"`},
-		{"empty item", "test-token", "demo, ", `invalid repository ID ""`},
-		{"spaces trimmed", "test-token", "demo, import-demo", "configuration could not be loaded"},
+		{"missing token", "", "demo", "RESCRATCH_STORAGE_TOKEN must be set", nil},
+		{"missing repositories", "test-token", "", "-storage-repos must list at least one repository ID", nil},
+		{"invalid repository", "test-token", "demo, bad/id", `invalid repository ID "bad/id"`, nil},
+		{"empty item", "test-token", "demo, ", `invalid repository ID ""`, nil},
+		{"spaces trimmed", "test-token", "demo, import-demo", "configuration could not be loaded", nil},
+		{"two backends", "test-token", "demo", "choose either local Storage or Kodo", []string{"-storage-kodo-bucket", "test-bucket"}},
+		{"region without bucket", "test-token", "demo", "Kodo region and prefix require -storage-kodo-bucket", []string{"-storage-kodo-region", "na0"}},
+		{"public listener", "test-token", "demo", "Storage requires PostgreSQL mode and a loopback listen address", []string{"-listen", "0.0.0.0:8080"}},
+		{"fixture mode", "test-token", "demo", "Storage requires PostgreSQL mode and a loopback listen address", []string{"-fixture", "projects.json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			originalFlags, originalArgs := flag.CommandLine, os.Args
@@ -31,6 +37,7 @@ func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 			flag.CommandLine.SetOutput(io.Discard)
 			os.Args = []string{"rescratch-server", "-config", filepath.Join(t.TempDir(), "missing.yaml"),
 				"-storage-dir", t.TempDir(), "-storage-repos", tc.repositories}
+			os.Args = append(os.Args, tc.flags...)
 			t.Setenv("RESCRATCH_STORAGE_TOKEN", tc.token)
 			if err := run(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected startup error %q, got %v", tc.want, err)

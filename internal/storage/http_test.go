@@ -136,6 +136,59 @@ func TestLocalStorageHTTP(t *testing.T) {
 		t.Fatalf("replayed receipt changed: %+v", replay)
 	}
 
+	for _, tc := range []struct {
+		name, method, route, body string
+		status                    int
+		code                      string
+	}{
+		{"invalid repo", "PUT", "invalid!", "", 400, "INVALID_ARGUMENT"},
+		{"unexpected create body", "PUT", "generic", "{}", 400, "INVALID_ARGUMENT"},
+		{"missing repo", "GET", "source/refs/heads/main", "", 404, "REPO_NOT_FOUND"},
+		{"object in missing repo", "GET", "source/objects/" + oldFile.SHA256, "", 404, "REPO_NOT_FOUND"},
+		{"invalid digest", "GET", "generic/objects/not-a-digest", "", 400, "INVALID_ARGUMENT"},
+		{"unknown check field", "POST", "generic/objects/check", `{"objects":[],"extra":true}`, 400, "INVALID_ARGUMENT"},
+		{"invalid check digest", "POST", "generic/objects/check", `{"objects":[{"algorithm":"md5","digest":"bad"}]}`, 400, "INVALID_ARGUMENT"},
+		{"check in missing repo", "POST", "source/objects/check", `{"objects":[]}`, 404, "REPO_NOT_FOUND"},
+		{"missing parent field", "PUT", "generic/operations/invalid", `{"mode":"detached","files":[]}`, 400, "INVALID_ARGUMENT"},
+		{"both parent fields", "PUT", "generic/operations/invalid", `{"mode":"main","expectedHead":null,"parentCommitId":null,"files":[]}`, 400, "INVALID_ARGUMENT"},
+		{"no file size", "PUT", "generic/operations/invalid", `{"mode":"detached","parentCommitId":null,"files":[{"path":"file","sha256":"` + oldFile.SHA256 + `"}]}`, 400, "INVALID_ARGUMENT"},
+		{"unregistered object", "PUT", "generic/operations/unregistered", `{"mode":"detached","parentCommitId":null,"files":[{"path":"file","sha256":"` + strings.Repeat("0", 64) + `","size":0}]}`, 409, "OBJECT_REQUIRED"},
+		{"operation ID mismatch", "PUT", "generic/operations/first", `{"mode":"main","expectedHead":null,"files":[]}`, 409, "OPERATION_MISMATCH"},
+		{"stale ref", "PUT", "generic/operations/stale", `{"mode":"main","expectedHead":null,"files":[]}`, 409, "REF_CONFLICT"},
+		{"missing commit", "GET", "generic/commits/absent/files", "", 404, "COMMIT_NOT_FOUND"},
+		{"missing file query", "GET", "generic/commits/" + first.CommitID + "/file", "", 400, "INVALID_ARGUMENT"},
+		{"invalid file path", "GET", "generic/commits/" + first.CommitID + "/file?path=..%2Foutside", "", 400, "INVALID_ARGUMENT"},
+		{"file from missing commit", "GET", "generic/commits/absent/file?path=file", "", 404, "COMMIT_NOT_FOUND"},
+	} {
+		var raw []byte
+		if tc.body != "" {
+			raw = []byte(tc.body)
+		}
+		w := send(tc.method, tc.route, raw, tc.status)
+		var result struct {
+			Code      string
+			RequestID string
+			Details   struct{ CurrentHead string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if result.Code != tc.code || result.RequestID == "" || result.RequestID != w.Header().Get("X-Request-ID") {
+			t.Fatalf("%s: unexpected error response: %s", tc.name, w.Body)
+		}
+		if tc.code == "REF_CONFLICT" && result.Details.CurrentHead != second.CommitID {
+			t.Fatalf("conflict did not return the current head: %s", w.Body)
+		}
+	}
+	detached := send("PUT", "generic/operations/detached", []byte(`{"mode":"detached","parentCommitId":null,"files":[]}`), 201)
+	var detachedReceipt Receipt
+	if err := json.Unmarshal(detached.Body.Bytes(), &detachedReceipt); err != nil || detachedReceipt.CommitID == "" || detachedReceipt.Ref != nil {
+		t.Fatalf("invalid detached receipt: %s (%v)", detached.Body, err)
+	}
+	if w := send("GET", "generic/refs/heads/main", nil, 200); !strings.Contains(w.Body.String(), second.CommitID) {
+		t.Fatalf("failed and detached operations changed main: %s", w.Body)
+	}
+
 	commitFile := func(id, filename string) string {
 		return "generic/commits/" + id + "/file?path=" + url.QueryEscape(filename)
 	}

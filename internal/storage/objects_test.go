@@ -1,14 +1,71 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/goplus/rescratch/model"
 )
+
+type failOnceUploadBackend struct {
+	objectBackend
+	failed bool
+}
+
+func (b *failOnceUploadBackend) put(ctx context.Context, key, stagedFile string) error {
+	if !b.failed {
+		b.failed = true
+		return ErrUnavailable
+	}
+	return b.objectBackend.put(ctx, key, stagedFile)
+}
+
+func TestFailedAssetUploadCanBeRetried(t *testing.T) {
+	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	ctx := t.Context()
+	const repo = "retry"
+	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := OpenLocalObjects(snapshots, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	objects.backend = &failOnceUploadBackend{objectBackend: objects.backend}
+	raw := []byte("asset to retry")
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	md5Digest := fmt.Sprintf("%x", md5.Sum(raw))
+	upload := func() (bool, error) {
+		return objects.Upload(ctx, repo, digest, md5Digest, int64(len(raw)), bytes.NewReader(raw))
+	}
+	if created, err := upload(); created || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("failed upload: created=%v err=%v", created, err)
+	}
+	if _, _, err := objects.OpenObject(ctx, repo, digest); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("failed upload published a reference: %v", err)
+	}
+	if created, err := upload(); !created || err != nil {
+		t.Fatalf("retry: created=%v err=%v", created, err)
+	}
+	body, size, err := objects.OpenObject(ctx, repo, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	got, err := io.ReadAll(body)
+	if err != nil || size != int64(len(raw)) || !bytes.Equal(got, raw) {
+		t.Fatalf("retried asset size=%d bytes=%q err=%v", size, got, err)
+	}
+}
 
 type blockingUploadBackend struct {
 	objectBackend
