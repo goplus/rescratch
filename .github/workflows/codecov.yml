@@ -34,17 +34,17 @@ jobs:
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          number=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
-            -f state=all -f "head=$HEAD_OWNER:$HEAD_BRANCH" \
-            --jq '.[] | select(.head.sha == env.HEAD_SHA) | .number' | head -n 1)
-          test -n "$number"
-          echo "number=$number" >> "$GITHUB_OUTPUT"
+          gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f "head=$HEAD_OWNER:$HEAD_BRANCH" \
+            --jq 'first(.[] | select(.head.sha == env.HEAD_SHA) |
+              "number=\(.number)\nbranch=\(if .head.repo.full_name == .base.repo.full_name then .head.ref else .head.label end)")' >> "$GITHUB_OUTPUT"
       - uses: codecov/codecov-action@v7
+        if: github.event.workflow_run.event == 'push' || steps.pr.outputs.number != ''
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ runner.temp }}/go-coverage/coverage.txt
           disable_search: true
           override_commit: ${{ github.event.workflow_run.head_sha }}
-          override_branch: ${{ github.event.workflow_run.head_branch }}
+          override_branch: ${{ steps.pr.outputs.branch || github.event.workflow_run.head_branch }}
           override_pr: ${{ steps.pr.outputs.number }}
           fail_ci_if_error: true
