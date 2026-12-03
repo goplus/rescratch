@@ -97,7 +97,11 @@ func (p *probe) get(ctx context.Context, k, address string, keep bool) ([]byte, 
 	if err != nil {
 		return nil, errors.New("无效探测地址")
 	}
-	req.Header.Set("User-Agent", "rescratch ("+p.contact+")")
+	agent := "rescratch-baseline"
+	if p.contact != "" {
+		agent += " (" + p.contact + ")"
+	}
+	req.Header.Set("User-Agent", agent)
 	start := time.Now()
 	p.next = start.Add(p.interval)
 	s := sample{At: start.UTC(), Endpoint: k}
@@ -194,8 +198,8 @@ func run(ctx context.Context) error {
 	control := flag.String("control", "https://example.com/", "独立 HTTPS 对照地址")
 	rps := flag.Float64("rps", 0.2, "全局探测速率上限")
 	flag.Parse()
-	if *rps <= 0 || *rps > 1 || math.IsNaN(*rps) || *rps < 0.001 || strings.TrimSpace(*contact) == "" || strings.ContainsAny(*contact, "\r\n") {
-		return errors.New("需提供联系方式及 0.001 至 1 的探测速率")
+	if *rps <= 0 || *rps > 1 || math.IsNaN(*rps) || *rps < 0.001 || strings.ContainsAny(*contact, "\r\n") {
+		return errors.New("联系方式含非法字符或探测速率超出 0.001 至 1")
 	}
 	u, err := url.Parse(*control)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
