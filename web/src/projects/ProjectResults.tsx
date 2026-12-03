@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ProjectListItem, ProjectVersion } from "./api";
+import { ArchiveImage } from "./ArchiveImage";
 import { Avatar, CoverFallback } from "./GalleryMedia";
 import { projectTitle, statusLabels } from "./presentation";
 import "./project-results.css";
@@ -53,14 +54,13 @@ function WorkCard({ project, search, now }: { project: ProjectListItem; search: 
   return (
     <a className="gallery-card" href={`/projects/${project.projectId}${search}`}
       aria-label={`${title}，作品 #${project.projectId}`}
-      aria-describedby={`card-status-${project.projectId} card-author-${project.projectId}`}>
+      aria-describedby={`card-author-${project.projectId}`}>
       <div className="gallery-cover-wrap">
-        <CoverFallback projectId={project.projectId} title={project.title}
-          unavailable={project.status === "gone"} />
-        <div className="gallery-card-tags" id={`card-status-${project.projectId}`}>
-          <StatusTag status={project.status} />
-          {version && version.missingAssetCount > 0 && <SourceTag version={version} />}
-        </div>
+        <ArchiveImage className="gallery-archive-cover" path={project.thumbnailPath} fallback={<CoverFallback projectId={project.projectId} title={project.title}
+          unavailable={project.status === "gone"} />} />
+        {version && version.missingAssetCount > 0 && <div className="gallery-card-tags">
+          <SourceTag version={version} />
+        </div>}
       </div>
       <div className="gallery-card-body">
         <Avatar author={project.authorUsername} />
@@ -69,7 +69,7 @@ function WorkCard({ project, search, now }: { project: ProjectListItem; search: 
         <div className="gallery-card-foot">
           <ObservedTime value={project.lastObservedAt} relativeTo={now} />
           <span className="gallery-card-id" title={`作品 ID ${project.projectId}，${project.versionCount} 个版本`}>
-            #{project.projectId} · v{project.versionCount}
+            #{project.projectId} · {project.versionCount} 个版本
           </span>
         </div>
       </div>
@@ -105,7 +105,9 @@ function WorkTable({ items, sort, search }: Pick<ResultsProps, "items" | "sort" 
             <td className="gallery-table-id">{project.projectId}</td>
             <td>
               <a className="gallery-table-link" href={`/projects/${project.projectId}${search}`} title={title}>
-                <strong>{title}</strong><span>{authorLabel(project)}</span>
+                <ArchiveImage className="gallery-table-thumb" path={project.thumbnailPath}
+                  fallback={<span className="gallery-table-thumb" aria-hidden="true">{Array.from(title)[0]}</span>} />
+                <span className="gallery-table-copy"><strong>{title}</strong><span>{authorLabel(project)}</span></span>
               </a>
             </td>
             <td className="gallery-table-id">{project.versionCount}</td>

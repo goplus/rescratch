@@ -6,7 +6,7 @@ afterEach(() => vi.unstubAllGlobals());
 function mockPages(...markers: (string | undefined)[]) {
   const fetch = vi.fn();
   for (const nextMarker of markers) {
-    fetch.mockResolvedValueOnce(Response.json({ items: [], limit: 20, nextMarker }));
+    fetch.mockResolvedValueOnce(Response.json({ items: [], limit: 8, nextMarker }));
   }
   vi.stubGlobal("fetch", fetch);
   return fetch;
@@ -18,7 +18,7 @@ it("loads only the visible page even when more pages are available", async () =>
   const { signal } = new AbortController();
   const result = await loadProjectPage(state, signal);
   expect(fetch).toHaveBeenCalledTimes(1);
-  expect(fetch.mock.calls[0][0]).toBe("/api/v1/projects?q=Game&status=active&source=partial&sort=observed&limit=20");
+  expect(fetch.mock.calls[0][0]).toBe("/api/v1/projects?q=Game&status=active&source=partial&sort=observed&limit=8");
   expect(fetch.mock.calls[0][1].signal).toBe(signal);
   expect(result.data.nextMarker).toBe("next");
 });

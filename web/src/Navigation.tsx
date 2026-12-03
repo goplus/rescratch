@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { IconProjects, UiIcon } from "./icons";
+import { Activity, Layers, Moon, Settings, Sun, Users } from "lucide-react";
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail } from "./components/ui/sidebar";
 
 type Theme = "light" | "dark" | "system";
 const preferenceKey = "scratch-mirror-theme";
@@ -22,7 +23,7 @@ function applyTheme(preference: Theme) {
 const initialPreference = savedTheme();
 const initialTheme = applyTheme(initialPreference);
 
-export function IconNav({ onList }: { onList: boolean }) {
+export function AppSidebar({ onList }: { onList: boolean }) {
   const [preference, setPreference] = useState(initialPreference);
   const [theme, setTheme] = useState(initialTheme);
 
@@ -39,29 +40,38 @@ export function IconNav({ onList }: { onList: boolean }) {
   }
 
   const toggleLabel = theme === "light" ? "切换到深色模式" : "切换到浅色模式";
-  return <nav className="icon-rail" aria-label="主导航">
-    <a className="rail-button rail-brand" href="/" aria-label="Scratch Mirror 作品列表" data-tip="Scratch Mirror">
-      <span>S</span>
-    </a>
-    <div className="rail-group rail-sections">
-      <a className="rail-button rail-selected" href="/" aria-label="作品" data-tip="作品"
-        aria-current={onList ? "page" : "location"}><IconProjects /></a>
-      <button className="rail-button" type="button" aria-label="作者，即将上线" aria-disabled="true" data-tip="即将上线">
-        <UiIcon name="users" />
-      </button>
-      <button className="rail-button" type="button" aria-label="采集状态，即将上线" aria-disabled="true" data-tip="即将上线">
-        <UiIcon name="activity" />
-      </button>
-    </div>
-    <div className="rail-group rail-options">
-      <button className="rail-button" type="button" aria-label={toggleLabel} data-tip={toggleLabel}
-        onClick={() => selectTheme(theme === "light" ? "dark" : "light")}>
-        <UiIcon name={theme === "light" ? "moon" : "sun"} />
-      </button>
-      <button className="rail-button" type="button" aria-label="设置" data-tip="设置" popoverTarget="appearance-settings">
-        <UiIcon name="settings" />
-      </button>
-    </div>
+  return <Sidebar collapsible="icon" aria-label="主导航">
+    <SidebarHeader>
+      <SidebarMenu><SidebarMenuItem>
+        <SidebarMenuButton asChild size="lg" tooltip="Scratch Mirror">
+          <a href="/" aria-label="Scratch Mirror 作品列表"><span className="mirror-brand">S</span><strong>Scratch Mirror</strong></a>
+        </SidebarMenuButton>
+      </SidebarMenuItem></SidebarMenu>
+    </SidebarHeader>
+    <SidebarContent>
+      <SidebarGroup>
+        <SidebarGroupLabel>归档</SidebarGroupLabel>
+        <SidebarMenu>
+          <SidebarMenuItem><SidebarMenuButton asChild isActive tooltip="作品">
+            <a href="/" aria-label="作品" aria-current={onList ? "page" : "location"}><Layers /><span>作品</span></a>
+          </SidebarMenuButton></SidebarMenuItem>
+          <SidebarMenuItem><SidebarMenuButton disabled aria-label="作者，即将上线"><Users /><span>作者</span></SidebarMenuButton></SidebarMenuItem>
+          <SidebarMenuItem><SidebarMenuButton disabled aria-label="采集状态，即将上线"><Activity /><span>采集状态</span></SidebarMenuButton></SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarGroup>
+    </SidebarContent>
+    <SidebarFooter>
+      <SidebarMenu>
+        <SidebarMenuItem><SidebarMenuButton tooltip={toggleLabel} aria-label={toggleLabel}
+          onClick={() => selectTheme(theme === "light" ? "dark" : "light")}>
+          {theme === "light" ? <Moon /> : <Sun />}<span>{toggleLabel}</span>
+        </SidebarMenuButton></SidebarMenuItem>
+        <SidebarMenuItem><SidebarMenuButton tooltip="设置" aria-label="设置" popoverTarget="appearance-settings">
+          <Settings /><span>设置</span>
+        </SidebarMenuButton></SidebarMenuItem>
+      </SidebarMenu>
+    </SidebarFooter>
+    <SidebarRail />
     <div className="appearance-popover" id="appearance-settings" popover="auto" aria-label="外观设置">
       <fieldset><legend>外观</legend>
         {([["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"]] as const).map(([value, label]) =>
@@ -69,5 +79,5 @@ export function IconNav({ onList }: { onList: boolean }) {
             onChange={() => selectTheme(value)} />{label}</label>)}
       </fieldset>
     </div>
-  </nav>;
+  </Sidebar>;
 }

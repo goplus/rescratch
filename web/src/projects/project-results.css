@@ -253,15 +253,26 @@
 .gallery-table-id { font-family: var(--font-mono); }
 .gallery-table-link {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  align-items: center;
+  gap: var(--space-2);
   min-height: var(--touch);
   max-width: var(--card-min);
   color: var(--text);
   line-height: var(--leading-body);
   text-decoration: none;
 }
-.gallery-table-link :is(strong, span) { overflow: hidden; text-overflow: ellipsis; }
+.gallery-table-thumb {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+  object-fit: cover;
+  display: grid;
+  place-items: center;
+  background: var(--surface-secondary);
+}
+.gallery-table-copy { display: grid; min-width: 0; }
+.gallery-table-copy > * { overflow: hidden; text-overflow: ellipsis; }
 .gallery-table-link strong { font-size: var(--text-ui); font-weight: var(--weight-semibold); }
 .gallery-table-link span { color: var(--text-muted); font-size: var(--text-small); }
 .gallery-table-link:hover { text-decoration: none; }

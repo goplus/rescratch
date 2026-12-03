@@ -28,6 +28,7 @@ const project = {
   status,
   title: optionalText,
   authorUsername: optionalText,
+  thumbnailPath: optionalText,
   currentVersion: v.optional(version),
   lastObservedAt: optionalText,
 };
@@ -143,6 +144,8 @@ const historyEvent = v.object({
   historyId: project.projectId,
   versionId: v.string(),
   observedAt: v.string(),
+  previousVersionId: optionalText,
+  sourceModifiedAt: optionalText,
   reason: v.picklist(["first_seen", "content_changed", "content_reverted"]),
   observedComplete: v.boolean(),
 });
@@ -150,7 +153,7 @@ const historyPage = v.object({ ...page.entries, items: v.array(historyEvent) });
 const historyDetail = v.object({
   projectId: project.projectId,
   event: historyEvent,
-  attributes: v.optional(v.object({ title: optionalText, description: optionalText, instructions: optionalText })),
+  attributes: v.optional(v.object({ thumbnailPath: optionalText, title: optionalText, description: optionalText, instructions: optionalText })),
   metrics: v.optional(metrics),
   missingAssets: v.array(v.object({ md5ext: v.string(), reason: v.string() })),
 });
@@ -162,4 +165,24 @@ export function listHistory(projectId: string, marker?: string, signal?: AbortSi
 
 export function getHistory(projectId: string, historyId: string, signal?: AbortSignal) {
   return request(`${projectsPath}/${encodeURIComponent(projectId)}/history/${encodeURIComponent(historyId)}`, historyDetail, signal);
+}
+
+const versionAssets = v.object({
+  version,
+  assets: v.array(v.object({
+    md5ext: v.string(),
+    status: v.picklist(["ok", "missing", "bad_hash", "lost"]),
+    contentType: optionalText,
+    downloadPath: optionalText,
+    byteSize: optionalDecimal,
+  })),
+});
+
+export function getVersionAssets(projectId: string, versionId: string, signal?: AbortSignal) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`, versionAssets, signal);
+}
+
+export function latestEvent(projectId: string, signal?: AbortSignal) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/resolve?rev=~0`,
+    v.object({ historyId: project.projectId, versionId: v.string() }), signal);
 }

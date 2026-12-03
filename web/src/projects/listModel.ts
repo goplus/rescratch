@@ -46,6 +46,8 @@ export function listUrl(state: ListState, changes: Partial<ListState> = {}) {
   return params.size ? `/?${params}` : "/";
 }
 
+export const projectPageSize = 8;
+
 export const maxLegacyPage = 10;
 export class MissingPageCursor extends Error {}
 
@@ -57,7 +59,7 @@ export async function loadProjectPage(state: ListState, signal?: AbortSignal) {
   let previousMarker: string | undefined;
   let page = marker ? state.page : 1;
   for (;;) {
-    const result = await listProjects({ q, status, source, sort, marker, limit: 20 }, signal);
+    const result = await listProjects({ q, status, source, sort, marker, limit: projectPageSize }, signal);
     if (page >= state.page || !result.data.nextMarker) return { ...result, page, marker, previousMarker };
     previousMarker = marker;
     marker = result.data.nextMarker;

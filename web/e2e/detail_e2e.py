@@ -1,0 +1,119 @@
+"""Browser acceptance with mocked HTTP responses (Python Playwright + Chromium).
+
+Start Vite with VITE_EXPORT_ENABLED=true, then run:
+python web/e2e/detail_e2e.py http://127.0.0.1:5173
+The supplied URL is used only to load the local frontend.
+"""
+import sys
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+A, B = "a" * 64, "b" * 64
+WAV = "d" * 32 + ".wav"
+PREFIX = "/api/v1/projects/100"
+events = [
+    dict(historyId=100, versionId=A, reason="content_reverted", observedComplete=True),
+    dict(historyId=200, versionId=B, reason="content_changed", observedComplete=False),
+    dict(historyId=300, versionId=A, reason="first_seen", observedComplete=False),
+]
+for hour, event in zip((2, 1, 0), events):
+    event["observedAt"] = f"2026-12-02T0{hour}:00:00Z"
+
+
+def version(sha):
+    return dict(versionId=sha, format="scratch3_json", byteSize=1024,
+                firstObservedAt=events[-1]["observedAt"], assetCount=1,
+                missingAssetCount=int(sha == B), complete=sha == A)
+
+
+def verify(page, base):
+    requests = []
+    fault = None
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        path = url.path.removeprefix(PREFIX)
+        requests.append((path, url.query))
+        if path == "":
+            body = dict(projectId=100, title="Fixture", status="active", currentVersion=version(A))
+        elif path == "/versions":
+            if url.query and fault:
+                return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
+            body = dict(items=events[2:], limit=2) if url.query else dict(items=events[:2], limit=2, nextMarker="next")
+        elif path == "/resolve":
+            body = events[0]
+        elif path.startswith("/history/"):
+            event = next((e for e in events if str(e["historyId"]) == path.split("/")[-1]), None)
+            if not event:
+                return route.fulfill(status=404, json={"code": "HISTORY_NOT_FOUND"})
+            body = dict(event=event, projectId=100, attributes={"title": "Archived title", "description": "Archived description"},
+                        missingAssets=[] if event["observedComplete"] else [{"md5ext": WAV, "reason": "missing"}])
+        elif path.endswith("/export"):
+            return route.fulfill(body=b"fixture", headers={"Content-Disposition": 'attachment; filename="fixture.zip"'})
+        elif path in ("/versions/" + A, "/versions/" + B):
+            sha = path.split("/")[-1]
+            body = dict(version=version(sha), assets=[dict(md5ext=WAV, status="ok" if sha == A else "missing")])
+        else:
+            return route.fulfill(status=404, json={"code": "VERSION_NOT_FOUND"})
+        route.fulfill(json=body)
+
+    page.route("**/api/**", serve)
+    page.goto(base + "/projects/100")
+    page.get_by_role("link", name="版本与文件").click()
+    expect(page.get_by_role("table")).to_contain_text("已归档")
+    expect(page.get_by_role("button", name="导出当前版本")).to_be_enabled()
+    expect(page.get_by_text("已加载 2 条")).to_be_visible()
+    fault = True
+    page.get_by_role("button", name="加载更多").click()
+    expect(page.get_by_text("已加载 2 条")).to_be_visible()
+    fault = False
+    page.get_by_role("button", name="重试").click()
+    expect(page.get_by_role("button", name="采集记录")).to_have_count(0)
+    page.get_by_role("combobox", name="选择版本或采集记录", exact=False).click()
+    first = page.get_by_role("option", name="首次收录", exact=False)
+    expect(first).to_contain_text("当时不完整")
+    first.click()
+    expect(page.get_by_role("columnheader", name="当时", exact=True)).to_be_visible()
+    expect(page.locator(".version-toolbar + [data-slot=table-container]")).to_be_visible()
+    expect(page.get_by_role("heading", name="Archived title")).to_be_visible()
+    page.get_by_role("link", name="作品信息", exact=True).click()
+    expect(page.get_by_text("Archived description")).to_be_visible()
+    expect(page.locator(".batch-facts dd").filter(has_text=WAV)).to_have_count(1)
+    page.get_by_role("link", name="版本与文件", exact=True).click()
+    row = page.locator("tbody tr").filter(has_text=WAV)
+    expect(row).to_contain_text("已归档")
+    expect(row).to_contain_text("当时缺失")
+    with page.expect_download() as download:
+        page.get_by_role("button", name="导出 ZIP").click()
+    assert ("/versions/" + A, "") in requests[-2:]
+    assert download.value.url.endswith("/versions/" + A + "/export")
+    page.goto(base + "/projects/100/history/100")
+    expect(page.get_by_text("当时已归档", exact=True)).to_be_visible()
+    page.get_by_role("link", name="作品信息", exact=True).click()
+    expect(page.get_by_text("无缺件", exact=True)).to_be_visible()
+    page.goto(base + "/projects/100/versions/" + B)
+    button = page.get_by_role("button", name="仍要导出不完整包")
+    expect(button).to_be_enabled()
+    page.wait_for_load_state("networkidle")
+    before = len(requests)
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    button.click()
+    assert len(requests) == before
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_download() as download:
+        button.click()
+    assert requests[before] == ("/versions/" + B, "")
+    assert download.value.url.endswith("/versions/" + B + "/export?allowIncomplete=true")
+    page.goto(base + "/projects/100/history/999")
+    page.get_by_role("link", name="返回历史列表").click()
+    expect(page.get_by_text("已加载 2 条")).to_be_visible()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as automation:
+        browser = automation.chromium.launch()
+        verify(browser.new_page(timezone_id="America/Los_Angeles"), sys.argv[1].rstrip("/"))
+        browser.close()
+    print("Passed mocked four-route acceptance and native download request checks.")
