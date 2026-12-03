@@ -55,7 +55,7 @@ CREATE TABLE mirror.crawl_state (
 CREATE TABLE mirror.blobs (
     blob_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     blob_kind text NOT NULL CONSTRAINT blobs_blob_kind_check
-        CHECK (blob_kind IN ('project', 'asset', 'thumbnail', 'raw_metadata')),
+        CHECK (blob_kind IN ('project', 'asset', 'thumbnail', 'raw_metadata', 'repository')),
     hash_algorithm text NOT NULL CHECK (hash_algorithm IN ('sha256', 'md5')),
     content_hash text NOT NULL,
     object_key text NOT NULL UNIQUE,
@@ -72,6 +72,33 @@ CREATE TABLE mirror.blobs (
     UNIQUE (blob_kind, hash_algorithm, content_hash)
 );
 CREATE INDEX blobs_status_idx ON mirror.blobs (verification_status, last_seen_at);
+
+CREATE TABLE mirror.repositories (
+    repo_id text PRIMARY KEY,
+    main_commit_id text
+);
+
+CREATE TABLE mirror.repository_objects (
+    repo_id text NOT NULL REFERENCES mirror.repositories,
+    sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    blob_id bigint NOT NULL REFERENCES mirror.blobs,
+    PRIMARY KEY (repo_id, sha256)
+);
+
+CREATE TABLE mirror.repository_commits (
+    repo_id text NOT NULL REFERENCES mirror.repositories,
+    commit_id text NOT NULL,
+    operation_id text NOT NULL,
+    mode text NOT NULL CHECK (mode IN ('main', 'detached')),
+    parent_commit_id text,
+    tree_digest text NOT NULL CHECK (tree_digest ~ '^[0-9a-f]{64}$'),
+    files jsonb NOT NULL CHECK (jsonb_typeof(files) = 'array'),
+    PRIMARY KEY (repo_id, commit_id),
+    UNIQUE (repo_id, operation_id), -- 重试按仓库和操作 ID 找回原提交。
+    FOREIGN KEY (repo_id, parent_commit_id) REFERENCES mirror.repository_commits
+);
+
+ALTER TABLE mirror.repositories ADD FOREIGN KEY (repo_id, main_commit_id) REFERENCES mirror.repository_commits;
 
 CREATE TABLE mirror.assets (
     md5ext text PRIMARY KEY CHECK (md5ext ~ '^[a-f0-9]{32}[.][a-z0-9]{1,16}$'),
@@ -139,6 +166,10 @@ CREATE TABLE mirror.observations (
     CHECK (result <> 'ok' OR version_id IS NOT NULL)
 );
 CREATE INDEX observations_project_idx ON mirror.observations (project_id, observed_at DESC);
+CREATE INDEX observations_project_version_ok_idx
+    ON mirror.observations (project_id, version_id, observed_at DESC, observation_id DESC)
+    INCLUDE (upstream_modified_at)
+    WHERE result = 'ok';
 
 CREATE TABLE mirror.collection_run_results (
     run_id uuid NOT NULL REFERENCES mirror.collection_runs,

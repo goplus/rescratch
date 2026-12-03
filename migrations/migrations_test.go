@@ -11,16 +11,7 @@ import (
 	"github.com/lib/pq"
 )
 
-func TestStorageMigrationRequiresNamedBlobCheck(t *testing.T) {
-	ctx, tx := beginMigrationTest(t)
-	execSQL(t, ctx, tx, migrationSQL(t, "001_mirror.sql"))
-	execSQL(t, ctx, tx, `ALTER TABLE mirror.blobs
-		RENAME CONSTRAINT blobs_blob_kind_check TO legacy_kind_check`)
-	_, err := tx.ExecContext(ctx, migrationSQL(t, "002_storage.sql"))
-	requireConstraintError(t, err, "42704", "")
-}
-
-func TestStorageAndSyncUpgradePreservesLegacyData(t *testing.T) {
+func TestSyncMigrationPreservesExistingRows(t *testing.T) {
 	ctx, tx := beginMigrationTest(t)
 	execSQL(t, ctx, tx, migrationSQL(t, "001_mirror.sql"))
 	execSQL(t, ctx, tx, `
@@ -30,7 +21,8 @@ INSERT INTO mirror.collection_runs (run_id, config_path, config_sha256, configur
 VALUES (md5('legacy run')::uuid, 'fixture', repeat('b', 64), 1, 'succeeded', now(), 1, 1);
 INSERT INTO mirror.blobs (blob_kind, hash_algorithm, content_hash, object_key, byte_size, first_seen_at, last_seen_at)
 VALUES ('project', 'sha256', repeat('a', 64), 'legacy/project', 10, now(), now()),
-       ('asset', 'md5', md5('asset'), 'legacy/asset', 5, now(), now());
+       ('asset', 'md5', md5('asset'), 'legacy/asset', 5, now(), now()),
+       ('repository', 'sha256', repeat('c', 64), 'repo/file', 1, now(), now());
 INSERT INTO mirror.project_versions (project_id, version_id, format, byte_size, project_blob_id, first_seen_at, asset_count, complete)
 VALUES (100, repeat('a', 64), 'scratch3_json', 10, 1, now(), 1, true);
 INSERT INTO mirror.observations (run_id, project_id, version_id, observed_at, result, project_blob_id)
@@ -41,7 +33,6 @@ INSERT INTO mirror.project_version_assets (project_id, version_id, md5ext, statu
 VALUES (100, repeat('a', 64), md5('asset') || '.svg', 'ok', now());
 SET CONSTRAINTS ALL IMMEDIATE;
 `)
-	execSQL(t, ctx, tx, migrationSQL(t, "002_storage.sql"))
 	execSQL(t, ctx, tx, migrationSQL(t, "003_sync.sql"))
 
 	var count int
@@ -66,8 +57,6 @@ WHERE p.project_id = 100 AND p.title = 'Legacy project' AND v.version_id = repea
 	}
 
 	execSQL(t, ctx, tx, `
-INSERT INTO mirror.blobs (blob_kind, hash_algorithm, content_hash, object_key, byte_size, first_seen_at, last_seen_at)
-VALUES ('repository', 'sha256', repeat('c', 64), 'repo/file', 1, now(), now());
 INSERT INTO mirror.repositories (repo_id) VALUES ('repo-a'), ('repo-b');
 INSERT INTO mirror.repository_commits (repo_id, commit_id, operation_id, mode, tree_digest, files)
 VALUES ('repo-a', 'root-a', 'publish', 'detached', repeat('c', 64), '[]'),
