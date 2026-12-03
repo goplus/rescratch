@@ -54,7 +54,8 @@ CREATE TABLE mirror.crawl_state (
 
 CREATE TABLE mirror.blobs (
     blob_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    blob_kind text NOT NULL CHECK (blob_kind IN ('project', 'asset', 'thumbnail', 'raw_metadata')),
+    blob_kind text NOT NULL CONSTRAINT blobs_blob_kind_check
+        CHECK (blob_kind IN ('project', 'asset', 'thumbnail', 'raw_metadata')),
     hash_algorithm text NOT NULL CHECK (hash_algorithm IN ('sha256', 'md5')),
     content_hash text NOT NULL,
     object_key text NOT NULL UNIQUE,
