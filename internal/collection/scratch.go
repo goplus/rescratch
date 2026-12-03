@@ -61,6 +61,10 @@ type metadataSnapshot struct {
 		ID       *int64 `json:"id"`
 		Username string `json:"username"`
 	} `json:"author"`
+	Remix *struct {
+		Parent *int64 `json:"parent"`
+		Root   *int64 `json:"root"`
+	} `json:"remix,omitempty"`
 	Stats struct {
 		Views     *int64 `json:"views"`
 		Loves     *int64 `json:"loves"`

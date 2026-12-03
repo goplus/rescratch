@@ -40,6 +40,7 @@ type File struct {
 }
 
 type ProjectState struct {
+	Exists            bool // State 回调根据 projects 行是否存在填充。
 	RepoID            string
 	VerifiedModified  *time.Time
 	Source            File
@@ -164,7 +165,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 		}
 		if status != "" {
 			result.Status = status
-			result.Gone = status == model.CollectionResultInaccessible && state.Source.SHA256 != ""
+			result.Gone = status == model.CollectionResultInaccessible && state.Exists
 			if status == model.CollectionResultFailed {
 				result.ErrorCode = "PUBLIC_STATUS_UNCONFIRMED"
 			}
@@ -374,7 +375,7 @@ func (c Collector) source(ctx context.Context, key requestKey, metadata *Checked
 			r.Modified = nil
 			r.ObservedAt = time.Now().UTC()
 			r.Status = status
-			r.Gone = status == model.CollectionResultInaccessible && state.Source.SHA256 != ""
+			r.Gone = status == model.CollectionResultInaccessible && state.Exists
 			if status == model.CollectionResultFailed {
 				r.ErrorCode = "PUBLIC_STATUS_UNCONFIRMED"
 			}

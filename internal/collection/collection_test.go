@@ -194,7 +194,7 @@ func TestCollectorOffline(t *testing.T) {
 	}
 
 	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable",
-		"unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only", "asset-upload-unavailable"} {
+		"existing-not-found", "unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only", "asset-upload-unavailable"} {
 		t.Run(scenario, func(t *testing.T) {
 			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 			archive := &archiveFixture{map[string][]byte{}, map[string]Object{}}
@@ -221,13 +221,21 @@ func TestCollectorOffline(t *testing.T) {
 				requestsMu.Unlock()
 				switch endpoint {
 				case "metadata":
+					if scenario == "existing-not-found" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
 					id := int64(0)
 					_, _ = fmt.Sscan(path.Base(r.URL.Path), &id)
 					if scenario == "wrong-metadata-id" || (scenario == "unconfirmed-on-refresh" && attempt > 1) {
 						id++
 					}
 					public := scenario != "private" && (scenario != "unshared-on-refresh" || attempt == 1)
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "public": public, "project_token": "token-never-persisted", "history": map[string]any{"modified": modified}})
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id": id, "public": public, "project_token": "token-never-persisted",
+						"history": map[string]any{"modified": modified},
+						"remix":   map[string]int64{"parent": 456, "root": 789},
+					})
 				case "project":
 					if r.URL.Query().Get("token") != "token-never-persisted" {
 						t.Error("missing token")
@@ -319,17 +327,22 @@ func TestCollectorOffline(t *testing.T) {
 			if scenario == "asset-upload-unavailable" {
 				collector.Archive = unavailableAssetUpload{archive}
 			}
-			if scenario == "unshared-on-refresh" || scenario == "missing-thumbnail-only" {
+			if scenario == "existing-not-found" || scenario == "unshared-on-refresh" {
+				state.Exists = true
+			}
+			if scenario == "missing-thumbnail-only" {
 				file := File{Path: "project.json", Object: objectOf(raw)}
 				archive.sha[file.SHA256] = raw
-				state = ProjectState{Source: file, Assets: names, VerifiedModified: &modified}
+				state = ProjectState{Exists: true, Source: file, Assets: names, VerifiedModified: &modified}
 				archive.md5[names[0][:32]] = objectOf(asset)
-				if scenario == "unshared-on-refresh" {
-					state.VerifiedModified = nil
-				}
 			}
 			process(1001)
 			switch scenario {
+			case "existing-not-found":
+				if result.Status != model.CollectionResultInaccessible || !result.Gone || endpoints["metadata"] != 1 ||
+					endpoints["project"] != 0 || len(audit) != 1 {
+					t.Fatalf("existing project without source returned 404: %+v, %v", result, endpoints)
+				}
 			case "asset-upload-unavailable":
 				if result.Status != model.CollectionResultFailed || result.ErrorCode != "ASSET_UNCONFIRMED" || !result.KeepPendingSource ||
 					len(result.Missing) != 0 || len(result.Files) != 1 || !bytes.Equal(archive.sha[result.Source.SHA256], raw) ||
@@ -389,11 +402,17 @@ func TestCollectorOffline(t *testing.T) {
 				if result.Status != model.CollectionResultComplete || endpoints["asset"] != 1 {
 					t.Fatalf("first run: %+v, %v", result, endpoints)
 				}
+				var snapshot struct {
+					Remix struct{ Parent, Root int64 }
+				}
+				if err := json.Unmarshal(result.Metadata, &snapshot); err != nil || snapshot.Remix.Parent != 456 || snapshot.Remix.Root != 789 {
+					t.Fatalf("snapshot remix = %+v, err = %v", snapshot.Remix, err)
+				}
 				process(1002)
 				if result.Status != model.CollectionResultComplete || endpoints["asset"] != 1 {
 					t.Fatalf("cross-project reuse: %+v, %v", result, endpoints)
 				}
-				state = ProjectState{RepoID: result.RepoID, VerifiedModified: &modified, Source: result.Source, Assets: result.Assets,
+				state = ProjectState{Exists: true, RepoID: result.RepoID, VerifiedModified: &modified, Source: result.Source, Assets: result.Assets,
 					Files: result.Files, Thumbnail: result.Thumbnail, ThumbnailModified: &modified}
 				metadataCount := endpoints["metadata"]
 				attemptCount := len(audit)
@@ -430,7 +449,7 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("refresh count: %+v, %v", result, endpoints)
 				}
 			case "private":
-				if result.Status != model.CollectionResultInaccessible || len(audit) != 1 {
+				if result.Status != model.CollectionResultInaccessible || result.Gone || len(audit) != 1 {
 					t.Fatalf("private project: %+v, %v", result, endpoints)
 				}
 			}
