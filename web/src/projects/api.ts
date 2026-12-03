@@ -82,7 +82,7 @@ export class ApiError extends Error {
 // Go encodes int64 fields as JSON numbers. Use the original decimal token so a
 // link copied from a project row still addresses that exact project.
 const int64Fields = new Set([
-  "projectId", "remixParentId", "remixRootId", "byteSize", "versionCount",
+  "projectId", "historyId", "remixParentId", "remixRootId", "byteSize", "versionCount",
   "views", "loves", "favorites", "remixes", "comments",
 ]);
 
@@ -137,4 +137,29 @@ export function listProjects(filters: ProjectFilters, signal?: AbortSignal) {
 
 export function getProject(projectId: string, signal?: AbortSignal) {
   return request(`${projectsPath}/${encodeURIComponent(projectId)}`, detail, signal);
+}
+
+const historyEvent = v.object({
+  historyId: project.projectId,
+  versionId: v.string(),
+  observedAt: v.string(),
+  reason: v.picklist(["first_seen", "content_changed", "content_reverted"]),
+  observedComplete: v.boolean(),
+});
+const historyPage = v.object({ ...page.entries, items: v.array(historyEvent) });
+const historyDetail = v.object({
+  projectId: project.projectId,
+  event: historyEvent,
+  attributes: v.optional(v.object({ title: optionalText, description: optionalText, instructions: optionalText })),
+  metrics: v.optional(metrics),
+  missingAssets: v.array(v.object({ md5ext: v.string(), reason: v.string() })),
+});
+
+export function listHistory(projectId: string, marker?: string, signal?: AbortSignal) {
+  const query = marker ? `?${new URLSearchParams({ marker })}` : "";
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions${query}`, historyPage, signal);
+}
+
+export function getHistory(projectId: string, historyId: string, signal?: AbortSignal) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/history/${encodeURIComponent(historyId)}`, historyDetail, signal);
 }

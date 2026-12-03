@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { IconBookmark, IconEye, IconHeart, IconRemix } from "../icons";
+import { metrics, formatDate } from "./projectDisplay";
 import { useQuery } from "@tanstack/react-query";
+import { ProjectHistory } from "./ProjectHistory";
 import { ProjectThumb } from "../ProjectThumb";
 import { ApiError, getProject } from "./api";
 import { DataSource, RequestFailure, projectTitle, statusLabels } from "./presentation";
@@ -12,20 +13,6 @@ const formatLabels: Record<string, string> = {
   scratch1_binary: "Scratch 1.x · 二进制文件",
   unknown: "未知",
 };
-
-const metrics = [
-  ["views", "浏览量", IconEye],
-  ["loves", "点赞", IconHeart],
-  ["favorites", "收藏", IconBookmark],
-  ["remixes", "改编", IconRemix],
-] as const;
-
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false });
-
-function formatDate(value?: string) {
-  const timestamp = Date.parse(value ?? "");
-  return Number.isFinite(timestamp) ? dateFormat.format(timestamp) : "—";
-}
 
 export function ProjectDetail({ projectId }: { projectId: string }) {
   const query = useQuery({
@@ -100,6 +87,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           </dl>
         </aside>
       </div>
+      <ProjectHistory projectId={projectId} />
     </article>
   );
 }
