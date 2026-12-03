@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,7 +160,7 @@ func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID strin
 	if err := decodeJSON(w, r, &body); err != nil {
 		return err
 	}
-	result, err := h.objects.Check(r.Context(), repoID, body.Objects, func(origin string) bool { return h.allowed[origin] })
+	result, err := h.objects.Check(r.Context(), repoID, body.Objects, slices.Collect(maps.Keys(h.allowed)))
 	if err != nil {
 		return err
 	}

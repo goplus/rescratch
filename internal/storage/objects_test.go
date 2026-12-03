@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +20,12 @@ import (
 
 type failOnceUploadBackend struct {
 	objectBackend
-	failed bool
+	puts int
 }
 
 func (b *failOnceUploadBackend) put(ctx context.Context, key, stagedFile string) error {
-	if !b.failed {
-		b.failed = true
+	b.puts++
+	if b.puts == 1 {
 		return ErrUnavailable
 	}
 	return b.objectBackend.put(ctx, key, stagedFile)
@@ -40,7 +43,8 @@ func TestFailedAssetUploadCanBeRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = objects.Close() })
-	objects.backend = &failOnceUploadBackend{objectBackend: objects.backend}
+	backend := &failOnceUploadBackend{objectBackend: objects.backend}
+	objects.backend = backend
 	raw := []byte("asset to retry")
 	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
 	md5Digest := fmt.Sprintf("%x", md5.Sum(raw))
@@ -56,6 +60,9 @@ func TestFailedAssetUploadCanBeRetried(t *testing.T) {
 	if created, err := upload(); !created || err != nil {
 		t.Fatalf("retry: created=%v err=%v", created, err)
 	}
+	if created, err := upload(); created || err != nil || backend.puts != 2 {
+		t.Fatalf("healthy replay: created=%v puts=%d err=%v", created, backend.puts, err)
+	}
 	body, size, err := objects.OpenObject(ctx, repo, digest)
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +71,67 @@ func TestFailedAssetUploadCanBeRetried(t *testing.T) {
 	got, err := io.ReadAll(body)
 	if err != nil || size != int64(len(raw)) || !bytes.Equal(got, raw) {
 		t.Fatalf("retried asset size=%d bytes=%q err=%v", size, got, err)
+	}
+}
+
+func TestSharedObjectCheckDoesNotOverwriteConcurrentRepair(t *testing.T) {
+	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	ctx := t.Context()
+	for _, repo := range []string{"source", "other", "target"} {
+		if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	objects, err := OpenLocalObjects(snapshots, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	raw := []byte("shared asset")
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	md5Digest := fmt.Sprintf("%x", md5.Sum(raw))
+	upload := func() (bool, error) {
+		return objects.Upload(ctx, "source", digest, md5Digest, int64(len(raw)), bytes.NewReader(raw))
+	}
+	if created, err := upload(); !created || err != nil {
+		t.Fatalf("initial upload: created=%v err=%v", created, err)
+	}
+	queries := []ObjectQuery{{Algorithm: model.HashAlgorithmMD5, Digest: md5Digest}}
+	if result, err := objects.Check(ctx, "other", queries, []string{"source"}); err != nil || len(result.Available) != 1 {
+		t.Fatalf("reuse in second source: %+v, %v", result, err)
+	}
+	key := filepath.Join(dir, "asset", md5Digest[:2], md5Digest)
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	original := objects.backend
+	racingCheck := 0
+	objects.backend = checkBackend{
+		objectBackend: original,
+		checkObject: func(ctx context.Context, key string, size int64) error {
+			if racingCheck > 0 {
+				return original.check(ctx, key, size)
+			}
+			racingCheck++
+			observed := original.check(ctx, key, size)
+			if !errors.Is(observed, fs.ErrNotExist) {
+				t.Fatalf("expected a missing physical object: %v", observed)
+			}
+			// 协商刚拿到缺件结果，另一请求已完成原摘要补传。
+			if created, err := upload(); created || err != nil {
+				t.Fatalf("concurrent repair: created=%v err=%v", created, err)
+			}
+			return observed
+		},
+	}
+	repos := []string{"source", "other"}
+	if result, err := objects.Check(ctx, "target", queries, repos); err != nil || len(result.Missing) != 1 {
+		t.Fatalf("expected one observation of the shared object: %+v, %v", result, err)
+	}
+	objects.backend = original
+	if result, err := objects.Check(ctx, "target", queries, repos); err != nil || len(result.Available) != 1 {
+		t.Fatalf("stale observation overrode the repair: %+v, %v", result, err)
 	}
 }
 

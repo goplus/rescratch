@@ -275,9 +275,25 @@ func TestLocalStorageHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkBatch(1, 1)
+	commitBody := jsonBody(map[string]any{
+		"mode": "main", "expectedHead": nil, "files": []model.RepositoryFile{oldFile},
+	})
+	rejected := send("PUT", "target/operations/repair", commitBody, 409)
+	if !strings.Contains(rejected.Body.String(), "OBJECT_REQUIRED") {
+		t.Fatalf("damaged object accepted by commit validation: %s", rejected.Body)
+	}
 	send("GET", "target/objects/"+oldFile.SHA256, nil, 503)
 	upload("target", oldFile.SHA256, "", oldBytes, 204)
 	checkBatch(2, 0)
+	committed := send("PUT", "target/operations/repair", commitBody, 201)
+	var repairedReceipt Receipt
+	if err := json.Unmarshal(committed.Body.Bytes(), &repairedReceipt); err != nil {
+		t.Fatal(err)
+	}
+	read := send("GET", "target/commits/"+repairedReceipt.CommitID+"/file?path="+url.QueryEscape(oldFile.Path), nil, 200)
+	if !bytes.Equal(read.Body.Bytes(), oldBytes) {
+		t.Fatal("repaired snapshot did not return the original bytes")
+	}
 
 	const limit = 500 * time.Millisecond
 	timedHandler := (&storageHTTP{

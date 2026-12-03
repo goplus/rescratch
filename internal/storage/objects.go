@@ -16,6 +16,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/lib/pq"
+
 	"github.com/goplus/rescratch/model"
 )
 
@@ -66,7 +68,7 @@ func (q ObjectQuery) valid() bool {
 		(q.Algorithm == model.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
 }
 
-func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, canRead func(string) bool) (ObjectCheck, error) {
+func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string) (ObjectCheck, error) {
 	result := ObjectCheck{Available: []AvailableObject{}, Missing: []ObjectQuery{}}
 	if queries == nil || len(queries) > maxCheckObjects {
 		return ObjectCheck{}, ErrInvalidArgument
@@ -80,7 +82,7 @@ func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuer
 		return ObjectCheck{}, err
 	}
 	for _, query := range queries {
-		candidate, err := s.reuse(ctx, repoID, query, canRead)
+		candidate, err := s.reuse(ctx, repoID, query, readableRepos)
 		if err != nil {
 			return ObjectCheck{}, err
 		}
@@ -93,47 +95,58 @@ func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuer
 	return result, nil
 }
 
-func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, canRead func(string) bool) (*AvailableObject, error) {
+type indexedObject struct {
+	id         int64
+	key        string
+	size       int64
+	verifiedAt sql.NullTime
+}
+
+func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string) (*AvailableObject, error) {
 	db := s.snapshots.db
 	rows, err := db.QueryContext(ctx, `
-SELECT object.repo_id, object.sha256, blob.blob_id, blob.object_key, blob.byte_size
-FROM mirror.repository_objects AS object
-JOIN mirror.blobs AS blob USING (blob_id)
-WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
-  AND (($1 = 'sha256' AND object.sha256 = $2)
-    OR ($1 = 'md5' AND blob.blob_kind = 'asset' AND blob.hash_algorithm = 'md5' AND blob.content_hash = $2))
-ORDER BY (object.repo_id = $3) DESC, object.repo_id, object.sha256`, query.Algorithm, query.Digest, repoID)
+SELECT repo_id, sha256, blob_id, object_key, byte_size, last_verified_at
+FROM (
+    SELECT DISTINCT ON (blob.blob_id)
+           object.repo_id, object.sha256, blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
+    FROM mirror.repository_objects AS object
+    JOIN mirror.blobs AS blob USING (blob_id)
+    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
+      AND (object.repo_id = $3 OR object.repo_id = ANY($4::text[]))
+      AND (($1 = 'sha256' AND object.sha256 = $2)
+        OR ($1 = 'md5' AND blob.blob_kind = 'asset' AND blob.hash_algorithm = 'md5' AND blob.content_hash = $2))
+    ORDER BY blob.blob_id, (object.repo_id = $3) DESC, object.repo_id, object.sha256
+) AS candidates
+ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	type reuseCandidate struct {
 		AvailableObject
+		indexedObject
 		origin string
-		key    string
-		blobID int64
 	}
 	var candidates []reuseCandidate
 	for rows.Next() {
 		var candidate reuseCandidate
-		if err := rows.Scan(&candidate.origin, &candidate.SHA256, &candidate.blobID, &candidate.key, &candidate.Size); err != nil {
+		if err := rows.Scan(&candidate.origin, &candidate.SHA256, &candidate.id, &candidate.key, &candidate.size, &candidate.verifiedAt); err != nil {
 			return nil, err
 		}
-		if candidate.origin == repoID || canRead(candidate.origin) {
-			candidate.ObjectQuery = query
-			candidates = append(candidates, candidate)
-		}
+		candidate.ObjectQuery = query
+		candidate.Size = candidate.size
+		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	for _, candidate := range candidates {
-		err := s.backend.check(ctx, candidate.key, candidate.Size)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errObjectSize) {
-			continue
-		}
+		available, err := s.checkIndexedObject(ctx, candidate.indexedObject)
 		if err != nil {
 			return nil, err
+		}
+		if !available {
+			continue
 		}
 		if candidate.origin == repoID {
 			return &candidate.AvailableObject, nil
@@ -141,7 +154,7 @@ ORDER BY (object.repo_id = $3) DESC, object.repo_id, object.sha256`, query.Algor
 		// 已有目标引用优先，避免协商时改写旧快照所依赖的对象映射。
 		result, err := db.ExecContext(ctx, `
 INSERT INTO mirror.repository_objects (repo_id, sha256, blob_id) VALUES ($1, $2, $3)
-ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, candidate.blobID)
+ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, candidate.id)
 		if err != nil {
 			return nil, err
 		}
@@ -152,27 +165,50 @@ ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, candidate.b
 		if count == 1 {
 			return &candidate.AvailableObject, nil
 		}
-		var key string
+		var target indexedObject
 		err = db.QueryRowContext(ctx, `
-SELECT blob.object_key, blob.byte_size
+SELECT blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
 FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
 WHERE object.repo_id = $1 AND object.sha256 = $2
   AND blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'`,
-			repoID, candidate.SHA256).Scan(&key, &candidate.Size)
+			repoID, candidate.SHA256).Scan(&target.id, &target.key, &target.size, &target.verifiedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if err := s.backend.check(ctx, key, candidate.Size); errors.Is(err, fs.ErrNotExist) || errors.Is(err, errObjectSize) {
-			continue
-		} else if err != nil {
+		available, err = s.checkIndexedObject(ctx, target)
+		if err != nil {
 			return nil, err
 		}
-		return &candidate.AvailableObject, nil
+		if available {
+			candidate.Size = target.size
+			return &candidate.AvailableObject, nil
+		}
 	}
 	return nil, nil
+}
+
+func (s *Objects) checkIndexedObject(ctx context.Context, object indexedObject) (bool, error) {
+	err := s.backend.check(ctx, object.key, object.size)
+	var status string
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		status = "missing"
+	case errors.Is(err, errObjectSize):
+		status = "bad_hash"
+	default:
+		return false, err
+	}
+	// 检查期间若已有补传发布，旧结果不能覆盖新的验证状态。
+	_, err = s.snapshots.db.ExecContext(ctx, `
+UPDATE mirror.blobs SET verification_status = $2
+WHERE blob_id = $1 AND verification_status = 'verified'
+  AND last_verified_at IS NOT DISTINCT FROM $3::timestamptz`, object.id, status, object.verifiedAt)
+	return false, err
 }
 
 func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader) (bool, error) {
@@ -221,9 +257,25 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 }
 
 func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp string, size int64) (bool, error) {
-	blobID, key, err := s.reserveBlob(ctx, repoID, digest, md5Digest, size)
+	blobID, key, alreadyVerified, err := s.reserveBlob(ctx, repoID, digest, md5Digest, size)
 	if err != nil {
 		return false, err
+	}
+	if alreadyVerified {
+		err := s.backend.check(ctx, key, size)
+		switch {
+		case err == nil:
+			var verified bool
+			if err := s.snapshots.db.QueryRowContext(ctx, `
+SELECT verification_status = 'verified' FROM mirror.blobs WHERE blob_id = $1`, blobID).Scan(&verified); err != nil {
+				return false, err
+			}
+			if verified {
+				return false, nil
+			}
+		case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errObjectSize):
+			return false, err
+		}
 	}
 	// 锁释放后才上传。已预留的物理键允许用相同字节重试。
 	if err := s.backend.put(ctx, key, temp); err != nil {
@@ -232,7 +284,7 @@ func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp s
 	return s.publishBlob(ctx, repoID, digest, blobID)
 }
 
-func (s *Objects) reserveBlob(ctx context.Context, repoID, digest, md5Digest string, size int64) (int64, string, error) {
+func (s *Objects) reserveBlob(ctx context.Context, repoID, digest, md5Digest string, size int64) (int64, string, bool, error) {
 	kind, algorithm, hash := model.BlobKindRepository, model.HashAlgorithmSHA256, digest
 	if md5Digest != "" {
 		kind, algorithm, hash = model.BlobKindAsset, model.HashAlgorithmMD5, md5Digest
@@ -240,35 +292,36 @@ func (s *Objects) reserveBlob(ctx context.Context, repoID, digest, md5Digest str
 	key := path.Join(string(kind), hash[:2], hash)
 	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return 0, "", err
+		return 0, "", false, err
 	}
 	defer tx.Rollback()
 	var blobID int64
 	var encoding string
 	var indexedSize int64
-	var matchesAsset bool
+	var matchesAsset, alreadyVerified bool
 	err = tx.QueryRowContext(ctx, `
 SELECT blob.blob_id, blob.object_key, blob.storage_encoding, blob.byte_size,
-       blob.blob_kind = 'asset' AND blob.hash_algorithm = 'md5' AND blob.content_hash = $3
+       blob.blob_kind = 'asset' AND blob.hash_algorithm = 'md5' AND blob.content_hash = $3,
+       blob.verification_status = 'verified'
 FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
 WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest, md5Digest).
-		Scan(&blobID, &key, &encoding, &indexedSize, &matchesAsset)
+		Scan(&blobID, &key, &encoding, &indexedSize, &matchesAsset, &alreadyVerified)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		blobID, key, err = indexBlob(ctx, tx, kind, algorithm, hash, key, digest, size)
 		if err != nil {
-			return 0, "", err
+			return 0, "", false, err
 		}
 	case err != nil:
-		return 0, "", err
+		return 0, "", false, err
 	case md5Digest != "" && !matchesAsset:
-		return 0, "", ErrHashMismatch
+		return 0, "", false, ErrHashMismatch
 	case encoding != "identity":
-		return 0, "", ErrUnavailable
+		return 0, "", false, ErrUnavailable
 	case indexedSize != size:
-		return 0, "", ErrHashMismatch
+		return 0, "", false, ErrHashMismatch
 	}
-	return blobID, key, tx.Commit()
+	return blobID, key, alreadyVerified, tx.Commit()
 }
 
 func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID int64) (bool, error) {
@@ -281,7 +334,8 @@ func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-UPDATE mirror.blobs SET verification_status = 'verified', last_seen_at = now(), last_verified_at = now()
+UPDATE mirror.blobs SET verification_status = 'verified', last_seen_at = now(),
+    last_verified_at = GREATEST(clock_timestamp(), last_verified_at + interval '1 microsecond')
 WHERE blob_id = $1`, blobID); err != nil {
 		return false, err
 	}
