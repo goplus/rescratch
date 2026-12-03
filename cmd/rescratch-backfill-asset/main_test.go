@@ -74,8 +74,43 @@ VALUES (md5('abc')||'.svg',md5('abc'),'svg',1,now(),now()),
 			t.Fatalf("updated %d rows despite the wrong link", count)
 		}
 	})
-	if _, err := db.Exec(`DELETE FROM mirror.assets WHERE asset_id = md5('xyz');
-UPDATE mirror.assets SET content_sha256 = NULL`); err != nil {
+	if _, err := db.Exec("DELETE FROM mirror.assets WHERE asset_id = md5('xyz')"); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("rejects different bytes of the same size", func(t *testing.T) {
+		wrongFile := filepath.Join(t.TempDir(), "wrong-object")
+		if err := os.WriteFile(wrongFile, []byte("xyz"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := backfill(ctx, db, key, wrongFile); err == nil || err.Error() != "no matching asset object: check the key, MD5, and size" {
+			t.Fatalf("expected an object mismatch, got %v", err)
+		}
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM mirror.assets WHERE content_sha256 IS NOT NULL").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("updated %d rows despite the object mismatch", count)
+		}
+	})
+	t.Run("preserves both rows on a conflicting digest", func(t *testing.T) {
+		if _, err := db.Exec(`UPDATE mirror.assets SET content_sha256 = repeat('f', 64) WHERE data_format = 'svg'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := backfill(ctx, db, key, file); err == nil || err.Error() != "an asset already has a different SHA-256" {
+			t.Fatalf("expected a conflicting digest error, got %v", err)
+		}
+		var count int
+		if err := db.QueryRow(`SELECT count(*) FROM mirror.assets
+WHERE (data_format = 'svg' AND content_sha256 = repeat('f', 64))
+   OR (data_format = 'png' AND content_sha256 IS NULL)`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 2 {
+			t.Fatalf("preserved %d rows after the digest conflict, want 2", count)
+		}
+	})
+	if _, err := db.Exec("UPDATE mirror.assets SET content_sha256 = NULL WHERE data_format = 'svg'"); err != nil {
 		t.Fatal(err)
 	}
 	t.Run("fills both matching rows and succeeds on retry", func(t *testing.T) {
