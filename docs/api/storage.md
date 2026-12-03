@@ -1,0 +1,38 @@
+# 本地 Storage 私有 API
+
+在本地开发数据库应用 PostgreSQL 迁移后，由 `rescratch-server` 提供私有路由。用 `-storage-dir` 指定与该数据库配套的本地对象目录，用 `-storage-repos` 显式列出允许服务令牌读写的仓库 ID。启用后服务监听回环地址，令牌从 `RESCRATCH_STORAGE_TOKEN` 环境变量读取。
+
+```powershell
+go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
+```
+
+请求携带 `Authorization: Bearer <service-token>`。当同一令牌有权读写两个仓库时，目标仓库可通过对象协商复用源仓库的已验证对象。
+
+| 方法和路径 | 行为 |
+| --- | --- |
+| `PUT /internal/v1/repos/{repoId}` | 首次创建返回 `201`，已存在返回 `200`，响应含 `repoId` |
+| `POST .../objects/check` | 提交 `objects` 数组，按 `sha256` 或 `md5` 查询，返回 `available` 和 `missing` |
+| `PUT .../objects/{sha256}` | 使用 `application/octet-stream` 和已知长度上传原字节，可用 `X-Content-MD5` 指定素材摘要。首次登记返回 `201`，重复上传及同摘要修复返回 `204` |
+| `GET .../objects/{sha256}` | 流式返回该仓库的原始对象 |
+| `GET .../refs/heads/main` | 返回当前 `commitId`，空引用返回 `null` |
+| `PUT .../operations/{operationId}` | 以全量清单提交快照，首次提交返回 `201`，原请求重放返回 `200` |
+| `GET .../commits/{commitId}/files` | 按路径字节序返回固定快照的文件清单 |
+| `GET .../commits/{commitId}/file?path=...` | 按查询参数中 URL 编码的相对路径流式返回固定快照里的文件 |
+
+JSON 请求使用 `Content-Type: application/json`。首次创建空快照时，请求体可使用以下内容。
+
+```json
+{"mode":"main","expectedHead":null,"files":[]}
+```
+
+后续提交在 `expectedHead` 中传入读到的 `main`。脱离引用时使用 `mode: "detached"` 和可空的 `parentCommitId`。提交回执包含 `operationId`、`commitId`、`treeDigest`、`ref` 和 `previousCommitId`。可在 `main` 前移后继续按旧 `commitId` 读取。
+
+| HTTP | 稳定错误码 |
+| --- | --- |
+| 400 | `INVALID_ARGUMENT`、`OBJECT_HASH_MISMATCH` |
+| 401 / 403 | `UNAUTHENTICATED` / `PERMISSION_DENIED` |
+| 404 | `REPO_NOT_FOUND`、`OBJECT_NOT_FOUND`、`COMMIT_NOT_FOUND`、`FILE_NOT_FOUND` |
+| 409 | `OBJECT_REQUIRED`、`REF_CONFLICT`、`OPERATION_MISMATCH` |
+| 503 | `STORAGE_UNAVAILABLE` |
+
+错误正文含 `code`、`message`、`requestId`。引用竞争时另有 `details.currentHead`。本地对象丢失时可通过同一摘要重新上传来修复。[完整契约](../M1%20Sync%20与%20Storage%20Spec.md#3-sync--storage)

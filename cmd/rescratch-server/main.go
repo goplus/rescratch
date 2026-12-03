@@ -13,12 +13,14 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/lib/pq"
 
 	"github.com/goplus/rescratch/config"
+	"github.com/goplus/rescratch/internal/storage"
 	"github.com/goplus/rescratch/internal/webserver"
 )
 
@@ -33,9 +35,17 @@ func run() error {
 	configPath := flag.String("config", "config/rescratch.local.yaml", "configuration file")
 	listen := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	fixture := flag.String("fixture", "", "explicit offline JSON fixture; bypass database")
+	storageDir := flag.String("storage-dir", "", "enable local Storage with this object directory")
+	storageRepos := flag.String("storage-repos", "", "comma-separated repository IDs allowed by the Storage token")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return errors.New("unexpected command arguments")
+	}
+	if *storageDir != "" {
+		host, _, err := net.SplitHostPort(*listen)
+		if *fixture != "" || err != nil || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
+			return errors.New("local Storage requires PostgreSQL mode and a loopback listen address")
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -47,6 +57,30 @@ func run() error {
 	handler, err := webserver.NewHandler(reader, *fixture != "")
 	if err != nil {
 		return err
+	}
+	if *storageDir != "" {
+		token := os.Getenv("RESCRATCH_STORAGE_TOKEN")
+		if token == "" || *storageRepos == "" {
+			return errors.New("local Storage requires RESCRATCH_STORAGE_TOKEN and -storage-repos")
+		}
+		db, _, err := openDatabase(*configPath, false)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), *storageDir)
+		if err != nil {
+			return fmt.Errorf("open local Storage: %w", err)
+		}
+		defer objects.Close()
+		internal, err := storage.NewHandler(objects, token, strings.Split(*storageRepos, ","))
+		if err != nil {
+			return fmt.Errorf("configure local Storage: %w", err)
+		}
+		mux := http.NewServeMux()
+		mux.Handle(storage.InternalPrefix, internal)
+		mux.Handle("/", handler)
+		handler = mux
 	}
 	server := &http.Server{
 		Addr:              *listen,
@@ -91,31 +125,13 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 		slog.Warn("offline fixture mode: responses are not live archive data")
 		return reader, func() {}, nil
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("configuration could not be loaded: %w", err)
-	}
-	password, err := cfg.Database.Password()
+	db, timeout, err := openDatabase(path, true)
 	if err != nil {
 		return nil, nil, err
 	}
-	// 先校验连接参数；驱动的 URL 解析错误可能含密码，去掉 URL 后再返回原因。
-	connector, err := pq.NewConnector(databaseURL(cfg.Database, password))
-	if err != nil {
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		return nil, nil, fmt.Errorf("database initialization failed: %w", err)
-	}
-	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(cfg.Database.MaxOpenConns)
-	db.SetMaxIdleConns(cfg.Database.MaxIdleConns)
-	db.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
-	db.SetConnMaxIdleTime(cfg.Database.ConnMaxIdleTime)
 	reader, err := webserver.NewPostgreSQLReader(db)
 	if err == nil {
-		check, cancel := context.WithTimeout(ctx, cfg.Database.ConnectTimeout)
+		check, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		err = reader.Check(check)
 		if err == nil {
@@ -129,7 +145,33 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 	return reader, func() { _ = db.Close() }, nil
 }
 
-func databaseURL(cfg config.Database, password string) string {
+func openDatabase(path string, readOnly bool) (*sql.DB, time.Duration, error) {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil, 0, fmt.Errorf("configuration could not be loaded: %w", err)
+	}
+	password, err := cfg.Database.Password()
+	if err != nil {
+		return nil, 0, err
+	}
+	// 先校验连接参数；驱动的 URL 解析错误可能含密码，去掉 URL 后再返回原因。
+	connector, err := pq.NewConnector(databaseURL(cfg.Database, password, readOnly))
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, 0, fmt.Errorf("database initialization failed: %w", err)
+	}
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(cfg.Database.MaxOpenConns)
+	db.SetMaxIdleConns(cfg.Database.MaxIdleConns)
+	db.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
+	db.SetConnMaxIdleTime(cfg.Database.ConnMaxIdleTime)
+	return db, cfg.Database.ConnectTimeout, nil
+}
+
+func databaseURL(cfg config.Database, password string, readOnly bool) string {
 	u := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(cfg.User, password),
@@ -139,7 +181,10 @@ func databaseURL(cfg config.Database, password string) string {
 	params := url.Values{
 		"sslmode":         {cfg.SSLMode},
 		"connect_timeout": {strconv.FormatInt(int64((cfg.ConnectTimeout+time.Second-1)/time.Second), 10)},
-		"options":         {"-c default_transaction_read_only=on -c timezone=UTC"},
+		"options":         {"-c timezone=UTC"},
+	}
+	if readOnly {
+		params.Set("options", "-c default_transaction_read_only=on -c timezone=UTC")
 	}
 	if cfg.SSLRootCert != "" {
 		params.Set("sslrootcert", cfg.SSLRootCert)

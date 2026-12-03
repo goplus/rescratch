@@ -22,7 +22,7 @@ func TestDatabaseURL(t *testing.T) {
 	db.SSLRootCert = "/certs/root cert.pem"
 	db.ConnectTimeout = 750 * time.Millisecond
 	password := "special:@/?#% password"
-	u, err := url.Parse(databaseURL(db, password))
+	u, err := url.Parse(databaseURL(db, password, true))
 	if err != nil {
 		t.Fatal(err)
 	}
