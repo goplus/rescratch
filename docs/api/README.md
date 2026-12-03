@@ -6,7 +6,7 @@
 
 | 模块 | 文档 | 当前范围 |
 | --- | --- | --- |
-| Web Server | [项目查询](web/projects.md) | 项目列表、项目详情 |
+| Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 
 这四个接口由 [PR #23](https://github.com/goplus/rescratch/pull/23) 引入。[M1 接口文档设计](../M1接口文档设计.md) 包含后续历史、文件和导出等设计，不表示全部路由已实现。启动及数据库/fixture 配置见 [开发说明](../开发说明.md#9-web-server-第一阶段)。
