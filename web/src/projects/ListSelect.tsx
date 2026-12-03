@@ -1,4 +1,4 @@
-import * as Select from "@radix-ui/react-select";
+import { Select } from "radix-ui";
 import { UiIcon } from "../icons";
 
 export function ListSelect<V extends string>({ label, options, value, onChange }: {

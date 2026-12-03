@@ -215,7 +215,6 @@
   font-size: var(--text-ui);
   color: var(--text-muted);
 }
-.detail-breadcrumb .back-link { font-size: inherit; }
 .detail-breadcrumb [aria-current] { color: var(--text); font-weight: var(--weight-medium); }
 
 .version-selector { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; margin-block: 1.25rem; }

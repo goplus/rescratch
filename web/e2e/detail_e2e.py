@@ -31,13 +31,14 @@ def version(sha):
 def verify(page, base):
     requests = []
     fault = None
+    version_fault = False
 
     def serve(route):
         url = urlsplit(route.request.url)
         path = url.path.removeprefix(PREFIX)
         requests.append((path, url.query))
         if path == "":
-            body = dict(projectId=100, title="Fixture", status="active", currentVersion=version(A))
+            body = dict(projectId=100, title="Fixture", thumbnailPath=PREFIX + "/thumbnail", status="active", currentVersion=version(A))
         elif path == "/versions":
             if url.query and fault:
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
@@ -53,6 +54,8 @@ def verify(page, base):
         elif path.endswith("/export"):
             return route.fulfill(body=b"fixture", headers={"Content-Disposition": 'attachment; filename="fixture.zip"'})
         elif path in ("/versions/" + A, "/versions/" + B):
+            if version_fault:
+                return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
             sha = path.split("/")[-1]
             body = dict(version=version(sha), assets=[dict(md5ext=WAV, status="ok" if sha == A else "missing")])
         else:
@@ -106,6 +109,27 @@ def verify(page, base):
         button.click()
     assert requests[before] == ("/versions/" + B, "")
     assert download.value.url.endswith("/versions/" + B + "/export?allowIncomplete=true")
+    version_fault = True
+    page.goto(base + "/projects/100/versions/" + B + "/info")
+    expect(page.get_by_role("alert")).to_contain_text("请求失败")
+    expect(page.get_by_text("尚未归档源码。")).to_have_count(0)
+    version_fault = False
+    page.get_by_role("button", name="重试").click()
+    expect(page.get_by_text("所选版本", exact=True)).to_be_visible()
+    selector = page.get_by_role("combobox")
+    expect(selector).to_contain_text("源码版本 · " + B[:12])
+    selector.click()
+    page.get_by_role("option", name="源码变更", exact=False).click()
+    expect(page).to_have_url(base + "/projects/100/history/200/info")
+    selector.click()
+    page.get_by_role("option", name="恢复旧版", exact=False).click()
+    expect(page).to_have_url(base + "/projects/100/history/100/info")
+    expect(page.get_by_role("heading", name="Archived title")).to_be_visible()
+    expect(page.get_by_text("当时未记录封面")).to_be_visible()
+    expect(page.locator(".identity-thumb img")).to_have_count(0)
+    selector.click()
+    page.get_by_role("option", name="当前作品", exact=False).click()
+    expect(page.get_by_role("heading", name="Fixture")).to_be_visible()
     page.goto(base + "/projects/100/history/999")
     page.get_by_role("link", name="返回历史列表").click()
     expect(page.get_by_text("已加载 2 条")).to_be_visible()

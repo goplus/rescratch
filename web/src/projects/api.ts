@@ -181,8 +181,3 @@ const versionAssets = v.object({
 export function getVersionAssets(projectId: string, versionId: string, signal?: AbortSignal) {
   return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`, versionAssets, signal);
 }
-
-export function latestEvent(projectId: string, signal?: AbortSignal) {
-  return request(`${projectsPath}/${encodeURIComponent(projectId)}/resolve?rev=~0`,
-    v.object({ historyId: project.projectId, versionId: v.string() }), signal);
-}

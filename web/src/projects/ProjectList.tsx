@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { IconSearch, UiIcon } from "../icons";
 import { ListSelect } from "./ListSelect";
 import { GallerySkeleton, ProjectResults } from "./ProjectResults";
-import { projectPageSize, listUrl, loadProjectPage, maxLegacyPage, MissingPageCursor, readListState, type ListState } from "./listModel";
+import { projectPageSize, listUrl, loadProjectPage, MissingPageCursor, readListState, type ListState } from "./listModel";
 import { DataSource, RequestFailure, statusLabels } from "./presentation";
 
 export function ProjectList() {
@@ -42,7 +42,7 @@ export function ProjectList() {
       previousMarker = sessionStorage.getItem(cursorKey(number, state.marker)) ?? undefined;
     } catch { /* Page-number links still work when browser storage is unavailable. */ }
   }
-  const goHome = (number === 1 && Boolean(state.marker)) || (previousMarker === undefined && number - 1 > maxLegacyPage);
+  const goHome = (number === 1 && Boolean(state.marker)) || (previousMarker === undefined && number > 2);
 
   const clear = () => change({ q: "", status: "", source: "", page: 1, marker: "" });
   function goToPage(target: number, marker = "") {
@@ -70,10 +70,10 @@ export function ProjectList() {
     };
   }
 
-  const lastShortcut = Math.min(number + Number(Boolean(page?.nextMarker)), maxLegacyPage);
-  const pageNumbers = Array.from({ length: lastShortcut }, (_, i) => i + 1)
-    .filter(n => lastShortcut <= 5 || n === 1 || Math.abs(n - number) <= 1);
-  if (!pageNumbers.includes(number)) pageNumbers.push(number);
+  const shortcuts = new Map<number, string>([[1, ""], [number, query.data?.marker ?? state.marker]]);
+  if (number > 1 && previousMarker !== undefined) shortcuts.set(number - 1, previousMarker);
+  if (page?.nextMarker) shortcuts.set(number + 1, page.nextMarker);
+  const pageNumbers = [...shortcuts.keys()].sort((a, b) => a - b);
 
   let results = <GallerySkeleton />;
   if (query.error instanceof MissingPageCursor) {
@@ -124,11 +124,11 @@ export function ProjectList() {
         {Boolean(page.nextMarker || number > 1 || state.marker) && <Pagination aria-label="作品列表分页">
           <PaginationContent>
             <PaginationItem><PaginationPrevious aria-label={goHome ? "返回首页" : "上一页"}
-              {...pageLink(goHome ? 1 : Math.max(1, number - 1), goHome || !state.marker ? "" : previousMarker, number <= 1 && !state.marker)} /></PaginationItem>
+              {...pageLink(goHome ? 1 : Math.max(1, number - 1), goHome ? "" : previousMarker, number <= 1 && !state.marker)} /></PaginationItem>
             {pageNumbers.map((n, i) => <Fragment key={n}>
               {i > 0 && n > pageNumbers[i - 1] + 1 && <PaginationItem><PaginationEllipsis /></PaginationItem>}
               <PaginationItem><PaginationLink aria-label={`第 ${n} 页`} isActive={n === number}
-                {...pageLink(n, n === number ? state.marker : n === number + 1 ? page.nextMarker : "")}>{n}</PaginationLink></PaginationItem>
+                {...pageLink(n, shortcuts.get(n))}>{n}</PaginationLink></PaginationItem>
             </Fragment>)}
             <PaginationItem><PaginationNext aria-label="下一页" {...pageLink(number + 1, page.nextMarker, !page.nextMarker)} /></PaginationItem>
           </PaginationContent>

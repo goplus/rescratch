@@ -146,11 +146,8 @@ main:focus { outline: none; }
 [data-slot="pagination-link"] svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 @media (max-width: 540px) { .pagination-label { display: none; } }
 .banner button { min-height: var(--touch); padding-inline: var(--space-3); border: var(--line) solid var(--control-border); border-radius: var(--radius-control); }
-.page-links button:hover:not(:disabled), .banner button:hover { background: var(--hover); }
-.page-links button:disabled { opacity: var(--disabled-opacity); }
+.banner button:hover { background: var(--hover); }
 .banner { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-ui); }
-.back-link { display: inline-flex; align-items: center; min-height: var(--touch); color: var(--text-muted); font-size: var(--text-meta); text-decoration: none; }
-.back-link:hover { color: var(--text); text-decoration: underline; }
 
 @media (width >= 768px) {
   .list-content {

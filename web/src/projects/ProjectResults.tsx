@@ -53,13 +53,14 @@ function WorkCard({ project, search, now }: { project: ProjectListItem; search: 
   const version = project.currentVersion;
   return (
     <a className="gallery-card" href={`/projects/${project.projectId}${search}`}
-      aria-label={`${title}，作品 #${project.projectId}`}
+      aria-label={`${title}，作品 #${project.projectId}，${statusLabels[project.status]}`}
       aria-describedby={`card-author-${project.projectId}`}>
       <div className="gallery-cover-wrap">
         <ArchiveImage className="gallery-archive-cover" path={project.thumbnailPath} fallback={<CoverFallback projectId={project.projectId} title={project.title}
           unavailable={project.status === "gone"} />} />
-        {version && version.missingAssetCount > 0 && <div className="gallery-card-tags">
-          <SourceTag version={version} />
+        {(project.status !== "active" || !version || !version.complete) && <div className="gallery-card-tags">
+          {project.status !== "active" && <StatusTag status={project.status} />}
+          {(!version || !version.complete) && <SourceTag version={version} />}
         </div>}
       </div>
       <div className="gallery-card-body">

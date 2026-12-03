@@ -66,14 +66,14 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   const base = `/projects/${projectId}`;
   const filePath = historyId ? `${base}/history/${historyId}` : versionId ? `${base}/versions/${versionId}` : `${base}/history`;
   const overviewPath = historyId || versionId ? filePath + "/info" : base;
-  const selector = <VersionSelector currentVersionId={current.currentVersion?.versionId} projectId={projectId} historyId={historyId}
-    versionId={versionId === current.currentVersion?.versionId ? undefined : versionId}
-    metadata={sourceId ? selectedVersion.data?.data.version : current.currentVersion}
+  const selector = <VersionSelector projectId={projectId} historyId={historyId} versionId={versionId}
     navigate={to => navigate(files ? to : to === base + "/history" ? base : to + "/info")} />;
   if (historyId && !snapshot) return <>{selector}{historical.isError ?
     <><RequestFailure error={historical.error} retry={() => void historical.refetch()} /><a href={base + "/history"}>返回历史列表</a></> :
     <p role="status">正在读取历史记录…</p>}</>;
-  const project = snapshot ? { ...current, title: snapshot.attributes?.title, thumbnailPath: snapshot.attributes?.thumbnailPath ?? current.thumbnailPath,
+  if (!files && sourceId && selectedVersion.isPending) return <>{selector}<p role="status">正在读取源码版本…</p></>;
+  if (!files && sourceId && selectedVersion.isError) return <>{selector}<RequestFailure error={selectedVersion.error} retry={() => void selectedVersion.refetch()} /></>;
+  const project = snapshot ? { ...current, title: snapshot.attributes?.title, thumbnailPath: snapshot.attributes?.thumbnailPath,
     description: snapshot.attributes?.description, instructions: snapshot.attributes?.instructions, metrics: snapshot.metrics } : current;
   const version = sourceId ? selectedVersion.data?.data.version : current.currentVersion;
   const captureTimes = [
@@ -92,12 +92,14 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
     <article className="batch-detail">
       <header className="batch-detail-header">
         <div className="batch-identity">
-          <span className="identity-thumb" title={snapshot && !snapshot.attributes?.thumbnailPath && current.thumbnailPath ? "该次采集未保存封面，显示当前作品封面" : undefined}>
+          <span className="identity-thumb">
             <ArchiveThumb path={project.thumbnailPath} title={project.title} />
           </span>
           <div className="batch-identity-copy">
             <h1>{snapshot && project.title === undefined ? "当时未记录标题" : projectTitle(project.title)}</h1>
             <p>{author ? `@${author}` : "作者未记录"} <span aria-hidden="true">·</span> #{project.projectId}</p>
+            {snapshot && !project.thumbnailPath && <small>当时未记录封面</small>}
+            {versionId && <p>作品信息来自当前归档。选择采集记录可查看当时的作品信息。</p>}
             {(parent || root) && <p>{parent && parent !== root ? <>改编自作品 <SourceId id={parent} />{root && <> · 原作 <SourceId id={root} /></>}</> : <>改编自原作 <SourceId id={(root ?? parent)!} /></>}</p>}
           </div>
         </div>
@@ -144,7 +146,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
                 <div><dt>{snapshot ? "当前上游状态" : "上游状态"}</dt><dd>{statusLabels[project.status]}</dd></div>
               </dl>
               <dl>
-                <div><dt>{snapshot ? "当时版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>
+                <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>
                 {version && <>
                   <div><dt>文件格式</dt><dd>{formatLabels[version.format] ?? version.format}</dd></div>
                   {(snapshot ? snapshot.event.sourceModifiedAt : version.sourceModifiedAt) && <div><dt>上游修改于</dt><dd>{formatDate(snapshot ? snapshot.event.sourceModifiedAt : version.sourceModifiedAt)}</dd></div>}
@@ -220,48 +222,9 @@ function formatCount(value?: string) {
 }
 
 function SourceId({ id }: { id: string }) {
-  const project = useQuery({ queryKey: ["project", id], queryFn: ({ signal }) => getProject(id, signal), retry: false });
-  return project.isSuccess ? <a href={`/projects/${id}`}>#{id}</a> : <>#{id}</>;
+  return <a href={`/projects/${id}`}>#{id}</a>;
 }
 
 export function ArchiveThumb({ path, title }: { path?: string; title?: string }) {
   return <ArchiveImage className="archive-thumb" path={path} fallback={<ProjectThumb title={title} size={48} />} />;
-}
-
-export function OverviewText({ title, text }: { title: string; text: string }) {
-  const id = useId();
-  const paragraph = useRef<HTMLParagraphElement>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [overflow, setOverflow] = useState(false);
-  const content = text.trim();
-
-  useEffect(() => {
-    const element = paragraph.current;
-    if (!element || !content) return;
-    const observer = new ResizeObserver(() => {
-      const style = getComputedStyle(element);
-      const maxHeight = parseFloat(style.getPropertyValue("--batch-preview-lines")) * parseFloat(style.lineHeight);
-      setOverflow(element.getBoundingClientRect().height > maxHeight + 1);
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [content]);
-
-  return (
-    <section>
-      <h2>{title}</h2>
-      <div id={id} className="batch-copy-preview" data-expanded={expanded}>
-        <p ref={paragraph} className={content ? undefined : "batch-copy-empty"}>{content || `暂无${title}`}</p>
-      </div>
-      {content && overflow && <button type="button" className="batch-copy-toggle" aria-expanded={expanded}
-        aria-controls={id} aria-label={`${expanded ? "收起" : "展开"}${title}`}
-        onClick={(event) => {
-          const button = event.currentTarget;
-          setExpanded(!expanded);
-          if (expanded) requestAnimationFrame(() => {
-            if (button.getBoundingClientRect().top < 0) button.scrollIntoView({ block: "center" });
-          });
-        }}>{expanded ? "收起全文" : "展开全文"}</button>}
-    </section>
-  );
 }
