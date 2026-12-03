@@ -1,9 +1,13 @@
 const marker = '<!-- rescratch-go-coverage -->';
 
-function summary(patch) {
-  if (!patch || patch.coverage == null) return '本次改动覆盖率暂不可用。';
-  const { hits, misses, partials } = patch;
-  if (hits + misses + partials === 0) return '本次没有可统计的改动行。';
+function hasPatchLines(patch) {
+  return patch != null && patch.coverage != null && patch.hits + patch.misses + patch.partials > 0;
+}
+
+function summary(patch, changedGo) {
+  if (!changedGo) return '本次未改动 Go 代码。';
+  if (!hasPatchLines(patch)) return '本次改动覆盖率暂不可用。';
+  const { misses, partials } = patch;
   if (misses + partials === 0) return '本次改动已全部覆盖。';
 
   const details = [];
@@ -30,6 +34,14 @@ module.exports = async function ({ github, context, core }) {
     return response.json();
   }
 
+  const pull = { owner, repo, pull_number: number };
+  const files = await github.paginate(github.rest.pulls.listFiles, { ...pull, per_page: 100 });
+  const { data: current } = await github.rest.pulls.get(pull);
+  if (current.state !== 'open' || current.head.sha !== sha) return core.info('跳过已更新或关闭的 PR。');
+  // The GitHub API can truncate large diffs. Only claim no Go changes for a complete list.
+  const changedGo = files.length < current.changed_files ||
+    files.some(f => f.filename.endsWith('.go') || f.previous_filename?.endsWith('.go'));
+
   // Uploads are processed asynchronously. Never use totals from an older PR head.
   let patch, coverage;
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -38,19 +50,23 @@ module.exports = async function ({ github, context, core }) {
     if (comparison?.head_commit === sha) {
       coverage = comparison.totals?.head?.coverage;
       if (comparison.totals?.base?.coverage != null) patch = comparison.totals.patch;
-      if (patch && coverage != null) break;
+      if (coverage != null && (!changedGo || hasPatchLines(patch))) break;
     }
   }
   if (coverage == null) coverage = (await report(`/commits/${sha}/`))?.totals?.coverage;
 
+  if (hasPatchLines(patch)) {
+    core.info(`Codecov ${sha}: patch=${patch.coverage}% hits=${patch.hits} misses=${patch.misses} partials=${patch.partials}`);
+  }
+
   const issue = { owner, repo, issue_number: number };
   const comments = await github.paginate(github.rest.issues.listComments, issue);
   const existing = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker));
-  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+  const { data: pr } = await github.rest.pulls.get(pull);
   if (pr.state !== 'open' || pr.head.sha !== sha) return core.info('跳过已更新或关闭的 PR。');
 
   const overall = coverage == null ? '整体覆盖率暂不可用' : `整体覆盖率 **${Number(coverage).toFixed(2)}%**`;
-  const body = `${marker}\n**Go 测试覆盖率**\n\n${summary(patch)}  \n${overall} · [查看报告](https://app.codecov.io/gh/${owner}/${repo}/pull/${number})`;
+  const body = `${marker}\n**Go 测试覆盖率**\n\n${summary(patch, changedGo)}  \n${overall} · [查看报告](https://app.codecov.io/gh/${owner}/${repo}/pull/${number})`;
   if (existing) {
     await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
   } else {
