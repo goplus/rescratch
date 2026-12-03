@@ -103,6 +103,7 @@ CREATE TABLE mirror.project_versions (
 );
 CREATE INDEX project_versions_project_time_idx ON mirror.project_versions (project_id, first_seen_at DESC);
 
+-- 项目与当前版本相互引用，延迟到事务提交时校验，允许首次归档同时写入两行。
 ALTER TABLE mirror.projects ADD CONSTRAINT projects_current_version_fk
     FOREIGN KEY (project_id, current_version_id) REFERENCES mirror.project_versions DEFERRABLE INITIALLY DEFERRED;
 

@@ -41,6 +41,7 @@ func backfill(ctx context.Context, db *sql.DB, key, path string) error {
 	}
 	defer file.Close()
 
+	// 一次读取同时核对旧索引使用的 MD5 和长度，并计算待回填的 SHA-256。
 	md5sum, sha256sum := md5.New(), sha256.New()
 	size, err := io.Copy(io.MultiWriter(md5sum, sha256sum), file)
 	if err != nil {
@@ -49,6 +50,7 @@ func backfill(ctx context.Context, db *sql.DB, key, path string) error {
 	md5Digest := hex.EncodeToString(md5sum.Sum(nil))
 	sha256Digest := hex.EncodeToString(sha256sum.Sum(nil))
 
+	// 同一个物理对象可被多个素材文件名引用。已有摘要冲突时，跳过整组回填。
 	var count int64
 	err = db.QueryRowContext(ctx, `
 WITH source AS (

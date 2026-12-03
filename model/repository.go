@@ -5,6 +5,7 @@ type Repository struct {
 	MainCommitID *string `db:"main_commit_id"`
 }
 
+// RepositoryObject 将仓库内的内容摘要关联到共享的物理对象索引。
 type RepositoryObject struct {
 	RepoID string `db:"repo_id"`
 	SHA256 string `db:"sha256"`
@@ -28,6 +29,7 @@ type RepositoryCommit struct {
 	Files          []RepositoryFile `db:"files"`
 }
 
+// RepositoryFile 的 JSON 字段顺序参与规范文件清单的摘要计算。
 type RepositoryFile struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
