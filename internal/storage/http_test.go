@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -217,12 +216,33 @@ func TestLocalStorageHTTP(t *testing.T) {
 		t.Fatalf("old manifest: %s", files.Body)
 	}
 
-	if err := os.Remove(filepath.Join(dir, path.Join("asset", md5Digest[:2], md5Digest))); err != nil {
+	assetPath := filepath.Join(dir, "asset", md5Digest[:2], md5Digest)
+	assetRoute := commitFile(first.CommitID, binary.Path)
+	corrupted := bytes.Clone(binaryBytes)
+	corrupted[0] ^= 1
+	if err := os.WriteFile(assetPath, corrupted, 0600); err != nil {
 		t.Fatal(err)
 	}
-	send("GET", commitFile(first.CommitID, binary.Path), nil, 503)
 	upload("generic", binary.SHA256, md5Digest, binaryBytes, 204)
-	if repaired := send("GET", commitFile(first.CommitID, binary.Path), nil, 200); !bytes.Equal(repaired.Body.Bytes(), binaryBytes) {
+	if repaired := send("GET", assetRoute, nil, 200); !bytes.Equal(repaired.Body.Bytes(), binaryBytes) {
+		t.Error("old snapshot still contains the corrupted bytes after repair")
+	}
+
+	if err := os.Remove(assetPath); err != nil {
+		t.Fatal(err)
+	}
+	send("GET", assetRoute, nil, 503)
+	body := jsonBody(map[string]any{
+		"mode": "detached", "parentCommitId": first.CommitID, "files": originalFiles,
+	})
+	const operation = "generic/operations/after-missing-download"
+	rejectedAfterDownload := send("PUT", operation, body, 409)
+	if !strings.Contains(rejectedAfterDownload.Body.String(), "OBJECT_REQUIRED") {
+		t.Fatalf("unexpected commit error: %s", rejectedAfterDownload.Body)
+	}
+	upload("generic", binary.SHA256, md5Digest, binaryBytes, 204)
+	send("PUT", operation, body, 201)
+	if repaired := send("GET", assetRoute, nil, 200); !bytes.Equal(repaired.Body.Bytes(), binaryBytes) {
 		t.Fatal("repaired object bytes changed")
 	}
 

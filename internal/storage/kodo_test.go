@@ -192,7 +192,7 @@ func TestKodoDownloadClosesFailedResponses(t *testing.T) {
 		err  error
 		want error
 	}{
-		{"size mismatch", nil, ErrUnavailable},
+		{"size mismatch", nil, errObjectSize},
 		{"object disappeared", &client.ErrorInfo{Code: 404}, fs.ErrNotExist},
 		{"SDK error", errors.New("SDK error with signed URL"), ErrUnavailable},
 	} {

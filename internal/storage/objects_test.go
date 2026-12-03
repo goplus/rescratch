@@ -135,6 +135,78 @@ func TestSharedObjectCheckDoesNotOverwriteConcurrentRepair(t *testing.T) {
 	}
 }
 
+type downloadBackend struct {
+	objectBackend
+	openObject func(context.Context, string, int64) (io.ReadCloser, error)
+}
+
+func (b downloadBackend) open(ctx context.Context, key string, size int64) (io.ReadCloser, error) {
+	return b.openObject(ctx, key, size)
+}
+
+func TestDownloadFailurePreservesVerifiedObject(t *testing.T) {
+	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	ctx := t.Context()
+	const repo = "download"
+	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	objects, err := OpenLocalObjects(snapshots, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	raw := []byte("downloaded object")
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	upload := func() (bool, error) {
+		return objects.Upload(ctx, repo, digest, "", int64(len(raw)), bytes.NewReader(raw))
+	}
+	if created, err := upload(); !created || err != nil {
+		t.Fatalf("initial upload: created=%v err=%v", created, err)
+	}
+	original := objects.backend
+	for _, name := range []string{"temporary timeout", "missing result after concurrent repair"} {
+		t.Run(name, func(t *testing.T) {
+			defer func() { objects.backend = original }()
+			objects.backend = downloadBackend{
+				objectBackend: original,
+				openObject: func(ctx context.Context, key string, size int64) (io.ReadCloser, error) {
+					if name == "temporary timeout" {
+						return nil, context.DeadlineExceeded
+					}
+					if err := os.Remove(filepath.Join(dir, key)); err != nil {
+						t.Fatal(err)
+					}
+					body, observed := original.open(ctx, key, size)
+					if body != nil || !errors.Is(observed, fs.ErrNotExist) {
+						t.Fatalf("expected missing object: %v", observed)
+					}
+					// 下载已观察到缺件，另一请求在状态更新前完成补传。
+					objects.backend = original
+					if created, err := upload(); created || err != nil {
+						t.Fatalf("concurrent repair: created=%v err=%v", created, err)
+					}
+					return nil, observed
+				},
+			}
+			if _, _, err := objects.OpenObject(ctx, repo, digest); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("failed download: %v", err)
+			}
+			objects.backend = original
+			body, _, err := objects.OpenObject(ctx, repo, digest)
+			if err != nil {
+				t.Fatalf("valid object became unavailable: %v", err)
+			}
+			defer body.Close()
+			got, err := io.ReadAll(body)
+			if err != nil || !bytes.Equal(got, raw) {
+				t.Fatalf("download after failure: bytes=%q err=%v", got, err)
+			}
+		})
+	}
+}
+
 type blockingUploadBackend struct {
 	objectBackend
 	started chan struct{}

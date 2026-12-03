@@ -27,6 +27,7 @@ var (
 	ErrHashMismatch   = errors.New("object length or digest mismatch")
 	ErrUnavailable    = errors.New("archived object unavailable")
 	errObjectSize     = errors.New("archived object size mismatch")
+	errObjectDigest   = errors.New("archived object digest mismatch")
 	md5Pattern        = regexp.MustCompile(`^[a-f0-9]{32}$`)
 )
 
@@ -192,23 +193,28 @@ WHERE object.repo_id = $1 AND object.sha256 = $2
 
 func (s *Objects) checkIndexedObject(ctx context.Context, object indexedObject) (bool, error) {
 	err := s.backend.check(ctx, object.key, object.size)
+	if err == nil {
+		return true, nil
+	}
+	return false, s.recordObjectFailure(ctx, object, err)
+}
+
+func (s *Objects) recordObjectFailure(ctx context.Context, object indexedObject, cause error) error {
 	var status string
 	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(cause, fs.ErrNotExist):
 		status = "missing"
-	case errors.Is(err, errObjectSize):
+	case errors.Is(cause, errObjectSize):
 		status = "bad_hash"
 	default:
-		return false, err
+		return cause
 	}
-	// 检查期间若已有补传发布，旧结果不能覆盖新的验证状态。
-	_, err = s.snapshots.db.ExecContext(ctx, `
+	// 读取或协商期间若已有补传发布，旧结果不能覆盖新的验证状态。
+	_, err := s.snapshots.db.ExecContext(ctx, `
 UPDATE mirror.blobs SET verification_status = $2
 WHERE blob_id = $1 AND verification_status = 'verified'
   AND last_verified_at IS NOT DISTINCT FROM $3::timestamptz`, object.id, status, object.verifiedAt)
-	return false, err
+	return err
 }
 
 func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader) (bool, error) {
@@ -262,7 +268,7 @@ func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp s
 		return false, err
 	}
 	if alreadyVerified {
-		err := s.backend.check(ctx, key, size)
+		err := s.verifyStoredObject(ctx, key, digest, size)
 		switch {
 		case err == nil:
 			var verified bool
@@ -273,7 +279,9 @@ SELECT verification_status = 'verified' FROM mirror.blobs WHERE blob_id = $1`, b
 			if verified {
 				return false, nil
 			}
-		case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errObjectSize):
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, errObjectSize), errors.Is(err, errObjectDigest):
+			// 已确认原对象不可用，按原键覆盖。
+		default:
 			return false, err
 		}
 	}
@@ -282,6 +290,35 @@ SELECT verification_status = 'verified' FROM mirror.blobs WHERE blob_id = $1`, b
 		return false, err
 	}
 	return s.publishBlob(ctx, repoID, digest, blobID)
+}
+
+func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, size int64) error {
+	body, err := s.backend.open(ctx, key, size)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	sha := sha256.New()
+	written, err := io.Copy(sha, io.LimitReader(body, size))
+	if err != nil {
+		return err
+	}
+	if written != size {
+		return errObjectSize
+	}
+	var extra [1]byte
+	_, err = io.ReadFull(body, extra[:])
+	switch err {
+	case nil:
+		return errObjectSize
+	case io.EOF:
+		if hex.EncodeToString(sha.Sum(nil)) != digest {
+			return errObjectDigest
+		}
+		return ctx.Err()
+	default:
+		return err
+	}
 }
 
 func (s *Objects) reserveBlob(ctx context.Context, repoID, digest, md5Digest string, size int64) (int64, string, bool, error) {
@@ -418,13 +455,14 @@ func (s *Objects) OpenObject(ctx context.Context, repoID, digest string) (io.Rea
 		return nil, 0, ErrInvalidArgument
 	}
 	var key, encoding, status *string
-	var size *int64
+	var id, size *int64
+	var verifiedAt sql.NullTime
 	err := s.snapshots.db.QueryRowContext(ctx, `
-SELECT blob.object_key, blob.byte_size, blob.storage_encoding, blob.verification_status
+SELECT blob.blob_id, blob.object_key, blob.byte_size, blob.storage_encoding, blob.verification_status, blob.last_verified_at
 FROM mirror.repositories AS repo
 LEFT JOIN mirror.repository_objects AS object ON object.repo_id = repo.repo_id AND object.sha256 = $2
 LEFT JOIN mirror.blobs AS blob USING (blob_id)
-WHERE repo.repo_id = $1`, repoID, digest).Scan(&key, &size, &encoding, &status)
+WHERE repo.repo_id = $1`, repoID, digest).Scan(&id, &key, &size, &encoding, &status, &verifiedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, ErrRepoNotFound
 	}
@@ -439,7 +477,8 @@ WHERE repo.repo_id = $1`, repoID, digest).Scan(&key, &size, &encoding, &status)
 	}
 	file, err := s.backend.open(ctx, *key, *size)
 	if err != nil {
-		return nil, 0, ErrUnavailable
+		object := indexedObject{id: *id, key: *key, size: *size, verifiedAt: verifiedAt}
+		return nil, 0, errors.Join(ErrUnavailable, s.recordObjectFailure(ctx, object, err))
 	}
 	return file, *size, nil
 }

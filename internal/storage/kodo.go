@@ -136,7 +136,7 @@ func (b *kodoBackend) open(ctx context.Context, key string, size int64) (io.Read
 	if response.ContentLength < 0 {
 		err = b.check(ctx, key, size)
 	} else if response.ContentLength != size {
-		err = ErrUnavailable
+		err = errObjectSize
 	}
 	if err != nil {
 		_ = response.Close()
