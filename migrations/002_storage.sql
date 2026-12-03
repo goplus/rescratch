@@ -25,6 +25,8 @@ CREATE TABLE mirror.repository_commits (
 
 ALTER TABLE mirror.repositories ADD FOREIGN KEY (repo_id, main_commit_id) REFERENCES mirror.repository_commits;
 
+ALTER TABLE mirror.assets ADD COLUMN IF NOT EXISTS content_sha256 char(64);
+
 ALTER TABLE mirror.blobs
-    DROP CONSTRAINT blobs_blob_kind_check,
+    DROP CONSTRAINT IF EXISTS blobs_blob_kind_check,
     ADD CHECK (blob_kind IN ('project', 'asset', 'thumbnail', 'raw_metadata', 'repository'));
