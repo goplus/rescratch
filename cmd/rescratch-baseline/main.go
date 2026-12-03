@@ -103,7 +103,12 @@ func (p *probe) get(ctx context.Context, k, address string, keep bool) ([]byte, 
 	}
 	req.Header.Set("User-Agent", agent)
 	start := time.Now()
-	p.next = start.Add(p.interval)
+	interval := p.interval
+	// REST API 的总配额不代表素材、原件和缩略图服务也有相同配额。
+	if k != "metadata" {
+		interval = max(interval, time.Second)
+	}
+	p.next = start.Add(interval)
 	s := sample{At: start.UTC(), Endpoint: k}
 	resp, err := p.client.Do(req)
 	var body bytes.Buffer
@@ -192,14 +197,14 @@ func (p *probe) cycle(ctx context.Context, id, control string) error {
 
 func run(ctx context.Context) error {
 	manifest := flag.String("manifest", "config/m1-project-ids.txt", "作品清单")
-	contact := flag.String("contact", "", "公开联系方式")
+	contact := flag.String("contact", os.Getenv("RESCRATCH_CONTACT"), "公开联系方式")
 	logPath := flag.String("samples", "baseline-samples.jsonl", "追加脱敏样本")
 	output := flag.String("out", "measured-baseline.json", "完整测量结果")
 	control := flag.String("control", "https://example.com/", "独立 HTTPS 对照地址")
 	rps := flag.Float64("rps", 0.2, "全局探测速率上限")
 	flag.Parse()
-	if *rps <= 0 || *rps > 1 || math.IsNaN(*rps) || *rps < 0.001 || strings.ContainsAny(*contact, "\r\n") {
-		return errors.New("联系方式含非法字符或探测速率超出 0.001 至 1")
+	if *rps <= 0 || *rps > 10 || math.IsNaN(*rps) || *rps < 0.001 || strings.ContainsAny(*contact, "\r\n") {
+		return errors.New("联系方式含非法字符或探测速率超出 0.001 至 10")
 	}
 	u, err := url.Parse(*control)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
