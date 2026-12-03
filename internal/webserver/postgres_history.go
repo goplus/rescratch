@@ -23,15 +23,15 @@ const historyJoins = `
 const historyListSQL = `
 SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),
  COALESCE((SELECT jsonb_agg(item ORDER BY at DESC,id DESC) FROM (
- SELECT ` + historyEventProjection + ` AS item,h.observed_at AS at,h.history_id AS id
+ SELECT (` + historyEventProjection + ` || jsonb_build_object('observationId',h.observation_id)) AS item,h.observed_at AS at,h.observation_id AS id
 ` + historyJoins + `
  WHERE h.project_id=$1
  AND ($2::timestamptz IS NULL OR (h.observed_at >= $2 AND h.observed_at < $3))
- AND ($4::timestamptz IS NULL OR (h.observed_at,h.history_id)<($4,$5))
- ORDER BY h.observed_at DESC,h.history_id DESC LIMIT $6
+ AND ($4::timestamptz IS NULL OR (h.observed_at,h.observation_id)<($4,$5))
+ ORDER BY h.observed_at DESC,h.observation_id DESC LIMIT $6
  ) page),'[]'::jsonb)`
 
-func (s *PostgreSQLReader) ListProjectVersions(ctx context.Context, id int64, filter HistoryFilter) ([]api.VersionHistoryItemResponse, error) {
+func (s *PostgreSQLReader) ListProjectVersions(ctx context.Context, id int64, filter HistoryFilter) ([]HistoryItem, error) {
 	var start, end, before *time.Time
 	if filter.Date != "" {
 		day, err := time.Parse("2006-01-02", filter.Date)
@@ -46,14 +46,14 @@ func (s *PostgreSQLReader) ListProjectVersions(ctx context.Context, id int64, fi
 	}
 	var exists bool
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, historyListSQL, id, start, end, before, filter.BeforeID, filter.Limit).Scan(&exists, &raw)
+	err := s.db.QueryRowContext(ctx, historyListSQL, id, start, end, before, filter.BeforeObservationID, filter.Limit).Scan(&exists, &raw)
 	if err != nil {
 		return nil, err
 	}
 	if !exists {
 		return nil, ErrProjectNotFound
 	}
-	var items []api.VersionHistoryItemResponse
+	var items []HistoryItem
 	err = json.Unmarshal(raw, &items)
 	return items, err
 }
@@ -69,7 +69,7 @@ func (s *PostgreSQLReader) ResolveRevision(ctx context.Context, id int64, rev Re
  FROM mirror.version_history h WHERE h.project_id=$1
  AND ($2='' OR h.version_id IN (SELECT version_id FROM matches))
  AND ($3::timestamptz IS NULL OR h.observed_at<=$3)
- ORDER BY h.observed_at DESC,h.history_id DESC LIMIT 1 OFFSET $4)`
+ ORDER BY h.observed_at DESC,h.observation_id DESC LIMIT 1 OFFSET $4)`
 	var exists bool
 	var count int64
 	var raw []byte

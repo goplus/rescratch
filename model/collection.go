@@ -64,7 +64,7 @@ const (
 	CollectionResultCollecting   CollectionResultStatus = "collecting"   // 正在采集。
 	CollectionResultComplete     CollectionResultStatus = "complete"     // 源码和引用素材完整。
 	CollectionResultPartial      CollectionResultStatus = "partial"      // 源码取得，存在已确认缺件或损坏素材。
-	CollectionResultInaccessible CollectionResultStatus = "inaccessible" // 本轮元数据返回 404。
+	CollectionResultInaccessible CollectionResultStatus = "inaccessible" // 本轮元数据返回 404 或确认非公开。
 	CollectionResultFailed       CollectionResultStatus = "failed"       // 重试后仍失败或无法确认缺件原因。
 )
 

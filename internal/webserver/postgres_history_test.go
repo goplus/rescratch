@@ -96,7 +96,7 @@ func TestPostgreSQLHistoryQueries(t *testing.T) {
 	if err != nil || len(events) != 3 || events[0].HistoryID != 100 || events[1].HistoryID != 200 || events[2].HistoryID != 300 || events[0].VersionID != events[2].VersionID || !events[0].ObservedComplete || events[2].ObservedComplete {
 		t.Fatalf("A-B-A history must retain three observation-ordered events and original completeness: %+v %v", events, err)
 	}
-	page, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{BeforeAt: events[0].ObservedAt, BeforeID: events[0].HistoryID, Limit: 1})
+	page, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{BeforeAt: events[0].ObservedAt, BeforeObservationID: events[0].ObservationID, Limit: 1})
 	if err != nil || len(page) != 1 || page[0].HistoryID != 200 {
 		t.Fatal("history cursor lost position")
 	}
@@ -224,16 +224,35 @@ func TestPostgreSQLHistoryTieAndAbsentResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{Limit: 1})
-	if err != nil || len(items) != 1 || items[0].HistoryID != 200 {
-		t.Fatal("history tie must sort by descending history ID")
+	if err != nil || len(items) != 1 || items[0].HistoryID != 100 {
+		t.Fatal("history tie must sort by descending source observation ID, not history ID")
 	}
-	next, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{BeforeAt: items[0].ObservedAt, BeforeID: items[0].HistoryID, Limit: 1})
-	if err != nil || len(next) != 1 || next[0].HistoryID != 100 {
+	next, err := reader.ListProjectVersions(ctx, 100, HistoryFilter{BeforeAt: items[0].ObservedAt, BeforeObservationID: items[0].ObservationID, Limit: 1})
+	if err != nil || len(next) != 1 || next[0].HistoryID != 200 {
 		t.Fatal("same-time history cursor skipped an event")
 	}
 	resolved, err := reader.ResolveRevision(ctx, 100, Revision{Offset: 1})
-	if err != nil || resolved.HistoryID != 100 {
+	if err != nil || resolved.HistoryID != 200 {
 		t.Fatal("~N did not use the same tie ordering as history")
+	}
+	latest, err := reader.ResolveRevision(ctx, 100, Revision{})
+	current, projectErr := reader.GetProject(ctx, 100)
+	if err != nil || projectErr != nil || current.CurrentVersion == nil || latest.HistoryID != 100 || latest.VersionID != current.CurrentVersion.VersionID {
+		t.Fatal("same-time current revision must agree with the published current source")
+	}
+	h, err := NewHandler(reader, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(t, h, "GET", "/api/v1/projects/100/versions?limit=1")
+	var first api.ListProjectVersionsResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &first) != nil || len(first.Items) != 1 || first.Items[0].HistoryID != 100 || strings.Contains(w.Body.String(), "observationId") {
+		t.Fatal("history HTTP response must expose the event identity without its internal sorting field")
+	}
+	w = request(t, h, "GET", "/api/v1/projects/100/versions?limit=1&marker="+first.NextMarker)
+	var second api.ListProjectVersionsResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &second) != nil || len(second.Items) != 1 || second.Items[0].HistoryID != 200 {
+		t.Fatal("history HTTP cursor used history ID instead of observation ID")
 	}
 	if _, err := reader.ListProjectVersions(ctx, 999, HistoryFilter{Limit: 10}); !errors.Is(err, ErrProjectNotFound) {
 		t.Fatal("missing project must not look like an empty history")

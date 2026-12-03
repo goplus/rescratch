@@ -13,7 +13,7 @@ type VersionHistoryItemResponse struct {
 	ObservedComplete  bool       `json:"observedComplete"`
 }
 
-// ListProjectVersionsResponse 按观察时间、事件 ID 倒序分页。
+// ListProjectVersionsResponse 按观察时间、触发观察 ID 倒序分页，HistoryID 仅标识事件。
 type ListProjectVersionsResponse struct {
 	Items      []VersionHistoryItemResponse `json:"items"`
 	Limit      int                          `json:"limit"`

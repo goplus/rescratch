@@ -17,7 +17,7 @@
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
 | `thumbnailPath` | string | 否 | 当前属性有归档缩略图时返回本 API 路径；调用说明见[文件与预览](files.md) |
 
-active 只表示上游元数据可访问，不表示源码/素材完整；gone 表示最近上游返回 404；error 表示最近上游检查失败。gone/error 的已收录元数据仍可通过本 API 返回 200。
+active 只表示上游元数据可访问，不表示源码/素材完整；gone 表示最近上游元数据返回 404 或已确认作品非公开；error 表示最近上游检查失败。gone/error 的已收录元数据仍可通过本 API 返回 200。
 
 ### ProjectResponse
 
@@ -81,13 +81,16 @@ GET /api/v1/projects
 | --- | --- | --- | --- | --- |
 | `q` | string | 否 | 去首尾空白后最多 512 个 UTF-8 字节 | 标题不区分大小写的字面子串；同时匹配十进制 ID 完整文本。空值等同省略，% 和 _ 不是通配符 |
 | `status` | string | 否 | active / gone / error | 与 q 同时过滤，空值等同省略；partial 不是上游状态，不接受 |
+| `source` | string | 否 | complete / partial / unarchived | 当前源码完整、缺件或尚未归档 |
+| `sort` | string | 否 | 默认 id，可选 observed | ID 升序或最近观察降序 |
 | `limit` | integer | 否 | 默认 50，1～200 | 显式空值、符号或小数无效，不静默截断 |
 | `marker` | string | 否 | 最多 4096 字符 | 首次省略或为空，后续原样使用 nextMarker |
 
 没有请求正文。不接受未知参数、重复键或无效 URL 查询编码。
 
 - 只查询本地已收录元数据，不触发 Scratch 搜索；首次即 404、未建项目的样本不在列表中。
-- 按 projectId 升序。游标绑定去首尾空白后的 q（含大小写）和 status，翻页保持过滤值一致，可调整合法的 limit。
+- 默认按 projectId 升序。按最近观察排序时，时间相同的作品按 ID 升序，未知时间排在末尾。新游标绑定 q、status、source 和 sort，翻页保持这些条件一致，可调整合法的 limit。
+- 兼容仅绑定 q/status 的旧 ID 游标。新增源码筛选时从原 ID 之后继续，改用观察排序时从该排序首页开始。
 - 末页省略 nextMarker。分页不是固定时间点快照，并发新增低 ID 或改变过滤字段后需要从首页刷新。
 
 成功 `200`：
@@ -128,7 +131,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects?q=game&status=active&limit=1'
     }
   ],
   "limit": 1,
-  "nextMarker": "eyJ2IjoxLCJhZnRlcklkIjoxMDAsInEiOiJnYW1lIiwic3RhdHVzIjoiYWN0aXZlIn0"
+  "nextMarker": "eyJ2IjoyLCJhZnRlcklkIjoxMDAsInEiOiJnYW1lIiwic3RhdHVzIjoiYWN0aXZlIn0"
 }
 ```
 

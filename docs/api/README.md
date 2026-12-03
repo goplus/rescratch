@@ -6,7 +6,7 @@
 
 | 模块 | 文档 | 当前范围 |
 | --- | --- | --- |
-| Web Server | [项目查询](web/projects.md) | 项目列表、项目详情 |
+| Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 原始项目文件、素材、当前与历史缩略图；Storage 读取依赖需注入 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |

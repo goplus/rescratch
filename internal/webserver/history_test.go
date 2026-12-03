@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,22 +29,22 @@ type historyTestReader struct {
 }
 
 func (s *historyTestReader) CheckHistory(context.Context) error { return s.err }
-func (s *historyTestReader) ListProjectVersions(_ context.Context, id int64, f HistoryFilter) ([]api.VersionHistoryItemResponse, error) {
+func (s *historyTestReader) ListProjectVersions(_ context.Context, id int64, f HistoryFilter) ([]HistoryItem, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
 	if id != 100 {
 		return nil, ErrProjectNotFound
 	}
-	items := []api.VersionHistoryItemResponse{}
+	items := []HistoryItem{}
 	for _, event := range s.events {
-		if f.BeforeID > 0 && (event.ObservedAt.After(f.BeforeAt) || event.ObservedAt.Equal(f.BeforeAt) && event.HistoryID >= f.BeforeID) {
+		if f.BeforeObservationID > 0 && (event.ObservedAt.After(f.BeforeAt) || event.ObservedAt.Equal(f.BeforeAt) && event.HistoryID >= f.BeforeObservationID) {
 			continue
 		}
 		if f.Date != "" && event.ObservedAt.UTC().Format("2006-01-02") != f.Date {
 			continue
 		}
-		items = append(items, event)
+		items = append(items, HistoryItem{VersionHistoryItemResponse: event, ObservationID: event.HistoryID})
 		if len(items) == f.Limit {
 			break
 		}
@@ -183,6 +184,8 @@ func TestHistoryHTTPPaginationAndValidation(t *testing.T) {
 		assertError(t, request(t, h, "GET", "/api/v1/projects/100/versions?"+suffix), 400, "INVALID_ARGUMENT")
 	}
 	assertError(t, request(t, h, "GET", "/api/v1/projects/100/versions?marker=e30"), 400, "INVALID_MARKER")
+	oldMarker := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"projectId":100,"date":"","beforeAt":"2026-12-02T02:00:00Z","beforeId":30}`))
+	assertError(t, request(t, h, "GET", "/api/v1/projects/100/versions?marker="+oldMarker), 400, "INVALID_MARKER")
 	assertError(t, request(t, h, "GET", "/api/v1/projects/999/versions"), 404, "PROJECT_NOT_FOUND")
 	w = request(t, h, "GET", "/api/v1/projects/100/versions?date=2026-12-03")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"items":[]`) {

@@ -26,12 +26,18 @@ var (
 	assetPattern          = regexp.MustCompile(`^[0-9a-f]{32}[.][a-z0-9]{1,16}$`)
 )
 
-// HistoryFilter 的 BeforeAt/BeforeID 是倒序分页完整排序键，Limit 包含探测下一页的一行。
+// HistoryFilter 的 BeforeAt/BeforeObservationID 是倒序分页完整排序键，Limit 包含探测下一页的一行。
 type HistoryFilter struct {
-	Date     string
-	BeforeAt time.Time
-	BeforeID int64
-	Limit    int
+	Date                string
+	BeforeAt            time.Time
+	BeforeObservationID int64
+	Limit               int
+}
+
+// HistoryItem 保存内部排序位置，HTTP 响应仅输出嵌入的事件 DTO。
+type HistoryItem struct {
+	api.VersionHistoryItemResponse
+	ObservationID int64 `json:"observationId"`
 }
 
 // Revision 是已经过语法校验的源码引用；Offset、Prefix、At 至多一个生效。
@@ -43,7 +49,7 @@ type Revision struct {
 
 // HistoryReader 读取业务历史和不可变对象引用，不创建文件或推进 refs。
 type HistoryReader interface {
-	ListProjectVersions(context.Context, int64, HistoryFilter) ([]api.VersionHistoryItemResponse, error)
+	ListProjectVersions(context.Context, int64, HistoryFilter) ([]HistoryItem, error)
 	ResolveRevision(context.Context, int64, Revision) (api.ResolveRevisionResponse, error)
 	GetHistoryEvent(context.Context, int64, int64) (api.ProjectHistoryDetailResponse, error)
 	GetVersion(context.Context, int64, string) (VersionSnapshot, error)
@@ -54,11 +60,11 @@ type HistoryReader interface {
 }
 
 type historyCursor struct {
-	Version   int       `json:"v"`
-	ProjectID int64     `json:"projectId"`
-	Date      string    `json:"date"`
-	BeforeAt  time.Time `json:"beforeAt"`
-	BeforeID  int64     `json:"beforeId"`
+	Version             int       `json:"v"`
+	ProjectID           int64     `json:"projectId"`
+	Date                string    `json:"date"`
+	BeforeAt            time.Time `json:"beforeAt"`
+	BeforeObservationID int64     `json:"beforeObservationId"`
 }
 
 func positiveID(raw string) (int64, error) {
@@ -128,11 +134,11 @@ func (s *server) historyList(w http.ResponseWriter, r *http.Request) {
 		}
 		var c historyCursor
 		data, e := base64.RawURLEncoding.DecodeString(marker)
-		if e != nil || json.Unmarshal(data, &c) != nil || c.Version != 1 || c.ProjectID != id || c.Date != filter.Date || c.BeforeID <= 0 || c.BeforeAt.IsZero() || c.BeforeAt.UTC().Year() < 1 {
+		if e != nil || json.Unmarshal(data, &c) != nil || c.Version != 2 || c.ProjectID != id || c.Date != filter.Date || c.BeforeObservationID <= 0 || c.BeforeAt.IsZero() || c.BeforeAt.UTC().Year() < 1 {
 			writeError(w, r, 400, "INVALID_MARKER", "invalid history pagination marker")
 			return
 		}
-		filter.BeforeAt, filter.BeforeID = c.BeforeAt, c.BeforeID
+		filter.BeforeAt, filter.BeforeObservationID = c.BeforeAt, c.BeforeObservationID
 	}
 	if s.history == nil {
 		s.readError(w, r, ErrStorageUnavailable)
@@ -145,15 +151,15 @@ func (s *server) historyList(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, err)
 		return
 	}
-	response := api.ListProjectVersionsResponse{Items: items, Limit: limit}
+	response := api.ListProjectVersionsResponse{Items: make([]api.VersionHistoryItemResponse, 0, min(len(items), limit)), Limit: limit}
 	if len(items) > limit {
-		response.Items = items[:limit]
 		last := items[limit-1]
-		data, _ := json.Marshal(historyCursor{Version: 1, ProjectID: id, Date: filter.Date, BeforeAt: last.ObservedAt, BeforeID: last.HistoryID})
+		data, _ := json.Marshal(historyCursor{Version: 2, ProjectID: id, Date: filter.Date, BeforeAt: last.ObservedAt, BeforeObservationID: last.ObservationID})
 		response.NextMarker = base64.RawURLEncoding.EncodeToString(data)
+		items = items[:limit]
 	}
-	if response.Items == nil {
-		response.Items = []api.VersionHistoryItemResponse{}
+	for _, item := range items {
+		response.Items = append(response.Items, item.VersionHistoryItemResponse)
 	}
 	writeJSON(w, 200, response)
 }

@@ -20,7 +20,7 @@
 | `reason` | string | `first_seen` / `content_changed` / `content_reverted` |
 | `observedComplete` | boolean | 触发该事件的采集结果是否为 complete，后续补件不改变 |
 
-A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 `versionId`。事件按 `(observedAt DESC, historyId DESC)` 排序，不按插入 ID 判断观察先后。
+A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 `versionId`。事件按 `(observedAt DESC, observationId DESC)` 排序，第二项取触发切换的观察 ID，不用历史事件的插入 ID 判断观察先后。observationId 仅用于内部排序与不透明游标，不作为事件 DTO 字段返回。
 
 ### ProjectHistoryDetailResponse
 
@@ -87,7 +87,7 @@ GET /api/v1/projects/{projectId}/versions
 }
 ```
 
-有下一页才返回 nextMarker；翻页保持 projectId、date 一致，可调整合法的 limit。游标绑定资源和日期，包含观察时间及事件 ID，损坏或条件不一致返回 `400 INVALID_MARKER`。分页不是固定时点的数据库快照，迟到事件归并后应刷新历史。已收录但无历史、当天无切换时返回 `{"items":[],"limit":50}`；项目未收录返回 `404 PROJECT_NOT_FOUND`。
+有下一页才返回 nextMarker；翻页保持 projectId、date 一致，可调整合法的 limit。游标绑定资源和日期，包含观察时间及触发观察 ID，损坏或条件不一致返回 `400 INVALID_MARKER`。历史游标已升级为 v2，旧版历史游标返回 INVALID_MARKER，客户端从首页刷新；项目列表游标不受影响。分页不是固定时点的数据库快照，迟到事件归并后应刷新历史。已收录但无历史、当天无切换时返回 `{"items":[],"limit":50}`；项目未收录返回 `404 PROJECT_NOT_FOUND`。
 
 ```bash
 curl 'http://127.0.0.1:8080/api/v1/projects/100/versions?date=2026-12-02&limit=50'

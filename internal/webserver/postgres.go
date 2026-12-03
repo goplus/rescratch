@@ -116,11 +116,23 @@ func (s *PostgreSQLReader) GetProject(ctx context.Context, id int64) (api.Projec
 
 func (s *PostgreSQLReader) ListProjects(ctx context.Context, filter ProjectFilter) ([]api.ProjectListItemResponse, error) {
 	// strpos 实现字面子串，避免将用户的 %、_ 当作 SQL LIKE 通配符。
+	after := "p.project_id > $1"
+	order := "p.project_id ASC"
+	args := []any{filter.AfterID, filter.Status, filter.Query, filter.Limit, filter.Source}
+	if filter.Sort == "observed" {
+		order = "p.last_observed_at DESC NULLS LAST, p.project_id ASC"
+		after = `($1::bigint = 0
+  OR p.last_observed_at < $6::timestamptz
+  OR (p.last_observed_at IS NULL AND $6 IS NOT NULL)
+  OR (p.last_observed_at IS NOT DISTINCT FROM $6 AND p.project_id > $1))`
+		args = append(args, filter.AfterObserved)
+	}
 	rows, err := s.db.QueryContext(ctx, projectListProjection+`
-WHERE p.project_id > $1
+WHERE `+after+`
+ AND ($5 = '' OR $5 = CASE WHEN v.version_id IS NULL THEN 'unarchived' WHEN v.complete THEN 'complete' ELSE 'partial' END)
   AND ($2 = '' OR p.status = $2)
   AND ($3 = '' OR strpos(lower(coalesce(p.title, '')), lower($3)) > 0 OR p.project_id::text = $3)
-ORDER BY p.project_id ASC LIMIT $4`, filter.AfterID, filter.Status, filter.Query, filter.Limit)
+ORDER BY `+order+` LIMIT $4`, args...)
 	if err != nil {
 		return nil, err
 	}
