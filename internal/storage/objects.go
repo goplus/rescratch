@@ -7,12 +7,14 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/goplus/rescratch/model"
 )
@@ -184,8 +186,14 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 		return false, err
 	}
 	defer cleanup()
-	sha, md := sha256.New(), md5.New()
-	written, copyErr := io.Copy(io.MultiWriter(file, sha, md), io.LimitReader(body, size))
+	sha := sha256.New()
+	writers := []io.Writer{file, sha}
+	var md hash.Hash
+	if md5Digest != "" {
+		md = md5.New()
+		writers = append(writers, md)
+	}
+	written, copyErr := io.Copy(io.MultiWriter(writers...), io.LimitReader(body, size))
 	if copyErr != nil {
 		file.Close()
 		if errors.Is(copyErr, io.ErrUnexpectedEOF) {
@@ -197,7 +205,7 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 	_, endErr := io.ReadFull(body, extra[:])
 	if written != size || endErr != io.EOF ||
 		digest != hex.EncodeToString(sha.Sum(nil)) ||
-		(md5Digest != "" && md5Digest != hex.EncodeToString(md.Sum(nil))) {
+		(md != nil && md5Digest != hex.EncodeToString(md.Sum(nil))) {
 		file.Close()
 		return false, ErrHashMismatch
 	}
@@ -206,7 +214,9 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 	if err := errors.Join(syncErr, closeErr); err != nil {
 		return false, err
 	}
-	return s.install(ctx, repoID, digest, md5Digest, file.Name(), size)
+	finalize, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	return s.install(finalize, repoID, digest, md5Digest, file.Name(), size)
 }
 
 func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp string, size int64) (bool, error) {
@@ -235,10 +245,13 @@ func (s *Objects) reserveBlob(ctx context.Context, repoID, digest, md5Digest str
 	var blobID int64
 	var encoding string
 	var indexedSize int64
+	var matchesAsset bool
 	err = tx.QueryRowContext(ctx, `
-SELECT blob.blob_id, blob.object_key, blob.storage_encoding, blob.byte_size
+SELECT blob.blob_id, blob.object_key, blob.storage_encoding, blob.byte_size,
+       blob.blob_kind = 'asset' AND blob.hash_algorithm = 'md5' AND blob.content_hash = $3
 FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
-WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest).Scan(&blobID, &key, &encoding, &indexedSize)
+WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest, md5Digest).
+		Scan(&blobID, &key, &encoding, &indexedSize, &matchesAsset)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		blobID, key, err = indexBlob(ctx, tx, kind, algorithm, hash, key, digest, size)
@@ -247,6 +260,8 @@ WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest).Scan(&blobID,
 		}
 	case err != nil:
 		return 0, "", err
+	case md5Digest != "" && !matchesAsset:
+		return 0, "", ErrHashMismatch
 	case encoding != "identity":
 		return 0, "", ErrUnavailable
 	case indexedSize != size:

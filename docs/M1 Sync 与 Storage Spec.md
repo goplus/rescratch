@@ -152,7 +152,7 @@ Storage 先校验目标仓库写权限。登记引用前，候选对象须已登
 
 ### 3.3 上传对象
 
-`PUT /objects/{sha256}` 使用 `Content-Type: application/octet-stream` 和 `Content-Length`，正文为原始字节。上传 Scratch 外部素材时携带 `X-Content-MD5`，值为 `md5ext` 中的 32 位小写 MD5。Storage 流式校验字节数和 SHA-256，存在 MD5 请求头时一并校验，并由存储适配器选择相应的物理键。
+`PUT /objects/{sha256}` 使用 `Content-Type: application/octet-stream` 和 `Content-Length`，正文为原始字节。上传 Scratch 外部素材时携带 `X-Content-MD5`，值为 `md5ext` 中的 32 位小写 MD5。Storage 流式校验字节数和 SHA-256，存在 MD5 请求头时一并校验，并由存储适配器选择相应的物理键。带 MD5 请求头时，已有仓库映射必须指向相同 MD5 的素材对象，冲突返回 `400 OBJECT_HASH_MISMATCH`。
 
 首次建立本仓库的对象引用时返回 `201`。已有引用且对象可用时返回 `204`，包括使用原摘要成功修复物理对象的情况。两种响应均无正文。摘要或长度不匹配时返回 `400`，且不会登记为可用对象。
 

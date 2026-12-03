@@ -59,6 +59,13 @@ func TestDatabaseURL(t *testing.T) {
 	if u.Query().Get("connect_timeout") != "1" || u.Query().Get("sslmode") != "verify-full" || u.Query().Get("sslrootcert") != db.SSLRootCert || !strings.Contains(u.Query().Get("options"), "default_transaction_read_only=on") {
 		t.Fatal("TLS, timeout or read-only settings missing")
 	}
+	writable, err := url.Parse(databaseURL(db, password, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writable.Query().Get("options") != "-c timezone=UTC" {
+		t.Fatal("Storage database URL must retain UTC and allow writes")
+	}
 }
 
 func TestOpenReaderModes(t *testing.T) {

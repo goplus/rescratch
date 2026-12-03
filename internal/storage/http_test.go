@@ -113,6 +113,10 @@ func TestLocalStorageHTTP(t *testing.T) {
 	binary, binaryBytes := fixture("raw.bin")
 	md5Digest := fmt.Sprintf("%x", md5.Sum(binaryBytes))
 	upload("generic", oldFile.SHA256, "", oldBytes, 201)
+	w = upload("generic", oldFile.SHA256, fmt.Sprintf("%x", md5.Sum(oldBytes)), oldBytes, 400)
+	if !strings.Contains(w.Body.String(), "OBJECT_HASH_MISMATCH") {
+		t.Fatalf("conflicting object mapping: %s", w.Body)
+	}
 	upload("generic", oldFile.SHA256, "", oldBytes, 204)
 	w = upload("generic", binary.SHA256, strings.Repeat("f", 32), binaryBytes, 400)
 	if !strings.Contains(w.Body.String(), "OBJECT_HASH_MISMATCH") {

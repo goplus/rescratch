@@ -51,6 +51,18 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 		t.Fatalf("wrong object size: %v", err)
 	}
 	secondRequest.Files[0] = newFile
+	if _, err := db.ExecContext(ctx, "UPDATE mirror.blobs SET storage_encoding = 'zstd' WHERE content_hash = $1", newFile.SHA256); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Commit(ctx, repo, "op2", secondRequest); !errors.Is(err, ErrObjectRequired) {
+		t.Fatalf("unreadable encoding: %v", err)
+	}
+	if head, err := store.MainHead(ctx, repo); err != nil || head == nil || *head != first.CommitID {
+		t.Fatalf("unreadable object advanced main: %v, %v", head, err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE mirror.blobs SET storage_encoding = 'identity' WHERE content_hash = $1", newFile.SHA256); err != nil {
+		t.Fatal(err)
+	}
 	second, created, err := store.Commit(ctx, repo, "op2", secondRequest)
 	if err != nil || !created || second.PreviousCommitID == nil || *second.PreviousCommitID != first.CommitID {
 		t.Fatalf("second commit: %+v, created=%v, error=%v", second, created, err)

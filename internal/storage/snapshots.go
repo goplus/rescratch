@@ -93,7 +93,7 @@ func (s *Snapshots) Commit(ctx context.Context, repoID, operationID string, requ
 	}
 	defer tx.Rollback()
 
-	// 同一仓库的写入在此串行化，避免并发重放各自插入提交。
+	// 串行化同一仓库的快照提交与引用更新，避免并发重放各自插入提交。
 	var head *string
 	err = tx.QueryRowContext(ctx, `
 SELECT main_commit_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE`, repoID).Scan(&head)
@@ -158,6 +158,7 @@ SELECT EXISTS (
         JOIN mirror.blobs AS blob USING (blob_id)
         WHERE object.repo_id = $1 AND object.sha256 = file.sha256
           AND blob.verification_status = 'verified' AND blob.byte_size = file.size
+          AND blob.storage_encoding = 'identity'
     )
 )`, repoID, string(manifest)).Scan(&objectMissing)
 	if err != nil {
