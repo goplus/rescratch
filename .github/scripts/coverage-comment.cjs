@@ -23,7 +23,7 @@ module.exports = async function ({ github, context, core }) {
   const token = process.env.CODECOV_API_TOKEN;
   if (!token) throw new Error('请配置能读取本仓库报告的 CODECOV_API_TOKEN。');
 
-  const api = `https://api.codecov.io/api/v2/github/${owner}/repos/${repo}`;
+  const api = `https://codecov.qiniu.io/api/v2/github/${owner}/repos/${repo}`;
   async function report(path) {
     const response = await fetch(api + path, {
       headers: { Authorization: `Bearer ${token}` },
@@ -66,7 +66,7 @@ module.exports = async function ({ github, context, core }) {
   if (pr.state !== 'open' || pr.head.sha !== sha) return core.info('跳过已更新或关闭的 PR。');
 
   const overall = coverage == null ? '整体覆盖率暂不可用' : `整体覆盖率 **${Number(coverage).toFixed(2)}%**`;
-  const body = `${marker}\n**Go 测试覆盖率**\n\n${summary(patch, changedGo)}  \n${overall} · [查看报告](https://app.codecov.io/gh/${owner}/${repo}/pull/${number})`;
+  const body = `${marker}\n**Go 测试覆盖率**\n\n${summary(patch, changedGo)}  \n${overall} · [查看报告](https://codecov.qiniu.io/github/${owner}/${repo}/pull/${number})`;
   if (existing) {
     await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
   } else {

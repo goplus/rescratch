@@ -57,6 +57,7 @@ jobs:
           GIT_INDEX_FILE: ${{ runner.temp }}/codecov-source.index
         with:
           working-directory: ${{ runner.temp }}/codecov-source
+          url: https://codecov-upload.qiniu.io
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ runner.temp }}/go-coverage/coverage.txt
           disable_search: true
