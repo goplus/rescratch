@@ -13,7 +13,7 @@ rescratch 是 Scratch 社区公开作品的镜像，为 XBuilder 的回归测试
 
 ## 一期设计
 
-- [已实现 API 文档](docs/api/README.md)：查看项目、版本历史、文件读取和健康检查的调用说明及 Storage 对接边界。
+- [已实现 API 文档](docs/api/README.md)：查看项目、版本历史、文件读取、ZIP、采集运行管理和健康检查的调用说明及 Storage 对接边界。
 - [M1 模型设计](docs/M1模型设计.md)：固定 1,000 项目轮询、Kodo 内容寻址、版本管理和一期数据库表。
 - [M1 接口文档设计](docs/M1接口文档设计.md)：M1 的版本查询、原始文件、导出和采集运行报告接口。
 - [M1 Sync 与 Storage Spec](docs/M1%20Sync%20与%20Storage%20Spec.md) 定义采集交接、快照提交和故障恢复。

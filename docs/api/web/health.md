@@ -30,7 +30,7 @@ curl 'http://127.0.0.1:8080/health/live'
 GET /health/ready
 ```
 
-无必需参数及请求正文。执行当前装配的 ProjectReader.Check；装配历史查询时也执行 HistoryReader.CheckHistory，两者共用最多 3 秒的上下文；可用时返回 `200`：
+无必需参数及请求正文。检查当前装配的 ProjectReader.Check、HistoryReader.CheckHistory、ExportReader.CheckExport 和 AdminReader.CheckAdmin，共用最多 3 秒上下文；可用时返回 `200`：
 
 ```json
 {"status": "ok"}
@@ -48,7 +48,7 @@ GET /health/ready
 
 | 模式 | 实际检查范围 |
 | --- | --- |
-| postgres | 执行基础查询及历史查询依赖的无结果检查，验证连接、必要表/列和权限；不只 Ping，不读取文件 |
+| postgres | 执行基础、历史、导出清单及管理查询依赖的无结果检查，验证连接、必要表/列和权限；不只 Ping，不读取文件 |
 | fixture | 检查基础样例读取上下文未取消；JSON 在启动时已加载和验证，不装配 HistoryReader，与 PG/Kodo 无关 |
 
 PostgreSQL 模式启动时也验证依赖；未就绪会退出，此时健康端点尚未监听。运行后查询依赖失效时，readiness 返回 HTTP 503。

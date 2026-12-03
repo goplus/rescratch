@@ -411,6 +411,7 @@ func mp3FrameHeader(prefix []byte) bool {
 }
 
 func matchesETag(values []string, etag string) bool {
+	etag = strings.TrimPrefix(etag, "W/")
 	for _, value := range values {
 		for _, tag := range strings.Split(value, ",") {
 			tag = strings.TrimSpace(tag)

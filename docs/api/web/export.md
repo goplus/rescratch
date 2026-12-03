@@ -1,0 +1,97 @@
+# 单版本导出 API
+
+供 CLI 或页面下载一个固定源码版本的 ZIP。实现：[请求处理](../../../internal/webserver/export.go)、[清单查询](../../../internal/webserver/postgres_export.go)、[打包与摘要](../../../internal/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
+
+```text
+GET /api/v1/projects/{projectId}/versions/{versionId}/export
+```
+
+| 参数 | 位置/类型 | 说明 |
+| --- | --- | --- |
+| projectId | 路径，正 int64 | 已收录项目 |
+| versionId | 路径，string | 小写 SHA-256，完整 64 位或至少 8 位唯一前缀 |
+| format | 查询，string，可选 | 默认 zip，仅接受 zip；显式空值无效 |
+| allowIncomplete | 查询，boolean，可选 | 默认 false，仅接受 true 或 false；显式空值无效 |
+
+无请求正文。不接受未知、重复查询参数，路径和前缀校验沿用 [版本查询](versions.md)。非 GET（含 HEAD）返回 405。
+
+## 页面与 CLI 用法
+
+页面可在版本详情的“下载 ZIP”操作调用本接口。默认不导出缺件版本；显示缺件信息后，可让用户显式选择允许缺件。CLI 应先通过 resolve 固定源码版本，再调用导出。
+
+```bash
+curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaaaaa/export' --output project.zip
+curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaaaaa/export?allowIncomplete=true' --output partial.zip
+```
+
+示例仅展示调用形式，不表示样例服务中有对应归档。现有 `-fixture` 没有 ExportReader，合法导出请求返回 503。
+
+| 条件 | HTTP / code | 行为 |
+| --- | --- | --- |
+| 有已登记缺件，未允许缺件 | 409 VERSION_INCOMPLETE | 不读取文件正文；即使 If-None-Match 匹配也返回 409 |
+| 可以导出且 If-None-Match 匹配 | 304 | 返回本次弱 ETag，无正文，不打开 Storage 对象 |
+| 可以导出且无匹配缓存 | 200 | 流式 ZIP，包含原件、可用素材、版本说明及存在的脱敏元数据 |
+
+200 响应头：
+
+```text
+Content-Type: application/zip
+Content-Disposition: attachment; filename="1000-aaaaaaaaaaaa.zip"
+ETag: W/"<64位清单SHA-256>"
+Cache-Control: private, no-cache
+X-Content-Type-Options: nosniff
+```
+
+304 也返回 ETag 和 private, no-cache。原件的强 ETag 与 ZIP 的弱 ETag 不是同一个值。条件比较支持弱/强形式、多个标签和 `*`，仍先检查完整性、对象记录和读取器装配。未装配文件读取器时，普通与条件导出均返回 503。
+
+## 固定清单、版本说明与布局
+
+每次请求用同一 SQL 读视图固定源码、素材可用状态、对象引用及元数据快照，查询结束后不持有跨下载的数据库事务。读取正文期间不再查询“当前素材”或 refs。下载中补齐的资源仅影响下一次导出。
+
+`layoutVersion: 1` 的 ZIP 内容：
+
+| 包内路径 | 内容 |
+| --- | --- |
+| project.json | Scratch 3/2 JSON 原件，逐字节保留，不重新序列化 |
+| project.sb2 | sb2_zip 原件，替代 project.json |
+| project.sb | scratch1_binary 原件，替代 project.json |
+| project.bin | unknown 原件，替代 project.json |
+| `<md5ext>` | 可用外部素材，根目录以原上游文件名保存 |
+| source/project.json | 首次观察该源码时有效的脱敏非 stats 元数据快照；没有快照时省略 |
+| source/version.json | 本服务生成的版本说明，始终存在 |
+
+元数据取 `raw_metadata_snapshots.observed_at <= project_versions.first_seen_at` 的最近记录，不用当前元数据覆盖历史。上游 token 必须已由写入方移除；Web 只消费已归档并校验的对象，不接受客户端指定原始元数据或 Kodo key。
+
+source/version.json：
+
+```json
+{
+  "layoutVersion": 1,
+  "projectId": 1000,
+  "versionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "format": "scratch3_json",
+  "firstObservedAt": "2026-12-03T00:00:00Z",
+  "assets": ["0123456789abcdef0123456789abcdef.wav"],
+  "missingAssets": [
+    {"md5ext": "0123456789abcdef0123456789abcdef.wav", "reason": "missing"}
+  ]
+}
+```
+
+assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost。两者按 md5ext 排序，空值为 []；旧轮次的缺件快照不随补件更新。包内所有条目按路径排序，统一时间戳为 1980-01-01 UTC、权限为 0644、压缩为 Deflate 默认级别。路径只允许格式对应的原件路径、两条 source 路径和完整校验的 md5ext，拒绝重复路径与路径穿越。
+
+弱 ETag 的输入使用固定字段顺序 JSON：layoutVersion、按路径排序的 files（每项 path、hashAlgorithm、contentHash），以及完整版本说明 manifest，再计算 SHA-256。只使用数据库登记的内容身份，不读对象正文；blobId、物理地址和 ZIP 编码细节不参与。素材补齐时，即使源码 hash 不变，文件清单与缺件说明变化仍生成新 ETag 和新包。
+
+## 失败与当前对接状态
+
+| HTTP | code | 条件 |
+| --- | --- | --- |
+| 400 | INVALID_ARGUMENT | 非法 ID/hash、format、allowIncomplete 或查询参数 |
+| 404 | PROJECT_NOT_FOUND / VERSION_NOT_FOUND | 项目或源码版本不存在 |
+| 409 | AMBIGUOUS_VERSION_PREFIX | 前缀不唯一 |
+| 409 | VERSION_INCOMPLETE | 默认不允许缺件导出 |
+| 503 | SERVICE_UNAVAILABLE | 查询/文件读取器未装配，查询失败，引用不一致，未验证或已丢失对象 |
+
+已登记可读对象丢失按存储故障处理，不当作允许缺件的省略项。首个对象打开前失败且响应尚未输出时返回 503；输出后失败中断下载，不追加 JSON，不写完整 ZIP 中央目录。打包逐文件核对原始大小与 SHA-256/MD5；数据伴随读取校验错误、长度或摘要不符都不能完成 ZIP。客户端须先写临时文件，完整校验 ZIP（含结束目录及各条目 CRC）后再发布目标文件。
+
+元数据定位仍最多 10 秒；正文使用单独的 30 秒空闲超时和逐次网络写入期限，沿用 [文件读取](files.md) 的取消语义。当前命令行入口未装配生产 Storage，生产导出仍需将 BlobReader 接入。真实 Sync/Storage/Web/CLI 全链路验收继续由 #20 跟踪，临时 PG 和内存对象的测试不替代该项。

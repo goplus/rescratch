@@ -63,14 +63,21 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 		streamIdleTimeout: 30 * time.Second,
 	}
 	s.history, _ = reader.(HistoryReader)
+	s.exports, _ = reader.(ExportReader)
+	s.admin, _ = reader.(AdminReader)
 	for _, option := range options {
 		option(s)
 	}
 	if s.archive != nil && reflect.ValueOf(s.archive).Kind() == reflect.Pointer && reflect.ValueOf(s.archive).IsNil() {
 		return nil, errors.New("blob reader must not be a typed nil")
 	}
+	if s.authorizer != nil && reflect.ValueOf(s.authorizer).Kind() == reflect.Pointer && reflect.ValueOf(s.authorizer).IsNil() {
+		return nil, errors.New("administrator authorizer must not be a typed nil")
+	}
 	mux := http.NewServeMux()
 	if !preview {
+		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/export", s.exportVersion)
+		mux.Handle("/api/v1/admin/", s.adminHandler())
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions", s.query(s.historyList))
 		mux.HandleFunc("/api/v1/projects/{projectId}/resolve", s.query(s.resolve))
 		mux.HandleFunc("/api/v1/projects/{projectId}/history/{historyId}", s.query(s.historyDetail))
@@ -104,6 +111,9 @@ type server struct {
 	reader            ProjectReader
 	history           HistoryReader
 	archive           BlobReader
+	exports           ExportReader
+	admin             AdminReader
+	authorizer        AdminAuthorizer
 	preview           bool
 	queryTimeout      time.Duration
 	streamIdleTimeout time.Duration
@@ -303,6 +313,18 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.history != nil {
 		if err := s.history.CheckHistory(ctx); err != nil {
+			s.readError(w, r, err)
+			return
+		}
+	}
+	if s.exports != nil {
+		if err := s.exports.CheckExport(ctx); err != nil {
+			s.readError(w, r, err)
+			return
+		}
+	}
+	if s.admin != nil {
+		if err := s.admin.CheckAdmin(ctx); err != nil {
 			s.readError(w, r, err)
 			return
 		}
