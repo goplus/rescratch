@@ -18,8 +18,8 @@ const queryTestData = `
 SET LOCAL TIME ZONE 'UTC';
 INSERT INTO mirror.projects (project_id,title,status,current_version_id,status_since,first_seen_at,last_observed_at,remix_parent_id) VALUES
  (100,'Alpha 100%_ game','active',repeat('a',64),now(),'2026-12-02T00:00:00Z','2026-12-02T02:00:00Z',9999),
- (200,'alpha partial','gone',repeat('a',64),now(),now(),now(),NULL),
- (300,NULL,'error',NULL,now(),now(),now(),NULL);
+ (200,'alpha partial','gone',repeat('a',64),'2026-12-02T01:00:00Z','2026-12-02T01:00:00Z','2026-12-02T01:00:00Z',NULL),
+ (300,NULL,'error',NULL,'2026-12-02T00:00:00Z','2026-12-02T00:00:00Z','2026-12-02T00:00:00Z',NULL);
 UPDATE mirror.projects SET description = 'Project details', instructions = '',
  author_username = 'author-100', remix_root_id = 8888,
  created_at = '2026-12-01T00:00:00Z', shared_at = '2026-12-01T01:00:00Z'
@@ -111,6 +111,7 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 	if err != nil || metadataOnly.CurrentVersion != nil || metadataOnly.Metrics != nil || metadataOnly.Title != nil {
 		t.Fatal("metadata-only NULL values must remain unknown")
 	}
+	afterProject200 := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name   string
 		filter ProjectFilter
@@ -123,7 +124,7 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 		{name: "status and cursor", filter: ProjectFilter{Status: "gone", AfterID: 100, Limit: 10}, ids: []int64{200}},
 		{name: "after known observation", filter: ProjectFilter{Sort: "observed", AfterID: 100, AfterObserved: project.LastObservedAt, Limit: 10}, ids: []int64{200, 300}},
 		{name: "complete only", filter: ProjectFilter{Source: "complete", Limit: 10}, ids: []int64{100}},
-		{name: "observed metadata only", filter: ProjectFilter{Sort: "observed", Source: "unarchived", AfterID: 200, Limit: 10}, ids: []int64{300}},
+		{name: "observed metadata only", filter: ProjectFilter{Sort: "observed", Source: "unarchived", AfterID: 200, AfterObserved: &afterProject200, Limit: 10}, ids: []int64{300}},
 		{name: "page limit", filter: ProjectFilter{AfterID: 100, Limit: 1}, ids: []int64{200}},
 		{name: "SQL injection is text", filter: ProjectFilter{Query: "' OR true --", Limit: 10}, ids: []int64{}},
 	} {
@@ -150,9 +151,10 @@ func TestPostgreSQLProjectQueries(t *testing.T) {
 			}
 		})
 	}
-	// 依次查出时间相同的 200、400，再查出较早的 100，最后是没有观察时间的 300。
+	// 依次查出时间相同的 200、400，再按观察时间倒序查出 100、300。
 	if _, err := tx.ExecContext(ctx, `UPDATE mirror.projects SET last_observed_at = '2026-12-03' WHERE project_id = 200;
-INSERT INTO mirror.projects(project_id,status,last_observed_at) VALUES (400,'active','2026-12-03')`); err != nil {
+INSERT INTO mirror.projects(project_id,status,status_since,first_seen_at,last_observed_at)
+VALUES (400,'active','2026-12-03','2026-12-03','2026-12-03')`); err != nil {
 		t.Fatal(err)
 	}
 	filter := ProjectFilter{Sort: "observed", Limit: 1}
