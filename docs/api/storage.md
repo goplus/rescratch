@@ -1,10 +1,24 @@
-# 本地 Storage 私有 API
+# Storage 私有 API
+
+## 本地存储
 
 在本地开发数据库应用 PostgreSQL 迁移后，由 `rescratch-server` 提供私有路由。用 `-storage-dir` 指定与该数据库配套的本地对象目录，用 `-storage-repos` 显式列出允许服务令牌读写的仓库 ID。启用后服务监听回环地址，令牌从 `RESCRATCH_STORAGE_TOKEN` 环境变量读取。
 
 ```powershell
 go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
 ```
+
+## Kodo 存储
+
+应用相同的 PostgreSQL 迁移，使用和目标 Bucket 及前缀配套的数据库。已有本地对象需要迁移字节后才能切换后端。环境变量 `QINIU_ACCESS_KEY` 和 `QINIU_SECRET_KEY` 提供 Kodo 凭据，`RESCRATCH_STORAGE_TOKEN` 提供私有 API 令牌。
+
+```powershell
+go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-kodo-bucket xscratch -storage-kodo-region na0 -storage-kodo-prefix "<经确认的对象前缀>" -storage-repos demo
+```
+
+对象前缀由字母、数字、连字符、下划线和分隔符 `/` 组成。上传凭证限定到单个对象键，并允许按原摘要修复。协商读取 Kodo 对象元信息，下载通过 SDK 签名的源站地址。归档前缀应保留历史对象，参见 M1 规格的保留规则。
+
+## 路由
 
 请求携带 `Authorization: Bearer <service-token>`。当同一令牌有权读写两个仓库时，目标仓库可通过对象协商复用源仓库的已验证对象。
 

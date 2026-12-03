@@ -14,8 +14,6 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/google/uuid"
-
 	"github.com/goplus/rescratch/model"
 )
 
@@ -29,21 +27,18 @@ var (
 
 type Objects struct {
 	snapshots *Snapshots
-	root      *os.Root
+	backend   objectBackend
 }
 
-func OpenLocalObjects(snapshots *Snapshots, dir string) (*Objects, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	return &Objects{snapshots: snapshots, root: root}, nil
+type objectBackend interface {
+	stage() (*os.File, func(), error)
+	put(ctx context.Context, key, stagedFile string) error
+	open(ctx context.Context, key string, size int64) (io.ReadCloser, error)
+	check(ctx context.Context, key string, size int64) error
+	close() error
 }
 
-func (s *Objects) Close() error { return s.root.Close() }
+func (s *Objects) Close() error { return s.backend.close() }
 
 type ObjectQuery struct {
 	Algorithm model.HashAlgorithm `json:"algorithm"`
@@ -117,14 +112,13 @@ ORDER BY (object.repo_id = $3) DESC, object.repo_id, object.sha256`, query.Algor
 		if origin != repoID && !canRead(origin) {
 			continue
 		}
-		file, err := s.open(key, candidate.Size)
+		err := s.backend.check(ctx, key, candidate.Size)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		file.Close()
 		if origin == repoID {
 			return &candidate, rows.Close()
 		}
@@ -132,11 +126,18 @@ ORDER BY (object.repo_id = $3) DESC, object.repo_id, object.sha256`, query.Algor
 			return nil, err
 		}
 		// 已有目标引用优先，避免协商时改写旧快照所依赖的对象映射。
-		_, err = db.ExecContext(ctx, `
+		result, err := db.ExecContext(ctx, `
 INSERT INTO mirror.repository_objects (repo_id, sha256, blob_id) VALUES ($1, $2, $3)
 ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, blobID)
 		if err != nil {
 			return nil, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if count == 1 {
+			return &candidate, nil
 		}
 		object, size, err := s.OpenObject(ctx, repoID, candidate.SHA256)
 		if err != nil {
@@ -156,12 +157,11 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 	if _, err := s.snapshots.MainHead(ctx, repoID); err != nil {
 		return false, err
 	}
-	temp := ".upload-" + uuid.NewString()
-	file, err := s.root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	file, cleanup, err := s.backend.stage()
 	if err != nil {
 		return false, err
 	}
-	defer s.root.Remove(temp)
+	defer cleanup()
 	sha, md := sha256.New(), md5.New()
 	written, copyErr := io.Copy(io.MultiWriter(file, sha, md), io.LimitReader(body, size))
 	if copyErr != nil {
@@ -184,7 +184,7 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 	if err := errors.Join(syncErr, closeErr); err != nil {
 		return false, err
 	}
-	return s.install(ctx, repoID, digest, md5Digest, temp, size)
+	return s.install(ctx, repoID, digest, md5Digest, file.Name(), size)
 }
 
 func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp string, size int64) (bool, error) {
@@ -219,10 +219,8 @@ WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest).Scan(&blobID,
 	case encoding != "identity":
 		return false, ErrUnavailable
 	}
-	if err := s.root.MkdirAll(path.Dir(key), 0700); err != nil {
-		return false, err
-	}
-	if err := s.root.Rename(temp, key); err != nil {
+	// 后端确认写入后才发布数据库引用。失败可用同一摘要重试。
+	if err := s.backend.put(ctx, key, temp); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -315,7 +313,7 @@ WHERE repo.repo_id = $1`, repoID, digest).Scan(&key, &size, &encoding, &status)
 	if *encoding != "identity" || *status != "verified" {
 		return nil, 0, ErrUnavailable
 	}
-	file, err := s.open(*key, *size)
+	file, err := s.backend.open(ctx, *key, *size)
 	if err != nil {
 		return nil, 0, ErrUnavailable
 	}
@@ -343,17 +341,4 @@ func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename strin
 		return nil, 0, ErrFileNotFound
 	}
 	return s.OpenObject(ctx, repoID, files[index].SHA256)
-}
-
-func (s *Objects) open(key string, size int64) (*os.File, error) {
-	file, err := s.root.Open(key)
-	if err != nil {
-		return nil, err
-	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
-		file.Close()
-		return nil, ErrUnavailable
-	}
-	return file, nil
 }

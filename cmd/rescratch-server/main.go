@@ -37,14 +37,24 @@ func run() error {
 	fixture := flag.String("fixture", "", "explicit offline JSON fixture; bypass database")
 	storageDir := flag.String("storage-dir", "", "enable local Storage with this object directory")
 	storageRepos := flag.String("storage-repos", "", "comma-separated repository IDs allowed by the Storage token")
+	kodoBucket := flag.String("storage-kodo-bucket", "", "enable Storage using this Kodo bucket")
+	kodoRegion := flag.String("storage-kodo-region", "", "Kodo region ID")
+	kodoPrefix := flag.String("storage-kodo-prefix", "", "Kodo object prefix reserved for this database")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return errors.New("unexpected command arguments")
 	}
-	if *storageDir != "" {
+	storageEnabled := *storageDir != "" || *kodoBucket != ""
+	if *storageDir != "" && *kodoBucket != "" {
+		return errors.New("choose either local Storage or Kodo")
+	}
+	if *kodoBucket == "" && (*kodoRegion != "" || *kodoPrefix != "") {
+		return errors.New("Kodo region and prefix require -storage-kodo-bucket")
+	}
+	if storageEnabled {
 		host, _, err := net.SplitHostPort(*listen)
 		if *fixture != "" || err != nil || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
-			return errors.New("local Storage requires PostgreSQL mode and a loopback listen address")
+			return errors.New("Storage requires PostgreSQL mode and a loopback listen address")
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -58,24 +68,32 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if *storageDir != "" {
+	if storageEnabled {
 		token := os.Getenv("RESCRATCH_STORAGE_TOKEN")
 		if token == "" || *storageRepos == "" {
-			return errors.New("local Storage requires RESCRATCH_STORAGE_TOKEN and -storage-repos")
+			return errors.New("Storage requires RESCRATCH_STORAGE_TOKEN and -storage-repos")
 		}
 		db, _, err := openDatabase(*configPath, false)
 		if err != nil {
 			return err
 		}
 		defer db.Close()
-		objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), *storageDir)
+		snapshots := storage.NewSnapshots(db)
+		var objects *storage.Objects
+		if *kodoBucket != "" {
+			objects, err = storage.OpenKodoObjects(snapshots, storage.KodoConfig{
+				Bucket: *kodoBucket, Region: *kodoRegion, Prefix: *kodoPrefix,
+			}, os.Getenv("QINIU_ACCESS_KEY"), os.Getenv("QINIU_SECRET_KEY"))
+		} else {
+			objects, err = storage.OpenLocalObjects(snapshots, *storageDir)
+		}
 		if err != nil {
-			return fmt.Errorf("open local Storage: %w", err)
+			return fmt.Errorf("open Storage: %w", err)
 		}
 		defer objects.Close()
 		internal, err := storage.NewHandler(objects, token, strings.Split(*storageRepos, ","))
 		if err != nil {
-			return fmt.Errorf("configure local Storage: %w", err)
+			return fmt.Errorf("configure Storage: %w", err)
 		}
 		mux := http.NewServeMux()
 		mux.Handle(storage.InternalPrefix, internal)
