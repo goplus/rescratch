@@ -53,6 +53,7 @@ def verify(page, base):
             if not event:
                 return route.fulfill(status=404, json={"code": "HISTORY_NOT_FOUND"})
             body = dict(event=event, projectId=100, attributes={"title": "Archived title", "description": "Archived description"},
+                        metrics=dict(observedAt=event["observedAt"], views=17),
                         missingAssets=[] if event["observedComplete"] else [{"md5ext": WAV, "reason": "missing"}])
         elif path.endswith("/export"):
             return route.fulfill(body=b"fixture", headers={"Content-Disposition": 'attachment; filename="fixture.zip"'})
@@ -112,6 +113,20 @@ def verify(page, base):
         button.click()
     assert requests[before] == ("/versions/" + B, "")
     assert download.value.url.endswith("/versions/" + B + "/export?allowIncomplete=true")
+    version_fault = True
+    page.goto(base + "/projects/100/history/200/info")
+    expect(page.get_by_role("alert")).to_contain_text("请求失败")
+    expect(page.get_by_role("heading", name="Archived title")).to_be_visible()
+    expect(page.get_by_text("Archived description")).to_be_visible()
+    expect(page.locator(".batch-stats dd").first).to_have_text("17")
+    expect(page.locator(".batch-facts")).to_contain_text(WAV)
+    expect(page.locator(".archive-hash code")).to_have_text(B)
+    expect(page.get_by_text("源码大小", exact=True)).to_have_count(0)
+    version_fault = False
+    before = len(requests)
+    page.locator(".batch-facts").get_by_role("button", name="重试").click()
+    expect(page.get_by_text("1024 字节")).to_be_visible()
+    assert requests[before:] == [("/versions/" + B, "")]
     version_fault = True
     page.goto(base + "/projects/100/versions/" + B + "/info")
     expect(page.get_by_role("alert")).to_contain_text("请求失败")

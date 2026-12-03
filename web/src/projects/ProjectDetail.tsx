@@ -77,12 +77,13 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   if (historyId && !snapshot) return <>{selector}{historical.isError ?
     <><RequestFailure error={historical.error} retry={() => void historical.refetch()} /><a href={base + "/history"}>返回历史列表</a></> :
     <p role="status">正在读取历史记录…</p>}</>;
-  if (!files && sourceId && selectedVersion.isPending) return <>{selector}<p role="status">正在读取源码版本…</p></>;
-  if (!files && sourceId && selectedVersion.isError) return <>{selector}<RequestFailure error={selectedVersion.error} retry={() => void selectedVersion.refetch()} /></>;
   const project = snapshot ? { ...current, title: snapshot.attributes?.title, thumbnailPath: snapshot.attributes?.thumbnailPath,
     description: snapshot.attributes?.description, instructions: snapshot.attributes?.instructions, metrics: snapshot.metrics } : current;
   const useCurrentCover = Boolean(snapshot && !project.thumbnailPath && current.thumbnailPath);
   const version = sourceId ? selectedVersion.data?.data.version : current.currentVersion;
+  const hash = snapshot?.event.versionId ?? version?.versionId;
+  const modifiedAt = snapshot ? snapshot.event.sourceModifiedAt : version?.sourceModifiedAt;
+  const missingCount = snapshot?.missingAssets.length ?? version?.missingAssetCount;
   const captureTimes = [
     ["镜像首次收录", project.firstSeenAt],
     ["首次观察到此版本", version?.firstObservedAt],
@@ -153,31 +154,33 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
                 <div><dt>{snapshot ? "当前上游状态" : "上游状态"}</dt><dd>{statusLabels[project.status]}</dd></div>
               </dl>
               <dl>
-                <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>
+                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>}
                 {version && <>
                   <div><dt>文件格式</dt><dd>{formatLabels[version.format] ?? version.format}</dd></div>
-                  {(snapshot ? snapshot.event.sourceModifiedAt : version.sourceModifiedAt) && <div><dt>上游修改于</dt><dd>{formatDate(snapshot ? snapshot.event.sourceModifiedAt : version.sourceModifiedAt)}</dd></div>}
                   <div><dt>源码大小</dt><dd>{version.byteSize} 字节</dd></div>
                   <div><dt>引用素材</dt><dd>{version.assetCount} 个</dd></div>
-                  <div><dt>{snapshot ? "当时缺少素材" : "缺少素材"}</dt><dd>{snapshot ? snapshot.missingAssets.length : version.missingAssetCount} 个</dd></div>
-                  <div className="archive-hash">
+                </>}
+                {modifiedAt && <div><dt>上游修改于</dt><dd>{formatDate(modifiedAt)}</dd></div>}
+                {missingCount !== undefined && <div><dt>{snapshot ? "当时缺少素材" : "缺少素材"}</dt><dd>{missingCount} 个</dd></div>}
+                {hash && <div className="archive-hash">
                     <dt>SHA-256
                       <Button type="button" variant="ghost" size="icon-sm"
                         aria-label={copied ? "已复制 SHA-256" : "复制完整 SHA-256"}
                         title={copied ? "已复制" : "复制完整 SHA-256"}
                         onClick={async () => {
-                          try { await navigator.clipboard.writeText(version.versionId); setCopyStatus("已复制"); }
+                          try { await navigator.clipboard.writeText(hash); setCopyStatus("已复制"); }
                           catch { setCopyStatus("复制失败，请选中下方的 SHA-256 手动复制"); }
                         }}>
                         {copied ? <Check /> : <Copy />}
                       </Button>
                     </dt>
-                    <dd><code>{version.versionId}</code>
+                    <dd><code>{hash}</code>
                       <small role="status" className={copied || !copyStatus ? "sr-only" : "hash-copy-error"}>{copyStatus}</small>
                     </dd>
-                  </div>
-                </>}
+                </div>}
               </dl>
+              {sourceId && selectedVersion.isPending && <p role="status">正在读取源码版本…</p>}
+              {sourceId && selectedVersion.isError && <RequestFailure error={selectedVersion.error} retry={() => void selectedVersion.refetch()} />}
               <dl>
                 <div><dt>作品创建</dt><dd>{formatDate(project.createdAt)}</dd></div>
                 <div><dt>作品公开</dt><dd>{formatDate(project.sharedAt)}</dd></div>
