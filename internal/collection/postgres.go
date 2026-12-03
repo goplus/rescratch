@@ -143,6 +143,21 @@ func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event model
 	return err
 }
 
+func (p Postgres) recordPause(ctx context.Context, run uuid.UUID, resumeAt time.Time) error {
+	resumeAt = resumeAt.UTC()
+	data, err := json.Marshal(model.ControlEvent{
+		At: time.Now().UTC(), Action: model.ControlActionPause, Reason: "UPSTREAM_RETRY_AFTER", ResumeAt: &resumeAt,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = p.DB.ExecContext(ctx, `
+		UPDATE mirror.collection_runs
+		SET pause_count=pause_count+1, control_events=control_events || jsonb_build_array($2::jsonb)
+		WHERE run_id=$1`, run, string(data))
+	return err
+}
+
 func (p Postgres) Finish(ctx context.Context, run uuid.UUID) (bool, error) {
 	result, err := p.DB.ExecContext(ctx, `
 		UPDATE mirror.collection_runs SET status='succeeded',finished_at=$2

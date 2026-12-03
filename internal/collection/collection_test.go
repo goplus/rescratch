@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -154,6 +155,26 @@ func (a *unavailableArchive) Check(context.Context, string, string, string) (Obj
 	return Object{}, false, errArchiveUnavailable
 }
 
+type unavailableAssetUpload struct{ Archive }
+
+func (a unavailableAssetUpload) Put(ctx context.Context, repo string, obj Object, md5sum string, data []byte) error {
+	if md5sum != "" {
+		return errArchiveUnavailable
+	}
+	return a.Archive.Put(ctx, repo, obj, md5sum, data)
+}
+
+func TestSB3AssetReferenceFallback(t *testing.T) {
+	data := []byte(`{"targets":[{"costumes":[{"assetId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dataFormat":"svg"}],
+		"sounds":[{"assetId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","dataFormat":"wav"},
+		{"md5ext":"../invalid","assetId":"cccccccccccccccccccccccccccccccc","dataFormat":"wav"}]}]}`)
+	_, names, err := sourceLayout(data)
+	want := []string{"../invalid", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wav"}
+	if err != nil || !slices.Equal(names, want) {
+		t.Fatalf("asset references = %v, err = %v, want %v", names, err, want)
+	}
+}
+
 func TestCollectorOffline(t *testing.T) {
 	raw, err := os.ReadFile("../../testdata/m1/scratch/project-a.json")
 	if err != nil {
@@ -173,7 +194,7 @@ func TestCollectorOffline(t *testing.T) {
 	}
 
 	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable",
-		"unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only"} {
+		"unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only", "asset-upload-unavailable"} {
 		t.Run(scenario, func(t *testing.T) {
 			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 			archive := &archiveFixture{map[string][]byte{}, map[string]Object{}}
@@ -192,7 +213,7 @@ func TestCollectorOffline(t *testing.T) {
 			if scenario == "sb2-json" {
 				projectBytes = fmt.Appendf(nil, `{"objName":"Stage","costumes":[{"baseLayerMD5":"%s","textLayerMD5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"}],"children":[{"listName":"ignored"},{"objName":"Sprite","sounds":[{"md5":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wav"}]}]}`, names[0])
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				endpoint := strings.Split(r.URL.Path, "/")[1]
 				requestsMu.Lock()
 				requests[endpoint]++
@@ -258,7 +279,8 @@ func TestCollectorOffline(t *testing.T) {
 			collector := Collector{
 				Scratch: Scratch{Client: server.Client(), Gate: gate, Attempts: 2, MaxBytes: 1 << 20,
 					MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
-					BackupURL: server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
+					ProjectHost: "127.0.0.1",
+					BackupURL:   server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
 					Audit: func(_ context.Context, a model.RequestAttempt) error { audit = append(audit, a); return nil }},
 				Archive: archive, MetadataTTL: time.Minute,
 				State:        func(context.Context, int64) (ProjectState, error) { stateCalls++; return state, nil },
@@ -294,6 +316,9 @@ func TestCollectorOffline(t *testing.T) {
 					Thumbnail: objectOf(thumbnail.Bytes()), ThumbnailModified: &modified}
 				collector.Archive = &unavailableArchive{Archive: archive}
 			}
+			if scenario == "asset-upload-unavailable" {
+				collector.Archive = unavailableAssetUpload{archive}
+			}
 			if scenario == "unshared-on-refresh" || scenario == "missing-thumbnail-only" {
 				file := File{Path: "project.json", Object: objectOf(raw)}
 				archive.sha[file.SHA256] = raw
@@ -305,6 +330,12 @@ func TestCollectorOffline(t *testing.T) {
 			}
 			process(1001)
 			switch scenario {
+			case "asset-upload-unavailable":
+				if result.Status != model.CollectionResultFailed || result.ErrorCode != "ASSET_UNCONFIRMED" || !result.KeepPendingSource ||
+					len(result.Missing) != 0 || len(result.Files) != 1 || !bytes.Equal(archive.sha[result.Source.SHA256], raw) ||
+					endpoints["asset"] != 1 || endpoints["backup"] != 0 {
+					t.Fatalf("unavailable asset upload: %+v, requests = %v", result, endpoints)
+				}
 			case "unshared-on-refresh":
 				if result.Status != model.CollectionResultInaccessible || !result.Gone || result.Metadata != nil ||
 					result.Modified != nil || endpoints["metadata"] != 2 || endpoints["project"] != 1 || endpoints["asset"] != 0 {

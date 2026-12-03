@@ -144,7 +144,10 @@ func (a HTTPArchive) Read(ctx context.Context, repo, digest string) ([]byte, boo
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, a.MaxObjectBytes+1))
 	if err != nil {
-		return nil, false, err
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		return nil, false, fmt.Errorf("%w: read object response: %w", errArchiveUnavailable, err)
 	}
 	if int64(len(data)) > a.MaxObjectBytes {
 		return nil, false, errors.New("Storage object exceeds read limit")

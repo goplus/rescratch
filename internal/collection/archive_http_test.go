@@ -84,10 +84,17 @@ func TestHTTPArchiveDistinguishesMissingFromUnavailable(t *testing.T) {
 			http.NotFound(w, r)
 		case "/internal/v1/repos/unavailable/objects/check", "/internal/v1/repos/unavailable/objects/" + digest:
 			http.Error(w, "storage offline", http.StatusServiceUnavailable)
+		case "/internal/v1/repos/throttled/objects/check":
+			w.WriteHeader(http.StatusTooManyRequests)
 		case "/internal/v1/repos/malformed/objects/check":
 			io.WriteString(w, `{"available":`)
+		case "/internal/v1/repos/omitted/objects/check":
+			io.WriteString(w, `{"available":[],"missing":[]}`)
 		case "/internal/v1/repos/oversized/objects/" + digest:
 			io.WriteString(w, "12345")
+		case "/internal/v1/repos/interrupted/objects/" + digest:
+			w.Header().Set("Content-Length", "4")
+			io.WriteString(w, "12")
 		default:
 			t.Errorf("unexpected Storage path %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -111,7 +118,20 @@ func TestHTTPArchiveDistinguishesMissingFromUnavailable(t *testing.T) {
 	if _, ok, err := a.Check(ctx, "malformed", "sha256", digest); ok || err == nil {
 		t.Fatalf("malformed object check = %t, %v", ok, err)
 	}
+	if _, ok, err := a.Check(ctx, "omitted", "sha256", digest); ok || err == nil {
+		t.Fatalf("omitted object check = %t, %v", ok, err)
+	}
+	if _, ok, err := a.Check(ctx, "throttled", "sha256", digest); ok || !errors.Is(err, errArchiveUnavailable) {
+		t.Fatalf("throttled object check = %t, %v", ok, err)
+	}
 	if body, ok, err := a.Read(ctx, "oversized", digest); ok || err == nil || body != nil {
 		t.Fatalf("oversized object read = %q, %t, %v", body, ok, err)
+	}
+	if body, ok, err := a.Read(ctx, "interrupted", digest); ok || !errors.Is(err, errArchiveUnavailable) || body != nil {
+		t.Fatalf("interrupted object read = %q, %t, %v", body, ok, err)
+	}
+	server.Close()
+	if _, ok, err := a.Check(ctx, "missing", "sha256", digest); ok || !errors.Is(err, errArchiveUnavailable) {
+		t.Fatalf("transport failure = %t, %v", ok, err)
 	}
 }

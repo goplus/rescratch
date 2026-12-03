@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -78,8 +79,20 @@ type Collector struct {
 
 // RunRound 将已就绪项目直接结算，只把需要归档的项目交给 Sync Worker。
 func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, capacity, workers int) error {
+	if c.MetadataTTL <= 0 || c.Archive == nil || c.State == nil || c.Publish == nil || c.PutThumbnail == nil {
+		return errors.New("collection requires positive metadata TTL, Storage and all publication callbacks")
+	}
 	if c.Scratch.RecordThrottle == nil {
 		c.Scratch.RecordThrottle = pg.RecordThrottle
+	}
+	var pauseMu sync.Mutex
+	var resumeAt time.Time
+	c.Scratch.observePause = func(until time.Time) {
+		pauseMu.Lock()
+		if until.After(resumeAt) {
+			resumeAt = until
+		}
+		pauseMu.Unlock()
 	}
 	queue := NewQueue(capacity, pg.Statuses)
 	err := queue.Run(ctx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
@@ -110,6 +123,20 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 		}
 	}, c.Process)
 	if err != nil {
+		var pause *RetryAfterError
+		if errors.As(err, &pause) && pause.ResumeAt.After(resumeAt) {
+			resumeAt = pause.ResumeAt
+		}
+		if !resumeAt.IsZero() {
+			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if recordErr := pg.recordPause(recordCtx, run, resumeAt); recordErr != nil {
+				err = errors.Join(err, fmt.Errorf("record collection pause: %w", recordErr))
+			}
+			if pause != nil && resumeAt.After(pause.ResumeAt) {
+				err = errors.Join(&RetryAfterError{ResumeAt: resumeAt}, err)
+			}
+		}
 		return err
 	}
 	finished, err := pg.Finish(ctx, run)
@@ -201,7 +228,13 @@ func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask)
 	}
 	if metadata != nil {
 		if err := c.collect(ctx, requestKey{run, task.ProjectID}, metadata, state, &result); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !errors.Is(err, errArchiveUnavailable) {
+				return err
+			}
+			result.Status, result.ErrorCode = model.CollectionResultFailed, "ARCHIVE_UNAVAILABLE"
 		}
 	}
 	return c.Publish(ctx, run, task.ProjectID, result)
@@ -246,10 +279,13 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 	r.Assets = assets
 	for _, name := range assets {
 		object, missing, err := c.asset(ctx, key, r.RepoID, name)
-		if err != nil {
+		if err != nil && !errors.Is(err, errArchiveUnavailable) {
 			return err
 		}
-		if object.SHA256 != "" {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil && object.SHA256 != "" {
 			r.Files = append(r.Files, File{Path: name, Object: object})
 			continue
 		}
@@ -422,7 +458,9 @@ func sourceLayout(data []byte) (string, []string, error) {
 		return "", nil, errors.New("Scratch 2 archive has no project.json")
 	case bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")):
 		type asset struct {
-			MD5Ext string `json:"md5ext"`
+			MD5Ext     json.RawMessage `json:"md5ext"`
+			AssetID    string          `json:"assetId"`
+			DataFormat string          `json:"dataFormat"`
 		}
 		type target struct {
 			Costumes []asset
@@ -443,11 +481,16 @@ func sourceLayout(data []byte) (string, []string, error) {
 			names = project.assetNames(nil)
 		}
 		for _, target := range project.Targets {
-			for _, asset := range target.Costumes {
-				names = append(names, asset.MD5Ext)
-			}
-			for _, asset := range target.Sounds {
-				names = append(names, asset.MD5Ext)
+			for _, group := range [][]asset{target.Costumes, target.Sounds} {
+				for _, asset := range group {
+					var name string
+					if asset.MD5Ext == nil {
+						name = asset.AssetID + "." + asset.DataFormat
+					} else if err := json.Unmarshal(asset.MD5Ext, &name); err != nil {
+						name = ""
+					}
+					names = append(names, name)
+				}
 			}
 		}
 		slices.Sort(names)

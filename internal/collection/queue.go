@@ -100,7 +100,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []ProjectT
 	return nil
 }
 
-// Run 由单轮采集入口调用。领取和业务发布均通过回调连接到持久层。
+// Run 由单轮采集入口调用，分别通过回调领取和处理任务。业务发布由处理回调负责。
 func (q *Queue) Run(ctx context.Context, run uuid.UUID, workers int,
 	claim func(context.Context, uuid.UUID, int) ([]ProjectTask, error),
 	process func(context.Context, uuid.UUID, ProjectTask) error,

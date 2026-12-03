@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -33,7 +32,11 @@ type Scratch struct {
 	Backoff                                                    time.Duration
 	MaxBytes                                                   int64
 	MetadataURL, ProjectURL, AssetURL, BackupURL, ThumbnailURL string
+	ProjectHost                                                string
+	observePause                                               func(time.Time)
 }
+
+const maxRetryAfter = 24 * time.Hour
 
 type CheckedScratchMetadata struct {
 	projectID  int64
@@ -112,7 +115,7 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 			resp.Body.Close()
 			size := int64(len(out.body))
 			a.ResponseBytes = &size
-			if out.status != http.StatusOK {
+			if out.status == http.StatusTooManyRequests || out.status == http.StatusServiceUnavailable {
 				delay = retryAfter(resp.Header.Get("Retry-After"), time.Now())
 			}
 			switch {
@@ -136,6 +139,13 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 			a.ErrorCode = &out.code
 		}
 		event := s.Gate.Observe(a, delay)
+		var pause *RetryAfterError
+		if delay > maxInlineRetryAfter {
+			pause = &RetryAfterError{ResumeAt: time.Now().Add(delay)}
+			if s.observePause != nil {
+				s.observePause(pause.ResumeAt)
+			}
+		}
 		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		err = s.Audit(auditCtx, a)
 		if err == nil && event != nil && s.RecordThrottle != nil {
@@ -148,8 +158,8 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		if err = ctx.Err(); err != nil {
 			return upstreamResponse{}, err
 		}
-		if delay > maxInlineRetryAfter {
-			return upstreamResponse{}, &RetryAfterError{ResumeAt: time.Now().Add(delay)}
+		if pause != nil {
+			return upstreamResponse{}, pause
 		}
 		if a.Succeeded || retry+1 == s.Attempts || out.status == http.StatusForbidden ||
 			(out.status == http.StatusNotFound && endpoint == model.EndpointMetadata) {
@@ -168,14 +178,13 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 
 func retryAfter(value string, now time.Time) time.Duration {
 	value = strings.TrimSpace(value)
-	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil && seconds <= uint64(math.MaxInt64/int64(time.Second)) {
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil && seconds <= uint64(maxRetryAfter/time.Second) {
 		return time.Duration(seconds) * time.Second
 	}
-	if value != "" && strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) == -1 {
-		return time.Duration(math.MaxInt64)
-	}
 	if at, err := http.ParseTime(value); err == nil {
-		return max(0, at.Sub(now))
+		if delay := at.Sub(now); delay > 0 && delay <= maxRetryAfter {
+			return delay
+		}
 	}
 	return 0
 }
@@ -214,9 +223,19 @@ func (s Scratch) metadata(ctx context.Context, key requestKey) (*CheckedScratchM
 }
 
 func (s Scratch) project(ctx context.Context, key requestKey, metadata *CheckedScratchMetadata) (upstreamResponse, error) {
+	base, err := url.Parse(s.ProjectURL)
+	host := s.ProjectHost
+	if host == "" {
+		host = "projects.scratch.mit.edu"
+	}
+	if err != nil || base.Scheme != "https" || !strings.EqualFold(base.Hostname(), host) ||
+		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
+		return upstreamResponse{}, errors.New("invalid Scratch project endpoint: expected HTTPS on the trusted project host")
+	}
 	id := strconv.FormatInt(key.project, 10)
-	address := strings.TrimRight(s.ProjectURL, "/") + "/" + id + "?" + url.Values{"token": {metadata.token}}.Encode()
-	return s.get(ctx, key, model.EndpointProjectFile, "project:"+id, address, func(data []byte) string {
+	endpoint := base.JoinPath(id)
+	endpoint.RawQuery = url.Values{"token": {metadata.token}}.Encode()
+	return s.get(ctx, key, model.EndpointProjectFile, "project:"+id, endpoint.String(), func(data []byte) string {
 		if len(data) == 0 {
 			return "EMPTY_PROJECT_FILE"
 		}

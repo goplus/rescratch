@@ -115,11 +115,21 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 	if done, err := p.Finish(ctx, run); !done || err != nil {
 		t.Fatalf("finished round: %t %v", done, err)
 	}
-	t.Run("run round", func(t *testing.T) { testRunRound(t, p, raw, digest, false) })
-	t.Run("publication failure", func(t *testing.T) { testRunRound(t, p, raw, digest, true) })
+	for _, scenario := range []string{"success", "publication failure", "Storage failure", "upstream pause", "invalid configuration"} {
+		t.Run(scenario, func(t *testing.T) { testRunRound(t, p, raw, digest, scenario) })
+	}
 }
 
-func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, failPublish bool) {
+type unavailableRepoArchive struct{ Archive }
+
+func (a unavailableRepoArchive) EnsureRepo(ctx context.Context, repo string) error {
+	if repo == "scratch-1" {
+		return errArchiveUnavailable
+	}
+	return a.Archive.EnsureRepo(ctx, repo)
+}
+
+func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -127,6 +137,15 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, failPubli
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := p.DB.ExecContext(cleanup, `
+			UPDATE mirror.collection_runs SET status='failed',finished_at=NOW()
+			WHERE run_id=$1 AND status='running'`, run); err != nil {
+			t.Errorf("close test round: %v", err)
+		}
+	})
 	_, err = p.DB.ExecContext(ctx, `
 		UPDATE mirror.collection_run_results SET status='complete',finished_at=NOW()
 		WHERE run_id=$1 AND project_id>2`, run)
@@ -134,9 +153,18 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, failPubli
 		t.Fatal(err)
 	}
 	source := []byte(`{"targets":[]}`)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/metadata/1":
+			if scenario == "Storage failure" {
+				fmt.Fprint(w, `{"id":1,"public":true}`)
+				return
+			}
+			if scenario == "upstream pause" {
+				w.Header().Set("Retry-After", "3600")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 		case "/metadata/2":
 			fmt.Fprint(w, `{"id":2,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`)
@@ -156,18 +184,24 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, failPubli
 	publishErr := errors.New("publish unavailable")
 	collector := Collector{
 		Scratch: Scratch{Client: upstream.Client(), Gate: gate, Audit: p.Audit,
-			Attempts: 1, MaxBytes: 1024, MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project"},
+			Attempts: 1, MaxBytes: 1024, MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project",
+			ProjectHost: "127.0.0.1"},
 		Archive: &archiveFixture{sha: make(map[string][]byte), md5: make(map[string]Object)},
 		State: func(context.Context, int64) (ProjectState, error) {
 			return ProjectState{Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil
 		},
-		MetadataTTL: time.Minute,
+		MetadataTTL:  time.Minute,
+		PutThumbnail: func(context.Context, Object, []byte) error { return errors.New("unexpected thumbnail upload") },
 		Publish: func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
 			if id == 2 && (result.Status != model.CollectionResultComplete || !result.FilesComplete ||
 				len(result.Files) != 1 || result.Files[0].Object != objectOf(source)) {
 				return fmt.Errorf("unexpected Worker result: %+v", result)
 			}
-			if id == 2 && failPublish {
+			if id == 1 && scenario == "Storage failure" &&
+				(result.Status != model.CollectionResultFailed || result.ErrorCode != "ARCHIVE_UNAVAILABLE" || result.KeepPendingSource) {
+				return fmt.Errorf("unexpected Storage failure result: %+v", result)
+			}
+			if id == 2 && scenario == "publication failure" {
 				return publishErr
 			}
 			update, err := p.DB.ExecContext(ctx, `
@@ -183,26 +217,62 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, failPubli
 			return nil
 		},
 	}
+	if scenario == "Storage failure" {
+		collector.Archive = unavailableRepoArchive{collector.Archive}
+	}
+	if scenario == "invalid configuration" {
+		collector.MetadataTTL = 0
+	}
 	err = collector.RunRound(ctx, p, run, 1, 1)
 	wantRun, wantTask := model.CollectionRunStatusSucceeded, model.CollectionResultComplete
-	if failPublish {
+	wantFirst, wantAttempts := model.CollectionResultInaccessible, 3
+	var pause *RetryAfterError
+	switch scenario {
+	case "publication failure":
 		wantRun, wantTask = model.CollectionRunStatusRunning, model.CollectionResultCollecting
 		if !errors.Is(err, publishErr) {
 			t.Fatalf("RunRound error = %v, want %v", err, publishErr)
 		}
-	} else if err != nil {
-		t.Fatal(err)
+	case "upstream pause":
+		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultCollecting, model.CollectionResultPending
+		wantAttempts = 1
+		if !errors.As(err, &pause) {
+			t.Fatalf("RunRound pause = %v", err)
+		}
+	case "invalid configuration":
+		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultPending, model.CollectionResultPending
+		wantAttempts = 0
+		if err == nil {
+			t.Fatal("RunRound accepted invalid configuration")
+		}
+	default:
+		if err != nil {
+			t.Fatal(err)
+		}
+		if scenario == "Storage failure" {
+			wantFirst = model.CollectionResultFailed
+		}
 	}
 	statuses, err := p.Statuses(ctx, run, []int64{1, 2, 3})
-	if err != nil || statuses[1] != model.CollectionResultInaccessible || statuses[2] != wantTask || statuses[3] != model.CollectionResultComplete {
+	if err != nil || statuses[1] != wantFirst || statuses[2] != wantTask || statuses[3] != model.CollectionResultComplete {
 		t.Fatalf("project statuses = %v, error = %v", statuses, err)
 	}
 	var runStatus model.CollectionRunStatus
-	var attempts int
+	var attempts, pauses int
+	var resumeAt sql.NullTime
 	err = p.DB.QueryRowContext(ctx, `
-		SELECT status,(SELECT count(*) FROM mirror.request_attempts WHERE run_id=$1)
-		FROM mirror.collection_runs WHERE run_id=$1`, run).Scan(&runStatus, &attempts)
-	if err != nil || runStatus != wantRun || attempts != 3 {
+		SELECT status,(SELECT count(*) FROM mirror.request_attempts WHERE run_id=$1),pause_count,
+		       (SELECT (event->>'resume_at')::timestamptz FROM jsonb_array_elements(control_events) AS event
+		        WHERE event->>'action'='pause')
+		FROM mirror.collection_runs WHERE run_id=$1`, run).Scan(&runStatus, &attempts, &pauses, &resumeAt)
+	if err != nil || runStatus != wantRun || attempts != wantAttempts {
 		t.Fatalf("round status = %s, request attempts = %d, error = %v", runStatus, attempts, err)
+	}
+	if pause == nil {
+		if pauses != 0 || resumeAt.Valid {
+			t.Fatalf("unexpected pause: %d, %v", pauses, resumeAt)
+		}
+	} else if pauses != 1 || !resumeAt.Valid || pause.ResumeAt.Sub(resumeAt.Time).Abs() > time.Microsecond {
+		t.Fatalf("persisted pause = %d, %v, want %s", pauses, resumeAt, pause.ResumeAt)
 	}
 }
