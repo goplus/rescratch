@@ -80,6 +80,9 @@ type Collector struct {
 
 // RunRound 将已就绪项目直接结算，只把需要归档的项目交给 Sync Worker。
 func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, capacity, workers int) error {
+	if capacity <= 0 || workers <= 0 {
+		return errors.New("positive worker count and queue capacity required")
+	}
 	if c.MetadataTTL <= 0 || c.Archive == nil || c.State == nil || c.Publish == nil || c.PutThumbnail == nil {
 		return errors.New("collection requires positive metadata TTL, Storage and all publication callbacks")
 	}
@@ -305,7 +308,11 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 		id := strconv.FormatInt(key.project, 10)
 		out, err := c.Scratch.get(ctx, key, model.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(c.Scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", func(data []byte) string {
-				if _, err := png.DecodeConfig(bytes.NewReader(data)); err != nil {
+				config, err := png.DecodeConfig(bytes.NewReader(data))
+				if err != nil || config.Width > 480 || config.Height > 360 {
+					return "INVALID_THUMBNAIL"
+				}
+				if _, err := png.Decode(bytes.NewReader(data)); err != nil {
 					return "INVALID_THUMBNAIL"
 				}
 				return ""

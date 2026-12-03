@@ -192,9 +192,14 @@ func TestCollectorOffline(t *testing.T) {
 	if err = png.Encode(&thumbnail, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 		t.Fatal(err)
 	}
+	var oversizedThumbnail bytes.Buffer
+	if err = png.Encode(&oversizedThumbnail, image.NewRGBA(image.Rect(0, 0, 481, 1))); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable",
-		"existing-not-found", "unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only", "asset-upload-unavailable"} {
+		"existing-not-found", "unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only", "asset-upload-unavailable",
+		"truncated-thumbnail", "oversized-thumbnail"} {
 		t.Run(scenario, func(t *testing.T) {
 			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 			archive := &archiveFixture{map[string][]byte{}, map[string]Object{}}
@@ -268,6 +273,14 @@ func TestCollectorOffline(t *testing.T) {
 					}
 					_, _ = w.Write(asset)
 				case "thumbnail":
+					if scenario == "truncated-thumbnail" {
+						_, _ = w.Write(thumbnail.Bytes()[:33])
+						return
+					}
+					if scenario == "oversized-thumbnail" {
+						_, _ = w.Write(oversizedThumbnail.Bytes())
+						return
+					}
 					if scenario == "thumbnail" {
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
@@ -282,6 +295,7 @@ func TestCollectorOffline(t *testing.T) {
 			var audit []model.RequestAttempt
 			var result Result
 			var state ProjectState
+			thumbnailWrites := 0
 			stateCalls := 0
 			gate := &testGate{}
 			collector := Collector{
@@ -292,7 +306,7 @@ func TestCollectorOffline(t *testing.T) {
 					Audit: func(_ context.Context, a model.RequestAttempt) error { audit = append(audit, a); return nil }},
 				Archive: archive, MetadataTTL: time.Minute,
 				State:        func(context.Context, int64) (ProjectState, error) { stateCalls++; return state, nil },
-				PutThumbnail: func(context.Context, Object, []byte) error { return nil },
+				PutThumbnail: func(context.Context, Object, []byte) error { thumbnailWrites++; return nil },
 				Publish:      func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { result = r; return nil },
 			}
 			process := func(id int64) {
@@ -375,7 +389,7 @@ func TestCollectorOffline(t *testing.T) {
 				}
 			case "missing-thumbnail-only":
 				if result.Status != model.CollectionResultComplete || result.Source != state.Source ||
-					endpoints["metadata"] != 1 || endpoints["thumbnail"] != 1 || len(audit) != 2 {
+					endpoints["metadata"] != 1 || endpoints["thumbnail"] != 1 || len(audit) != 2 || thumbnailWrites != 1 {
 					t.Fatalf("thumbnail-only repair: %+v, %v", result, endpoints)
 				}
 			case "archive-unavailable":
@@ -439,6 +453,13 @@ func TestCollectorOffline(t *testing.T) {
 			case "thumbnail":
 				if result.Status != model.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" || !result.FilesComplete {
 					t.Fatalf("file completeness was lost: %+v", result)
+				}
+			case "truncated-thumbnail", "oversized-thumbnail":
+				lastAttempt := audit[len(audit)-1]
+				if result.Status != model.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" ||
+					!result.FilesComplete || thumbnailWrites != 0 || lastAttempt.ErrorCode == nil ||
+					*lastAttempt.ErrorCode != "INVALID_THUMBNAIL" {
+					t.Fatalf("invalid thumbnail: result = %+v, writes = %d, last attempt = %+v", result, thumbnailWrites, lastAttempt)
 				}
 			case "invalid-reference":
 				if result.ErrorCode != "INVALID_ASSET_REFERENCE" || len(archive.sha) != 0 || endpoints["asset"] != 0 {

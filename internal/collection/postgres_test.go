@@ -120,7 +120,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 	if done, err := p.Finish(ctx, run); !done || err != nil {
 		t.Fatalf("finished round: %t %v", done, err)
 	}
-	for _, scenario := range []string{"success", "publication failure", "Storage failure", "upstream pause", "invalid configuration"} {
+	for _, scenario := range []string{"success", "publication failure", "truncated Storage response", "upstream pause", "invalid configuration", "negative capacity"} {
 		t.Run(scenario, func(t *testing.T) { testRunRound(t, p, raw, digest, scenario) })
 	}
 	t.Run("real Storage", func(t *testing.T) { testCollectorWithStorage(t, db) })
@@ -217,13 +217,16 @@ func testCollectorWithStorage(t *testing.T, db *sql.DB) {
 	}
 }
 
-type unavailableRepoArchive struct{ Archive }
+type interruptedCheckArchive struct {
+	Archive
+	http HTTPArchive
+}
 
-func (a unavailableRepoArchive) EnsureRepo(ctx context.Context, repo string) error {
+func (a interruptedCheckArchive) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
 	if repo == "scratch-1" {
-		return errArchiveUnavailable
+		return a.http.Check(ctx, repo, algorithm, digest)
 	}
-	return a.Archive.EnsureRepo(ctx, repo)
+	return a.Archive.Check(ctx, repo, algorithm, digest)
 }
 
 func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario string) {
@@ -253,7 +256,7 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario 
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/metadata/1":
-			if scenario == "Storage failure" {
+			if scenario == "truncated Storage response" {
 				fmt.Fprint(w, `{"id":1,"public":true}`)
 				return
 			}
@@ -265,7 +268,7 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario 
 			w.WriteHeader(http.StatusNotFound)
 		case "/metadata/2":
 			fmt.Fprint(w, `{"id":2,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`)
-		case "/project/2":
+		case "/project/1", "/project/2":
 			w.Write(source)
 		default:
 			t.Errorf("unexpected Scratch path %s", r.URL.Path)
@@ -294,7 +297,7 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario 
 				len(result.Files) != 1 || result.Files[0].Object != objectOf(source)) {
 				return fmt.Errorf("unexpected Worker result: %+v", result)
 			}
-			if id == 1 && scenario == "Storage failure" &&
+			if id == 1 && scenario == "truncated Storage response" &&
 				(result.Status != model.CollectionResultFailed || result.ErrorCode != "ARCHIVE_UNAVAILABLE" || result.KeepPendingSource) {
 				return fmt.Errorf("unexpected Storage failure result: %+v", result)
 			}
@@ -314,13 +317,30 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario 
 			return nil
 		},
 	}
-	if scenario == "Storage failure" {
-		collector.Archive = unavailableRepoArchive{collector.Archive}
+	if scenario == "truncated Storage response" {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/internal/v1/repos/scratch-1/objects/check" {
+				t.Errorf("unexpected Storage request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Length", "100")
+			fmt.Fprint(w, "{")
+		}))
+		defer server.Close()
+		collector.Archive = interruptedCheckArchive{
+			Archive: collector.Archive,
+			http:    HTTPArchive{Client: server.Client(), BaseURL: server.URL, Token: "test-token"},
+		}
 	}
 	if scenario == "invalid configuration" {
 		collector.MetadataTTL = 0
 	}
-	err = collector.RunRound(ctx, p, run, 1, 1)
+	capacity := 1
+	if scenario == "negative capacity" {
+		capacity = -1
+	}
+	err = collector.RunRound(ctx, p, run, capacity, 1)
 	wantRun, wantTask := model.CollectionRunStatusSucceeded, model.CollectionResultComplete
 	wantFirst, wantAttempts := model.CollectionResultInaccessible, 3
 	var pause *RetryAfterError
@@ -336,7 +356,7 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario 
 		if !errors.As(err, &pause) {
 			t.Fatalf("RunRound pause = %v", err)
 		}
-	case "invalid configuration":
+	case "invalid configuration", "negative capacity":
 		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultPending, model.CollectionResultPending
 		wantAttempts = 0
 		if err == nil {
@@ -346,8 +366,9 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if scenario == "Storage failure" {
+		if scenario == "truncated Storage response" {
 			wantFirst = model.CollectionResultFailed
+			wantAttempts = 4
 		}
 	}
 	statuses, err := p.Statuses(ctx, run, []int64{1, 2, 3})

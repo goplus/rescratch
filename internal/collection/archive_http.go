@@ -98,9 +98,21 @@ func (a HTTPArchive) Check(ctx context.Context, repo, algorithm, digest string) 
 	if err != nil {
 		return Object{}, false, err
 	}
-	defer closeSmallResponse(resp.Body)
 	if resp.StatusCode != http.StatusOK {
+		defer closeSmallResponse(resp.Body)
 		return Object{}, false, storageStatus("object check", resp.StatusCode)
+	}
+	defer resp.Body.Close()
+	const maxCheckResponseBytes = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckResponseBytes+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return Object{}, false, ctx.Err()
+		}
+		return Object{}, false, fmt.Errorf("%w: read object check response: %w", errArchiveUnavailable, err)
+	}
+	if len(data) > maxCheckResponseBytes {
+		return Object{}, false, errors.New("Storage object check response exceeds read limit")
 	}
 	var result struct {
 		Available []struct {
@@ -109,7 +121,7 @@ func (a HTTPArchive) Check(ctx context.Context, repo, algorithm, digest string) 
 		} `json:"available"`
 		Missing []query `json:"missing"`
 	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil {
+	if err := json.Unmarshal(data, &result); err != nil {
 		return Object{}, false, errors.New("invalid Storage object check response")
 	}
 	want := query{algorithm, digest}

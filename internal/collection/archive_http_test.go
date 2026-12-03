@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"strings"
 	"testing"
 )
 
@@ -90,6 +91,8 @@ func TestHTTPArchiveDistinguishesMissingFromUnavailable(t *testing.T) {
 			io.WriteString(w, `{"available":`)
 		case "/internal/v1/repos/omitted/objects/check":
 			io.WriteString(w, `{"available":[],"missing":[]}`)
+		case "/internal/v1/repos/oversized/objects/check":
+			fmt.Fprintf(w, `{"available":[],"missing":[{"algorithm":"sha256","digest":%q}]}`+strings.Repeat(" ", 64<<10), digest)
 		case "/internal/v1/repos/oversized/objects/" + digest:
 			io.WriteString(w, "12345")
 		case "/internal/v1/repos/interrupted/objects/" + digest:
@@ -115,8 +118,11 @@ func TestHTTPArchiveDistinguishesMissingFromUnavailable(t *testing.T) {
 	if _, ok, err := a.Read(ctx, "unavailable", digest); ok || !errors.Is(err, errArchiveUnavailable) {
 		t.Fatalf("unavailable object read = %t, %v", ok, err)
 	}
-	if _, ok, err := a.Check(ctx, "malformed", "sha256", digest); ok || err == nil {
+	if _, ok, err := a.Check(ctx, "malformed", "sha256", digest); ok || err == nil || errors.Is(err, errArchiveUnavailable) {
 		t.Fatalf("malformed object check = %t, %v", ok, err)
+	}
+	if _, ok, err := a.Check(ctx, "oversized", "sha256", digest); ok || err == nil || errors.Is(err, errArchiveUnavailable) {
+		t.Fatalf("oversized object check = %t, %v", ok, err)
 	}
 	if _, ok, err := a.Check(ctx, "omitted", "sha256", digest); ok || err == nil {
 		t.Fatalf("omitted object check = %t, %v", ok, err)
