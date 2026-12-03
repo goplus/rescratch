@@ -8,7 +8,9 @@ import subprocess
 
 def api(endpoint, raw=False):
     accept = "application/vnd.github.raw+json" if raw else "application/vnd.github+json"
-    return subprocess.check_output(["gh", "api", "-H", f"Accept: {accept}", endpoint])
+    return subprocess.check_output(
+        ["gh", "api", "-H", f"Accept: {accept}", endpoint], timeout=60
+    )
 
 
 repo = os.environ["GITHUB_REPOSITORY"]
@@ -24,17 +26,18 @@ source_types = {".go", ".kt", ".dart", ".php", ".c", ".cpp", ".cxx", ".h",
                 ".hpp", ".m", ".swift", ".vala"}
 index = bytearray()
 for entry in tree["tree"]:
-    if entry["type"] == "tree":
+    if entry["type"] != "blob" or entry["mode"] not in {"100644", "100755"}:
         continue
     path = Path(entry["path"])
     if path.is_absolute() or any(part.lower() in {".git", ".."} for part in path.parts):
         raise ValueError(f"Invalid Git tree path: {path!s}")
     index.extend(f"{entry['mode']} {entry['sha']}\t{entry['path']}\0".encode())
-    if entry["type"] == "blob" and path.suffix in source_types:
+    if path.suffix in source_types:
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        # All blobs are written as ordinary non-executable data, including symlinks.
         target.write_bytes(api(f"repos/{repo}/git/blobs/{entry['sha']}", raw=True))
 
+# Codecov uses git ls-files for paths and reads line-fix inputs from disk.
+# The separate index needs no PR blobs in the trusted checkout's object store.
 subprocess.run(["git", "update-index", "--info-only", "-z", "--index-info"],
                cwd=root, input=index, check=True)

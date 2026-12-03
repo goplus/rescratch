@@ -36,6 +36,7 @@ jobs:
             -f state=open -f "head=$HEAD_OWNER:$HEAD_BRANCH" \
             --jq 'first(.[] | select(.head.sha == env.HEAD_SHA) |
               "number=\(.number)\nbranch=\(if .head.repo.full_name == .base.repo.full_name then .head.ref else .head.label end)")' >> "$GITHUB_OUTPUT"
+      # Run the default branch script; fetch the tested commit only as data.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
