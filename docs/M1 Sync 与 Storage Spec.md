@@ -224,7 +224,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 1. **准备文件。** Sync 检查任务有无终态或待提交计划。新任务确认公开性、取得所需数据，通过 Storage HTTP API 查询可复用对象并上传缺少的对象。Scratch 适配器产生目录清单。缩略图及脱敏元数据走业务对象路径。项目级串行化覆盖计划准备和落库，其他作品独立运行。
 2. **保存计划。** 在业务 PG 以 `(run_id, project_id)` 持久化脱敏观察、确认的缺件、对象引用、决定同步动作的时间和水位、固定仓库请求及 `operationId`。`operationId` 由任务键和持久化的计划代次组成。同一次尝试的网络重试及重启沿用同一代次。无需生成文件提交的观察可直接进行第 4 步。
-3. **提交快照。** 提交超时、结果未知或回包丢失时，以原计划和原 `operationId` 重发 `PUT /operations/{operationId}`。Storage 已提交时返回 `200` 和原持久回执。确认 `REF_CONFLICT` 后停止该计划，记录原因并将项目结算为 `failed`。Web 使用已发布的业务映射读取固定提交。
+3. **提交快照。** 提交超时、结果未知或回包丢失时，以原计划和原 `operationId` 重发 `PUT /operations/{operationId}`。Storage 已提交时返回 `200` 和原持久回执。确认 `REF_CONFLICT` 后以 `failed/REF_CONFLICT` 结算。收到 `OBJECT_REQUIRED` 后核查原计划清单，补传或登记与原 SHA-256 和字节数一致的对象，再用原请求和原 `operationId` 提交。确认无法补齐或补件后仍收到明确的 `OBJECT_REQUIRED` 时，以 `failed/OBJECT_REQUIRED` 结算。补件期间取消、收到上游暂停或 PostgreSQL 暂态写入失败时，停止本轮并保留原计划。Web 使用已发布的业务映射读取固定提交。
 4. **发布业务映射。** 事务内检查已有终态，同时写入 `repoId/commitId`、版本 `complete`、`asset_count`、`missing_asset_count`、原件与素材引用、观察与历史、当轮缺件、适用的水位和终态，并结清计划。事务失败时重放原归档操作，复用回执后重新发布。
 
 ### 素材暂态失败
@@ -235,7 +235,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 ### 进程重启
 
-重启先按 #14 确认旧采集进程已退出并取得同一运行锁，再校验原清单并恢复原轮次。未结算的 `collecting` 可重回 `pending`，有计划的任务优先恢复计划。未持久化计划时重新确认公开性及当前上游版本，对象按摘要复用。已落地终态的任务不再发请求。 [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) · [#15](https://github.com/goplus/rescratch/pull/15/files) · [#16 §7](https://github.com/goplus/rescratch/issues/16)
+重启先按 #14 确认旧采集进程已退出。Sync 调用 `Collector.ResumeRound`，取得与 `RunRound` 共用的数据库级轮次 advisory lock，再校验原清单摘要并恢复原轮次。未结算的 `collecting` 可重回 `pending`，有计划的任务优先恢复计划。未持久化计划时重新确认公开性及当前上游版本，对象按摘要复用。已落地终态的任务不再发请求。 [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) · [#15](https://github.com/goplus/rescratch/pull/15/files) · [#16 §7](https://github.com/goplus/rescratch/issues/16)
 
 ## 5. 版本、数据归属和读取
 

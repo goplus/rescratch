@@ -93,7 +93,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 		t.Fatalf("run row: %s %d %v", storedDigest, count, err)
 	}
 	tasks, err := p.Claim(ctx, run, 1)
-	if err != nil || len(tasks) != 1 || tasks[0].ProjectID != 1 {
+	if err != nil || len(tasks) != 1 || tasks[0].ProjectID != 1 || tasks[0].hasPlan {
 		t.Fatalf("first claim: %v %v", tasks, err)
 	}
 	statuses, err := p.Statuses(ctx, run, []int64{1, 2, 1001})

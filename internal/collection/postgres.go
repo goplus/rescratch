@@ -91,7 +91,7 @@ func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]Projec
 			FROM next_tasks n WHERE r.run_id=n.run_id AND r.project_id=n.project_id
 			RETURNING r.project_id,n.has_plan
 		)
-		SELECT project_id FROM claimed ORDER BY has_plan DESC,project_id`, run, limit)
+		SELECT project_id,has_plan FROM claimed ORDER BY has_plan DESC,project_id`, run, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]Projec
 	var tasks []ProjectTask
 	for rows.Next() {
 		var task ProjectTask
-		if err := rows.Scan(&task.ProjectID); err != nil {
+		if err := rows.Scan(&task.ProjectID, &task.hasPlan); err != nil {
 			return nil, err
 		}
 		tasks = append(tasks, task)

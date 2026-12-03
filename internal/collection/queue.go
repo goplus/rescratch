@@ -15,6 +15,7 @@ type ProjectTask struct {
 	ProjectID    int64
 	Metadata     *CheckedScratchMetadata
 	checkedState *ProjectState
+	hasPlan      bool
 }
 
 type taskKey struct {

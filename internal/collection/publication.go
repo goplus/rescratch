@@ -194,7 +194,7 @@ func (p SnapshotPublisher) submit(ctx context.Context, plan model.SyncCommitPlan
 			})
 			var pause *RetryAfterError
 			if errors.As(repairErr, &pause) || ctx.Err() != nil || transientPG(repairErr) {
-				return repairErr
+				return cmp.Or(repairErr, ctx.Err())
 			}
 			if repairErr != nil {
 				return errSnapshotObjectRequired

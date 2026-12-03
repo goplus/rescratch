@@ -147,7 +147,7 @@ func (c Collector) runRoundLocked(ctx context.Context, pg Postgres, run uuid.UUI
 			}
 			var handoff []ProjectTask
 			for _, task := range tasks {
-				if c.Snapshots != nil {
+				if c.Snapshots != nil && task.hasPlan {
 					handled, err := c.Snapshots.Replay(ctx, run, task.ProjectID)
 					if err != nil {
 						return nil, err

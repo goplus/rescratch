@@ -2,7 +2,9 @@ package collection
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,9 +20,11 @@ func testSnapshotObjectRepair(t *testing.T, pg Postgres) {
 		name    string
 		project int64
 		changed bool
+		cancel  bool
 	}{
-		{"repair exact original", 7040, false},
-		{"recreated bytes differ", 7041, true},
+		{"repair exact original", 7040, false, false},
+		{"recreated bytes differ", 7041, true, false},
+		{"cancel after repair", 7043, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -81,6 +85,24 @@ func testSnapshotObjectRepair(t *testing.T, pg Postgres) {
 					MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project", ProjectHost: "127.0.0.1"},
 				PutThumbnail: func(context.Context, Object, []byte) error { return nil },
 			}
+			if tc.cancel {
+				attemptCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				publisher.repair = func(ctx context.Context, plan model.SyncCommitPlan, files []model.RepositoryFile, source File) error {
+					if err := collector.repairSnapshot(ctx, plan, files, source); err != nil {
+						return err
+					}
+					cancel()
+					return nil
+				}
+				if handled, err := publisher.Replay(attemptCtx, run, tc.project); !handled || !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled replay: handled=%t err=%v", handled, err)
+				}
+				task, err := publisher.task(ctx, run, tc.project)
+				if err != nil || task.status != "collecting" || task.plan.OperationID != operation {
+					t.Fatalf("cancelled task: %+v err=%v", task, err)
+				}
+			}
 			if err := collector.ResumeRound(ctx, pg, run, 1, 1, []byte("fixture")); err != nil {
 				t.Fatal(err)
 			}
@@ -129,10 +151,16 @@ func testUnchangedPublication(t *testing.T, pg Postgres) {
 	old := File{Path: "project.json", Object: objectOf(oldBytes)}
 	data := []byte(`{"targets":[]}`)
 	source := File{Path: "project.json", Object: objectOf(data)}
+	assetData := []byte("asset")
+	assetMD5 := fmt.Sprintf("%x", md5.Sum(assetData))
+	asset := File{Path: assetMD5 + ".svg", Object: objectOf(assetData)}
 	if err := archive.Put(ctx, repo, old.Object, "", oldBytes); err != nil {
 		t.Fatal(err)
 	}
 	if err := archive.Put(ctx, repo, source.Object, "", data); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Put(ctx, repo, asset.Object, assetMD5, assetData); err != nil {
 		t.Fatal(err)
 	}
 	publish := func(result Result) {
@@ -146,11 +174,44 @@ func testUnchangedPublication(t *testing.T, pg Postgres) {
 	publish(Result{Status: model.CollectionResultFailed, ErrorCode: "ASSET_UNCONFIRMED", KeepPendingSource: true,
 		ObservedAt: t0, Modified: &t0, RepoID: repo, Source: old})
 	result := Result{Status: model.CollectionResultComplete, ObservedAt: t1, Modified: &t1, RepoID: repo,
-		Metadata: []byte(`{"public":true,"title":"same"}`), Source: source, Files: []File{source},
+		Metadata: []byte(`{"public":true,"title":"same"}`), Source: source, Files: []File{source, asset}, Assets: []string{asset.Path},
 		FilesComplete: true, Thumbnail: thumbnail}
 	publish(result)
+	assetRevisions := func() [2]string {
+		t.Helper()
+		var revisions [2]string
+		err := pg.DB.QueryRowContext(ctx, `
+			SELECT a.xmin::text,va.xmin::text
+			FROM mirror.project_version_assets va JOIN mirror.assets a USING (md5ext)
+			WHERE va.project_id=$1 AND va.version_id=$2 AND va.md5ext=$3`,
+			project, source.SHA256, asset.Path).Scan(&revisions[0], &revisions[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revisions
+	}
+	if _, err := pg.DB.ExecContext(ctx, `
+		CREATE FUNCTION mirror.reject_history_rebuild() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'unchanged version rebuilt history'; END $$;
+		CREATE TRIGGER reject_history_rebuild BEFORE DELETE ON mirror.version_history
+		FOR EACH STATEMENT EXECUTE FUNCTION mirror.reject_history_rebuild()`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pg.DB.ExecContext(context.WithoutCancel(ctx), "DROP FUNCTION mirror.reject_history_rebuild() CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	before := assetRevisions()
+	publish(result)
+	if after := assetRevisions(); after != before {
+		t.Fatalf("unchanged asset rows rewritten: %v -> %v", before, after)
+	}
 	result.ObservedAt, result.Modified = t2, &t2
 	publish(result)
+	if after := assetRevisions(); after[0] == before[0] || after[1] == before[1] {
+		t.Fatalf("asset timestamps were not updated: %v -> %v", before, after)
+	}
 
 	var requests atomic.Int32
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

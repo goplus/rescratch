@@ -62,7 +62,7 @@ func writePublication(ctx context.Context, tx *sql.Tx, run uuid.UUID, project in
 		outcome = "gone"
 	}
 	var observation int64
-	var newest, latestSource bool
+	var newest, latestSource, sameCurrentVersion bool
 	err := tx.QueryRowContext(ctx, `
 		WITH inserted AS (
 			INSERT INTO mirror.observations (project_id,run_id,observed_at,result,project_blob_id,version_id,
@@ -74,16 +74,18 @@ func writePublication(ctx context.Context, tx *sql.Tx, run uuid.UUID, project in
 		)
 		SELECT observation_id,
 			NOT EXISTS (SELECT 1 FROM mirror.observations WHERE project_id=$1 AND observed_at>inserted.observed_at),
-			NOT EXISTS (SELECT 1 FROM mirror.observations WHERE project_id=$1 AND result='ok' AND observed_at>inserted.observed_at)
+			NOT EXISTS (SELECT 1 FROM mirror.observations WHERE project_id=$1 AND result='ok'
+			            AND (observed_at,observation_id)>(inserted.observed_at,inserted.observation_id)),
+			EXISTS (SELECT 1 FROM mirror.projects WHERE project_id=$1 AND current_version_id=$6)
 		FROM inserted`, project, run, result.ObservedAt, outcome, source, version, result.Modified, result.ErrorCode, repo, commit).
-		Scan(&observation, &newest, &latestSource)
+		Scan(&observation, &newest, &latestSource, &sameCurrentVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if commit != nil {
+	if commit != nil && !(newest && latestSource && sameCurrentVersion) {
 		if err := rebuildVersionHistory(ctx, tx, project); err != nil {
 			return nil, err
 		}
@@ -174,7 +176,7 @@ func publishVersion(ctx context.Context, tx *sql.Tx, project int64, result Resul
 	}
 	_, err = tx.ExecContext(ctx, `
 		WITH refs AS (SELECT * FROM jsonb_to_recordset($5::jsonb) AS r(name text,digest text,status text)),
-		assets AS (
+		updated_assets AS (
 			INSERT INTO mirror.assets AS a
 				(md5ext,asset_id,data_format,blob_id,content_sha256,status,first_seen_at,last_seen_at,last_checked_at)
 			SELECT name,split_part(name,'.',1),split_part(name,'.',2),o.blob_id,r.digest,
@@ -185,13 +187,20 @@ func publishVersion(ctx context.Context, tx *sql.Tx, project int64, result Resul
 				status=CASE WHEN EXCLUDED.blob_id IS NULL AND a.blob_id IS NOT NULL THEN a.status ELSE EXCLUDED.status END,
 				first_seen_at=LEAST(a.first_seen_at,EXCLUDED.first_seen_at),last_seen_at=GREATEST(a.last_seen_at,EXCLUDED.last_seen_at),
 				last_checked_at=GREATEST(a.last_checked_at,EXCLUDED.last_checked_at)
-			RETURNING md5ext
+			WHERE (a.blob_id,a.content_sha256,a.status,a.first_seen_at,a.last_seen_at,a.last_checked_at)
+			    IS DISTINCT FROM
+			      (COALESCE(EXCLUDED.blob_id,a.blob_id),COALESCE(EXCLUDED.content_sha256,a.content_sha256),
+			       CASE WHEN EXCLUDED.blob_id IS NULL AND a.blob_id IS NOT NULL THEN a.status ELSE EXCLUDED.status END,
+			       LEAST(a.first_seen_at,EXCLUDED.first_seen_at),GREATEST(a.last_seen_at,EXCLUDED.last_seen_at),
+			       GREATEST(a.last_checked_at,EXCLUDED.last_checked_at))
 		)
 		INSERT INTO mirror.project_version_assets AS va (project_id,version_id,md5ext,status,first_seen_at,last_checked_at)
-		SELECT $1,$2,r.name,r.status,$4,$4 FROM refs r JOIN assets a ON a.md5ext=r.name
+		SELECT $1,$2,r.name,r.status,$4,$4 FROM refs r
 		ON CONFLICT (project_id,version_id,md5ext) DO UPDATE SET
 			status=EXCLUDED.status,first_seen_at=LEAST(va.first_seen_at,EXCLUDED.first_seen_at),
-			last_checked_at=GREATEST(va.last_checked_at,EXCLUDED.last_checked_at)`,
+			last_checked_at=GREATEST(va.last_checked_at,EXCLUDED.last_checked_at)
+		WHERE (va.status,va.first_seen_at,va.last_checked_at) IS DISTINCT FROM
+		      (EXCLUDED.status,LEAST(va.first_seen_at,EXCLUDED.first_seen_at),GREATEST(va.last_checked_at,EXCLUDED.last_checked_at))`,
 		project, version, result.RepoID, result.ObservedAt, string(raw))
 	return err
 }
