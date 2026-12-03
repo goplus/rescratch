@@ -7,7 +7,9 @@ coverage:
         informational: true
     patch:
       default:
-        informational: true
+        target: 72%
+        threshold: 0%
+        informational: false
 
 # Go backend coverage. Keep CLI and server entry points in scope.
 ignore:
