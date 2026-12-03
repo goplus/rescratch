@@ -173,4 +173,31 @@ func TestLocalStorageHTTP(t *testing.T) {
 	if reused := send("GET", "target/objects/"+binary.SHA256, nil, 200); !bytes.Equal(reused.Body.Bytes(), binaryBytes) {
 		t.Fatal("reused object bytes changed")
 	}
+
+	// 同一 SHA-256 在两仓可指向不同类型的物理对象。
+	upload("target", oldFile.SHA256, "", oldBytes, 201)
+	upload("source", oldFile.SHA256, fmt.Sprintf("%x", md5.Sum(oldBytes)), oldBytes, 201)
+	if err := os.Remove(filepath.Join(dir, "repository", oldFile.SHA256[:2], oldFile.SHA256)); err != nil {
+		t.Fatal(err)
+	}
+	missingQuery := ObjectQuery{Algorithm: model.HashAlgorithmSHA256, Digest: oldFile.SHA256}
+	availableQuery := ObjectQuery{Algorithm: model.HashAlgorithmMD5, Digest: md5Digest}
+	batch := jsonBody(map[string][]ObjectQuery{"objects": {missingQuery, availableQuery}})
+	checkBatch := func(wantAvailable, wantMissing int) {
+		t.Helper()
+		w := send("POST", "target/objects/check", batch, 200)
+		var result ObjectCheck
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Available) != wantAvailable || len(result.Missing) != wantMissing {
+			t.Fatalf("unexpected check result: %s", w.Body)
+		}
+		if wantMissing == 1 && (result.Missing[0] != missingQuery || result.Available[0].ObjectQuery != availableQuery) {
+			t.Fatalf("wrong object marked missing: %s", w.Body)
+		}
+	}
+	checkBatch(1, 1)
+	upload("target", oldFile.SHA256, "", oldBytes, 204)
+	checkBatch(2, 0)
 }

@@ -51,10 +51,22 @@ func run() error {
 	if *kodoBucket == "" && (*kodoRegion != "" || *kodoPrefix != "") {
 		return errors.New("Kodo region and prefix require -storage-kodo-bucket")
 	}
+	var token string
+	var repositories []string
 	if storageEnabled {
 		host, _, err := net.SplitHostPort(*listen)
 		if *fixture != "" || err != nil || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
 			return errors.New("Storage requires PostgreSQL mode and a loopback listen address")
+		}
+		token = os.Getenv("RESCRATCH_STORAGE_TOKEN")
+		if strings.TrimSpace(*storageRepos) != "" {
+			repositories = strings.Split(*storageRepos, ",")
+			for i, repo := range repositories {
+				repositories[i] = strings.TrimSpace(repo)
+			}
+		}
+		if err := storage.ValidateHandlerConfig(token, repositories); err != nil {
+			return fmt.Errorf("configure Storage: %w", err)
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -69,10 +81,6 @@ func run() error {
 		return err
 	}
 	if storageEnabled {
-		token := os.Getenv("RESCRATCH_STORAGE_TOKEN")
-		if token == "" || *storageRepos == "" {
-			return errors.New("Storage requires RESCRATCH_STORAGE_TOKEN and -storage-repos")
-		}
 		db, _, err := openDatabase(*configPath, false)
 		if err != nil {
 			return err
@@ -91,7 +99,7 @@ func run() error {
 			return fmt.Errorf("open Storage: %w", err)
 		}
 		defer objects.Close()
-		internal, err := storage.NewHandler(objects, token, strings.Split(*storageRepos, ","))
+		internal, err := storage.NewHandler(objects, token, repositories)
 		if err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}

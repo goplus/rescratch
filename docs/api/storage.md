@@ -2,7 +2,9 @@
 
 ## 本地存储
 
-在本地开发数据库应用 PostgreSQL 迁移后，由 `rescratch-server` 提供私有路由。用 `-storage-dir` 指定与该数据库配套的本地对象目录，用 `-storage-repos` 显式列出允许服务令牌读写的仓库 ID。启用后服务监听回环地址，令牌从 `RESCRATCH_STORAGE_TOKEN` 环境变量读取。
+本地和 Kodo 后端都要求 PostgreSQL 模式，不传 `-fixture`，并要求 `-listen` 使用回环地址。默认值为 `127.0.0.1:8080`。应用[数据库迁移](../开发说明.md#安装与升级-m1-业务表)后再启动。Storage 会打开第二个可写连接池，配置的数据库用户须对 `mirror.repositories`、`mirror.repository_objects`、`mirror.repository_commits` 和 `mirror.blobs` 拥有读写所需权限，并能读取 `mirror.assets` 以核对旧素材摘要。
+
+用 `-storage-dir` 指定与数据库配套的本地对象目录，用 `-storage-repos` 列出允许服务令牌读写的仓库 ID。仓库 ID 用逗号分隔，两侧空格会被忽略。令牌从 `RESCRATCH_STORAGE_TOKEN` 环境变量读取。
 
 ```powershell
 go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
@@ -25,7 +27,7 @@ go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-kodo-
 | 方法和路径 | 行为 |
 | --- | --- |
 | `PUT /internal/v1/repos/{repoId}` | 首次创建返回 `201`，已存在返回 `200`，响应含 `repoId` |
-| `POST .../objects/check` | 提交 `objects` 数组，按 `sha256` 或 `md5` 查询，返回 `available` 和 `missing` |
+| `POST .../objects/check` | 提交最多 256 项的 `objects` 数组，按 `sha256` 或 `md5` 查询，返回 `available` 和 `missing`。更多对象需拆批，超限返回 `400 INVALID_ARGUMENT` |
 | `PUT .../objects/{sha256}` | 使用 `application/octet-stream` 和已知长度上传原字节，可用 `X-Content-MD5` 指定素材摘要。首次登记返回 `201`，重复上传及同摘要修复返回 `204` |
 | `GET .../objects/{sha256}` | 流式返回该仓库的原始对象 |
 | `GET .../refs/heads/main` | 返回当前 `commitId`，空引用返回 `null` |
@@ -39,7 +41,9 @@ JSON 请求使用 `Content-Type: application/json`。首次创建空快照时，
 {"mode":"main","expectedHead":null,"files":[]}
 ```
 
-后续提交在 `expectedHead` 中传入读到的 `main`。脱离引用时使用 `mode: "detached"` 和可空的 `parentCommitId`。提交回执包含 `operationId`、`commitId`、`treeDigest`、`ref` 和 `previousCommitId`。可在 `main` 前移后继续按旧 `commitId` 读取。
+`main` 模式必须传 `expectedHead`，可显式传 `null` 表示期望空引用，禁止传 `parentCommitId`。`detached` 模式必须传 `parentCommitId`，可显式传 `null` 创建无父提交，禁止传 `expectedHead`。每个 `files` 条目都必须传 `size`。
+
+提交回执包含 `operationId`、`commitId`、`treeDigest`、`ref` 和 `previousCommitId`。可在 `main` 前移后继续按旧 `commitId` 读取。
 
 | HTTP | 稳定错误码 |
 | --- | --- |

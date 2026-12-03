@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -20,16 +21,28 @@ import (
 
 const InternalPrefix = "/internal/v1/repos/"
 
-func NewHandler(objects *Objects, token string, repositories []string) (http.Handler, error) {
-	allowed := make(map[string]bool, len(repositories))
+func ValidateHandlerConfig(token string, repositories []string) error {
+	if token == "" || strings.ContainsAny(token, " \r\n\t") {
+		return fmt.Errorf("%w: RESCRATCH_STORAGE_TOKEN must be set and contain no whitespace", ErrInvalidArgument)
+	}
+	if len(repositories) == 0 {
+		return fmt.Errorf("%w: -storage-repos must list at least one repository ID", ErrInvalidArgument)
+	}
 	for _, repoID := range repositories {
 		if !identifierPattern.MatchString(repoID) {
-			return nil, ErrInvalidArgument
+			return fmt.Errorf("%w: invalid repository ID %q in -storage-repos", ErrInvalidArgument, repoID)
 		}
-		allowed[repoID] = true
 	}
-	if token == "" || strings.ContainsAny(token, " \r\n\t") || len(allowed) == 0 {
-		return nil, ErrInvalidArgument
+	return nil
+}
+
+func NewHandler(objects *Objects, token string, repositories []string) (http.Handler, error) {
+	if err := ValidateHandlerConfig(token, repositories); err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]bool, len(repositories))
+	for _, repoID := range repositories {
+		allowed[repoID] = true
 	}
 	h := &storageHTTP{objects: objects, tokenDigest: sha256.Sum256([]byte(token)), allowed: allowed}
 	mux := http.NewServeMux()

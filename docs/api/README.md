@@ -12,7 +12,7 @@
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Storage | [私有归档接口](storage.md) | 本地或 Kodo 对象、快照提交、固定版本读取 |
 
-项目基础查询与健康检查由 [PR #23](https://github.com/goplus/rescratch/pull/23) 引入；阶段二补充历史与文件读取。业务查询已有 PostgreSQL 实现，文件正文通过注入的 Storage 读取器取得，当前命令行入口尚未装配生产 Storage。完整范围及联调限制见[阶段二开发说明](../开发说明.md#10-web-server-第二阶段)。[M1 接口文档设计](../M1接口文档设计.md) 中的导出和管理路由仍待实现。
+项目基础查询与健康检查由 [PR #23](https://github.com/goplus/rescratch/pull/23) 引入，阶段二补充历史与文件读取。业务查询已有 PostgreSQL 实现。命令行入口可启用[私有 Storage API](storage.md)，Web 文件正文所需的 `BlobReader` 和独立内容域监听仍待装配。完整范围及联调限制见[阶段二开发说明](../开发说明.md#10-web-server-第二阶段)。[M1 接口文档设计](../M1接口文档设计.md) 中的导出和管理路由仍待实现。
 
 下述通用约定适用于 Web 接口。Storage 私有路由使用 [归档接口专题](storage.md) 中的约定。
 

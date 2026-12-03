@@ -117,7 +117,7 @@ Sync 更新 `main` 前读取 Storage 的 `GET /refs/heads/main`，把返回的 `
 
 ### 3.2 查询可复用对象
 
-`POST /objects/check` 接收 `objects` 数组，每项包含 `algorithm` 和 `digest`。支持 `sha256` 与 `md5`。Scratch 素材从经格式校验的 `md5ext` 提取 32 位小写 MD5，在下载前查询。响应的 `available` 条目包含查询项和实际 `sha256`、`size`。`missing` 返回查无可用对象的查询项。Storage 按第 5 节解析 MD5 对应的已验证物理对象。
+`POST /objects/check` 接收 `objects` 数组，每项包含 `algorithm` 和 `digest`。每批最多 256 项，超限返回 `400 INVALID_ARGUMENT`，客户端应拆批。支持 `sha256` 与 `md5`。Scratch 素材从经格式校验的 `md5ext` 提取 32 位小写 MD5，在下载前查询。响应的 `available` 条目包含查询项和实际 `sha256`、`size`。`missing` 返回查无可用对象的查询项。Storage 按第 5 节解析 MD5 对应的已验证物理对象。
 
 Storage 先校验目标仓库写权限。登记引用前，候选对象须已登记在调用方可读的仓库，或来自服务端明确允许共享的公开来源。只有通过该检查的候选才可登记到目标仓库并返回 `available`。无可复用候选时返回 `missing`，仅回显请求的查询项。
 

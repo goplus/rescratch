@@ -56,6 +56,8 @@ type ObjectCheck struct {
 	Missing   []ObjectQuery     `json:"missing"`
 }
 
+const maxCheckObjects = 256
+
 func (q ObjectQuery) valid() bool {
 	return (q.Algorithm == model.HashAlgorithmMD5 && md5Pattern.MatchString(q.Digest)) ||
 		(q.Algorithm == model.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
@@ -63,7 +65,7 @@ func (q ObjectQuery) valid() bool {
 
 func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, canRead func(string) bool) (ObjectCheck, error) {
 	result := ObjectCheck{Available: []AvailableObject{}, Missing: []ObjectQuery{}}
-	if queries == nil {
+	if queries == nil || len(queries) > maxCheckObjects {
 		return ObjectCheck{}, ErrInvalidArgument
 	}
 	for _, query := range queries {
@@ -102,33 +104,41 @@ ORDER BY (object.repo_id = $3) DESC, object.repo_id, object.sha256`, query.Algor
 		return nil, err
 	}
 	defer rows.Close()
+	type reuseCandidate struct {
+		AvailableObject
+		origin string
+		key    string
+		blobID int64
+	}
+	var candidates []reuseCandidate
 	for rows.Next() {
-		var origin, key string
-		var blobID int64
-		candidate := AvailableObject{ObjectQuery: query}
-		if err := rows.Scan(&origin, &candidate.SHA256, &blobID, &key, &candidate.Size); err != nil {
+		var candidate reuseCandidate
+		if err := rows.Scan(&candidate.origin, &candidate.SHA256, &candidate.blobID, &candidate.key, &candidate.Size); err != nil {
 			return nil, err
 		}
-		if origin != repoID && !canRead(origin) {
-			continue
+		if candidate.origin == repoID || canRead(candidate.origin) {
+			candidate.ObjectQuery = query
+			candidates = append(candidates, candidate)
 		}
-		err := s.backend.check(ctx, key, candidate.Size)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, candidate := range candidates {
+		err := s.backend.check(ctx, candidate.key, candidate.Size)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if origin == repoID {
-			return &candidate, rows.Close()
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
+		if candidate.origin == repoID {
+			return &candidate.AvailableObject, nil
 		}
 		// 已有目标引用优先，避免协商时改写旧快照所依赖的对象映射。
 		result, err := db.ExecContext(ctx, `
 INSERT INTO mirror.repository_objects (repo_id, sha256, blob_id) VALUES ($1, $2, $3)
-ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, blobID)
+ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, candidate.blobID)
 		if err != nil {
 			return nil, err
 		}
@@ -137,17 +147,29 @@ ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, blobID)
 			return nil, err
 		}
 		if count == 1 {
-			return &candidate, nil
+			return &candidate.AvailableObject, nil
 		}
-		object, size, err := s.OpenObject(ctx, repoID, candidate.SHA256)
+		var key string
+		err = db.QueryRowContext(ctx, `
+SELECT blob.object_key, blob.byte_size
+FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
+WHERE object.repo_id = $1 AND object.sha256 = $2
+  AND blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'`,
+			repoID, candidate.SHA256).Scan(&key, &candidate.Size)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		object.Close()
-		candidate.Size = size
-		return &candidate, nil
+		if err := s.backend.check(ctx, key, candidate.Size); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		return &candidate.AvailableObject, nil
 	}
-	return nil, rows.Err()
+	return nil, nil
 }
 
 func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader) (bool, error) {
@@ -188,6 +210,18 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 }
 
 func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp string, size int64) (bool, error) {
+	blobID, key, err := s.reserveBlob(ctx, repoID, digest, md5Digest, size)
+	if err != nil {
+		return false, err
+	}
+	// 锁释放后才上传。已预留的物理键允许用相同字节重试。
+	if err := s.backend.put(ctx, key, temp); err != nil {
+		return false, err
+	}
+	return s.publishBlob(ctx, repoID, digest, blobID)
+}
+
+func (s *Objects) reserveBlob(ctx context.Context, repoID, digest, md5Digest string, size int64) (int64, string, error) {
 	kind, algorithm, hash := model.BlobKindRepository, model.HashAlgorithmSHA256, digest
 	if md5Digest != "" {
 		kind, algorithm, hash = model.BlobKindAsset, model.HashAlgorithmMD5, md5Digest
@@ -195,32 +229,39 @@ func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp s
 	key := path.Join(string(kind), hash[:2], hash)
 	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return false, err
+		return 0, "", err
 	}
 	defer tx.Rollback()
-	// 与快照提交共用仓库行锁。首次登记物理对象时，由 blobs 唯一键处理跨仓库竞争。
-	if _, err := tx.ExecContext(ctx, `SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE`, repoID); err != nil {
-		return false, err
-	}
 	var blobID int64
 	var encoding string
+	var indexedSize int64
 	err = tx.QueryRowContext(ctx, `
-SELECT blob.blob_id, blob.object_key, blob.storage_encoding
+SELECT blob.blob_id, blob.object_key, blob.storage_encoding, blob.byte_size
 FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
-WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest).Scan(&blobID, &key, &encoding)
+WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest).Scan(&blobID, &key, &encoding, &indexedSize)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		blobID, key, err = indexBlob(ctx, tx, kind, algorithm, hash, key, digest, size)
 		if err != nil {
-			return false, err
+			return 0, "", err
 		}
 	case err != nil:
-		return false, err
+		return 0, "", err
 	case encoding != "identity":
-		return false, ErrUnavailable
+		return 0, "", ErrUnavailable
+	case indexedSize != size:
+		return 0, "", ErrHashMismatch
 	}
-	// 后端确认写入后才发布数据库引用。失败可用同一摘要重试。
-	if err := s.backend.put(ctx, key, temp); err != nil {
+	return blobID, key, tx.Commit()
+}
+
+func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID int64) (bool, error) {
+	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE`, repoID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -238,22 +279,34 @@ ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, digest, blobID)
 	if err != nil {
 		return false, err
 	}
+	if count == 0 {
+		var mappedID int64
+		if err := tx.QueryRowContext(ctx, `
+SELECT blob_id FROM mirror.repository_objects WHERE repo_id = $1 AND sha256 = $2`, repoID, digest).Scan(&mappedID); err != nil {
+			return false, err
+		}
+		// 并发协商或上传可能先登记另一物理键。重试时按已有映射修复。
+		if mappedID != blobID {
+			return false, ErrUnavailable
+		}
+	}
 	return count == 1, tx.Commit()
 }
 
 func indexBlob(ctx context.Context, tx *sql.Tx, kind model.BlobKind, algorithm model.HashAlgorithm, hash, key, digest string, size int64) (int64, string, error) {
 	var blobID, indexedSize int64
 	var indexedEncoding string
+	var reservedDigest sql.NullString
 	err := tx.QueryRowContext(ctx, `
-INSERT INTO mirror.blobs (blob_kind, hash_algorithm, content_hash, object_key, byte_size, first_seen_at, last_seen_at, last_verified_at)
-VALUES ($1, $2, $3, $4, $5, now(), now(), now())
+INSERT INTO mirror.blobs (blob_kind, hash_algorithm, content_hash, object_key, byte_size, storage_sha256, verification_status, first_seen_at, last_seen_at)
+VALUES ($1, $2, $3, $4, $5, $6, 'pending', now(), now())
 ON CONFLICT (blob_kind, hash_algorithm, content_hash) DO NOTHING
-RETURNING blob_id`, kind, algorithm, hash, key, size).Scan(&blobID)
+RETURNING blob_id`, kind, algorithm, hash, key, size, digest).Scan(&blobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = tx.QueryRowContext(ctx, `
-SELECT blob_id, object_key, byte_size, storage_encoding FROM mirror.blobs
+SELECT blob_id, object_key, byte_size, storage_encoding, storage_sha256 FROM mirror.blobs
 WHERE blob_kind = $1 AND hash_algorithm = $2 AND content_hash = $3 FOR UPDATE`,
-			kind, algorithm, hash).Scan(&blobID, &key, &indexedSize, &indexedEncoding)
+			kind, algorithm, hash).Scan(&blobID, &key, &indexedSize, &indexedEncoding, &reservedDigest)
 		if err != nil {
 			return 0, "", err
 		}
@@ -267,12 +320,13 @@ WHERE blob_kind = $1 AND hash_algorithm = $2 AND content_hash = $3 FOR UPDATE`,
 			// 已登记的 MD5 物理键只能用同一 SHA-256 的字节修复。
 			var known, mismatch bool
 			err = tx.QueryRowContext(ctx, `
-SELECT count(*) > 0, COALESCE(bool_or(sha256 <> $2), false)
+SELECT $3::text IS NOT NULL OR count(*) > 0,
+       COALESCE($3::text <> $2, false) OR COALESCE(bool_or(sha256 <> $2), false)
 FROM (
     SELECT sha256 FROM mirror.repository_objects WHERE blob_id = $1
     UNION ALL
     SELECT content_sha256::text FROM mirror.assets WHERE blob_id = $1 AND content_sha256 IS NOT NULL
-) AS digests`, blobID, digest).Scan(&known, &mismatch)
+) AS digests`, blobID, digest, reservedDigest).Scan(&known, &mismatch)
 			if err != nil {
 				return 0, "", err
 			}
