@@ -54,6 +54,7 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 		t.Fatalf("queries for two batches = %d", queries)
 	}
 	started := make(chan int64, 3)
+	firstStarted := make(chan struct{})
 	release := make(chan struct{})
 	var running, peak atomic.Int32
 	done := make(chan error, 1)
@@ -71,11 +72,19 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 			for prev := peak.Load(); n > prev && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
 			}
 			started <- task.ProjectID
-			if task.ProjectID == 1 {
+			switch task.ProjectID {
+			case 1:
+				close(firstStarted)
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
 				case <-release:
+				}
+			case 2:
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-firstStarted:
 				}
 			}
 			mu.Lock()
