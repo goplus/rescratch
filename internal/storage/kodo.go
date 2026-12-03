@@ -112,8 +112,11 @@ func (b *kodoBackend) check(ctx context.Context, key string, size int64) error {
 	if err != nil {
 		return kodoReadError(err)
 	}
-	if details.Size != size || details.Status != objects.EnabledStatus {
+	if details.Status != objects.EnabledStatus {
 		return ErrUnavailable
+	}
+	if details.Size != size {
+		return errObjectSize
 	}
 	return nil
 }

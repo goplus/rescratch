@@ -24,6 +24,7 @@ var (
 	ErrFileNotFound   = errors.New("file not found")
 	ErrHashMismatch   = errors.New("object length or digest mismatch")
 	ErrUnavailable    = errors.New("archived object unavailable")
+	errObjectSize     = errors.New("archived object size mismatch")
 	md5Pattern        = regexp.MustCompile(`^[a-f0-9]{32}$`)
 )
 
@@ -128,7 +129,7 @@ ORDER BY (object.repo_id = $3) DESC, object.repo_id, object.sha256`, query.Algor
 	}
 	for _, candidate := range candidates {
 		err := s.backend.check(ctx, candidate.key, candidate.Size)
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errObjectSize) {
 			continue
 		}
 		if err != nil {
@@ -164,7 +165,7 @@ WHERE object.repo_id = $1 AND object.sha256 = $2
 		if err != nil {
 			return nil, err
 		}
-		if err := s.backend.check(ctx, key, candidate.Size); errors.Is(err, fs.ErrNotExist) {
+		if err := s.backend.check(ctx, key, candidate.Size); errors.Is(err, fs.ErrNotExist) || errors.Is(err, errObjectSize) {
 			continue
 		} else if err != nil {
 			return nil, err

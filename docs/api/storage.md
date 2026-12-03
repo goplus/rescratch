@@ -43,6 +43,8 @@ go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-kodo-
 
 对象上传正文和下载使用 30 秒空闲超时，持续有进度时可超过该总时长。上传正文校验结束后，后端写入和索引登记最多等待 5 分钟。
 
+JSON 路由为数据库和对象后端操作设置 10 秒请求期限，超时返回 `503 STORAGE_UNAVAILABLE`。对象协商遇到确认缺失或长度不符的对象时，继续查找可用候选。无可用候选时，该项返回 `missing`，可按原摘要补传。后端检查失败时返回 `503 STORAGE_UNAVAILABLE`。
+
 JSON 请求使用 `Content-Type: application/json`。首次创建空快照时，请求体可使用以下内容。
 
 ```json

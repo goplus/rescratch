@@ -2,9 +2,11 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +16,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goplus/rescratch/model"
 )
+
+type checkBackend struct {
+	objectBackend
+	checkObject func(context.Context, string, int64) error
+}
+
+func (b checkBackend) check(ctx context.Context, key string, size int64) error {
+	return b.checkObject(ctx, key, size)
+}
 
 func TestLocalStorageHTTP(t *testing.T) {
 	db := newSnapshotTestDB(t)
@@ -234,7 +246,8 @@ func TestLocalStorageHTTP(t *testing.T) {
 	// 同一 SHA-256 在两仓可指向不同类型的物理对象。
 	upload("target", oldFile.SHA256, "", oldBytes, 201)
 	upload("source", oldFile.SHA256, fmt.Sprintf("%x", md5.Sum(oldBytes)), oldBytes, 201)
-	if err := os.Remove(filepath.Join(dir, "repository", oldFile.SHA256[:2], oldFile.SHA256)); err != nil {
+	physical := filepath.Join(dir, "repository", oldFile.SHA256[:2], oldFile.SHA256)
+	if err := os.Remove(physical); err != nil {
 		t.Fatal(err)
 	}
 	missingQuery := ObjectQuery{Algorithm: model.HashAlgorithmSHA256, Digest: oldFile.SHA256}
@@ -257,4 +270,37 @@ func TestLocalStorageHTTP(t *testing.T) {
 	checkBatch(1, 1)
 	upload("target", oldFile.SHA256, "", oldBytes, 204)
 	checkBatch(2, 0)
+
+	if err := os.Truncate(physical, 0); err != nil {
+		t.Fatal(err)
+	}
+	checkBatch(1, 1)
+	send("GET", "target/objects/"+oldFile.SHA256, nil, 503)
+	upload("target", oldFile.SHA256, "", oldBytes, 204)
+	checkBatch(2, 0)
+
+	const limit = 500 * time.Millisecond
+	timedHandler := (&storageHTTP{
+		objects: objects, tokenDigest: sha256.Sum256([]byte(token)),
+		allowed: map[string]bool{"target": true}, jsonTimeout: limit,
+	}).routes()
+	original := objects.backend
+	defer func() { objects.backend = original }()
+	cancelled := false
+	objects.backend = checkBackend{
+		objectBackend: original,
+		checkObject: func(ctx context.Context, _ string, _ int64) error {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > limit {
+				t.Fatal("backend check did not receive a request deadline")
+			}
+			<-ctx.Done()
+			cancelled = errors.Is(ctx.Err(), context.DeadlineExceeded)
+			return ctx.Err()
+		},
+	}
+	timedOut := request(timedHandler, "POST", "target/objects/check", token, "application/json", "", batch, 503)
+	if !cancelled || !strings.Contains(timedOut.Body.String(), `"code":"STORAGE_UNAVAILABLE"`) {
+		t.Fatalf("expected timeout to cancel backend check and return 503: %s", timedOut.Body)
+	}
 }

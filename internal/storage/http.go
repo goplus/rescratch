@@ -25,6 +25,7 @@ import (
 const InternalPrefix = "/internal/v1/repos/"
 
 const objectIdleTimeout = 30 * time.Second
+const jsonRequestTimeout = 10 * time.Second
 
 func ValidateHandlerConfig(token string, repositories []string) error {
 	if token == "" || strings.ContainsAny(token, " \r\n\t") {
@@ -49,20 +50,23 @@ func NewHandler(objects *Objects, token string, repositories []string) (http.Han
 	for _, repoID := range repositories {
 		allowed[repoID] = true
 	}
-	h := &storageHTTP{objects: objects, tokenDigest: sha256.Sum256([]byte(token)), allowed: allowed, idleTimeout: objectIdleTimeout}
+	h := &storageHTTP{
+		objects: objects, tokenDigest: sha256.Sum256([]byte(token)), allowed: allowed,
+		idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout,
+	}
 	return h.routes(), nil
 }
 
 func (h *storageHTTP) routes() http.Handler {
 	mux := http.NewServeMux()
 	const repo = InternalPrefix + "{repoId}"
-	mux.HandleFunc("PUT "+repo, h.handle(h.create))
-	mux.HandleFunc("POST "+repo+"/objects/check", h.handle(h.check))
+	mux.HandleFunc("PUT "+repo, h.handleJSON(h.create))
+	mux.HandleFunc("POST "+repo+"/objects/check", h.handleJSON(h.check))
 	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.handle(h.upload))
 	mux.HandleFunc("GET "+repo+"/objects/{sha256}", h.handle(h.object))
-	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.handle(h.head))
-	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handle(h.commit))
-	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handle(h.files))
+	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.handleJSON(h.head))
+	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handleJSON(h.commit))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handleJSON(h.files))
 	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.handle(h.file))
 	return mux
 }
@@ -72,6 +76,15 @@ type storageHTTP struct {
 	tokenDigest [sha256.Size]byte
 	allowed     map[string]bool
 	idleTimeout time.Duration
+	jsonTimeout time.Duration
+}
+
+func (h *storageHTTP) handleJSON(endpoint func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {
+	return h.handle(func(w http.ResponseWriter, r *http.Request, repoID string) error {
+		ctx, cancel := context.WithTimeout(r.Context(), h.jsonTimeout)
+		defer cancel()
+		return endpoint(w, r.WithContext(ctx), repoID)
+	})
 }
 
 func (h *storageHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {

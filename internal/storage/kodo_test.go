@@ -128,7 +128,7 @@ func TestKodoReadAvailability(t *testing.T) {
 	if err != nil || !bytes.Equal(got, raw) {
 		t.Fatalf("download differed: %v", err)
 	}
-	if err := backend.check(t.Context(), key, int64(len(raw))+1); !errors.Is(err, ErrUnavailable) {
+	if err := backend.check(t.Context(), key, int64(len(raw))+1); !errors.Is(err, errObjectSize) {
 		t.Fatalf("wrong remote size: %v", err)
 	}
 	statErr = &client.ErrorInfo{Code: 612}

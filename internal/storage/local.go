@@ -57,9 +57,13 @@ func (b *localBackend) open(_ context.Context, key string, size int64) (io.ReadC
 		return nil, err
 	}
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+	if err != nil || !info.Mode().IsRegular() {
 		file.Close()
 		return nil, ErrUnavailable
+	}
+	if info.Size() != size {
+		file.Close()
+		return nil, errObjectSize
 	}
 	return file, nil
 }
