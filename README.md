@@ -11,6 +11,8 @@ rescratch 是 Scratch 社区公开作品的镜像，为 XBuilder 的回归测试
 - [实训计划](https://github.com/goplus/rescratch/issues/3)：5 周的交付范围、里程碑和关键节点。
 - [M1 · 第 1 周：单机端到端](https://github.com/goplus/rescratch/milestone/1)：先测上游响应时间基线，再让三个模块的最小版本跑通 1,000 个作品。1 万、10 万、100 万个作品只按这 1,000 个样本做成本推算。验收和任务清单见 [#4](https://github.com/goplus/rescratch/issues/4)。
 
+M1 单机采集使用[固定的 1,000 个作品 ID](config/m1-project-ids.txt)。年代分布、40 个难例和校验方法见[样本说明](samples/README.md)。
+
 ## 一期设计
 
 - [已实现 API 文档](docs/api/README.md)：按模块查看项目列表、详情及健康检查的调用说明。
