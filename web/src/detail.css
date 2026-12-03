@@ -225,6 +225,8 @@
 .version-toolbar .version-selector { margin: 0; max-width: 100%; }
 .version-selector .version-trigger { width: 13rem; max-width: 100%; min-width: 0; height: 2rem; border-radius: 999px; background: var(--surface-secondary); color: var(--text); }
 .version-selector .version-trigger:hover, .version-selector .version-trigger[data-state="open"] { background: var(--hover); }
+.version-selector .version-trigger:focus { outline: none; box-shadow: none; }
+.version-selector .version-trigger:focus-visible { background: var(--hover); }
 .version-trigger span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-variant-numeric: tabular-nums; }
 .version-trigger svg { flex-shrink: 0; color: var(--text-muted); }
 .file-section [data-variant="outline"] { border: 1px solid var(--control-border); text-decoration: none; }
