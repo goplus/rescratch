@@ -1,10 +1,10 @@
-import { HistoryFacts, VersionSelector } from "./ProjectHistory";
+import { HistoryFacts, useProjectHistory, VersionSelector } from "./ProjectHistory";
 import { VersionAssets } from "./VersionAssets";
 import { Check, Copy } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "../components/ui/accordion";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/card";
-import { useEffect, useId, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useId, useRef, useState } from "react";
 import { metrics, formatDate } from "./projectDisplay";
 import { useQuery } from "@tanstack/react-query";
 
@@ -21,6 +21,13 @@ const formatLabels: Record<string, string> = {
   unknown: "未知",
 };
 
+function detailPath(base: string, files: boolean, historyId?: string, versionId?: string) {
+  const suffix = files ? "" : "/info";
+  if (historyId) return `${base}/history/${historyId}${suffix}`;
+  if (versionId) return `${base}/versions/${versionId}${suffix}`;
+  return files ? `${base}/history` : base;
+}
+
 export function ProjectDetail({ projectId, navigate, historyId, versionId, files }: { projectId: string; navigate: (path: string) => void; historyId?: string; versionId?: string; files: boolean }) {
   const [copyStatus, setCopyStatus] = useState("");
   const copied = copyStatus === "已复制";
@@ -33,7 +40,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
     queryKey: ["project", projectId],
     queryFn: ({ signal }) => getProject(projectId, signal),
   });
-
+  const history = useProjectHistory(projectId, query.isSuccess);
   const historical = useQuery({
     queryKey: ["project-history-event", projectId, historyId],
     queryFn: ({signal}) => getHistory(projectId, historyId!, signal),
@@ -64,10 +71,15 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
 
   const { data: current, source } = query.data;
   const base = `/projects/${projectId}`;
-  const filePath = historyId ? `${base}/history/${historyId}` : versionId ? `${base}/versions/${versionId}` : `${base}/history`;
-  const overviewPath = historyId || versionId ? filePath + "/info" : base;
-  const selector = <VersionSelector currentVersionId={current.currentVersion?.versionId} projectId={projectId} historyId={historyId} versionId={versionId}
-    navigate={to => navigate(files ? to : to + "/info")} />;
+  const latestCapture = historyId || versionId ? undefined : history.latestEvent;
+  const selector = <VersionSelector history={history} currentVersionId={current.currentVersion?.versionId}
+    historyId={historyId} versionId={versionId} selectedEvent={snapshot?.event}
+    onSelect={id => navigate(detailPath(base, files, id))} />;
+  function followDetailLink(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(event.currentTarget.pathname);
+  }
   if (historyId && historical.error instanceof ApiError && historical.error.code === "HISTORY_NOT_FOUND") {
     return <section className="query-state">
       <p role="alert">找不到这条采集记录。请返回历史列表查看最新记录。</p>
@@ -88,7 +100,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
     ["镜像首次收录", project.firstSeenAt],
     ["首次观察到此版本", version?.firstObservedAt],
     ["本次采集", snapshot?.event.observedAt],
-    ["镜像最近观察", project.lastObservedAt],
+    ["镜像最近观察", project.lastObservedAt === latestCapture?.observedAt ? undefined : project.lastObservedAt],
     ["互动指标采集于", project.metrics?.observedAt],
   ] as const;
   const fileVersionId = sourceId ?? version?.versionId;
@@ -127,13 +139,9 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
       <div className="project-tab-row">{selector}
       <nav className="project-sections" aria-label="作品导航">
         {(["作品信息", "版本与文件"] as const).map((label, index) => {
-          const href = index ? filePath : overviewPath;
+          const href = detailPath(base, Boolean(index), historyId, versionId) + window.location.search;
           return <a key={label} href={href} aria-current={files === Boolean(index) ? "page" : undefined}
-            onClick={e => {
-              if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-              e.preventDefault();
-              navigate(href);
-            }}>{label}</a>;
+            onClick={followDetailLink}>{label}</a>;
         })}
       </nav>
       </div>
@@ -184,6 +192,14 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
               <dl>
                 <div><dt>作品创建</dt><dd>{formatDate(project.createdAt)}</dd></div>
                 <div><dt>作品公开</dt><dd>{formatDate(project.sharedAt)}</dd></div>
+                {latestCapture && <div>
+                  <dt>最近一次采集</dt>
+                  <dd><a className="underline underline-offset-2"
+                    href={detailPath(base, false, latestCapture.historyId) + window.location.search}
+                    aria-label={`查看最近一次采集，${formatDate(latestCapture.observedAt)}`} onClick={followDetailLink}>
+                    <time dateTime={latestCapture.observedAt}>{formatDate(latestCapture.observedAt)}</time>
+                  </a></dd>
+                </div>}
                 {captureTimes.map(([label, time], index) =>
                   time && captureTimes.findIndex(([, value]) => value === time) === index &&
                     <div key={label}><dt>{label}</dt><dd>{formatDate(time)}</dd></div>

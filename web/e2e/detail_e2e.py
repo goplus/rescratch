@@ -39,7 +39,8 @@ def verify(page, base):
         path = url.path.removeprefix(PREFIX)
         requests.append((path, url.query))
         if path == "":
-            body = dict(projectId=100, title="Fixture", thumbnailPath=PREFIX + "/thumbnail", status="active", currentVersion=version(A))
+            body = dict(projectId=100, title="Fixture", thumbnailPath=PREFIX + "/thumbnail", status="active",
+                        lastObservedAt="2026-12-03T05:00:00Z", currentVersion=version(A))
         elif path == "/versions":
             if url.query and fault:
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
@@ -67,7 +68,13 @@ def verify(page, base):
         route.fulfill(json=body)
 
     page.route("**/api/**", serve)
-    page.goto(base + "/projects/100")
+    current_info = base + "/projects/100"
+    current_files = current_info + "/history"
+    latest_info = current_files + "/100/info"
+    selector = page.get_by_role("combobox", name="选择版本或采集记录", exact=False)
+    current_option = page.get_by_role("option", name="当前版本", exact=False)
+    latest_link = page.get_by_role("link", name="查看最近一次采集", exact=False)
+    page.goto(current_info)
     page.get_by_role("link", name="版本与文件").click()
     expect(page.get_by_role("table")).to_contain_text("已归档")
     expect(page.get_by_role("button", name="导出当前版本")).to_be_enabled()
@@ -78,7 +85,7 @@ def verify(page, base):
     fault = False
     page.get_by_role("button", name="重试").click()
     expect(page.get_by_role("button", name="采集记录")).to_have_count(0)
-    page.get_by_role("combobox", name="选择版本或采集记录", exact=False).click()
+    selector.click()
     first = page.get_by_role("option", name="首次收录", exact=False)
     expect(first).to_contain_text("当时不完整")
     first.click()
@@ -96,6 +103,13 @@ def verify(page, base):
         page.get_by_role("button", name="导出 ZIP").click()
     assert ("/versions/" + A, "") in requests[-2:]
     assert download.value.url.endswith("/versions/" + A + "/export")
+    # The earliest and latest snapshots both use A. Their missing-file lists differ.
+    selector.click()
+    current_option.click()
+    expect(page).to_have_url(current_files)
+    expect(page.get_by_role("heading", name="Fixture")).to_be_visible()
+    expect(page.get_by_role("columnheader", name="当时", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="导出当前版本")).to_be_visible()
     page.goto(base + "/projects/100/history/100")
     expect(page.get_by_text("当时已归档", exact=True)).to_be_visible()
     page.get_by_role("link", name="作品信息", exact=True).click()
@@ -134,33 +148,38 @@ def verify(page, base):
     version_fault = False
     page.get_by_role("button", name="重试").click()
     expect(page.get_by_text("所选版本", exact=True)).to_be_visible()
-    selector = page.get_by_role("combobox", name="选择版本或采集记录", exact=False)
     expect(selector).to_contain_text("源码版本 · " + B[:12])
     selector.click()
     expect(page.get_by_role("option")).to_have_count(2)
-    expect(page.get_by_role("option", name="当前版本", exact=False)).to_have_count(1)
+    expect(current_option).to_have_count(1)
     expect(page.get_by_text("版本记录", exact=True)).to_have_count(0)
     page.get_by_role("option", name="源码变更", exact=False).click()
     expect(page).to_have_url(base + "/projects/100/history/200/info")
     selector.click()
-    page.get_by_role("option", name="恢复旧版", exact=False).click()
-    expect(page).to_have_url(base + "/projects/100/history/100/info")
+    current_option.click()
+    expect(page).to_have_url(current_info)
+    expect(page.get_by_role("heading", name="Fixture")).to_be_visible()
+    expect(page.locator(".batch-facts dt", has_text="当时版本")).to_have_count(0)
+    expect(latest_link.locator("time")).to_have_attribute("datetime", events[0]["observedAt"])
+    latest_link.click()
+    expect(page).to_have_url(latest_info)
     expect(page.get_by_role("heading", name="Archived title")).to_be_visible()
+    expect(selector).to_have_text("2026-12-02 10:00")
     expect(page.get_by_text("当前作品封面（当时未记录）")).to_be_visible()
     selector.click()
-    page.get_by_role("option", name="源码变更", exact=False).click()
-    expect(page).to_have_url(base + "/projects/100/history/200/info")
+    current_option.click()
+    expect(page).to_have_url(current_info)
     # Revisit a cached event after the server has merged it out of the history.
     available_events.remove(events[0])
-    selector.click()
     with page.expect_response(lambda r: r.url.endswith("/history/100") and r.status == 404):
-        page.get_by_role("option", name="恢复旧版", exact=False).click()
+        page.go_back()
     expect(page.get_by_role("alert")).to_contain_text("找不到这条采集记录")
     expect(page.get_by_role("heading", name="Archived title")).to_have_count(0)
     before = len(requests)
     page.get_by_role("link", name="返回历史列表").click()
     expect(page).to_have_url(base + "/projects/100/history")
     selector.click()
+    expect(current_option).to_have_count(1)
     expect(page.get_by_role("option", name="首次收录", exact=False)).to_be_visible()
     expect(page.get_by_role("option", name="恢复旧版", exact=False)).to_have_count(0)
     assert [query for path, query in requests[before:] if path == "/versions"] == [""]
@@ -168,6 +187,16 @@ def verify(page, base):
     page.goto(base + "/projects/100/history/999")
     page.get_by_role("link", name="返回历史列表").click()
     expect(page.get_by_text("已加载 2 条")).to_be_visible()
+    # A work with only one capture still has a fixed snapshot and a current view.
+    available_events[:] = [events[0]]
+    page.goto(current_info)
+    latest_link.click()
+    expect(page).to_have_url(latest_info)
+    expect(selector).to_have_text("2026-12-02 10:00")
+    selector.click()
+    expect(page.get_by_role("option")).to_have_count(1)
+    current_option.click()
+    expect(page).to_have_url(current_info)
 
 
 if __name__ == "__main__":

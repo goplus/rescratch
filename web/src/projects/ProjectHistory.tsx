@@ -3,49 +3,62 @@ import { Button } from "../components/ui/button";
 import { Select } from "radix-ui";
 import { UiIcon } from "../icons";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, getHistory, listHistory } from "./api";
+import { ApiError, type getHistory, listHistory } from "./api";
 import { RequestFailure } from "./presentation";
 
 const historyTime = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const reasons = { first_seen: "首次收录", content_changed: "源码变更", content_reverted: "恢复旧版" };
 const missingReasons: Record<string, string> = { missing: "缺失", bad_hash: "校验失败", lost: "归档文件丢失" };
 
-type Selection = { projectId: string; currentVersionId?: string; historyId?: string; versionId?: string; navigate: (path: string) => void };
-
-export function VersionSelector({ projectId, currentVersionId, versionId, historyId, navigate }: Selection) {
+export function useProjectHistory(projectId: string, enabled: boolean) {
   const client = useQueryClient();
   const queryKey = ["project-history", projectId];
-  const history = useInfiniteQuery({
+  const query = useInfiniteQuery({
     queryKey,
+    enabled,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => listHistory(projectId, pageParam, signal),
     getNextPageParam: last => last.data.nextMarker,
   });
+  return {
+    query,
+    latestEvent: query.data?.pages[0]?.data.items[0],
+    refresh: () => void client.resetQueries({ queryKey, exact: true }),
+  };
+}
 
-  function refresh() {
-    void client.resetQueries({ queryKey, exact: true });
-  }
+type Snapshot = Awaited<ReturnType<typeof getHistory>>["data"];
 
-  if (!history.data) {
-    if (history.error) return <RequestFailure error={history.error} retry={() => void history.refetch()} />;
+interface VersionSelectorProps {
+  history: ReturnType<typeof useProjectHistory>;
+  currentVersionId?: string;
+  historyId?: string;
+  versionId?: string;
+  selectedEvent?: Snapshot["event"];
+  onSelect: (historyId?: string) => void;
+}
+
+export function VersionSelector({
+  history, currentVersionId, historyId, versionId, selectedEvent, onSelect,
+}: VersionSelectorProps) {
+  const { query, latestEvent, refresh } = history;
+  const isCurrent = !historyId && !versionId;
+  if (isCurrent && !query.data) {
+    if (query.error) return <RequestFailure error={query.error} retry={() => void query.refetch()} />;
     return <p role="status">正在读取版本历史…</p>;
   }
-  const items = [...new Map(history.data.pages.flatMap(page => page.data.items.map(item => [item.historyId,item] as const))).values()];
-  const staleMarker = history.error instanceof ApiError && history.error.code === "INVALID_MARKER";
-  const base = `/projects/${projectId}/history`;
-  const latest = items[0];
-  const currentEventId = latest?.versionId === currentVersionId ? latest?.historyId : undefined;
-  const cachedEvent = client.getQueryData<Awaited<ReturnType<typeof getHistory>>>(["project-history-event", projectId, historyId])?.data.event;
-  if (cachedEvent && !items.some(item => item.historyId === historyId)) items.push(cachedEvent);
-  const selected = items.find(item => item.historyId === historyId);
-  const value = historyId ?? "";
-  const label = selected && selected.historyId !== currentEventId ? historyTime.format(new Date(selected.observedAt))
-    : versionId ? `源码版本 · ${versionId.slice(0, 12)}`
-    : historyId && !selected ? "采集记录" : "当前版本";
-  if (!items.length && !history.hasNextPage) return <span className="version-selector">{label}</span>;
+  const events = new Map(query.data?.pages.flatMap(page => page.data.items.map(item => [item.historyId, item] as const)));
+  if (selectedEvent) events.set(selectedEvent.historyId, selectedEvent);
+  const staleMarker = query.error instanceof ApiError && query.error.code === "INVALID_MARKER";
+  const currentEventId = latestEvent?.versionId === currentVersionId ? latestEvent?.historyId : undefined;
+  const selected = historyId ? events.get(historyId) : undefined;
+  const value = historyId ?? (isCurrent ? "current" : "");
+  const label = selected ? historyTime.format(new Date(selected.observedAt))
+    : historyId ? "采集记录" : versionId ? `源码版本 · ${versionId.slice(0, 12)}` : "当前版本";
+  if (isCurrent && !events.size && !query.hasNextPage && !query.error) return <span className="version-selector">{label}</span>;
   return (
     <div className="version-selector">
-      <Select.Root value={value} onValueChange={id => navigate(`${base}/${id}`)}>
+      <Select.Root value={value} onValueChange={id => onSelect(id === "current" ? undefined : id)}>
         <Select.Trigger asChild aria-label={`选择版本或采集记录，${label}`}>
           <Button variant="ghost" size="sm" className="version-trigger">
             <History aria-hidden="true" /><span>{label}</span><UiIcon name="chevron" />
@@ -53,18 +66,27 @@ export function VersionSelector({ projectId, currentVersionId, versionId, histor
         </Select.Trigger>
         <Select.Portal><Select.Content className="list-select-menu" position="popper" align="start" sideOffset={4} collisionPadding={8}>
           <Select.Viewport>
-              {items.map(event => <Select.Item key={event.historyId} className="list-select-item" value={event.historyId}>
-                <Select.ItemText>{event.historyId === currentEventId && "当前版本 · "}{historyTime.format(new Date(event.observedAt))} <small className="version-reason">{reasons[event.reason]} · {event.versionId.slice(0, 12)}{!event.observedComplete && " · 当时不完整"}</small></Select.ItemText>
+            {!currentEventId && <Select.Item className="list-select-item" value="current">
+              <Select.ItemText>当前版本</Select.ItemText><Select.ItemIndicator>✓</Select.ItemIndicator>
+            </Select.Item>}
+            {[...events.values()].map(event => {
+              const isCurrentEntry = event.historyId === currentEventId;
+              return <Select.Item key={event.historyId} className="list-select-item" value={isCurrentEntry ? "current" : event.historyId}>
+                <Select.ItemText>
+                  {isCurrentEntry && "当前版本 · "}{historyTime.format(new Date(event.observedAt))}{" "}
+                  <small className="version-reason">{reasons[event.reason]} · {event.versionId.slice(0, 12)}{!event.observedComplete && " · 当时不完整"}</small>
+                </Select.ItemText>
                 <Select.ItemIndicator>✓</Select.ItemIndicator>
-              </Select.Item>)}
+              </Select.Item>;
+            })}
           </Select.Viewport>
         </Select.Content></Select.Portal>
       </Select.Root>
-      {history.hasNextPage && <small>已加载 {items.length} 条</small>}
-      {staleMarker ? <RefreshNotice refresh={refresh} /> : history.error ? (
-        <RequestFailure error={history.error} retry={() => void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())} />
-      ) : history.hasNextPage && <button type="button" disabled={history.isFetching} onClick={() => void history.fetchNextPage()}>
-        {history.isFetchingNextPage ? "正在加载…" : "加载更多"}
+      {query.hasNextPage && <small>已加载 {events.size} 条</small>}
+      {staleMarker ? <RefreshNotice refresh={refresh} /> : query.error ? (
+        <RequestFailure error={query.error} retry={() => void (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch())} />
+      ) : query.hasNextPage && <button type="button" disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>
+        {query.isFetchingNextPage ? "正在加载…" : "加载更多"}
       </button>}
 
     </div>
@@ -75,7 +97,7 @@ function RefreshNotice({ refresh }: { refresh: () => void }) {
   return <p className="banner" role="alert">历史记录已更新。<button type="button" onClick={refresh}>刷新历史</button></p>;
 }
 
-export function HistoryFacts({ snapshot }: { snapshot: Awaited<ReturnType<typeof getHistory>>["data"] }) {
+export function HistoryFacts({ snapshot }: { snapshot: Snapshot }) {
   const { event, missingAssets } = snapshot;
   return <>
       <dl>
