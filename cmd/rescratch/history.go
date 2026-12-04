@@ -14,20 +14,8 @@ import (
 	api "github.com/goplus/rescratch/api/web"
 )
 
-type event struct {
-	HistoryID         int64      `json:"historyId"`
-	VersionID         string     `json:"versionId"`
-	PreviousVersionID string     `json:"previousVersionId,omitempty"`
-	ObservedAt        time.Time  `json:"observedAt"`
-	SourceModifiedAt  *time.Time `json:"sourceModifiedAt,omitempty"`
-	Reason            string     `json:"reason"`
-	ObservedComplete  bool       `json:"observedComplete"`
-}
-type historyPage struct {
-	Items      []event `json:"items"`
-	Limit      int     `json:"limit"`
-	NextMarker string  `json:"nextMarker,omitempty"`
-}
+type event = api.VersionHistoryItemResponse
+type historyPage = api.ListProjectVersionsResponse
 
 func fetchPage(ctx context.Context, client *http.Client, endpoint url.URL) (historyPage, error) {
 	var page historyPage
@@ -42,25 +30,7 @@ func fetchPage(ctx context.Context, client *http.Client, endpoint url.URL) (hist
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		var problem api.APIErrorResponse
-		_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&problem)
-		if problem.Code == "" {
-			problem.Code = "HTTP_ERROR"
-		}
-		if problem.Message == "" {
-			problem.Message = res.Status
-		}
-		if problem.RequestID != "" {
-			problem.Message += " (requestId=" + problem.RequestID + ")"
-		}
-		exit := 1
-		switch {
-		case res.StatusCode == 400:
-			exit = 2
-		case problem.Code == "PROJECT_NOT_FOUND" || problem.Code == "VERSION_NOT_FOUND":
-			exit = 3
-		}
-		return page, &cliError{exit, problem.Code, problem.Message}
+		return page, responseError(res)
 	}
 	body, err := io.ReadAll(res.Body)
 	if err != nil {
@@ -126,4 +96,29 @@ func printHistory(out io.Writer, page historyPage, asJSON bool) error {
 		return err
 	}
 	return nil
+}
+
+func responseError(res *http.Response) error {
+	var problem api.APIErrorResponse
+	_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&problem)
+	if problem.Code == "" {
+		problem.Code = "HTTP_ERROR"
+	}
+	if problem.Message == "" {
+		problem.Message = res.Status
+	}
+	if problem.Code == "INVALID_REVISION" {
+		problem.Message += "；查询整天的记录请用 log --date，按时刻选择请使用完整 RFC3339 时间"
+	}
+	if problem.RequestID != "" {
+		problem.Message += " (requestId=" + problem.RequestID + ")"
+	}
+	exit := 1
+	switch {
+	case res.StatusCode == 400 || problem.Code == "AMBIGUOUS_VERSION_PREFIX":
+		exit = 2
+	case problem.Code == "PROJECT_NOT_FOUND" || problem.Code == "VERSION_NOT_FOUND":
+		exit = 3
+	}
+	return &cliError{exit, problem.Code, problem.Message}
 }

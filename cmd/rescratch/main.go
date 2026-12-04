@@ -17,12 +17,14 @@ import (
 )
 
 const help = `用法：rescratch log <作品 ID> [选项]
+      rescratch cat <作品 ID 或版本引用> [选项]
 查询归档中的版本切换历史，按最近观察时间排序。
 
   --date YYYY-MM-DD    列出 UTC 当日全部记录
   --limit N           只取一页，最多 N 条（1–200，默认每页 50）
   --marker TOKEN      从上一页返回的游标继续
-  --json              以 JSON 输出完整版本 ID
+  --output PATH       cat 将原始源码写入指定文件（默认输出到 stdout）
+  --json              输出 JSON；cat 需同时指定 --output
   --api-url URL       服务地址（默认 http://127.0.0.1:8080）
   -h, --help          显示帮助
 
@@ -30,6 +32,8 @@ const help = `用法：rescratch log <作品 ID> [选项]
   rescratch log 100
   rescratch log 100 --date 2026-12-02 --json
   rescratch log 100 --limit 1
+  rescratch cat 382035329~1 --output project.json
+  rescratch cat 382035329@721d62b8 --output project.json --json
 `
 
 type cliError struct {
@@ -45,14 +49,21 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		_, err := io.WriteString(out, help)
 		return err
 	}
-	if args[0] != "log" {
+	command := args[0]
+	if command != "log" && command != "cat" {
 		return invalid("未知命令，请运行 rescratch --help")
 	}
-	flags := pflag.NewFlagSet("log", pflag.ContinueOnError)
+	flags := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	date := flags.String("date", "", "")
-	limit := flags.Int("limit", 50, "")
-	marker := flags.String("marker", "", "")
+	var date, marker, output string
+	var limit int
+	if command == "log" {
+		flags.StringVar(&date, "date", "", "")
+		flags.IntVar(&limit, "limit", 50, "")
+		flags.StringVar(&marker, "marker", "", "")
+	} else {
+		flags.StringVar(&output, "output", "", "")
+	}
 	asJSON := flags.Bool("json", false, "")
 	address := flags.String("api-url", "http://127.0.0.1:8080", "")
 	showHelp := flags.BoolP("help", "h", false, "")
@@ -64,17 +75,22 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if flags.NArg() != 1 {
-		return invalid("log 需要一个作品 ID，示例：rescratch log 100")
+		return invalid(command + " 需要一个作品 ID 或版本引用")
 	}
-	id, err := strconv.ParseInt(flags.Arg(0), 10, 64)
-	if err != nil || id <= 0 || strings.HasPrefix(flags.Arg(0), "+") {
+	ref := flags.Arg(0)
+	idText, rev := ref, ""
+	if i := strings.IndexAny(ref, "@~"); command == "cat" && i >= 0 {
+		idText, rev = ref[:i], ref[i:]
+	}
+	id, err := strconv.ParseInt(idText, 10, 64)
+	if err != nil || id <= 0 || strings.HasPrefix(idText, "+") {
 		return invalid("作品 ID 必须是正整数")
 	}
-	if *limit < 1 || *limit > 200 {
+	if command == "log" && (limit < 1 || limit > 200) {
 		return invalid("--limit 范围为 1–200")
 	}
 	if flags.Changed("date") {
-		if _, err := time.Parse(time.DateOnly, *date); err != nil {
+		if _, err := time.Parse(time.DateOnly, date); err != nil {
 			return invalid("--date 请使用 YYYY-MM-DD")
 		}
 	}
@@ -82,9 +98,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return invalid("--api-url 需要 HTTP 或 HTTPS 服务地址")
 	}
-	endpoint = endpoint.JoinPath("api/v1/projects", strconv.FormatInt(id, 10), "versions")
+	endpoint = endpoint.JoinPath("api/v1/projects", strconv.FormatInt(id, 10))
+	if command == "cat" {
+		if output == "" && (*asJSON || flags.Changed("output")) {
+			return invalid("cat 需要有效的 --output 路径才能写文件或输出 JSON")
+		}
+		return cat(ctx, endpoint, id, rev, output, *asJSON, out)
+	}
+	endpoint = endpoint.JoinPath("versions")
 	client := &http.Client{Timeout: 15 * time.Second}
-	page, err := loadHistory(ctx, client, endpoint, *date, *limit, *marker, *date != "" && !flags.Changed("limit"))
+	page, err := loadHistory(ctx, client, endpoint, date, limit, marker, date != "" && !flags.Changed("limit"))
 	if err != nil {
 		return err
 	}
