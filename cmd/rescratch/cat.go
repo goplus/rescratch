@@ -7,10 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	api "github.com/goplus/rescratch/api/web"
 )
@@ -22,21 +20,12 @@ func resolveVersion(ctx context.Context, project *url.URL, id int64, rev string)
 	if rev != "" {
 		endpoint.RawQuery = url.Values{"rev": {rev}}.Encode()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	body, err := openJSON(ctx, jsonClient, endpoint)
 	if err != nil {
 		return version, err
 	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return version, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return version, responseError(res)
-	}
-	if err := json.NewDecoder(res.Body).Decode(&version); err != nil {
+	defer body.Close()
+	if err := json.NewDecoder(body).Decode(&version); err != nil {
 		return version, err
 	}
 	hash, err := hex.DecodeString(version.VersionID)
@@ -75,7 +64,7 @@ func cat(ctx context.Context, project *url.URL, id int64, rev, output string, as
 		_, err = io.Copy(out, tmp)
 		return err
 	}
-	if err := tmp.publish(output); err != nil {
+	if err := tmp.publish(ctx, output); err != nil {
 		return err
 	}
 	if asJSON {

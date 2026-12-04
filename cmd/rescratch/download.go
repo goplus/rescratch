@@ -14,18 +14,16 @@ import (
 
 const downloadIdle = 30 * time.Second
 
-type progressReader struct {
-	io.Reader
+type idleReadCloser struct {
+	io.ReadCloser
 	timer *time.Timer
 	idle  time.Duration
 }
 
-func (r progressReader) Read(p []byte) (int, error) {
-	n, err := r.Reader.Read(p)
-	if n > 0 {
-		r.timer.Reset(r.idle)
-	}
-	return n, err
+func (r idleReadCloser) Read(p []byte) (int, error) {
+	r.timer.Reset(r.idle)
+	defer r.timer.Stop()
+	return r.ReadCloser.Read(p)
 }
 
 func downloadTo(parent context.Context, endpoint *url.URL, accept string, dst io.Writer, limit int64, idle time.Duration) (int64, error) {
@@ -37,12 +35,21 @@ func downloadTo(parent context.Context, endpoint *url.URL, accept string, dst io
 	}
 	req.Header.Set("Accept", accept)
 	timer := time.AfterFunc(idle, func() { cancel(fmt.Errorf("下载超过 %s 没有进展", idle)) })
-	defer timer.Stop()
 	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, err
+	timer.Stop()
+	var n int64
+	if err == nil {
+		defer res.Body.Close()
+		res.Body = idleReadCloser{res.Body, timer, idle}
+		n, err = copyDownload(res, dst, limit)
 	}
-	defer res.Body.Close()
+	if cause := context.Cause(ctx); cause != nil {
+		return n, cause
+	}
+	return n, err
+}
+
+func copyDownload(res *http.Response, dst io.Writer, limit int64) (int64, error) {
 	if res.StatusCode != http.StatusOK {
 		return 0, responseError(res)
 	}
@@ -50,20 +57,19 @@ func downloadTo(parent context.Context, endpoint *url.URL, accept string, dst io
 	if res.ContentLength > limit {
 		return 0, tooLarge
 	}
-	body := progressReader{res.Body, timer, idle}
-	n, err := io.Copy(dst, io.LimitReader(body, limit))
+	n, err := io.Copy(dst, io.LimitReader(res.Body, limit))
 	if err != nil {
 		return n, err
 	}
 	if n == limit {
 		var extra [1]byte
-		if count, err := io.ReadFull(body, extra[:]); count != 0 {
+		if count, err := io.ReadFull(res.Body, extra[:]); count != 0 {
 			return n, tooLarge
 		} else if err != io.EOF {
 			return n, err
 		}
 	}
-	return n, ctx.Err()
+	return n, nil
 }
 
 // The directory keeps partial data private while allowing the final file to inherit the caller's umask.
@@ -97,7 +103,7 @@ func (s *stagedFile) discard() {
 	os.Remove(s.dir)
 }
 
-func (s *stagedFile) publish(target string) error {
+func (s *stagedFile) publish(ctx context.Context, target string) error {
 	info, err := os.Lstat(target)
 	if err == nil && info.Mode().IsRegular() {
 		if err := s.Chmod(info.Mode().Perm()); err != nil {
@@ -106,7 +112,13 @@ func (s *stagedFile) publish(target string) error {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if err := s.Sync(); err != nil {
+		return err
+	}
 	if err := s.Close(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return os.Rename(s.Name(), target)

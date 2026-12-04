@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -50,7 +51,7 @@ func TestCommandHelpAndInvalidUsage(t *testing.T) {
 			t.Fatalf("help %v: %v", args, err)
 		}
 	}
-	for _, args := range [][]string{{"unknown"}, {"cat"}, {"log", "100", "--unknown"}, {"cat", "100", "--api-url", "file:///tmp"}, {"cat", "100", "--output="}} {
+	for _, args := range [][]string{{"unknown"}, {"cat"}, {"log", "100", "--unknown"}, {"cat", "100", "--api-url", "file:///tmp"}, {"cat", "100", "--output="}, {"export", "100", "--max-unpacked-bytes", "0"}} {
 		var out bytes.Buffer
 		err, ok := run(context.Background(), args, &out).(*cliError)
 		if !ok || err.exit != 2 || out.Len() != 0 {
@@ -67,6 +68,7 @@ func TestExitDiagnostics(t *testing.T) {
 	}{
 		{nil, 0, ""}, {fmt.Errorf("connection refused"), 1, "REQUEST_FAILED:"},
 		{invalid("bad argument"), 2, "INVALID_ARGUMENT:"}, {&cliError{3, "VERSION_NOT_FOUND", "not found"}, 3, "VERSION_NOT_FOUND:"},
+		{&cliError{4, "VERSION_INCOMPLETE", "incomplete"}, 4, "VERSION_INCOMPLETE:"},
 	} {
 		var diag bytes.Buffer
 		if code := reportError(&diag, tc.err); code != tc.code || !strings.HasPrefix(diag.String(), tc.prefix) || (code == 0 && diag.Len() != 0) {
@@ -76,19 +78,21 @@ func TestExitDiagnostics(t *testing.T) {
 }
 
 func TestLogDate(t *testing.T) {
-	for _, all := range []bool{true, false} {
+	for _, limit := range []int{200, 2} {
+		all := limit == 200
 		t.Run(fmt.Sprintf("all=%t", all), func(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				q := r.URL.Query()
-				if r.URL.Path != "/api/v1/projects/100/versions" || q.Get("date") != "2026-12-02" {
+				if r.URL.Path != "/api/v1/projects/100/versions" || q.Get("date") != "2026-12-02" || q.Get("limit") != strconv.Itoa(limit) {
 					t.Errorf("unexpected request %s", r.URL)
 				}
-				p := historyPage{Limit: 50, Items: []event{{HistoryID: 3, VersionID: "aaa"}, {HistoryID: 2, VersionID: "bbb"}}, NextMarker: "a+b/c"}
-				if !all {
-					p.Limit = 2
+				p := historyPage{Limit: limit, Items: make([]event, limit), NextMarker: "a+b/c"}
+				for i := range p.Items {
+					p.Items[i] = event{HistoryID: int64(201 - i), VersionID: "bbb"}
 				}
+				p.Items[0].VersionID = "aaa"
 				if calls == 2 {
 					if q.Get("marker") != "a+b/c" {
 						t.Errorf("incorrect cursor %q", q.Get("marker"))
@@ -116,7 +120,10 @@ func TestLogDate(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if all && (calls != 2 || len(got.Items) != 3 || got.Items[0].VersionID != got.Items[2].VersionID || got.Items[0].HistoryID == got.Items[2].HistoryID) {
+			if got.Limit != limit {
+				t.Fatalf("reported limit %d, requested %d", got.Limit, limit)
+			}
+			if all && (calls != 2 || len(got.Items) != 201 || got.Items[0].VersionID != got.Items[200].VersionID || got.Items[0].HistoryID != 201 || got.Items[200].HistoryID != 1) {
 				t.Fatalf("bad history: %+v", got)
 			}
 			if !all && (calls != 1 || got.NextMarker == "" || len(got.Items) != 2) {

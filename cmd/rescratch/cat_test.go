@@ -22,6 +22,9 @@ func TestCatPinnedSource(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/projects/100/resolve":
+			if accept := r.Header.Get("Accept"); accept != "application/json" {
+				t.Errorf("resolve Accept = %q", accept)
+			}
 			if r.URL.Query().Get("rev") != rev {
 				t.Errorf("wrong revision %q", r.URL.RawQuery)
 			}

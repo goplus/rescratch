@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -20,15 +19,16 @@ const help = `用法：rescratch log <作品 ID> [选项]
       rescratch cat <作品 ID 或版本引用> [选项]
       rescratch export <作品 ID 或版本引用> [目录] [选项]
 
-  --date YYYY-MM-DD    列出 UTC 当日全部记录
-  --limit N           只取一页，最多 N 条（1–200，默认每页 50）
-  --marker TOKEN      从上一页返回的游标继续
-  --output PATH       指定源码或 ZIP 文件路径（cat 默认输出到 stdout）
-  --allow-incomplete  export 允许缺件，缺件列表随 ZIP 保存
-  --json              输出 JSON；cat 需同时指定 --output
-  --max-bytes N       下载字节上限（cat 默认 1 GiB，export 默认 4 GiB）
-  --api-url URL       服务地址（默认 http://127.0.0.1:8080）
-  -h, --help          显示帮助
+  --date YYYY-MM-DD       列出 UTC 当日全部记录，每页取 200 条
+  --limit N               只取一页，最多 N 条（1–200，普通查询默认 50）
+  --marker TOKEN          从上一页返回的游标继续
+  --output PATH           指定源码或 ZIP 文件路径（cat 默认输出到 stdout）
+  --allow-incomplete      export 允许缺件，缺件列表随 ZIP 保存
+  --json                  输出 JSON（cat 需同时指定 --output）
+  --max-bytes N           下载字节上限（cat 默认 1 GiB，export 默认 4 GiB）
+  --max-unpacked-bytes N  export 解压后的总字节上限（默认 4 GiB）
+  --api-url URL           服务地址（默认 http://127.0.0.1:8080）
+  -h, --help              显示帮助
 
 示例：
   rescratch log 100
@@ -59,7 +59,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var date, marker, output string
-	var maxBytes int64
+	var maxBytes, maxUnpackedBytes int64
 	var limit int
 	var allowIncomplete bool
 	if command == "log" {
@@ -75,6 +75,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		flags.StringVar(&output, "output", "", "")
 		if command == "export" {
 			flags.BoolVar(&allowIncomplete, "allow-incomplete", false, "")
+			flags.Int64Var(&maxUnpackedBytes, "max-unpacked-bytes", defaultLimit, "")
 		}
 	}
 	asJSON := flags.Bool("json", false, "")
@@ -102,7 +103,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if command != "log" && maxBytes <= 0 {
 		return invalid("--max-bytes 必须是正整数")
 	}
-	if command == "log" && (limit < 1 || limit > 200) {
+	if command == "log" && (limit < 1 || limit > maxHistoryPageSize) {
 		return invalid("--limit 范围为 1–200")
 	}
 	if flags.Changed("date") {
@@ -116,10 +117,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	endpoint = endpoint.JoinPath("api/v1/projects", strconv.FormatInt(id, 10))
 	if command == "export" {
+		if maxUnpackedBytes <= 0 {
+			return invalid("--max-unpacked-bytes 必须是正整数")
+		}
 		if flags.Changed("output") && (output == "" || flags.NArg() == 2) {
 			return invalid("请指定输出目录或使用 --output 指定 ZIP 文件")
 		}
-		return exportVersion(ctx, endpoint, id, rev, flags.Arg(1), output, allowIncomplete, *asJSON, maxBytes, out)
+		return exportVersion(ctx, endpoint, id, rev, flags.Arg(1), output, allowIncomplete, *asJSON, maxBytes, maxUnpackedBytes, out)
 	}
 	if command == "cat" {
 		if output == "" && (*asJSON || flags.Changed("output")) {
@@ -128,8 +132,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cat(ctx, endpoint, id, rev, output, *asJSON, maxBytes, out)
 	}
 	endpoint = endpoint.JoinPath("versions")
-	client := &http.Client{Timeout: 15 * time.Second}
-	page, err := loadHistory(ctx, client, endpoint, date, limit, marker, date != "" && !flags.Changed("limit"))
+	allPages := date != "" && !flags.Changed("limit")
+	if allPages {
+		limit = maxHistoryPageSize
+	}
+	page, err := loadHistory(ctx, jsonClient, endpoint, date, limit, marker, allPages)
 	if err != nil {
 		return err
 	}

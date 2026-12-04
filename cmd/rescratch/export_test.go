@@ -7,11 +7,13 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,7 +25,7 @@ func TestExportCommand(t *testing.T) {
 	version := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
 	name := fmt.Sprintf("%x.svg", md5.Sum([]byte(asset)))
 	missing := strings.Repeat("d", 32) + ".wav"
-	for _, mode := range []string{"complete", "partial", "refused", "unexpected-partial", "interrupted", "truncated", "crc", "wrong-version", "wrong-source", "absent-asset", "extra", "duplicate", "bad-manifest"} {
+	for _, mode := range []string{"complete", "partial", "refused", "unexpected-partial", "interrupted", "truncated", "crc", "wrong-version", "wrong-source", "absent-asset", "extra", "duplicate", "bad-manifest", "unpacked-limit"} {
 		t.Run(mode, func(t *testing.T) {
 			m := api.ExportManifest{LayoutVersion: 1, ProjectID: 100, VersionID: version, Format: "scratch3_json", Assets: []string{name}, MissingAssets: []api.MissingAssetResponse{}}
 			if mode == "partial" || mode == "unexpected-partial" {
@@ -35,8 +37,14 @@ func TestExportCommand(t *testing.T) {
 			}
 			var buf bytes.Buffer
 			z := zip.NewWriter(&buf)
+			unpackedBytes := 0
+			method := uint16(zip.Deflate)
+			if mode == "crc" {
+				method = zip.Store
+			}
 			add := func(path, body string) {
-				w, err := z.CreateHeader(&zip.FileHeader{Name: path, Method: zip.Store})
+				unpackedBytes += len(body)
+				w, err := z.CreateHeader(&zip.FileHeader{Name: path, Method: method})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -102,13 +110,16 @@ func TestExportCommand(t *testing.T) {
 			target := filepath.Join(dir, "existing.zip")
 			args := []string{"export", "100~1", "--api-url", server.URL}
 			if mode == "complete" {
-				args = append(args, dir)
+				args = append(args, dir, "--max-unpacked-bytes", strconv.Itoa(unpackedBytes), "--max-bytes", strconv.Itoa(len(body)))
 				target = filepath.Join(dir, "100-"+version[:12]+".zip")
 			} else {
 				args = append(args, "--output", target, "--json")
 			}
 			if mode == "partial" {
 				args = append(args, "--allow-incomplete")
+			}
+			if mode == "unpacked-limit" {
+				args = append(args, "--max-unpacked-bytes", strconv.Itoa(unpackedBytes-1))
 			}
 			if err := os.WriteFile(target, []byte("previous"), 0600); err != nil {
 				t.Fatal(err)
@@ -142,6 +153,9 @@ func TestExportCommand(t *testing.T) {
 				if err == nil || string(saved) != "previous" || out.Len() != 0 {
 					t.Fatalf("failed export published data: %v", err)
 				}
+				if mode == "unpacked-limit" && !strings.Contains(err.Error(), "--max-unpacked-bytes") {
+					t.Fatal(err)
+				}
 				if mode == "refused" || mode == "unexpected-partial" {
 					if e, ok := err.(*cliError); !ok || e.exit != 4 {
 						t.Fatalf("expected incomplete error: %v", err)
@@ -153,5 +167,48 @@ func TestExportCommand(t *testing.T) {
 				t.Fatalf("unexpected temporary files: %v", files)
 			}
 		})
+	}
+}
+
+func TestExportManifestSize(t *testing.T) {
+	manifest := &zip.File{FileHeader: zip.FileHeader{Name: exportManifestPath, UncompressedSize64: maxExportManifestBytes}}
+	entries := []*zip.File{manifest}
+	if _, err := indexExportFiles(context.Background(), entries, maxExportManifestBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	manifest.UncompressedSize64++
+	if _, err := indexExportFiles(context.Background(), entries, maxExportManifestBytes+1); err == nil || !strings.Contains(err.Error(), exportManifestPath) {
+		t.Fatalf("expected manifest size error, got %v", err)
+	}
+}
+
+func TestCancelDuringZipEntry(t *testing.T) {
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	w, err := z.CreateHeader(&zip.FileHeader{Name: "project.sb", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 96 << 10
+	if _, err := w.Write(make([]byte, size)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	written := 0
+	err = readZipEntry(ctx, archive.File[0], writeFunc(func(p []byte) (int, error) {
+		written += len(p)
+		cancel()
+		return len(p), nil
+	}))
+	if !errors.Is(err, context.Canceled) || written == 0 || written >= size {
+		t.Fatalf("canceled after %d of %d bytes: %v", written, size, err)
 	}
 }

@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,7 +19,7 @@ import (
 
 func TestDownloadProgress(t *testing.T) {
 	const idle = 500 * time.Millisecond
-	for _, mode := range []string{"headers", "stalled", "progress", "declared", "chunked", "exact"} {
+	for _, mode := range []string{"headers", "stalled", "error-body", "progress", "declared", "chunked", "exact"} {
 		t.Run(mode, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch mode {
@@ -25,6 +27,10 @@ func TestDownloadProgress(t *testing.T) {
 					<-r.Context().Done()
 				case "stalled":
 					fmt.Fprint(w, "x")
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+				case "error-body":
+					w.WriteHeader(http.StatusServiceUnavailable)
 					w.(http.Flusher).Flush()
 					<-r.Context().Done()
 				case "progress":
@@ -49,7 +55,7 @@ func TestDownloadProgress(t *testing.T) {
 			var data bytes.Buffer
 			n, err := downloadTo(ctx, endpoint, "application/octet-stream", &data, 6, idle)
 			switch mode {
-			case "headers", "stalled":
+			case "headers", "stalled", "error-body":
 				if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "没有进展") {
 					t.Fatalf("idle timeout: %v", err)
 				}
@@ -63,6 +69,28 @@ func TestDownloadProgress(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type writeFunc func([]byte) (int, error)
+
+func (f writeFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestDownloadSlowLocalWrite(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "done")
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	const idle = 250 * time.Millisecond
+	var data bytes.Buffer
+	dst := writeFunc(func(p []byte) (int, error) {
+		time.Sleep(2 * idle)
+		return data.Write(p)
+	})
+	n, err := downloadTo(context.Background(), endpoint, "application/octet-stream", dst, 10, idle)
+	if err != nil || n != 4 || data.String() != "done" {
+		t.Fatalf("slow local write: %d bytes, %q, %v", n, data.String(), err)
 	}
 }
 
@@ -93,12 +121,33 @@ func TestPublishedFileModes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tmp.discard()
-		if err := tmp.publish(target); err != nil {
+		if err := tmp.publish(context.Background(), target); err != nil {
 			t.Fatal(err)
 		}
 		got, err := os.Stat(target)
 		if err != nil || got.Mode().Perm() != want {
 			t.Fatalf("target mode: %v, want %o (%v)", got, want, err)
 		}
+	}
+}
+
+func TestCanceledPublishKeepsTarget(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "output")
+	if err := os.WriteFile(target, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tmp, err := stageOutput(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmp.discard()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := tmp.publish(ctx, target); !errors.Is(err, context.Canceled) {
+		t.Fatalf("publish error: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "previous" {
+		t.Fatalf("existing output: %q, %v", got, err)
 	}
 }
