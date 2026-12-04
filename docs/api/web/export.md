@@ -17,6 +17,8 @@ GET /api/v1/projects/{projectId}/versions/{versionId}/export
 
 ## 页面与 CLI 用法
 
+`rescratch export '382035329~1' --output previous.zip` 下载上一版本。显式传入 `--allow-incomplete` 时，CLI 才发送 `allowIncomplete=true`。使用 `--json` 可以读取输出路径、版本和缺件摘要。
+
 网页在「版本与文件」按所选源码的完整 SHA-256 请求导出。提交前刷新素材状态，作品有缺件时显示数量，用户确认后才发送 `allowIncomplete=true`。浏览器收到完整响应并校验 ZIP 目录和条目 CRC 后保存文件。导出失败时在原页面提示重试。CLI 应先通过 resolve 固定源码版本，再调用导出。
 
 ```bash

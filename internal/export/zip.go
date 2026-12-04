@@ -59,9 +59,7 @@ func Prepare(plan Plan) (*Archive, error) {
 	if m.LayoutVersion != 1 || m.ProjectID <= 0 || !hex256.MatchString(m.VersionID) || m.FirstObservedAt.IsZero() {
 		return nil, errors.New("invalid export manifest")
 	}
-	switch m.Format {
-	case "scratch3_json", "scratch2_json", "sb2_zip", "scratch1_binary", "unknown":
-	default:
+	if !SupportsFormat(m.Format) {
 		return nil, errors.New("unsupported project format")
 	}
 	m.FirstObservedAt = m.FirstObservedAt.UTC()
@@ -149,6 +147,15 @@ func Prepare(plan Plan) (*Archive, error) {
 	}
 	digest := sha256.Sum256(digestInput)
 	return &Archive{files: files, manifest: manifest, etag: `W/"` + hex.EncodeToString(digest[:]) + `"`, incomplete: len(missing) > 0}, nil
+}
+
+// SupportsFormat reports whether the format is valid in an export manifest.
+func SupportsFormat(format string) bool {
+	switch format {
+	case "scratch3_json", "scratch2_json", "sb2_zip", "scratch1_binary", "unknown":
+		return true
+	}
+	return false
 }
 
 func SourcePath(format string) string {
