@@ -96,11 +96,16 @@ const historyDetailSQL = `SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE proj
  (SELECT jsonb_strip_nulls(jsonb_build_object('projectId',h.project_id,
  'event',` + historyEventProjection + `,'runId',o.run_id,
  'missingAssets',r.missing_assets,
- 'attributes',CASE WHEN a.attribute_id IS NULL THEN NULL ELSE jsonb_build_object(
- 'title',a.title,'description',a.description,'instructions',a.instructions,
+ 'attributes',CASE WHEN o.metadata_snapshot IS NULL AND a.attribute_id IS NULL THEN NULL ELSE jsonb_build_object(
+ 'title',COALESCE(o.metadata_snapshot->>'title',a.title),
+ 'description',COALESCE(o.metadata_snapshot->>'description',a.description),
+ 'instructions',COALESCE(o.metadata_snapshot->>'instructions',a.instructions),
  'thumbnailPath',CASE WHEN a.thumbnail_blob_id IS NULL THEN NULL ELSE
  '/api/v1/projects/'||h.project_id||'/thumbnail?historyId='||h.history_id END) END,
- 'metrics',CASE WHEN m.metric_id IS NULL THEN NULL ELSE jsonb_build_object(
+ 'metrics',CASE WHEN o.metadata_snapshot IS NOT NULL THEN
+ CASE WHEN jsonb_strip_nulls(o.metadata_snapshot->'stats') <> '{}'::jsonb THEN
+ (o.metadata_snapshot->'stats') || jsonb_build_object('observedAt',o.observed_at) END
+ WHEN m.metric_id IS NOT NULL THEN jsonb_build_object(
  'observedAt',mo.observed_at,'views',m.views,'loves',m.loves,'favorites',m.favorites,
  'remixes',m.remixes,'comments',m.comments) END))
 ` + historyJoins + `
@@ -234,7 +239,7 @@ func (s *PostgreSQLReader) GetThumbnail(ctx context.Context, id int64, historyID
 // CheckHistory 验证新增业务查询依赖；不检查 Storage 对象是否物理存在。
 func (s *PostgreSQLReader) CheckHistory(ctx context.Context) error {
 	const query = `SELECT h.history_id,h.previous_version_id,h.observed_at,h.upstream_modified_at,h.reason,
- o.run_id,r.status,r.missing_assets,v.project_blob_id,
+ o.run_id,o.metadata_snapshot,r.status,r.missing_assets,v.project_blob_id,
  a.valid_from,a.valid_to,a.title,a.description,a.instructions,a.thumbnail_blob_id,
  m.valid_from,m.valid_to,va.md5ext,va.status,asset.blob_id,b.byte_size,b.verification_status
  FROM mirror.version_history h

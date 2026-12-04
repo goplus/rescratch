@@ -33,7 +33,7 @@ A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 
 | `metrics` | object，可省略 | [ProjectMetricsResponse](projects.md#projectmetricsresponse)，事件时间点有效的指标 |
 | `missingAssets` | object[] | 当轮缺件快照，元素为 md5ext、reason；无缺件为 [] |
 
-属性、指标的区间使用 `[validFrom, validTo)`。没有历史值时省略，不用当前值补齐。指标 `observedAt` 是选中指标的来源观察时间，可早于内容切换时间；未知计数省略，真实 0 返回 0。历史缩略图路径携带该事件的 historyId。
+属性文本和指标优先取触发事件的观察。同一时刻的不同事件可返回各自的值。旧观察按 `[validFrom, validTo)` 查历史区间，指标 `observedAt` 可早于内容切换时间。没有历史值时省略，真实 0 返回 0。历史缩略图路径携带该事件的 historyId。
 
 ### ProjectVersionDetailResponse
 

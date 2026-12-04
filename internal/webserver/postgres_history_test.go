@@ -74,6 +74,7 @@ INSERT INTO mirror.observations VALUES
  (1001,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z','00000000-0000-0000-0000-000000000001'),
  (1002,100,repeat('b',64),'ok','2026-12-02T01:00:00Z','2026-12-01T01:00:00Z','00000000-0000-0000-0000-000000000002'),
  (1003,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T02:00:00Z','00000000-0000-0000-0000-000000000003');
+ALTER TABLE mirror.observations ADD COLUMN metadata_snapshot jsonb;
 INSERT INTO mirror.collection_run_results VALUES
  ('00000000-0000-0000-0000-000000000001',100,'partial','[{"md5ext":"dddddddddddddddddddddddddddddddd.wav","reason":"missing"}]'),
  ('00000000-0000-0000-0000-000000000002',100,'partial','[{"md5ext":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.svg","reason":"bad_hash"}]'),

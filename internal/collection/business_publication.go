@@ -63,11 +63,25 @@ func writePublication(ctx context.Context, tx *sql.Tx, run uuid.UUID, project in
 	}
 	var observation int64
 	var newest, latestSource, sameCurrentVersion bool
+	var snapshot *string
+	if metadata.Public != nil && *metadata.Public {
+		encoded, err := json.Marshal(map[string]any{
+			"title": metadata.Title, "description": metadata.Description, "instructions": metadata.Instructions,
+			"stats": metadata.Stats,
+		})
+		if err != nil {
+			return nil, err
+		}
+		value := string(encoded)
+		snapshot = &value
+	}
 	err := tx.QueryRowContext(ctx, `
 		WITH inserted AS (
 			INSERT INTO mirror.observations (project_id,run_id,observed_at,result,project_blob_id,version_id,
-			                                upstream_modified_at,error_code,repo_id,commit_id,request_count,response_bytes)
+			                                upstream_modified_at,error_code,repo_id,commit_id,metadata_snapshot,thumbnail_blob_id,
+			                                request_count,response_bytes)
 			SELECT project_id,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,
+			       $11,$12,
 			       (SELECT count(*) FROM mirror.request_attempts WHERE run_id=$2 AND project_id=$1),
 			       (SELECT COALESCE(sum(response_bytes),0) FROM mirror.request_attempts WHERE run_id=$2 AND project_id=$1)
 			FROM mirror.projects WHERE project_id=$1 RETURNING observation_id,observed_at
@@ -77,7 +91,7 @@ func writePublication(ctx context.Context, tx *sql.Tx, run uuid.UUID, project in
 			NOT EXISTS (SELECT 1 FROM mirror.observations WHERE project_id=$1 AND result='ok'
 			            AND (observed_at,observation_id)>(inserted.observed_at,inserted.observation_id)),
 			EXISTS (SELECT 1 FROM mirror.projects WHERE project_id=$1 AND current_version_id=$6)
-		FROM inserted`, project, run, result.ObservedAt, outcome, source, version, result.Modified, result.ErrorCode, repo, commit).
+		FROM inserted`, project, run, result.ObservedAt, outcome, source, version, result.Modified, result.ErrorCode, repo, commit, snapshot, thumbnail).
 		Scan(&observation, &newest, &latestSource, &sameCurrentVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -107,6 +121,10 @@ func writePublication(ctx context.Context, tx *sql.Tx, run uuid.UUID, project in
 	if newest {
 		if err := publishProjectFields(ctx, tx, project, observation, result, metadata, thumbnail); err != nil {
 			return nil, fmt.Errorf("update project fields: %w", err)
+		}
+	} else if snapshot != nil {
+		if err := rebuildProjectFieldHistory(ctx, tx, project); err != nil {
+			return nil, fmt.Errorf("rebuild project field history: %w", err)
 		}
 	}
 	return &observation, nil

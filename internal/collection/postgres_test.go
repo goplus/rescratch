@@ -50,7 +50,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := t.Context()
-	for _, name := range []string{"001_mirror.sql", "003_sync.sql", "004_storage_objects.sql", "005_collection_runs_cursor.sql", "006_thumbnail_verification.sql"} {
+	for _, name := range []string{"001_mirror.sql", "003_sync.sql", "004_storage_objects.sql", "005_collection_runs_cursor.sql", "006_thumbnail_verification.sql", "007_observation_metadata.sql"} {
 		migration, err := os.ReadFile(filepath.Join("../../migrations", name))
 		if err != nil {
 			t.Fatal(err)

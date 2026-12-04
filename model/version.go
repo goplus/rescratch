@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,12 +70,14 @@ const (
 type Observation struct {
 	RepoID             *string           `db:"repo_id"`
 	CommitID           *string           `db:"commit_id"`
-	ObservationID      int64             `db:"observation_id"`       // 内部观察 ID，主键。
-	ProjectID          int64             `db:"project_id"`           // 关联的已收录项目。
-	RunID              uuid.UUID         `db:"run_id"`               // 所属运行。
-	ObservedAt         time.Time         `db:"observed_at"`          // 本次观察时间。
-	Result             ObservationResult `db:"result"`               // 观察结果。
-	MetadataBlobID     *int64            `db:"metadata_blob_id"`     // 本次脱敏元数据 blob，可为空。
+	ObservationID      int64             `db:"observation_id"`   // 内部观察 ID，主键。
+	ProjectID          int64             `db:"project_id"`       // 关联的已收录项目。
+	RunID              uuid.UUID         `db:"run_id"`           // 所属运行。
+	ObservedAt         time.Time         `db:"observed_at"`      // 本次观察时间。
+	Result             ObservationResult `db:"result"`           // 观察结果。
+	MetadataBlobID     *int64            `db:"metadata_blob_id"` // 本次脱敏元数据 blob，可为空。
+	MetadataSnapshot   json.RawMessage   `db:"metadata_snapshot"`
+	ThumbnailBlobID    *int64            `db:"thumbnail_blob_id"`
 	ProjectBlobID      *int64            `db:"project_blob_id"`      // 本次下载的源码 blob，跳过下载时为空。
 	VersionID          *string           `db:"version_id"`           // 本次有效源码版本；跳过下载仍记录，失败时可为空。
 	UpstreamModifiedAt *time.Time        `db:"upstream_modified_at"` // Scratch history.modified。

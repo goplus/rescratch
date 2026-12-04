@@ -3,6 +3,7 @@ package collection
 import (
 	"context"
 	"crypto/md5"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -202,7 +203,7 @@ func testVersionPublication(t *testing.T, pg Postgres) {
 				}
 				result := Result{Status: model.CollectionResultComplete, RepoID: repo,
 					Source: source, Files: []File{source}, FilesComplete: true, ObservedAt: at, Modified: &at,
-					Metadata: []byte(fmt.Sprintf(`{"public":true,"stats":{"views":%d}}`, i/2))}
+					Metadata: []byte(fmt.Sprintf(`{"public":true,"title":%q,"stats":{"views":%d}}`, string(label), i/2))}
 				run := publicationRun(t, pg, project, "collecting")
 				if err := publisher.Publish(ctx, run, project, result); err != nil {
 					t.Fatal(err)
@@ -236,7 +237,7 @@ func testVersionPublication(t *testing.T, pg Postgres) {
 			}
 			wantMetrics := 2
 			if tc.name == "merged switch" {
-				wantMetrics = 1
+				wantMetrics = 3
 			}
 			var metricCount int
 			if err := pg.DB.QueryRowContext(ctx, "SELECT count(*) FROM mirror.project_metric_history WHERE project_id=$1", project).
@@ -258,6 +259,57 @@ func testVersionPublication(t *testing.T, pg Postgres) {
 				resolved, err := reader.ResolveRevision(ctx, project, webserver.Revision{At: &at})
 				if err != nil || resolved.VersionID != sources[3] {
 					t.Fatalf("historical time resolve = %+v, %v", resolved, err)
+				}
+				for i, want := range []struct {
+					title string
+					views int64
+				}{{"B", 1}, {"A", 0}, {"C", 1}, {"A", 0}} {
+					detail, err := reader.GetHistoryEvent(ctx, project, items[i].HistoryID)
+					if err != nil || detail.Attributes == nil || detail.Attributes.Title == nil || *detail.Attributes.Title != want.title ||
+						detail.Metrics == nil || detail.Metrics.Views == nil || *detail.Metrics.Views != want.views {
+						t.Fatalf("event %d: attributes=%+v metrics=%+v err=%v, want %+v", i, detail.Attributes, detail.Metrics, err, want)
+					}
+				}
+				var lateTitle string
+				err = pg.DB.QueryRowContext(ctx, `
+					SELECT title FROM mirror.project_attribute_history
+					WHERE project_id=$1 AND valid_from<=$2 AND valid_to>$2`, project, at).Scan(&lateTitle)
+				if err != nil || lateTitle != "C" {
+					t.Fatalf("late attribute interval = %q, %v", lateTitle, err)
+				}
+				var title, status string
+				var since time.Time
+				checkStatus := func(wantStatus string, wantSince time.Time) {
+					t.Helper()
+					err := pg.DB.QueryRowContext(ctx, "SELECT title,status,status_since FROM mirror.projects WHERE project_id=$1", project).
+						Scan(&title, &status, &since)
+					if err != nil || title != "B" || status != wantStatus || !since.Equal(wantSince) {
+						t.Fatalf("current title=%q status=%q since=%s err=%v", title, status, since, err)
+					}
+				}
+				checkStatus("active", t0)
+				for _, check := range []struct {
+					hour     int
+					status   string
+					since    int
+					metadata json.RawMessage
+				}{
+					{1, "active", 0, nil},
+					{3, "error", 3, nil},
+					{4, "error", 3, nil},
+					{5, "active", 5, json.RawMessage(`{"public":true,"title":"B"}`)},
+				} {
+					run := publicationRun(t, pg, project, "collecting")
+					result := Result{Status: model.CollectionResultFailed, ObservedAt: t0.Add(time.Duration(check.hour) * time.Hour),
+						ErrorCode: "PUBLIC_STATUS_UNCONFIRMED"}
+					if check.metadata != nil {
+						result.Metadata, result.ErrorCode = check.metadata, "PROJECT_FILE_FORBIDDEN"
+					}
+					if err := publisher.Publish(ctx, run, project, result); err != nil {
+						t.Fatal(err)
+					}
+					finishPublicationRun(t, pg, run)
+					checkStatus(check.status, t0.Add(time.Duration(check.since)*time.Hour))
 				}
 			case "merged switch":
 				if len(items) != 2 || heads[1] != heads[2] || latest.VersionID != sources[1] {
