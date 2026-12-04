@@ -18,12 +18,13 @@ import (
 
 const help = `用法：rescratch log <作品 ID> [选项]
       rescratch cat <作品 ID 或版本引用> [选项]
-查询归档中的版本切换历史，按最近观察时间排序。
+      rescratch export <作品 ID 或版本引用> [目录] [选项]
 
   --date YYYY-MM-DD    列出 UTC 当日全部记录
   --limit N           只取一页，最多 N 条（1–200，默认每页 50）
   --marker TOKEN      从上一页返回的游标继续
-  --output PATH       cat 将原始源码写入指定文件（默认输出到 stdout）
+  --output PATH       指定源码或 ZIP 文件路径（cat 默认输出到 stdout）
+  --allow-incomplete  export 允许缺件，缺件列表随 ZIP 保存
   --json              输出 JSON；cat 需同时指定 --output
   --api-url URL       服务地址（默认 http://127.0.0.1:8080）
   -h, --help          显示帮助
@@ -34,6 +35,7 @@ const help = `用法：rescratch log <作品 ID> [选项]
   rescratch log 100 --limit 1
   rescratch cat 382035329~1 --output project.json
   rescratch cat 382035329@721d62b8 --output project.json --json
+  rescratch export 382035329~1 --output previous.zip --json
 `
 
 type cliError struct {
@@ -50,19 +52,23 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	command := args[0]
-	if command != "log" && command != "cat" {
+	if command != "log" && command != "cat" && command != "export" {
 		return invalid("未知命令，请运行 rescratch --help")
 	}
 	flags := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var date, marker, output string
 	var limit int
+	var allowIncomplete bool
 	if command == "log" {
 		flags.StringVar(&date, "date", "", "")
 		flags.IntVar(&limit, "limit", 50, "")
 		flags.StringVar(&marker, "marker", "", "")
 	} else {
 		flags.StringVar(&output, "output", "", "")
+		if command == "export" {
+			flags.BoolVar(&allowIncomplete, "allow-incomplete", false, "")
+		}
 	}
 	asJSON := flags.Bool("json", false, "")
 	address := flags.String("api-url", "http://127.0.0.1:8080", "")
@@ -74,12 +80,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		_, err := io.WriteString(out, help)
 		return err
 	}
-	if flags.NArg() != 1 {
+	if flags.NArg() != 1 && !(command == "export" && flags.NArg() == 2) {
 		return invalid(command + " 需要一个作品 ID 或版本引用")
 	}
 	ref := flags.Arg(0)
 	idText, rev := ref, ""
-	if i := strings.IndexAny(ref, "@~"); command == "cat" && i >= 0 {
+	if i := strings.IndexAny(ref, "@~"); command != "log" && i >= 0 {
 		idText, rev = ref[:i], ref[i:]
 	}
 	id, err := strconv.ParseInt(idText, 10, 64)
@@ -99,6 +105,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return invalid("--api-url 需要 HTTP 或 HTTPS 服务地址")
 	}
 	endpoint = endpoint.JoinPath("api/v1/projects", strconv.FormatInt(id, 10))
+	if command == "export" {
+		if flags.Changed("output") && (output == "" || flags.NArg() == 2) {
+			return invalid("请指定输出目录或使用 --output 指定 ZIP 文件")
+		}
+		return exportVersion(ctx, endpoint, id, rev, flags.Arg(1), output, allowIncomplete, *asJSON, out)
+	}
 	if command == "cat" {
 		if output == "" && (*asJSON || flags.Changed("output")) {
 			return invalid("cat 需要有效的 --output 路径才能写文件或输出 JSON")
