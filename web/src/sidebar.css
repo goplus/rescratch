@@ -1,0 +1,47 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" source(none);
+@source "./components/ui";
+@theme inline {
+  --color-sidebar: var(--surface-secondary);
+  --color-sidebar-foreground: var(--text);
+  --color-sidebar-accent: var(--hover);
+  --color-sidebar-accent-foreground: var(--text);
+  --color-sidebar-border: var(--border);
+  --color-sidebar-ring: var(--text-muted);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--text);
+  --color-muted-foreground: var(--text-muted);
+  --color-ring: var(--text-muted);
+  --color-background: var(--surface);
+  --color-foreground: var(--text);
+  --color-border: var(--border);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--text);
+  --color-primary: var(--brand);
+  --color-primary-foreground: var(--brand-text);
+}
+.route-pane { display: flex; flex: 1; min-width: 0; }
+.detail-pane {
+  position: relative;
+  flex-direction: column;
+  block-size: 100dvh;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.detail-pane > .detail-content { width: 100%; padding-top: 0; }
+.detail-nav-row { display: flex; align-items: center; gap: var(--space-2); min-height: 4rem; padding: var(--space-2) var(--space-4); }
+[data-slot="sidebar-wrapper"]:has([data-collapsible="icon"]) .detail-nav-row { min-height: 3rem; }
+.detail-nav-row [data-slot="sidebar-trigger"] { margin-inline-start: -4px; }
+.detail-nav-row [data-slot="separator"] { width: 1px; height: 1rem; background: var(--border); margin-inline-end: var(--space-2); }
+.detail-nav-row ol { padding: 0; margin: 0; list-style: none; color: var(--text-muted); }
+/* Align the visible Chinese glyphs with the center of the sidebar icon. */
+.detail-nav-row [data-slot="breadcrumb-item"] { position: relative; top: -1px; }
+.detail-nav-row [aria-current="page"] { color: var(--text); }
+.detail-nav-row a { text-decoration: none; }
+.detail-nav-row a:hover { color: var(--text); text-decoration: underline; }
+[data-sidebar] { border-color: var(--border); }
+[data-sidebar="sidebar"] { border-style: solid; border-width: 0; }
+[data-slot="sidebar-container"] { border-right: 1px solid var(--border); }
+[data-sidebar="menu"] { list-style: none; margin: 0; padding: 0; }
+[data-sidebar="menu-button"] { text-decoration: none; }
+.mirror-brand { display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: .5rem; color: var(--brand-text); background: var(--brand); font-weight: 700; }

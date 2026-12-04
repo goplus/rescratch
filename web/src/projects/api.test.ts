@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { getProject, listProjects } from "./api";
+import { getHistory, getProject, listHistory, listProjects } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -55,4 +55,31 @@ it.each([{}, { items: [null], limit: 20 }, { items: [], limit: "20" }])("rejects
 it("validates nested fields before rendering details", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ projectId: 100, status: "active", title: {} })));
   await expect(getProject("100")).rejects.toThrow("数据格式");
+});
+
+it("carries history cursors unchanged and preserves int64 event identities for repeated content", async () => {
+  const event = { historyId: 1, versionId: "a".repeat(64), reason: "first_seen", observedAt: "2026-12-02T00:00:00Z", observedComplete: false };
+  const body = JSON.stringify({ items: [event, { ...event, historyId: 2 }], limit: 2 })
+    .replace('"historyId":2', '"historyId":9223372036854775807');
+  const fetch = vi.fn().mockResolvedValue(new Response(body));
+  vi.stubGlobal("fetch", fetch);
+  const { data } = await listHistory("100", "a+b/=");
+  expect(fetch.mock.calls[0][0]).toBe("/api/v1/projects/100/versions?marker=a%2Bb%2F%3D");
+  expect(data.items.map(item => item.historyId)).toEqual(["1", "9223372036854775807"]);
+});
+
+it("reads the selected event and keeps its missing assets, unknown metrics, and recorded zero", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({
+    projectId: 100,
+    event: { historyId: 300, versionId: "a".repeat(64), reason: "first_seen", observedAt: "2026-12-02T00:00:00Z", observedComplete: false },
+    metrics: { observedAt: "2026-12-02T00:00:00Z", loves: 0 },
+    missingAssets: [{ md5ext: "old.wav", reason: "missing" }],
+  }));
+  vi.stubGlobal("fetch", fetch);
+  const { data } = await getHistory("100", "300");
+  expect(fetch.mock.calls[0][0]).toBe("/api/v1/projects/100/history/300");
+  expect(data.metrics?.loves).toBe("0");
+  expect(data.metrics?.views).toBeUndefined();
+  expect(data.attributes).toBeUndefined();
+  expect(data.missingAssets).toEqual([{ md5ext: "old.wav", reason: "missing" }]);
 });

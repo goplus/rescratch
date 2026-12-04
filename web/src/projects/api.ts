@@ -28,6 +28,7 @@ const project = {
   status,
   title: optionalText,
   authorUsername: optionalText,
+  thumbnailPath: optionalText,
   currentVersion: v.optional(version),
   lastObservedAt: optionalText,
 };
@@ -82,7 +83,7 @@ export class ApiError extends Error {
 // Go encodes int64 fields as JSON numbers. Use the original decimal token so a
 // link copied from a project row still addresses that exact project.
 const int64Fields = new Set([
-  "projectId", "remixParentId", "remixRootId", "byteSize", "versionCount",
+  "projectId", "historyId", "remixParentId", "remixRootId", "byteSize", "versionCount",
   "views", "loves", "favorites", "remixes", "comments",
 ]);
 
@@ -93,20 +94,25 @@ function preserveInt64(key: string, value: unknown, context?: { source?: string 
   throw new Error("请更新浏览器以读取完整的 64 位整数。");
 }
 
-async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal) {
-  const response = await fetch(url, { signal, headers: { Accept: "application/json" } });
-  const source = response.headers.get("X-Rescratch-Data-Source");
-  const requestId = response.headers.get("X-Request-ID") ?? undefined;
+async function fetchResponse(url: string, accept: string, signal?: AbortSignal) {
+  const response = await fetch(url, { signal, headers: { Accept: accept } });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     throw new ApiError(
       response.status,
       typeof error?.message === "string" ? error.message : `HTTP ${response.status}`,
       typeof error?.code === "string" ? error.code : undefined,
-      typeof error?.requestId === "string" ? error.requestId : requestId,
-      source,
+      typeof error?.requestId === "string" ? error.requestId : response.headers.get("X-Request-ID") ?? undefined,
+      response.headers.get("X-Rescratch-Data-Source"),
     );
   }
+  return response;
+}
+
+async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal) {
+  const response = await fetchResponse(url, "application/json", signal);
+  const source = response.headers.get("X-Rescratch-Data-Source");
+  const requestId = response.headers.get("X-Request-ID") ?? undefined;
   const body = await response.text();
   const invalid = () => new ApiError(response.status, "查询服务返回的数据格式有误。", undefined, requestId, source);
   let payload: unknown;
@@ -137,4 +143,55 @@ export function listProjects(filters: ProjectFilters, signal?: AbortSignal) {
 
 export function getProject(projectId: string, signal?: AbortSignal) {
   return request(`${projectsPath}/${encodeURIComponent(projectId)}`, detail, signal);
+}
+
+const historyEvent = v.object({
+  historyId: project.projectId,
+  versionId: v.string(),
+  observedAt: v.string(),
+  previousVersionId: optionalText,
+  sourceModifiedAt: optionalText,
+  reason: v.picklist(["first_seen", "content_changed", "content_reverted"]),
+  observedComplete: v.boolean(),
+});
+const historyPage = v.object({ ...page.entries, items: v.array(historyEvent) });
+const historyDetail = v.object({
+  projectId: project.projectId,
+  event: historyEvent,
+  attributes: v.optional(v.object({ thumbnailPath: optionalText, title: optionalText, description: optionalText, instructions: optionalText })),
+  metrics: v.optional(metrics),
+  missingAssets: v.array(v.object({ md5ext: v.string(), reason: v.string() })),
+});
+
+export function listHistory(projectId: string, marker?: string, signal?: AbortSignal) {
+  const query = marker ? `?${new URLSearchParams({ marker })}` : "";
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions${query}`, historyPage, signal);
+}
+
+export function getHistory(projectId: string, historyId: string, signal?: AbortSignal) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/history/${encodeURIComponent(historyId)}`, historyDetail, signal);
+}
+
+const versionAssets = v.object({
+  version,
+  assets: v.array(v.object({
+    md5ext: v.string(),
+    status: v.picklist(["ok", "missing", "bad_hash", "lost"]),
+    contentType: optionalText,
+    downloadPath: optionalText,
+    byteSize: optionalDecimal,
+  })),
+});
+
+export function getVersionAssets(projectId: string, versionId: string, signal?: AbortSignal) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`, versionAssets, signal);
+}
+
+export async function getVersionExport(projectId: string, versionId: string, allowIncomplete: boolean, signal: AbortSignal) {
+  const path = `${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}/export`;
+  const response = await fetchResponse(allowIncomplete ? `${path}?allowIncomplete=true` : path, "application/zip", signal);
+  if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/zip") {
+    throw new Error("导出接口未返回 ZIP 文件。");
+  }
+  return response.blob();
 }

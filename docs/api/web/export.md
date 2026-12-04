@@ -17,7 +17,7 @@ GET /api/v1/projects/{projectId}/versions/{versionId}/export
 
 ## 页面与 CLI 用法
 
-规划中的页面版本详情“下载 ZIP”操作可调用本接口，当前前端尚未接入。默认不导出缺件版本；显示缺件信息后，可让用户显式选择允许缺件。CLI 应先通过 resolve 固定源码版本，再调用导出。
+网页在「版本与文件」按所选源码的完整 SHA-256 请求导出。提交前刷新素材状态，作品有缺件时显示数量，用户确认后才发送 `allowIncomplete=true`。浏览器收到完整响应并校验 ZIP 目录和条目 CRC 后保存文件。导出失败时在原页面提示重试。CLI 应先通过 resolve 固定源码版本，再调用导出。
 
 ```bash
 curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaaaaa/export' --output project.zip
