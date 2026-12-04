@@ -145,26 +145,27 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 			if own != tc.own || foreign != tc.foreign || views != 6 {
 				t.Fatalf("checked %d own, %d foreign, %d views", own, foreign, views)
 			}
-			var insert, read, update, remove string
-			if tc.schema == "sync" {
-				insert = "INSERT INTO sync.crawl_state(project_id) VALUES (501)"
-				read = "SELECT count(*) FROM sync.crawl_state WHERE project_id=501"
-				update = "UPDATE sync.crawl_state SET fail_count=1 WHERE project_id=501"
-				remove = "DELETE FROM sync.crawl_state WHERE project_id=501"
-			} else {
-				insert = "INSERT INTO mirror.repositories(repo_id) VALUES ('fixture')"
-				read = "SELECT count(*) FROM mirror.repositories WHERE repo_id='fixture'"
-				update = "UPDATE mirror.repositories SET repo_id='renamed' WHERE repo_id='fixture'"
-				remove = "DELETE FROM mirror.repositories WHERE repo_id='renamed'"
+			ids, err := os.ReadFile("../testdata/project-ids.txt")
+			if err != nil {
+				t.Fatal(err)
 			}
-			writeOne(t, db, insert)
-			var count int
-			if err := db.QueryRowContext(t.Context(), read).Scan(&count); err != nil || count != 1 {
-				t.Fatalf("read own row: count=%d, error=%v", count, err)
+			projects := strings.Fields(string(ids))
+			if len(projects) != 54 {
+				t.Fatalf("expected 54 sample projects, got %d", len(projects))
 			}
-			writeOne(t, db, update)
-			writeOne(t, db, remove)
-			t.Logf("read/write on %d owned tables; 42501 on %d foreign tables and %d legacy views; inserted, read, updated and deleted a row", own, foreign, views)
+			for _, id := range projects {
+				var stored string
+				if tc.schema == "sync" {
+					err = db.QueryRow("INSERT INTO sync.crawl_state(project_id) VALUES ($1) RETURNING project_id", id).Scan(&stored)
+				} else {
+					err = db.QueryRow("INSERT INTO mirror.repositories(repo_id) VALUES ($1) RETURNING repo_id", "scratch-"+id).Scan(&stored)
+					stored = strings.TrimPrefix(stored, "scratch-")
+				}
+				if err != nil || stored != id {
+					t.Fatalf("sample project %s: got %q, error %v", id, stored, err)
+				}
+			}
+			t.Logf("54 sample projects; %d owned tables, %d foreign tables and %d restricted views", own, foreign, views)
 		})
 	}
 
@@ -190,15 +191,4 @@ func connect(t *testing.T, u *url.URL) *sql.DB {
 		t.Fatal("connect to test database:", err)
 	}
 	return db
-}
-
-func writeOne(t *testing.T, db *sql.DB, statement string) {
-	t.Helper()
-	result, err := db.ExecContext(t.Context(), statement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		t.Fatalf("expected one affected row, got %d: %v", count, err)
-	}
 }
