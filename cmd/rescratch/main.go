@@ -26,6 +26,7 @@ const help = `用法：rescratch log <作品 ID> [选项]
   --output PATH       指定源码或 ZIP 文件路径（cat 默认输出到 stdout）
   --allow-incomplete  export 允许缺件，缺件列表随 ZIP 保存
   --json              输出 JSON；cat 需同时指定 --output
+  --max-bytes N       下载字节上限（cat 默认 1 GiB，export 默认 4 GiB）
   --api-url URL       服务地址（默认 http://127.0.0.1:8080）
   -h, --help          显示帮助
 
@@ -58,6 +59,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var date, marker, output string
+	var maxBytes int64
 	var limit int
 	var allowIncomplete bool
 	if command == "log" {
@@ -65,6 +67,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		flags.IntVar(&limit, "limit", 50, "")
 		flags.StringVar(&marker, "marker", "", "")
 	} else {
+		defaultLimit := int64(1 << 30)
+		if command == "export" {
+			defaultLimit = 4 << 30
+		}
+		flags.Int64Var(&maxBytes, "max-bytes", defaultLimit, "")
 		flags.StringVar(&output, "output", "", "")
 		if command == "export" {
 			flags.BoolVar(&allowIncomplete, "allow-incomplete", false, "")
@@ -92,6 +99,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil || id <= 0 || strings.HasPrefix(idText, "+") {
 		return invalid("作品 ID 必须是正整数")
 	}
+	if command != "log" && maxBytes <= 0 {
+		return invalid("--max-bytes 必须是正整数")
+	}
 	if command == "log" && (limit < 1 || limit > 200) {
 		return invalid("--limit 范围为 1–200")
 	}
@@ -109,13 +119,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if flags.Changed("output") && (output == "" || flags.NArg() == 2) {
 			return invalid("请指定输出目录或使用 --output 指定 ZIP 文件")
 		}
-		return exportVersion(ctx, endpoint, id, rev, flags.Arg(1), output, allowIncomplete, *asJSON, out)
+		return exportVersion(ctx, endpoint, id, rev, flags.Arg(1), output, allowIncomplete, *asJSON, maxBytes, out)
 	}
 	if command == "cat" {
 		if output == "" && (*asJSON || flags.Changed("output")) {
 			return invalid("cat 需要有效的 --output 路径才能写文件或输出 JSON")
 		}
-		return cat(ctx, endpoint, id, rev, output, *asJSON, out)
+		return cat(ctx, endpoint, id, rev, output, *asJSON, maxBytes, out)
 	}
 	endpoint = endpoint.JoinPath("versions")
 	client := &http.Client{Timeout: 15 * time.Second}

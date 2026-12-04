@@ -10,9 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -20,7 +18,7 @@ import (
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
-func exportVersion(ctx context.Context, project *url.URL, id int64, rev, dir, output string, allowIncomplete, asJSON bool, out io.Writer) error {
+func exportVersion(ctx context.Context, project *url.URL, id int64, rev, dir, output string, allowIncomplete, asJSON bool, maxBytes int64, out io.Writer) error {
 	version, err := resolveVersion(ctx, project, id, rev)
 	if err != nil {
 		return err
@@ -32,27 +30,12 @@ func exportVersion(ctx context.Context, project *url.URL, id int64, rev, dir, ou
 	if allowIncomplete {
 		endpoint.RawQuery = "allowIncomplete=true"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	tmp, err := stageOutput(output)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Accept", "application/zip")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return responseError(res)
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(output), ".rescratch-export-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	size, err := io.Copy(tmp, res.Body)
+	defer tmp.discard()
+	size, err := downloadTo(ctx, endpoint, "application/zip", tmp, maxBytes, downloadIdle)
 	if err != nil {
 		return err
 	}
@@ -63,13 +46,10 @@ func exportVersion(ctx context.Context, project *url.URL, id int64, rev, dir, ou
 	if len(manifest.MissingAssets) != 0 && !allowIncomplete {
 		return &cliError{4, "VERSION_INCOMPLETE", "版本缺件，可用 --allow-incomplete 导出"}
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), output); err != nil {
+	if err := tmp.publish(output); err != nil {
 		return err
 	}
 	if asJSON {

@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -48,38 +46,19 @@ func resolveVersion(ctx context.Context, project *url.URL, id int64, rev string)
 	return version, nil
 }
 
-func cat(ctx context.Context, project *url.URL, id int64, rev, output string, asJSON bool, out io.Writer) error {
+func cat(ctx context.Context, project *url.URL, id int64, rev, output string, asJSON bool, maxBytes int64, out io.Writer) error {
 	version, err := resolveVersion(ctx, project, id, rev)
 	if err != nil {
 		return err
 	}
 	endpoint := project.JoinPath("versions", version.VersionID, "raw")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	tmp, err := stageOutput(output)
 	if err != nil {
 		return err
 	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return responseError(res)
-	}
-
-	// Stage even stdout so an interrupted or mismatched response never becomes source output.
-	dir := ""
-	if output != "" {
-		dir = filepath.Dir(output)
-	}
-	tmp, err := os.CreateTemp(dir, ".rescratch-cat-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
+	defer tmp.discard()
 	sum := sha256.New()
-	size, err := io.Copy(io.MultiWriter(tmp, sum), res.Body)
+	size, err := downloadTo(ctx, endpoint, "application/octet-stream", io.MultiWriter(tmp, sum), maxBytes, downloadIdle)
 	if err != nil {
 		return err
 	}
@@ -96,10 +75,7 @@ func cat(ctx context.Context, project *url.URL, id int64, rev, output string, as
 		_, err = io.Copy(out, tmp)
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), output); err != nil {
+	if err := tmp.publish(output); err != nil {
 		return err
 	}
 	if asJSON {
