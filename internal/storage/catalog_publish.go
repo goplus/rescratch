@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/model"
+	"github.com/lib/pq"
 )
 
 func (objects *Objects) publish(ctx context.Context, publisher, key string, id int64, p catalog.Publication) (catalog.Receipt, bool, error) {
@@ -186,10 +187,19 @@ func writeVersion(ctx context.Context, tx *sql.Tx, id int64, p catalog.Publicati
 	if err != nil {
 		return nil, err
 	}
+	assetNames := make([]string, len(p.Assets))
+	for i, asset := range p.Assets {
+		assetNames[i] = asset.MD5Ext
+	}
+	var omittedAsset bool
 	err = tx.QueryRowContext(ctx, `SELECT (SELECT commit_id FROM mirror.project_versions WHERE project_id=$1 AND version_id=$2),
- EXISTS(SELECT 1 FROM mirror.observations WHERE project_id=$1 AND result='ok' AND observed_at>$3)`, id, version, p.ObservedAt).Scan(&previous, &late)
+ EXISTS(SELECT 1 FROM mirror.observations WHERE project_id=$1 AND result='ok' AND observed_at>$3),
+ EXISTS(SELECT 1 FROM mirror.project_version_assets WHERE project_id=$1 AND version_id=$2 AND md5ext <> ALL($4::text[]))`, id, version, p.ObservedAt, pq.Array(assetNames)).Scan(&previous, &late, &omittedAsset)
 	if err != nil {
 		return nil, err
+	}
+	if omittedAsset {
+		return nil, ErrInvalidArgument
 	}
 	files := p.Snapshot.Files
 	if p.Snapshot.Kind == "reuse" {

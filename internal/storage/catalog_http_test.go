@@ -177,12 +177,20 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	if partial.FilesComplete == nil || *partial.FilesComplete || len(partial.MissingAssets) != 1 {
 		t.Fatalf("partial receipt: %+v", partial)
 	}
+	// A missing reference still belongs to this source version on later publications.
+	p.Status = "complete"
+	p.Assets = nil
+	publish("repair", 400)
+	send("GET", base+"/publications/repair", "sync-token", nil, "", 404)
+	if err = json.Unmarshal(send("GET", base+"/sync-state", "sync-token", nil, "", 200), &state); err != nil || state.Current == nil || state.Current.Complete || len(state.Current.Assets) != 1 || state.Current.Assets[0].MD5Ext != assetFile.Path || state.Current.Assets[0].Status != "missing" {
+		t.Fatalf("omitted asset changed published state: %+v, %v", state.Current, err)
+	}
 	if _, err = objects.Upload(t.Context(), repo, sha, md, assetFile.Size, bytes.NewReader(assetBytes)); err != nil {
 		t.Fatal(err)
 	}
 	p.Status = "complete"
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
-	p.Assets[0] = catalog.Asset{MD5Ext: assetFile.Path, Status: "ok", Object: &catalog.Object{SHA256: sha, Size: assetFile.Size}}
+	p.Assets = []catalog.Asset{{MD5Ext: assetFile.Path, Status: "ok", Object: &catalog.Object{SHA256: sha, Size: assetFile.Size}}}
 	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []model.RepositoryFile{file, assetFile}}
 	repaired := publish("repair", 201)
 	if repaired.FilesComplete == nil || !*repaired.FilesComplete || *repaired.VersionID != *partial.VersionID || *repaired.CommitID == *partial.CommitID || repaired.HistoryID != nil {
