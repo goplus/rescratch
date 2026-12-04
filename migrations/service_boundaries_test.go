@@ -27,7 +27,8 @@ func TestServiceRoleIsolation(t *testing.T) {
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
 	syncRole, gitRole := "sync_"+suffix, "git_"+suffix
 	syncPassword, gitPassword := uuid.NewString(), uuid.NewString()
-	for _, login := range []struct{ name, password string }{{syncRole, syncPassword}, {gitRole, gitPassword}} {
+	legacyRole, legacyPassword := "legacy_"+suffix, uuid.NewString()
+	for _, login := range []struct{ name, password string }{{syncRole, syncPassword}, {gitRole, gitPassword}, {legacyRole, legacyPassword}} {
 		name := pq.QuoteIdentifier(login.name)
 		if _, err := admin.ExecContext(t.Context(), "CREATE ROLE "+name+" LOGIN PASSWORD "+pq.QuoteLiteral(login.password)); err != nil {
 			t.Fatal("create test login:", err)
@@ -57,11 +58,37 @@ func TestServiceRoleIsolation(t *testing.T) {
 	if err != nil || len(paths) == 0 {
 		t.Fatal("find migration files:", err)
 	}
+	legacyURL := dbURL
+	legacyURL.User = url.UserPassword(legacyRole, legacyPassword)
+	legacy := connect(t, &legacyURL)
+	checkLegacy := func(t *testing.T) {
+		t.Helper()
+		for _, stmt := range []string{"SELECT * FROM mirror.collection_runs LIMIT 0", "SELECT project_id FROM mirror.crawl_state LIMIT 0"} {
+			if _, err := legacy.ExecContext(t.Context(), stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+		for _, stmt := range []string{"SELECT fail_count FROM mirror.crawl_state LIMIT 0", "UPDATE mirror.crawl_state SET fail_count=0 WHERE false"} {
+			_, err := legacy.ExecContext(t.Context(), stmt)
+			var denied *pq.Error
+			if !errors.As(err, &denied) || denied.Code != "42501" {
+				t.Fatalf("%s: expected permission denied, got %v", stmt, err)
+			}
+		}
+	}
 	for _, name := range paths {
+		if name == "006_service_boundaries.sql" {
+			role := pq.QuoteIdentifier(legacyRole)
+			if _, err := owner.ExecContext(t.Context(), "GRANT USAGE ON SCHEMA mirror TO "+role+"; GRANT SELECT ON mirror.collection_runs TO "+role+"; GRANT SELECT(project_id) ON mirror.crawl_state TO "+role); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("legacy_before_upgrade", checkLegacy)
+		}
 		if _, err := owner.ExecContext(t.Context(), migrationSQL(t, name)); err != nil {
 			t.Fatalf("apply %s: %v", name, err)
 		}
 	}
+	t.Run("legacy_after_upgrade", checkLegacy)
 	grants := strings.NewReplacer("rescratch_sync", syncRole, "rescratch_git", gitRole).Replace(migrationSQL(t, "../config/service-grants.sql"))
 	if _, err := owner.ExecContext(t.Context(), grants); err != nil {
 		t.Fatal(err)
