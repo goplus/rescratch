@@ -63,14 +63,21 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 		streamIdleTimeout: 30 * time.Second,
 	}
 	s.history, _ = reader.(HistoryReader)
+	s.exports, _ = reader.(ExportReader)
+	s.admin, _ = reader.(AdminReader)
 	for _, option := range options {
 		option(s)
 	}
 	if s.archive != nil && reflect.ValueOf(s.archive).Kind() == reflect.Pointer && reflect.ValueOf(s.archive).IsNil() {
 		return nil, errors.New("blob reader must not be a typed nil")
 	}
+	if s.authorizer != nil && reflect.ValueOf(s.authorizer).Kind() == reflect.Pointer && reflect.ValueOf(s.authorizer).IsNil() {
+		return nil, errors.New("administrator authorizer must not be a typed nil")
+	}
 	mux := http.NewServeMux()
 	if !preview {
+		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/export", s.exportVersion)
+		mux.Handle("/api/v1/admin/", s.adminHandler())
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions", s.query(s.historyList))
 		mux.HandleFunc("/api/v1/projects/{projectId}/resolve", s.query(s.resolve))
 		mux.HandleFunc("/api/v1/projects/{projectId}/history/{historyId}", s.query(s.historyDetail))
@@ -104,15 +111,20 @@ type server struct {
 	reader            ProjectReader
 	history           HistoryReader
 	archive           BlobReader
+	exports           ExportReader
+	admin             AdminReader
+	authorizer        AdminAuthorizer
 	preview           bool
 	queryTimeout      time.Duration
 	streamIdleTimeout time.Duration
+	readyCache        queryCache[struct{}]
+	statsCache        queryCache[api.GetRunRequestStatsResponse]
 }
 
 // query 只约束业务查询；文件 handler 为定位查询单独创建短上下文。
 func (s *server) query(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
+		ctx, cancel := context.WithTimeoutCause(r.Context(), s.queryTimeout, errServerQueryTimeout)
 		defer cancel()
 		next(w, r.WithContext(ctx))
 	}
@@ -295,19 +307,36 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	if !getOnly(w, r) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeoutCause(r.Context(), 3*time.Second, errServerQueryTimeout)
 	defer cancel()
-	if err := s.reader.Check(ctx); err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")
 		return
 	}
-	if s.history != nil {
-		if err := s.history.CheckHistory(ctx); err != nil {
-			s.readError(w, r, err)
-			return
-		}
-	}
 	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+// checkReady 五秒内复用探针结果，并将并发探针合并为同一次依赖检查。
+func (s *server) checkReady(ctx context.Context) error {
+	_, err := s.readyCache.load(ctx, "ready", 1, 5*time.Second, func(ctx context.Context) (struct{}, error) {
+		checks := []func(context.Context) error{s.reader.Check}
+		if s.history != nil {
+			checks = append(checks, s.history.CheckHistory)
+		}
+		if s.exports != nil {
+			checks = append(checks, s.exports.CheckExport)
+		}
+		if s.admin != nil {
+			checks = append(checks, s.admin.CheckAdmin)
+		}
+		for _, check := range checks {
+			if err := check(ctx); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, status int, code, message string) {

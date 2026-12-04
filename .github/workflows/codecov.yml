@@ -17,10 +17,6 @@ jobs:
     if: github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     steps:
-      # Use the trusted base repository checkout. Only the report comes from the CI run.
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: go-coverage
@@ -40,12 +36,31 @@ jobs:
             -f state=open -f "head=$HEAD_OWNER:$HEAD_BRANCH" \
             --jq 'first(.[] | select(.head.sha == env.HEAD_SHA) |
               "number=\(.number)\nbranch=\(if .head.repo.full_name == .base.repo.full_name then .head.ref else .head.label end)")' >> "$GITHUB_OUTPUT"
+      # Run the default branch script; fetch the tested commit only as data.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare file list and line-fix data for the tested commit
+        if: github.event.workflow_run.event == 'push' || steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_SHA: ${{ github.event.workflow_run.head_sha }}
+          GIT_DIR: ${{ github.workspace }}/.git
+          GIT_WORK_TREE: ${{ runner.temp }}/codecov-source
+          GIT_INDEX_FILE: ${{ runner.temp }}/codecov-source.index
+        run: python3 .github/scripts/codecov-source.py
       - uses: codecov/codecov-action@v7
         if: github.event.workflow_run.event == 'push' || steps.pr.outputs.number != ''
+        env:
+          GIT_DIR: ${{ github.workspace }}/.git
+          GIT_WORK_TREE: ${{ runner.temp }}/codecov-source
+          GIT_INDEX_FILE: ${{ runner.temp }}/codecov-source.index
         with:
+          working-directory: ${{ runner.temp }}/codecov-source
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ runner.temp }}/go-coverage/coverage.txt
           disable_search: true
+          plugins: noop
           override_commit: ${{ github.event.workflow_run.head_sha }}
           override_branch: ${{ steps.pr.outputs.branch || github.event.workflow_run.head_branch }}
           override_pr: ${{ steps.pr.outputs.number }}
@@ -63,6 +78,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Read the Codecov patch target
+        run: |
+          target=$(yq -er '.coverage.status.patch.default.target' .github/codecov.yml)
+          echo "PATCH_COVERAGE_TARGET=$target" >> "$GITHUB_ENV"
       - uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ needs.upload.outputs.pr }}

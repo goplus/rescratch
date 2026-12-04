@@ -13,7 +13,54 @@ import (
 	api "github.com/goplus/rescratch/api/web"
 )
 
-const historyTestSchema = queryTestSchema + `
+const historyTestSchema = `
+SET LOCAL TIME ZONE 'UTC';
+CREATE SCHEMA mirror;
+CREATE TABLE mirror.projects (
+ project_id bigint PRIMARY KEY, title text, description text, instructions text,
+ author_username text, remix_parent_id bigint, remix_root_id bigint,
+ created_at timestamptz, shared_at timestamptz, first_seen_at timestamptz,
+ last_observed_at timestamptz, status text, current_version_id char(64));
+CREATE TABLE mirror.project_versions (
+ project_id bigint, version_id char(64), format text, byte_size bigint,
+ first_seen_at timestamptz, asset_count integer, missing_asset_count integer, complete boolean,
+ PRIMARY KEY(project_id,version_id));
+CREATE TABLE mirror.observations (
+ observation_id bigint PRIMARY KEY, project_id bigint, version_id char(64), result text,
+ observed_at timestamptz, upstream_modified_at timestamptz);
+CREATE INDEX observations_project_idx ON mirror.observations(project_id,observed_at DESC);
+CREATE INDEX observations_project_version_ok_idx
+ ON mirror.observations(project_id,version_id,observed_at DESC,observation_id DESC)
+ INCLUDE(upstream_modified_at) WHERE result='ok';
+CREATE TABLE mirror.project_metric_history (
+ metric_id bigint PRIMARY KEY, project_id bigint, valid_to timestamptz,
+ source_observation_id bigint, views bigint, loves bigint, favorites bigint, remixes bigint, comments bigint);
+CREATE TABLE mirror.project_attribute_history (
+ attribute_id bigint PRIMARY KEY, project_id bigint, valid_from timestamptz, valid_to timestamptz,
+ title text, description text, instructions text, thumbnail_blob_id bigint);
+INSERT INTO mirror.projects(project_id,title,status,current_version_id,first_seen_at,last_observed_at,remix_parent_id) VALUES
+ (100,'Alpha 100%_ game','active',repeat('a',64),'2026-12-02T00:00:00Z','2026-12-02T02:00:00Z',9999),
+ (200,'alpha partial','gone',repeat('a',64),NULL,NULL,NULL),
+ (300,NULL,'error',NULL,NULL,NULL,NULL);
+UPDATE mirror.projects SET description = 'Project details', instructions = '',
+ author_username = 'author-100', remix_root_id = 8888,
+ created_at = '2026-12-01T00:00:00Z', shared_at = '2026-12-01T01:00:00Z'
+ WHERE project_id = 100;
+INSERT INTO mirror.project_versions VALUES
+ (100,repeat('a',64),'scratch3_json',2147483648,'2026-12-02T00:00:00Z',2,0,true),
+ (100,repeat('b',64),'scratch3_json',12,'2026-12-02T01:00:00Z',2,1,false),
+ (200,repeat('a',64),'scratch2_json',12,'2026-12-02T01:00:00Z',2,1,false);
+INSERT INTO mirror.observations VALUES
+ (1,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z'),
+ (2,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:00:00Z'),
+ (3,100,repeat('b',64),'ok','2026-12-02T03:00:00Z','2026-12-01T03:00:00Z'),
+ (4,100,repeat('a',64),'gone','2026-12-02T04:00:00Z','2026-12-01T04:00:00Z'),
+ (5,100,repeat('a',64),'error','2026-12-02T05:00:00Z','2026-12-01T05:00:00Z'),
+ (6,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T01:30:00Z');
+INSERT INTO mirror.project_metric_history VALUES
+ (1,100,'2026-12-02T02:00:00Z',1,10,1,0,0,NULL),
+ (2,100,NULL,2,0,2,0,0,NULL);
+
 ALTER TABLE mirror.observations ADD COLUMN run_id uuid;
 ALTER TABLE mirror.project_versions ADD COLUMN project_blob_id bigint;
 ALTER TABLE mirror.project_metric_history ADD COLUMN valid_from timestamptz;

@@ -1,6 +1,6 @@
 // Package model 定义 Scratch Mirror M1 的持久化数据模型。
 //
-// 结构体与设计文档中的十四张表对应，db tag 表示列名，不绑定 ORM。
+// 结构体与 mirror 迁移中的表对应，db tag 表示列名，不绑定 ORM。
 // SQL NULL 使用指针表示，时间统一使用 UTC；HTTP DTO 由接口层另行定义。
 // 源码和素材字节保存在 Kodo，模型只保存索引、引用和历史。
 package model
@@ -49,11 +49,12 @@ const (
 
 // ControlEvent 定义 control_events JSONB 内部格式，沿用设计文档的 snake_case 键。
 type ControlEvent struct {
-	At          time.Time     `json:"at"`           // 动作发生时间。
-	Action      ControlAction `json:"action"`       // 控制动作。
-	Reason      string        `json:"reason"`       // 触发原因。
-	PreviousRPS float64       `json:"previous_rps"` // 调整前请求速率。
-	NewRPS      float64       `json:"new_rps"`      // 调整后请求速率，暂停时为 0。
+	At          time.Time     `json:"at"`                  // 动作发生时间。
+	Action      ControlAction `json:"action"`              // 控制动作。
+	Reason      string        `json:"reason"`              // 触发原因。
+	PreviousRPS float64       `json:"previous_rps"`        // 调整前请求速率。
+	NewRPS      float64       `json:"new_rps"`             // 调整后请求速率，暂停时为 0。
+	ResumeAt    *time.Time    `json:"resume_at,omitempty"` // 上游允许恢复请求的时间，仅暂停事件填写。
 }
 
 // CollectionResultStatus 表示单项目在本轮中的任务状态。

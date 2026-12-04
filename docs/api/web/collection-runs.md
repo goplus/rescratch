@@ -1,0 +1,103 @@
+# 管理端采集运行 API
+
+用于运行列表、采集报告、失败/缺件排查和请求成本统计。查询真实业务表，不触发 Scratch 请求或手动重采。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/webserver/admin.go)、[PostgreSQL 只读查询](../../../internal/webserver/postgres_admin.go)。
+
+## 管理认证
+
+所有 `/api/v1/admin/*` 路由先校验 `Authorization: Bearer <token>`，再处理参数和查询。
+
+- 命令行服务从环境变量 `RESCRATCH_ADMIN_TOKEN` 读取 token，不接受 URL、命令行 token 值或 JSON 正文传入凭据。
+- token 长度为 16～4096 字节，不能包含空格、制表符或换行；Authorization 长度上限为 `Bearer ` 前缀长度加 4096 字节。部署应生成足够随机的 token，长度校验不代表随机性验证。
+- 未配置时管理接口拒绝访问，返回 401。显式配置为空、长度不在上述范围或包含上述空白字符的 token 会使启动失败，错误不回显内容。
+- 缺少/错误/重复 Authorization 返回 `401 UNAUTHENTICATED`，带 `WWW-Authenticate: Bearer`。内存 token 比较使用定长摘要和常量时间比较。
+- 默认配置 token 代表管理员身份。同服务可注入 AdminAuthorizer，身份有效但无管理权限时返回 `403 PERMISSION_DENIED`，认证依赖故障返回 503。
+- 正式部署通过 HTTPS 提供服务，TLS 可在部署网关终止；本地仍默认监听 127.0.0.1。内容域 handler 不挂载管理路由。
+
+以下命令假定当前终端已安全设置 RESCRATCH_ADMIN_TOKEN；不要把实际 token 粘贴进日志、Issue 或代码。
+
+```bash
+curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" 'http://127.0.0.1:8080/api/v1/admin/collection-runs?limit=20'
+```
+
+所有接口仅支持 GET，响应 JSON 使用 no-store。runId 必须为非零、带连字符的小写标准 UUID；没有查询正文，不接受未知/重复参数。
+
+## 运行列表与详情
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| GET /api/v1/admin/collection-runs | 管理端运行列表，查看每轮规模、进度和结果 |
+| GET /api/v1/admin/collection-runs/{runId} | 查看单轮的状态计数和限速/暂停事件 |
+
+运行列表参数：limit 默认 50，1～200；marker 首页省略或为空，后续原样回传 nextMarker，最多 4096 字符。按 `(startedAt DESC, runId DESC)` 排序，游标包含两项排序键。运行详情不接受查询参数。
+
+运行列表返回 `{"items": [...], "limit": 50, "nextMarker": "..."}`，无结果为 []，末页省略 nextMarker；详情直接返回下面的运行对象。
+
+| 字段 | JSON 类型 | 数据来源/含义 |
+| --- | --- | --- |
+| runId | string(uuid) | 运行身份 |
+| configSha256 | string | 本轮固定样本配置摘要 |
+| configuredProjectCount | integer(int64) | 配置样本数量 |
+| status | string | running / succeeded / failed / cancelled |
+| startedAt | string(date-time) | 运行开始时间 |
+| finishedAt | string(date-time)，可省略 | 尚未结束时省略 |
+| pendingCount / collectingCount | integer(int64) | 逐项结果表中的待处理/处理中数量 |
+| completeCount / partialCount | integer(int64) | 完整/确认缺件的数量 |
+| inaccessibleCount / failedCount | integer(int64) | 不可访问/处理失败的数量 |
+| throttleCount / pauseCount | integer(int64) | 本轮记录的降速/暂停次数 |
+| controlEvents | object[] | 按存储顺序返回控制事件，没有为 [] |
+
+六种状态计数从 collection_run_results 聚合，正常初始化后合计为 configuredProjectCount；不按成功率倒推数量。控制事件字段为 at、action、reason、previousRps、newRps，action 为 throttle / pause / resume。未记录的 at、previousRps、newRps 省略；真实速率 0 保留，不补造零时间或零速率。响应不返回配置路径、内部 notes、对象位置或 token。
+
+## 运行内项目结果
+
+```text
+GET /api/v1/admin/collection-runs/{runId}/results
+```
+
+| 查询参数 | 类型/默认值 | 含义 |
+| --- | --- | --- |
+| status | string，可选 | pending / collecting / complete / partial / inaccessible / failed；空串等同省略 |
+| limit | integer，默认 50 | 1～200，显式空值无效 |
+| marker | string，可选 | 绑定 runId 与 status，不能跨轮次、筛选条件或与运行列表混用 |
+
+按 projectId 升序，返回 items、limit 及有下一页才出现的 nextMarker。项目可以尚未出现在公开项目列表，例如首次返回 404 的样本仍可在本轮结果中找到。
+
+每项字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
+
+结果取当轮事实，后续补件不改写历史 missingAssets，不用当前版本完整性覆盖旧轮次。
+
+## 请求审计统计
+
+```text
+GET /api/v1/admin/collection-runs/{runId}/request-stats
+```
+
+不接受查询参数，返回 runId 和 items。仅返回实际存在的 endpointKind 分组，按名称排序；整轮无请求时 items=[]，不补造空分组。
+
+| 字段 | JSON 类型 | 口径 |
+| --- | --- | --- |
+| endpointKind | string | metadata / project_file / asset / asset_backup / thumbnail |
+| requestCount | integer(int64) | 实际请求次数，包含重试 |
+| status2xxCount / status404Count / status429Count / status5xxCount | integer(int64) | 对应 HTTP 状态的尝试数；未知状态不归入任何组 |
+| firstByteP50Ms / firstByteP95Ms | integer(int64) 或 null | 有效首字节耗时的离散分位数 |
+| durationP50Ms / durationP95Ms | integer(int64) 或 null | 有效总耗时的离散分位数 |
+| responseBytes | integer(int64) | 已知响应字节之和，未知项不计；无已知项为 0，不表示每次请求实际零字节 |
+| retryCount | integer(int64) | retry_number > 0 的尝试数，不累加重试序号 |
+
+分位数使用 PostgreSQL percentile_disc，排除 NULL/无效负值；四个分位数字段始终返回，无样本为 null，实测 0 毫秒为 0。首字节与总耗时分别计算，不用一个字段推断另一个。响应不返回审计目标、上游 URL、token 或原始错误文本。
+
+为避免刷新重复排序，同一服务内按 runId 缓存成功统计 5 秒、查询错误（包括服务端 10 秒超时）1 秒，最多保存 128 个键，同键并发查询共用一次计算。客户端取消或客户端期限不进入缓存。新写入的审计可在缓存到期后出现，因此本接口允许最多约 5 秒延迟；运行列表与项目结果不使用统计缓存。缓存首次/到期计算仍扫描该轮全部审计，不截断样本或伪造分位数，后续大规模运行可再由采集工作线预计算。
+
+## 错误与对接
+
+| HTTP | code | 条件 |
+| --- | --- | --- |
+| 400 | INVALID_ARGUMENT | UUID、状态、limit、未知/重复参数无效 |
+| 400 | INVALID_MARKER | 游标格式、资源或筛选条件不匹配 |
+| 401 | UNAUTHENTICATED | 无有效认证或未配置鉴权 |
+| 403 | PERMISSION_DENIED | 身份有效但无管理权限 |
+| 404 | COLLECTION_RUN_NOT_FOUND | 指定运行不存在 |
+| 405 | METHOD_NOT_ALLOWED | GET 之外方法，认证通过后判断 |
+| 503 | SERVICE_UNAVAILABLE | 查询适配未装配、数据库/认证依赖故障或超时 |
+
+生产模式已装配 PostgreSQL 查询；实际数据需由 Sync 写入，服务启动不创建业务表。fixture 模式无 AdminReader：未配置 token 时 401，配置合法 token 后合法查询返回 503。启动与 readiness 会检查已装配的管理和导出 schema，但不表示生产 Storage 或下游转换可用。

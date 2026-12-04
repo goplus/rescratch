@@ -13,6 +13,7 @@ const (
 
 // Project 对应 projects，只有至少一次元数据成功的项目才创建记录。
 type Project struct {
+	RepoID           *string       `db:"repo_id"`
 	ProjectID        int64         `db:"project_id"`         // Scratch 项目 ID，主键。
 	AuthorUserID     *int64        `db:"author_user_id"`     // 作者的 Scratch 用户 ID。
 	AuthorUsername   *string       `db:"author_username"`    // 最近一次确认的作者名。

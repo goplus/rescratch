@@ -52,19 +52,18 @@ flowchart LR
 
 ```go
 type ProjectTask struct {
-    ProjectID ProjectID
+    ProjectID int64
     Metadata  *CheckedScratchMetadata
 }
 
-type Sync interface {
-    SubmitBatch(ctx context.Context, runID RunID, tasks []ProjectTask) error
-}
+func (q *Queue) SubmitBatch(ctx context.Context, runID uuid.UUID, tasks []ProjectTask) error
 ```
 
 ### 队列与 Worker
 
 - Discover 按实际空位组批，每项对应本轮已领取的项目。队列按 `(run_id, project_id)` 去重，跳过已有终态的项目。按去重后实际需要入队的任务数原子检查容量。全部接收返回 `nil`。容量不足时整批拒绝并返回 `ErrQueueFull`，Discover 用 `errors.Is` 判断，暂停领取后重试原批次。上下文取消返回 `ctx.Err()`。Worker 数量限制执行并发，各项目独立结算。结果从 PostgreSQL 读取，管理查询沿用 #19。
 - `Metadata` 可选，包含已验证的公开元数据、`observedAt` 和短期令牌，仅在立即交接时复用。没有可复用的元数据时重新请求并校验。令牌仅在内存中传递。
+- `Collector.RunRound` 在领取前要求正的元数据有效期，并检查 Storage 和状态读取、缩略图写入、业务发布回调。
 
 ### 执行失败与重试
 
@@ -73,9 +72,19 @@ type Sync interface {
 ### 公开性校验与文件采集
 
 - 下载内容前须取得 ID 匹配、`public=true` 的有效响应。明确非公开或元数据 404 记 `inaccessible`，已有作品记 `gone` 并保留归档。无法确认公开性记 `failed/PUBLIC_STATUS_UNCONFIRMED`。项目文件 403 可刷新令牌一次，刷新后仍公开且文件仍返回 403 时记 `failed/PROJECT_FILE_FORBIDDEN`。
+- 携带项目令牌的原件请求仅发送到可信 HTTPS 项目主机。默认主机为 `projects.scratch.mit.edu`，离线联调可通过 `Scratch.ProjectHost` 显式指定受信任的测试主机。
 - 先检查第 4 节的待补件记录。没有可复用的待补件源码，且遇到首采、水位为空或变化、已归档源码不可用时，获取原件并计算原始字节的 SHA-256。相同水位且源码可复用时，按已归档引用补当前缺件或按需补缩略图。完整且对象可复用时，只请求元数据。所有上游尝试共用限速入口并逐请求审计，重试遵循基线策略及 `Retry-After`，审计移除令牌。 [#4](https://github.com/goplus/rescratch/issues/4) · [#15](https://github.com/goplus/rescratch/pull/15/files)
 
 ### 项目结算状态
+
+| 记录 | 错误码 |
+| --- | --- |
+| 单次上游请求 `request_attempts.error_code` | `UPSTREAM_HTTP_<状态码>`、`UPSTREAM_NETWORK_ERROR`、`UPSTREAM_RESPONSE_TOO_LARGE`、`INVALID_METADATA`、`EMPTY_PROJECT_FILE`、`ASSET_HASH_MISMATCH`、`INVALID_THUMBNAIL`。 |
+| 项目结算 `collection_run_results.error_code` | `PUBLIC_STATUS_UNCONFIRMED`、`PROJECT_FILE_FORBIDDEN`、`PROJECT_FILE_UNAVAILABLE`、`INVALID_PROJECT_FILE`、`INVALID_ASSET_REFERENCE`、`ARCHIVE_UNAVAILABLE`、`ASSET_UNCONFIRMED`、`THUMBNAIL_UNAVAILABLE`。 |
+
+归档预检无法确认对象，或确认源码可用前遇到 Storage 暂态故障时，当前项目记 `failed/ARCHIVE_UNAVAILABLE`。源码已确认可用后，素材查询、下载或归档遇到暂态故障，且素材状态无法确认时记 `failed/ASSET_UNCONFIRMED`，按第 4 节交接可复用源码。Storage 协议错误、持久化错误和上下文取消可中止轮次。
+
+采集进程共用限速入口。同一波 429 只降速一次，降速写入轮次控制事件，调节后的请求间隔最多为 10 秒，低于该速率的初始配置继续使用自身间隔。仅处理 429 和 503 的 `Retry-After`，接受 24 小时以内的等待值。无效或超出上限的头部按普通上游失败处理。有效等待超过 10 分钟时中止本轮执行，保留未终态任务，递增 `pause_count` 并在 `pause` 控制事件中记录 `resume_at`。若多个在途响应均要求停轮，记录其中最晚的恢复时间。恢复入口须等待至该时间。
 
 | 状态 | 结算条件 |
 | --- | --- |
@@ -88,7 +97,7 @@ type Sync interface {
 
 采用 #15 的 `THUMBNAIL_UNAVAILABLE` 轮次口径，独立计算文件快照完整性。源码已核验且已写入业务映射时，即使本轮缺件或缩略图失败，也可推进对应的 `verified_modified_at`。源码失败、映射未提交或迟到观察早于当前有效源码观察时保留当前水位。
 
-素材必须在拼 URL 或使用文件名之前校验 `md5ext` 完整匹配 `^[a-f0-9]{32}[.][a-z0-9]{1,16}$`，并核验下载字节 MD5。非法引用提交 `failed/INVALID_ASSET_REFERENCE`。网络或 Kodo 故障按故障记，只有已核实的上游缺件才可登记 `partial`。源码已校验并存储，但素材因暂态故障无法确认时，按第 4 节保存可复用的源码引用。 [#10](https://github.com/goplus/rescratch/pull/10) · [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) · [#15](https://github.com/goplus/rescratch/pull/15/files) · [#16 §7](https://github.com/goplus/rescratch/issues/16)
+Scratch 3 造型或声音省略 `md5ext` 时，从 `assetId` 和 `dataFormat` 生成该值。素材必须在拼 URL 或使用文件名之前校验 `md5ext` 完整匹配 `^[a-f0-9]{32}[.][a-z0-9]{1,16}$`，并核验下载字节 MD5。非法引用提交 `failed/INVALID_ASSET_REFERENCE`。网络或 Kodo 故障按故障记，只有已核实的上游缺件才可登记 `partial`。源码已校验并存储，但素材因暂态故障无法确认时，按第 4 节保存可复用的源码引用。 [#10](https://github.com/goplus/rescratch/pull/10) · [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) · [#15](https://github.com/goplus/rescratch/pull/15/files) · [#16 §7](https://github.com/goplus/rescratch/issues/16)
 
 ## 3. Sync → Storage
 
@@ -117,7 +126,7 @@ Sync 更新 `main` 前读取 Storage 的 `GET /refs/heads/main`，把返回的 `
 
 ### 3.2 查询可复用对象
 
-`POST /objects/check` 接收 `objects` 数组，每项包含 `algorithm` 和 `digest`。支持 `sha256` 与 `md5`。Scratch 素材从经格式校验的 `md5ext` 提取 32 位小写 MD5，在下载前查询。响应的 `available` 条目包含查询项和实际 `sha256`、`size`。`missing` 返回查无可用对象的查询项。Storage 按第 5 节解析 MD5 对应的已验证物理对象。
+`POST /objects/check` 接收 `objects` 数组，每项包含 `algorithm` 和 `digest`。每批最多 256 项，超限返回 `400 INVALID_ARGUMENT`，客户端应拆批。支持 `sha256` 与 `md5`。Scratch 素材从经格式校验的 `md5ext` 提取 32 位小写 MD5，在下载前查询。响应的 `available` 条目包含查询项和实际 `sha256`、`size`。`missing` 返回查无可用对象的查询项。Storage 按第 5 节解析 MD5 对应的已验证物理对象。
 
 Storage 先校验目标仓库写权限。登记引用前，候选对象须已登记在调用方可读的仓库，或来自服务端明确允许共享的公开来源。只有通过该检查的候选才可登记到目标仓库并返回 `available`。无可复用候选时返回 `missing`，仅回显请求的查询项。
 
@@ -152,7 +161,7 @@ Storage 先校验目标仓库写权限。登记引用前，候选对象须已登
 
 ### 3.3 上传对象
 
-`PUT /objects/{sha256}` 使用 `Content-Type: application/octet-stream` 和 `Content-Length`，正文为原始字节。上传 Scratch 外部素材时携带 `X-Content-MD5`，值为 `md5ext` 中的 32 位小写 MD5。Storage 流式校验字节数和 SHA-256，存在 MD5 请求头时一并校验，并由存储适配器选择相应的物理键。
+`PUT /objects/{sha256}` 使用 `Content-Type: application/octet-stream` 和 `Content-Length`，正文为原始字节。上传 Scratch 外部素材时携带 `X-Content-MD5`，值为 `md5ext` 中的 32 位小写 MD5。Storage 流式校验字节数和 SHA-256，存在 MD5 请求头时一并校验，并由存储适配器选择相应的物理键。带 MD5 请求头时，已有仓库映射必须指向相同 MD5 的素材对象，冲突返回 `400 OBJECT_HASH_MISMATCH`。
 
 首次建立本仓库的对象引用时返回 `201`。已有引用且对象可用时返回 `204`，包括使用原摘要成功修复物理对象的情况。两种响应均无正文。摘要或长度不匹配时返回 `400`，且不会登记为可用对象。
 

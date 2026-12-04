@@ -7,6 +7,7 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
 const historyEventProjection = `jsonb_strip_nulls(jsonb_build_object(
@@ -184,7 +185,7 @@ func (s *PostgreSQLReader) GetVersion(ctx context.Context, id int64, prefix stri
 	detail.MissingAssets = []api.MissingAssetResponse{}
 	for i := range detail.Assets {
 		asset := &detail.Assets[i]
-		if !assetPattern.MatchString(asset.MD5Ext) {
+		if !scratch.ValidMD5Ext(asset.MD5Ext) {
 			return api.ProjectVersionDetailResponse{}, ErrStorageUnavailable
 		}
 		switch asset.Status {

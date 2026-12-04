@@ -1,0 +1,155 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/qiniu/go-sdk/v7/auth"
+	"github.com/qiniu/go-sdk/v7/client"
+	kodo "github.com/qiniu/go-sdk/v7/storage"
+	"github.com/qiniu/go-sdk/v7/storagev2/http_client"
+	"github.com/qiniu/go-sdk/v7/storagev2/objects"
+	"github.com/qiniu/go-sdk/v7/storagev2/uploader"
+	"github.com/qiniu/go-sdk/v7/storagev2/uptoken"
+)
+
+var (
+	bucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	prefixPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$`)
+)
+
+type KodoConfig struct {
+	Bucket string
+	Region string
+	Prefix string
+}
+
+type kodoBackend struct {
+	config      KodoConfig
+	credentials *auth.Credentials
+	upload      func(context.Context, string, *uploader.ObjectOptions, any) error
+	get         func(string, string, *kodo.GetObjectInput) (*kodo.GetObjectOutput, error)
+	stat        func(context.Context, string) (*objects.ObjectDetails, error)
+}
+
+func OpenKodoObjects(snapshots *Snapshots, cfg KodoConfig, accessKey, secretKey string) (*Objects, error) {
+	region, known := kodo.GetRegionByID(kodo.RegionID(cfg.Region))
+	if !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
+		strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" {
+		return nil, errors.New("Kodo requires a valid bucket, region, prefix and credentials")
+	}
+	credentials := auth.New(accessKey, secretKey)
+	options := http_client.Options{Credentials: credentials, Regions: &region}
+	uploads := uploader.NewUploadManager(&uploader.UploadManagerOptions{Options: options})
+	downloader := kodo.NewBucketManager(credentials, &kodo.Config{UseHTTPS: true, Region: &region})
+	bucket := objects.NewObjectsManager(&objects.ObjectsManagerOptions{
+		Options: options,
+	}).Bucket(cfg.Bucket)
+
+	backend := &kodoBackend{
+		config: cfg, credentials: credentials, upload: uploads.UploadFile, get: downloader.Get,
+		stat: func(ctx context.Context, key string) (*objects.ObjectDetails, error) {
+			return bucket.Object(key).Stat().Call(ctx)
+		},
+	}
+	return &Objects{snapshots: snapshots, backend: backend}, nil
+}
+
+func (b *kodoBackend) close() error { return nil }
+
+func (b *kodoBackend) stage() (*os.File, func(), error) {
+	file, err := os.CreateTemp("", "rescratch-kodo-upload-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, func() { _ = os.Remove(file.Name()) }, nil
+}
+
+func (b *kodoBackend) objectKey(key string) (string, error) {
+	if !validPath(key) {
+		return "", ErrInvalidArgument
+	}
+	return b.config.Prefix + "/" + key, nil
+}
+
+func (b *kodoBackend) put(ctx context.Context, key, stagedFile string) error {
+	key, err := b.objectKey(key)
+	if err != nil {
+		return err
+	}
+	// 凭证只允许写入一个完整对象键。同摘要修复需要允许覆盖该键。
+	policy, err := uptoken.NewPutPolicyWithKey(b.config.Bucket, key, time.Now().Add(time.Hour))
+	if err != nil {
+		return err
+	}
+	var receipt kodo.PutRet
+	err = b.upload(ctx, stagedFile, &uploader.ObjectOptions{
+		BucketName:  b.config.Bucket,
+		ObjectName:  &key,
+		FileName:    path.Base(key),
+		ContentType: "application/octet-stream",
+		UpToken:     uptoken.NewSigner(policy, b.credentials),
+	}, &receipt)
+	if err != nil || receipt.Key != key || receipt.Hash == "" {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func (b *kodoBackend) check(ctx context.Context, key string, size int64) error {
+	key, err := b.objectKey(key)
+	if err != nil {
+		return err
+	}
+	details, err := b.stat(ctx, key)
+	if err != nil {
+		return kodoReadError(err)
+	}
+	if details.Status != objects.EnabledStatus {
+		return ErrUnavailable
+	}
+	if details.Size != size {
+		return errObjectSize
+	}
+	return nil
+}
+
+func (b *kodoBackend) open(ctx context.Context, key string, size int64) (io.ReadCloser, error) {
+	remoteKey, err := b.objectKey(key)
+	if err != nil {
+		return nil, err
+	}
+	response, err := b.get(b.config.Bucket, remoteKey, &kodo.GetObjectInput{Context: ctx})
+	if err != nil {
+		if response != nil {
+			_ = response.Close()
+		}
+		return nil, kodoReadError(err)
+	}
+	if response.ContentLength < 0 {
+		err = b.check(ctx, key, size)
+	} else if response.ContentLength != size {
+		err = errObjectSize
+	}
+	if err != nil {
+		_ = response.Close()
+		return nil, err
+	}
+	return response, nil
+}
+
+func kodoReadError(err error) error {
+	var serviceError *client.ErrorInfo
+	if errors.As(err, &serviceError) && (serviceError.Code == 612 || serviceError.Code == 404) {
+		return fs.ErrNotExist
+	}
+	// SDK 错误可能包含签名下载地址，服务层只返回稳定错误。
+	return ErrUnavailable
+}

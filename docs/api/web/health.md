@@ -30,7 +30,7 @@ curl 'http://127.0.0.1:8080/health/live'
 GET /health/ready
 ```
 
-无必需参数及请求正文。执行当前装配的 ProjectReader.Check；装配历史查询时也执行 HistoryReader.CheckHistory，两者共用最多 3 秒的上下文；可用时返回 `200`：
+无必需参数及请求正文。检查当前装配的 ProjectReader.Check、HistoryReader.CheckHistory、ExportReader.CheckExport 和 AdminReader.CheckAdmin，共用最多 3 秒上下文；可用时返回 `200`：
 
 ```json
 {"status": "ok"}
@@ -48,14 +48,16 @@ GET /health/ready
 
 | 模式 | 实际检查范围 |
 | --- | --- |
-| postgres | 执行基础查询及历史查询依赖的无结果检查，验证连接、必要表/列和权限；不只 Ping，不读取文件 |
-| fixture | 检查基础样例读取上下文未取消；JSON 在启动时已加载和验证，不装配 HistoryReader，与 PG/Kodo 无关 |
+| postgres | 执行基础、历史、导出清单及管理查询依赖的无结果检查，验证连接、必要表/列和权限；不只 Ping，不读取文件 |
+| fixture | 检查基础样例读取上下文未取消；JSON 在启动时已加载和验证，不装配 HistoryReader、ExportReader、AdminReader，与 PG/Kodo 无关 |
 
 PostgreSQL 模式启动时也验证依赖；未就绪会退出，此时健康端点尚未监听。运行后查询依赖失效时，readiness 返回 HTTP 503。
 
+运行中的成功探针结果缓存 5 秒，失败（包括服务端 3 秒检查超时）缓存 1 秒，同一 handler 的并发探针共用一次检查；缓存内响应可能短暂滞后于数据库实际状态。客户端取消或客户端期限不进入缓存。依赖检查 panic 时清理缓存占位项并唤醒等待者，后续探针可重新检查。启动检查仍立即执行，不依赖此缓存。
+
 readiness 不检查全部十四张表、Git 发布、Kodo 文件、采集任务或下游转换。结合 X-Rescratch-Data-Source 判断数据来源，fixture 的 200 不能当作真实归档链路就绪。
 
-当前 readiness 验证业务查询依赖，不表示 BlobReader 已装配或文件正文可读；命令行入口尚未装配生产 Storage，合法文件请求仍可能返回 503。内容预览 handler 不挂载健康检查和业务查询路由。
+当前 readiness 验证业务查询依赖。命令行入口的 Web handler 尚未装配 BlobReader，合法文件请求仍可能返回 503。内容预览 handler 不挂载健康检查和业务查询路由。
 
 在 `-fixture` 模式，阶段二路由已注册，合法历史/版本/文件请求因没有 HistoryReader 返回 503；readiness 可同时返回 200。这个组合表示基础离线样例可用、阶段二依赖未装配，不是数据库故障。
 

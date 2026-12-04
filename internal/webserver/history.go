@@ -23,7 +23,6 @@ var (
 	ErrStorageUnavailable = errors.New("archive reader unavailable")
 	ErrArchivedObjectLost = errors.New("archived object lost")
 	versionPattern        = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
-	assetPattern          = regexp.MustCompile(`^[0-9a-f]{32}[.][a-z0-9]{1,16}$`)
 )
 
 // HistoryFilter 的 BeforeAt/BeforeObservationID 是倒序分页完整排序键，Limit 包含探测下一页的一行。
@@ -257,6 +256,7 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		{ErrAssetNotFound, "ASSET_NOT_FOUND", "asset not found", 404},
 		{ErrThumbnailNotFound, "THUMBNAIL_NOT_FOUND", "thumbnail not found", 404},
 		{ErrAmbiguousVersion, "AMBIGUOUS_VERSION_PREFIX", "version prefix matches multiple versions", 409},
+		{ErrCollectionRunNotFound, "COLLECTION_RUN_NOT_FOUND", "collection run not found", 404},
 	} {
 		if errors.Is(err, item.err) {
 			writeError(w, r, item.status, item.code, item.message)
