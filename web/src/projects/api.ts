@@ -94,20 +94,25 @@ function preserveInt64(key: string, value: unknown, context?: { source?: string 
   throw new Error("请更新浏览器以读取完整的 64 位整数。");
 }
 
-async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal) {
-  const response = await fetch(url, { signal, headers: { Accept: "application/json" } });
-  const source = response.headers.get("X-Rescratch-Data-Source");
-  const requestId = response.headers.get("X-Request-ID") ?? undefined;
+async function fetchResponse(url: string, accept: string, signal?: AbortSignal) {
+  const response = await fetch(url, { signal, headers: { Accept: accept } });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     throw new ApiError(
       response.status,
       typeof error?.message === "string" ? error.message : `HTTP ${response.status}`,
       typeof error?.code === "string" ? error.code : undefined,
-      typeof error?.requestId === "string" ? error.requestId : requestId,
-      source,
+      typeof error?.requestId === "string" ? error.requestId : response.headers.get("X-Request-ID") ?? undefined,
+      response.headers.get("X-Rescratch-Data-Source"),
     );
   }
+  return response;
+}
+
+async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal) {
+  const response = await fetchResponse(url, "application/json", signal);
+  const source = response.headers.get("X-Rescratch-Data-Source");
+  const requestId = response.headers.get("X-Request-ID") ?? undefined;
   const body = await response.text();
   const invalid = () => new ApiError(response.status, "查询服务返回的数据格式有误。", undefined, requestId, source);
   let payload: unknown;
@@ -180,4 +185,13 @@ const versionAssets = v.object({
 
 export function getVersionAssets(projectId: string, versionId: string, signal?: AbortSignal) {
   return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`, versionAssets, signal);
+}
+
+export async function getVersionExport(projectId: string, versionId: string, allowIncomplete: boolean, signal: AbortSignal) {
+  const path = `${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}/export`;
+  const response = await fetchResponse(allowIncomplete ? `${path}?allowIncomplete=true` : path, "application/zip", signal);
+  if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/zip") {
+    throw new Error("导出接口未返回 ZIP 文件。");
+  }
+  return response.blob();
 }

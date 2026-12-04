@@ -68,7 +68,7 @@ export function VersionAssets({ projectId, versionId, missing }: { projectId: st
     </>}
       <div className="file-actions">
       <Button asChild variant="outline" size="sm"><a href={`/api/v1/projects/${projectId}/versions/${version.versionId}/raw`} aria-label="下载原始源码" download><Download />下载源码</a></Button>
-      <ExportVersion projectId={projectId} version={version} current={missing === undefined && version.versionId === project.data?.data.currentVersion?.versionId} />
+      <ExportVersion key={`${projectId}/${version.versionId}`} projectId={projectId} version={version} current={missing === undefined && version.versionId === project.data?.data.currentVersion?.versionId} />
       </div>
     </div>
     {project.isError && !missing && <RequestFailure error={project.error} retry={() => void project.refetch()} />}

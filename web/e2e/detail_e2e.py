@@ -1,10 +1,13 @@
 """Browser acceptance with mocked HTTP responses (Python Playwright + Chromium).
 
-Start Vite with VITE_EXPORT_ENABLED=true, then run:
+Start Vite, then run:
 python web/e2e/detail_e2e.py http://127.0.0.1:5173
 The supplied URL is used only to load the local frontend.
 """
+import io
+import json
 import sys
+import zipfile
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -28,10 +31,35 @@ def version(sha):
                 missingAssetCount=int(sha == B), complete=sha == A)
 
 
+def export_zip(sha):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("project.json", b'{"targets":[]}')
+        if sha == A:
+            archive.writestr(WAV, b"audio fixture")
+        archive.writestr("source/version.json", json.dumps(dict(
+            projectId=100, versionId=sha, assets=[WAV],
+            missingAssets=[] if sha == A else [dict(md5ext=WAV, reason="missing")])))
+    return data.getvalue()
+
+
+def check_download(download, sha):
+    assert download.suggested_filename == f"100-{sha[:12]}.zip"
+    with zipfile.ZipFile(download.path()) as archive:
+        assert archive.testzip() is None
+        manifest = json.loads(archive.read("source/version.json"))
+        assert manifest["versionId"] == sha
+        assert manifest["missingAssets"] == ([] if sha == A else [dict(md5ext=WAV, reason="missing")])
+        assert (WAV in archive.namelist()) == (sha == A)
+
+
 def verify(page, base):
     requests = []
     fault = None
     version_fault = False
+    export_fault = None
+    downloads = []
+    page.on("download", lambda download: downloads.append(download))
     available_events = events.copy()
 
     def serve(route):
@@ -57,7 +85,17 @@ def verify(page, base):
                         metrics=dict(observedAt=event["observedAt"], views=17),
                         missingAssets=[] if event["observedComplete"] else [{"md5ext": WAV, "reason": "missing"}])
         elif path.endswith("/export"):
-            return route.fulfill(body=b"fixture", headers={"Content-Disposition": 'attachment; filename="fixture.zip"'})
+            sha = path.split("/")[-2]
+            if export_fault == "unavailable":
+                return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE", "requestId": "zip-request"})
+            if export_fault == "conflict" or (sha == B and url.query != "allowIncomplete=true"):
+                return route.fulfill(status=409, json={"code": "VERSION_INCOMPLETE"})
+            data = export_zip(sha)
+            if export_fault == "truncated":
+                data = data[:-22]
+            if export_fault == "corrupt":
+                data = data.replace(b"audio fixture", b"wrong fixture")
+            return route.fulfill(body=data, content_type="application/zip")
         elif path in ("/versions/" + A, "/versions/" + B):
             if version_fault:
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
@@ -99,10 +137,18 @@ def verify(page, base):
     row = page.locator("tbody tr").filter(has_text=WAV)
     expect(row).to_contain_text("已归档")
     expect(row).to_contain_text("当时缺失")
+    export_button = page.get_by_role("button", name="导出 ZIP")
+    for export_fault, message in [("unavailable", "zip-request"), ("conflict", "请核对缺件"),
+                                  ("corrupt", "ZIP 校验失败"), ("truncated", "ZIP 校验失败")]:
+        export_button.click()
+        expect(page.locator(".export-version [role=alert]")).to_contain_text(message)
+        assert not downloads
+    export_fault = None
+    before = len(requests)
     with page.expect_download() as download:
-        page.get_by_role("button", name="导出 ZIP").click()
-    assert ("/versions/" + A, "") in requests[-2:]
-    assert download.value.url.endswith("/versions/" + A + "/export")
+        export_button.click()
+    assert requests[before:] == [("/versions/" + A, ""), ("/versions/" + A + "/export", "")]
+    check_download(download.value, A)
     # The earliest and latest snapshots both use A. Their missing-file lists differ.
     selector.click()
     current_option.click()
@@ -125,8 +171,8 @@ def verify(page, base):
     page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_download() as download:
         button.click()
-    assert requests[before] == ("/versions/" + B, "")
-    assert download.value.url.endswith("/versions/" + B + "/export?allowIncomplete=true")
+    assert requests[before:] == [("/versions/" + B, ""), ("/versions/" + B + "/export", "allowIncomplete=true")]
+    check_download(download.value, B)
     version_fault = True
     page.goto(base + "/projects/100/history/200/info")
     expect(page.get_by_role("alert")).to_contain_text("请求失败")
@@ -204,4 +250,4 @@ if __name__ == "__main__":
         browser = automation.chromium.launch()
         verify(browser.new_page(timezone_id="America/Los_Angeles"), sys.argv[1].rstrip("/"))
         browser.close()
-    print("Passed mocked four-route acceptance and native download request checks.")
+    print("Passed detail routes, ZIP downloads, incomplete consent and failed export retries.")
