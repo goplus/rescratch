@@ -135,3 +135,65 @@ func TestScratchLongRetryAfterStopsAfterAudit(t *testing.T) {
 		t.Fatalf("another worker can proceed during the pause: %v", err)
 	}
 }
+
+func TestScratchPausesRoundOnFirst429(t *testing.T) {
+	for _, header := range []string{"", "5"} {
+		t.Run("Retry-After="+header, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			var requests, audited atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.URL.Path == "/asset" {
+					w.Header().Set("Retry-After", header)
+					w.WriteHeader(http.StatusTooManyRequests)
+				}
+			}))
+			defer server.Close()
+			asset, err := NewRateGate(900)
+			if err != nil {
+				t.Fatal(err)
+			}
+			metadata, err := NewRateGate(0.1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := metadata.Wait(ctx); err != nil {
+				t.Fatal(err)
+			}
+			scratch := Scratch{
+				Client: server.Client(), Attempts: 3, MaxBytes: 100,
+				EndpointGates: map[model.EndpointKind]RequestGate{
+					model.EndpointAsset: asset, model.EndpointMetadata: metadata,
+				},
+				PauseOnRateLimit: true,
+				observePause: func(until time.Time) {
+					cancel(&RetryAfterError{ResumeAt: until})
+				},
+				Audit: func(ctx context.Context, attempt model.RequestAttempt) error {
+					if ctx.Err() != nil || attempt.HTTPStatus == nil || *attempt.HTTPStatus != http.StatusTooManyRequests {
+						t.Errorf("unexpected audit attempt: %+v, context error: %v", attempt, ctx.Err())
+					}
+					audited.Add(1)
+					return nil
+				},
+			}
+			other := make(chan error, 1)
+			go func() {
+				_, err := scratch.get(ctx, requestKey{}, model.EndpointMetadata, "project:2", server.URL+"/metadata", nil)
+				other <- err
+			}()
+			_, err = scratch.get(ctx, requestKey{}, model.EndpointAsset, "asset:1", server.URL+"/asset", nil)
+			var pause *RetryAfterError
+			if !errors.As(err, &pause) || requests.Load() != 1 || audited.Load() != 1 {
+				t.Fatalf("pause = %v, requests = %d, audited = %d", err, requests.Load(), audited.Load())
+			}
+			if header != "" && time.Until(pause.ResumeAt) < 4*time.Second {
+				t.Fatalf("Retry-After was not applied: %v", pause.ResumeAt)
+			}
+			if err := <-other; !errors.Is(err, context.Canceled) {
+				t.Fatalf("metadata request continued after asset CDN returned 429: %v", err)
+			}
+		})
+	}
+}

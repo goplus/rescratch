@@ -34,6 +34,8 @@ type Scratch struct {
 	MaxBytes                                                   int64
 	MetadataURL, ProjectURL, AssetURL, BackupURL, ThumbnailURL string
 	ProjectHost                                                string
+	EndpointGates                                              map[model.EndpointKind]RequestGate
+	PauseOnRateLimit                                           bool
 	observePause                                               func(time.Time)
 }
 
@@ -87,7 +89,11 @@ type upstreamResponse struct {
 }
 
 func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.EndpointKind, target, address string, check func([]byte) string) (upstreamResponse, error) {
-	if s.Client == nil || s.Gate == nil || s.Audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
+	gate := s.EndpointGates[endpoint]
+	if gate == nil {
+		gate = s.Gate
+	}
+	if s.Client == nil || gate == nil || s.Audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
 		return upstreamResponse{}, errors.New("invalid Scratch request configuration")
 	}
 	client := *s.Client
@@ -101,7 +107,7 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		if s.UserAgent != "" {
 			req.Header.Set("User-Agent", s.UserAgent)
 		}
-		if err = s.Gate.Wait(ctx); err != nil {
+		if err = gate.Wait(ctx); err != nil {
 			return upstreamResponse{}, err
 		}
 		start := time.Now()
@@ -115,18 +121,27 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		a := model.RequestAttempt{RunID: key.run, ProjectID: key.project, EndpointKind: endpoint,
 			TargetIdentifier: target, RequestedAt: start.UTC(), RetryNumber: retry}
 		var delay time.Duration
+		var pause *RetryAfterError
 		if requestErr == nil {
 			out.status = resp.StatusCode
 			status := int16(out.status)
 			a.HTTPStatus = &status
+			if out.status == http.StatusTooManyRequests || out.status == http.StatusServiceUnavailable {
+				delay = retryAfter(resp.Header.Get("Retry-After"), time.Now())
+			}
+			if s.PauseOnRateLimit && out.status == http.StatusTooManyRequests {
+				pause = &RetryAfterError{ResumeAt: time.Now().Add(delay)}
+				if s.observePause != nil {
+					s.observePause(pause.ResumeAt)
+				}
+			}
 			out.body, err = io.ReadAll(io.LimitReader(resp.Body, s.MaxBytes+1))
 			resp.Body.Close()
 			size := int64(len(out.body))
 			a.ResponseBytes = &size
-			if out.status == http.StatusTooManyRequests || out.status == http.StatusServiceUnavailable {
-				delay = retryAfter(resp.Header.Get("Retry-After"), time.Now())
-			}
 			switch {
+			case pause != nil:
+				out.code = "UPSTREAM_HTTP_429"
 			case err != nil:
 				out.code = "UPSTREAM_NETWORK_ERROR"
 			case size > s.MaxBytes:
@@ -146,9 +161,8 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		if !a.Succeeded {
 			a.ErrorCode = &out.code
 		}
-		event := s.Gate.Observe(a, delay)
-		var pause *RetryAfterError
-		if delay > maxInlineRetryAfter {
+		event := gate.Observe(a, delay)
+		if pause == nil && delay > maxInlineRetryAfter {
 			pause = &RetryAfterError{ResumeAt: time.Now().Add(delay)}
 			if s.observePause != nil {
 				s.observePause(pause.ResumeAt)
@@ -161,13 +175,17 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		}
 		cancel()
 		if err != nil {
-			return upstreamResponse{}, fmt.Errorf("record Scratch request audit: %w", err)
-		}
-		if err = ctx.Err(); err != nil {
+			err = fmt.Errorf("record Scratch request audit: %w", err)
+			if pause != nil {
+				err = errors.Join(pause, err)
+			}
 			return upstreamResponse{}, err
 		}
 		if pause != nil {
 			return upstreamResponse{}, pause
+		}
+		if err = ctx.Err(); err != nil {
+			return upstreamResponse{}, err
 		}
 		if a.Succeeded || retry+1 == s.Attempts || out.status == http.StatusForbidden ||
 			(out.status == http.StatusNotFound && endpoint == model.EndpointMetadata) {

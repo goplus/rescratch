@@ -41,6 +41,7 @@ func run(ctx context.Context, args []string, output io.Writer, client *http.Clie
 	checksum := flags.String("checksum", "config/m1-project-ids.sha256", "清单 SHA-256 文件")
 	baseline := flags.String("baseline", "", "已评审的每小时响应基线 JSON")
 	resume := flags.String("resume", "", "原轮次 UUID")
+	pauseOnRateLimit := flags.Bool("pause-on-429", false, "收到首个 HTTP 429 时暂停整轮")
 	workers := flags.Int("workers", 1, "新轮次的 Worker 数量")
 	storageURL := flags.String("storage-url", "", "Storage HTTPS 服务地址")
 	local := flags.String("thumbnail-dir", "", "缩略图的本地对象目录")
@@ -110,7 +111,7 @@ func run(ctx context.Context, args []string, output io.Writer, client *http.Clie
 		PutThumbnail: func(ctx context.Context, o collection.Object, b []byte) error {
 			return objects.PutThumbnail(ctx, o.SHA256, b)
 		},
-		Scratch: collection.Scratch{Client: client, Gate: gate, UserAgent: "rescratch (" + *contact + ")", Audit: pg.Audit, Attempts: 3, Backoff: time.Second, MaxBytes: 128 << 20,
+		Scratch: collection.Scratch{Client: client, Gate: gate, PauseOnRateLimit: *pauseOnRateLimit, UserAgent: "rescratch (" + *contact + ")", Audit: pg.Audit, Attempts: 3, Backoff: time.Second, MaxBytes: 128 << 20,
 			MetadataURL: "https://api.scratch.mit.edu/projects", ProjectURL: "https://projects.scratch.mit.edu", AssetURL: "https://assets.scratch.mit.edu/internalapi/asset", BackupURL: "https://cdn.assets.scratch.mit.edu/internalapi/asset", ThumbnailURL: "https://uploads.scratch.mit.edu/get_image/project"}}
 	if *resume != "" {
 		id, err := uuid.Parse(*resume)

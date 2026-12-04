@@ -14,15 +14,15 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
 var endpoints = []string{"metadata", "project_file", "asset", "asset_backup", "thumbnail", "control"}
-var assetName = regexp.MustCompile(`^[a-f0-9]{32}\.[a-z0-9]{1,16}$`)
 
 type sample struct {
 	At       time.Time
@@ -169,28 +169,20 @@ func (p *probe) cycle(ctx context.Context, id, control string) error {
 	if err != nil {
 		return err
 	}
-	var src struct {
-		Targets []struct {
-			Costumes []struct {
-				MD5Ext string `json:"md5ext"`
-			}
-		}
-	}
-	if json.Unmarshal(b, &src) != nil {
+	_, names, err := scratch.SourceLayout(b)
+	if err != nil {
 		return nil
 	}
-	for _, t := range src.Targets {
-		for _, c := range t.Costumes {
-			if !assetName.MatchString(c.MD5Ext) {
-				continue
-			}
-			for i, host := range []string{"assets.scratch.mit.edu", "cdn.assets.scratch.mit.edu"} {
-				if _, err = p.get(ctx, endpoints[2+i], "https://"+host+"/internalapi/asset/"+c.MD5Ext+"/get/", false); err != nil {
-					return err
-				}
-			}
-			return nil
+	for _, name := range names {
+		if !scratch.ValidMD5Ext(name) {
+			continue
 		}
+		for i, host := range []string{"assets.scratch.mit.edu", "cdn.assets.scratch.mit.edu"} {
+			if _, err := p.get(ctx, endpoints[2+i], "https://"+host+"/internalapi/asset/"+name+"/get/", false); err != nil {
+				return err
+			}
+		}
+		break
 	}
 	return nil
 }
