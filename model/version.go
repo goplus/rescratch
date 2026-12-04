@@ -70,7 +70,6 @@ const (
 type Observation struct {
 	PublisherID        *string                 `db:"publisher_id"`
 	PublicationID      *string                 `db:"publication_id"`
-	ObservedComplete   *bool                   `db:"observed_complete"` // 当次结果是否完整，缺少历史结果时为空。
 	FilesComplete      *bool                   `db:"files_complete"`
 	CollectionStatus   *CollectionResultStatus `db:"collection_status"`
 	MissingAssets      []MissingAsset          `db:"missing_assets"`

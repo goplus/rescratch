@@ -14,7 +14,6 @@ ALTER TABLE mirror.observations
     ADD CHECK ((publisher_id IS NULL) = (publication_id IS NULL)),
     ADD UNIQUE (publisher_id, publication_id),
     ADD COLUMN collection_status text CHECK (collection_status IN ('complete', 'partial', 'inaccessible', 'failed')),
-    ADD COLUMN observed_complete boolean GENERATED ALWAYS AS (collection_status = 'complete') STORED,
     ADD COLUMN files_complete boolean,
     ADD COLUMN missing_assets jsonb CHECK (jsonb_typeof(missing_assets) = 'array'),
     ADD COLUMN attributes jsonb CHECK (jsonb_typeof(attributes) = 'object'),
