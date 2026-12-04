@@ -59,7 +59,7 @@ GET /api/v1/projects/{projectId}/thumbnail
 
 | 查询参数 | 类型 | 说明 |
 | --- | --- | --- |
-| historyId | 正 int64，可选 | 省略时读取当前属性；指定时读取该事件时间点有效的归档缩略图 |
+| historyId | 正 int64，可选 | 省略时读取当前缩略图；指定时读取触发该事件的观察所归档的缩略图，旧观察按事件时间查历史区间 |
 
 显式空值、非正数、溢出、未知或重复参数返回 400。没有对应历史事件返回 `404 HISTORY_NOT_FOUND`，没有归档缩略图返回 `404 THUMBNAIL_NOT_FOUND`。历史路径中的 historyId 由[历史详情](versions.md#projecthistorydetailresponse)返回，不跟随当前缩略图变化。
 

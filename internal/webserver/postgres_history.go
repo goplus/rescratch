@@ -92,15 +92,18 @@ func (s *PostgreSQLReader) ResolveRevision(ctx context.Context, id int64, rev Re
 	return result, err
 }
 
+const historyThumbnailBlob = `CASE WHEN o.metadata_snapshot IS NOT NULL OR o.thumbnail_blob_id IS NOT NULL
+ THEN o.thumbnail_blob_id ELSE a.thumbnail_blob_id END`
+
 const historyDetailSQL = `SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),
  (SELECT jsonb_strip_nulls(jsonb_build_object('projectId',h.project_id,
  'event',` + historyEventProjection + `,'runId',o.run_id,
  'missingAssets',r.missing_assets,
- 'attributes',CASE WHEN o.metadata_snapshot IS NULL AND a.attribute_id IS NULL THEN NULL ELSE jsonb_build_object(
+ 'attributes',CASE WHEN o.metadata_snapshot IS NULL AND o.thumbnail_blob_id IS NULL AND a.attribute_id IS NULL THEN NULL ELSE jsonb_build_object(
  'title',COALESCE(o.metadata_snapshot->>'title',a.title),
  'description',COALESCE(o.metadata_snapshot->>'description',a.description),
  'instructions',COALESCE(o.metadata_snapshot->>'instructions',a.instructions),
- 'thumbnailPath',CASE WHEN a.thumbnail_blob_id IS NULL THEN NULL ELSE
+ 'thumbnailPath',CASE WHEN (` + historyThumbnailBlob + `) IS NULL THEN NULL ELSE
  '/api/v1/projects/'||h.project_id||'/thumbnail?historyId='||h.history_id END) END,
  'metrics',CASE WHEN o.metadata_snapshot IS NOT NULL THEN
  CASE WHEN jsonb_strip_nulls(o.metadata_snapshot->'stats') <> '{}'::jsonb THEN
@@ -207,15 +210,22 @@ func (s *PostgreSQLReader) GetVersion(ctx context.Context, id int64, prefix stri
 }
 
 func (s *PostgreSQLReader) GetThumbnail(ctx context.Context, id int64, historyID *int64) (FileReference, error) {
-	const query = `WITH event AS (SELECT observed_at FROM mirror.version_history WHERE project_id=$1 AND history_id=$2)
+	const query = `WITH event AS (
+ SELECT h.observed_at,o.metadata_snapshot,o.thumbnail_blob_id
+ FROM mirror.version_history h
+ JOIN mirror.observations o ON o.observation_id=h.observation_id AND o.project_id=h.project_id
+ WHERE h.project_id=$1 AND h.history_id=$2
+)
  SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),
  ($2::bigint IS NULL OR EXISTS(SELECT 1 FROM event)),
  (SELECT jsonb_build_object('blobId',b.blob_id,'byteSize',b.byte_size,'verificationStatus',b.verification_status)
- FROM mirror.project_attribute_history a JOIN mirror.blobs b ON b.blob_id=a.thumbnail_blob_id
+ FROM mirror.blobs b WHERE b.blob_id=(` + historyThumbnailBlob + `))
+ FROM (SELECT 1) seed LEFT JOIN event o ON true
+ LEFT JOIN LATERAL (SELECT a.thumbnail_blob_id FROM mirror.project_attribute_history a
  WHERE a.project_id=$1 AND (($2::bigint IS NULL AND a.valid_to IS NULL) OR
- ($2 IS NOT NULL AND a.valid_from<=(SELECT observed_at FROM event)
- AND (a.valid_to IS NULL OR (SELECT observed_at FROM event)<a.valid_to)))
- ORDER BY a.valid_from DESC LIMIT 1)`
+ ($2 IS NOT NULL AND o.metadata_snapshot IS NULL AND o.thumbnail_blob_id IS NULL AND a.valid_from<=o.observed_at
+ AND (a.valid_to IS NULL OR o.observed_at<a.valid_to)))
+ ORDER BY a.valid_from DESC LIMIT 1) a ON true`
 	var project, event bool
 	var raw []byte
 	err := s.db.QueryRowContext(ctx, query, id, historyID).Scan(&project, &event, &raw)
@@ -239,7 +249,7 @@ func (s *PostgreSQLReader) GetThumbnail(ctx context.Context, id int64, historyID
 // CheckHistory 验证新增业务查询依赖；不检查 Storage 对象是否物理存在。
 func (s *PostgreSQLReader) CheckHistory(ctx context.Context) error {
 	const query = `SELECT h.history_id,h.previous_version_id,h.observed_at,h.upstream_modified_at,h.reason,
- o.run_id,o.metadata_snapshot,r.status,r.missing_assets,v.project_blob_id,
+ o.run_id,o.metadata_snapshot,o.thumbnail_blob_id,r.status,r.missing_assets,v.project_blob_id,
  a.valid_from,a.valid_to,a.title,a.description,a.instructions,a.thumbnail_blob_id,
  m.valid_from,m.valid_to,va.md5ext,va.status,asset.blob_id,b.byte_size,b.verification_status
  FROM mirror.version_history h

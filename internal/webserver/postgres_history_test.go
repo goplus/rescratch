@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ INSERT INTO mirror.observations VALUES
  (1001,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z','00000000-0000-0000-0000-000000000001'),
  (1002,100,repeat('b',64),'ok','2026-12-02T01:00:00Z','2026-12-01T01:00:00Z','00000000-0000-0000-0000-000000000002'),
  (1003,100,repeat('a',64),'ok','2026-12-02T02:00:00Z','2026-12-01T02:00:00Z','00000000-0000-0000-0000-000000000003');
-ALTER TABLE mirror.observations ADD COLUMN metadata_snapshot jsonb;
+ALTER TABLE mirror.observations ADD COLUMN metadata_snapshot jsonb, ADD COLUMN thumbnail_blob_id bigint;
 INSERT INTO mirror.collection_run_results VALUES
  ('00000000-0000-0000-0000-000000000001',100,'partial','[{"md5ext":"dddddddddddddddddddddddddddddddd.wav","reason":"missing"}]'),
  ('00000000-0000-0000-0000-000000000002',100,'partial','[{"md5ext":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.svg","reason":"bad_hash"}]'),
@@ -101,6 +102,40 @@ INSERT INTO mirror.project_version_assets VALUES
  (100,repeat('a',64),repeat('d',32)||'.wav','ok'),
  (100,repeat('b',64),repeat('e',32)||'.svg','bad_hash');
 `
+
+func TestHistoryThumbnailUsesTriggerObservation(t *testing.T) {
+	reader, tx := historyDatabase(t)
+	ctx := t.Context()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE mirror.version_history SET observed_at='2026-12-02T02:00:00Z' WHERE history_id=200;
+		UPDATE mirror.observations SET observed_at='2026-12-02T02:00:00Z',
+			metadata_snapshot='{"title":"Second title"}',thumbnail_blob_id=302 WHERE observation_id=1002;
+		UPDATE mirror.observations SET metadata_snapshot='{"title":"Current title"}',thumbnail_blob_id=303 WHERE observation_id=1003;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ history, blob int64 }{{200, 302}, {100, 303}, {300, 301}} {
+		detail, err := reader.GetHistoryEvent(ctx, 100, tc.history)
+		if err != nil || detail.Attributes == nil || detail.Attributes.ThumbnailPath != fmt.Sprintf("/api/v1/projects/100/thumbnail?historyId=%d", tc.history) {
+			t.Fatalf("history %d: attributes=%+v err=%v", tc.history, detail.Attributes, err)
+		}
+		ref, err := reader.GetThumbnail(ctx, 100, &tc.history)
+		if err != nil || ref.BlobID != tc.blob {
+			t.Errorf("history %d: blob=%d, want %d, err=%v", tc.history, ref.BlobID, tc.blob, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE mirror.observations SET thumbnail_blob_id=NULL WHERE observation_id=1002"); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := reader.GetHistoryEvent(ctx, 100, 200)
+	if err != nil || detail.Attributes == nil || detail.Attributes.ThumbnailPath != "" {
+		t.Errorf("history without a thumbnail: attributes=%+v err=%v", detail.Attributes, err)
+	}
+	historyID := int64(200)
+	if _, err := reader.GetThumbnail(ctx, 100, &historyID); !errors.Is(err, ErrThumbnailNotFound) {
+		t.Errorf("history without a thumbnail: err=%v", err)
+	}
+}
 
 func historyDatabase(t *testing.T) (*PostgreSQLReader, *sql.Tx) {
 	t.Helper()
