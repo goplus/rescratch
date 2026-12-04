@@ -51,6 +51,12 @@ func TestCatPinnedSource(t *testing.T) {
 		t.Fatal("JSON without destination succeeded")
 	}
 	target := filepath.Join(t.TempDir(), "project.sb")
+	if err := call("--output", filepath.Join(target, "missing", "project.sb")); err == nil {
+		t.Fatal("unexpected success with missing directory")
+	}
+	if err := call("--output", filepath.Dir(target)); err == nil {
+		t.Fatal("unexpected success replacing directory")
+	}
 	if err := call("--output", target, "--json"); err != nil {
 		t.Fatal(err)
 	}

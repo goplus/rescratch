@@ -118,13 +118,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	err := run(ctx, os.Args[1:], os.Stdout)
 	stop()
+	os.Exit(reportError(os.Stderr, err))
+}
+
+func reportError(stderr io.Writer, err error) int {
 	if err != nil {
 		var failure *cliError
 		if errors.As(err, &failure) {
-			fmt.Fprintln(os.Stderr, failure)
-			os.Exit(failure.exit)
+			fmt.Fprintln(stderr, failure)
+			return failure.exit
 		}
-		fmt.Fprintln(os.Stderr, "REQUEST_FAILED:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "REQUEST_FAILED:", err)
+		return 1
 	}
+	return 0
 }
