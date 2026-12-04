@@ -1,0 +1,25 @@
+# 归档成果交接
+
+使用归档数据库账号启动私有接口。进程监听回环地址，跨机调用由私有 HTTPS 反向代理转发。设置环境变量 `RESCRATCH_STORAGE_TOKEN` 供 Sync 使用；有独立导入方时设置另一个 `RESCRATCH_IMPORT_TOKEN`。两者共用仓库白名单，发布记录按身份隔离。
+
+```sh
+go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-dir ./objects -storage-repos scratch-382035329
+```
+
+所有请求携带 `Authorization: Bearer <服务令牌>`。下表路径相对于 `/internal/v1/catalog/projects/{projectId}`，作品 ID 使用十进制正整数。
+
+| 方法和路径 | 结果 |
+| --- | --- |
+| GET `/sync-state` | 返回 `exists`、仓库、当前提交、版本、水位、文件、素材和缩略图等引用。未收录返回 200 和 `exists=false`。 |
+| PUT `/publications/{publicationId}` | 首次接受返回 201。相同发布方以原编号重放返回 200 和原回执；同键异参返回 409 `PUBLICATION_MISMATCH`。 |
+| GET `/publications/{publicationId}` | 返回该发布方的固定回执。未找到返回 404 `PUBLICATION_NOT_FOUND`。 |
+
+例如，首次确认作品无法访问时，可提交以下 JSON。未收录的作品只生成回执。
+
+```json
+{"observedAt":"2026-12-04T02:00:00Z","repoId":"scratch-382035329","result":"gone","collectionStatus":"inaccessible"}
+```
+
+有源码时，先向作品仓库上传对象，再提交脱敏元数据、源码、全部素材引用及快照。首次提交用 `snapshot.kind=replace` 和完整文件清单；复用快照用 `kind=reuse` 和对应的 `commitId`。服务端按对象引用核对清单，并在同一数据库事务中写入快照、观察、历史和回执。回执包含作品 ID、观察 ID、源码版本、固定提交、文件完整性、缺件和源码水位。[完整请求样例与字段说明](https://github.com/goplus/rescratch/issues/52)
+
+对象尚未上传返回 409 `OBJECT_REQUIRED`，仓库头变化返回 409 `REF_CONFLICT`。无效参数返回 400，令牌无效返回 401，仓库超出白名单返回 403。发生超时或 503 时，保留原编号与请求内容，查询回执或重放。

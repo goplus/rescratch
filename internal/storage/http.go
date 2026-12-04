@@ -45,6 +45,18 @@ func ValidateHandlerConfig(token string, repositories []string) error {
 }
 
 func NewHandler(objects *Objects, token string, repositories []string) (http.Handler, error) {
+	return NewPublisherHandler(objects, token, "", repositories)
+}
+
+func NewPublisherHandler(objects *Objects, token, importToken string, repositories []string) (http.Handler, error) {
+	if importToken != "" {
+		if importToken == token {
+			return nil, fmt.Errorf("%w: publisher tokens must differ", ErrInvalidArgument)
+		}
+		if err := ValidateHandlerConfig(importToken, repositories); err != nil {
+			return nil, err
+		}
+	}
 	if err := ValidateHandlerConfig(token, repositories); err != nil {
 		return nil, err
 	}
@@ -55,6 +67,10 @@ func NewHandler(objects *Objects, token string, repositories []string) (http.Han
 	h := &storageHTTP{
 		objects: objects, tokenDigest: sha256.Sum256([]byte(token)), allowed: allowed,
 		idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout,
+	}
+	if importToken != "" {
+		digest := sha256.Sum256([]byte(importToken))
+		h.importDigest = &digest
 	}
 	return h.routes(), nil
 }
@@ -70,15 +86,19 @@ func (h *storageHTTP) routes() http.Handler {
 	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handleJSON(h.commit))
 	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handleJSON(h.files))
 	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.handle(h.file))
+	h.catalogRoutes(mux)
 	return mux
 }
 
+type publisherKey struct{}
+
 type storageHTTP struct {
-	objects     *Objects
-	tokenDigest [sha256.Size]byte
-	allowed     map[string]bool
-	idleTimeout time.Duration
-	jsonTimeout time.Duration
+	importDigest *[sha256.Size]byte
+	objects      *Objects
+	tokenDigest  [sha256.Size]byte
+	allowed      map[string]bool
+	idleTimeout  time.Duration
+	jsonTimeout  time.Duration
 }
 
 func (h *storageHTTP) handleJSON(endpoint func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {
@@ -97,12 +117,27 @@ func (h *storageHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, s
 		w.Header().Set("Cache-Control", "no-store")
 		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 		digest := sha256.Sum256([]byte(token))
-		if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(h.tokenDigest[:], digest[:]) != 1 {
+		publisher := ""
+		if subtle.ConstantTimeCompare(h.tokenDigest[:], digest[:]) == 1 {
+			publisher = "sync"
+		}
+		if h.importDigest != nil && subtle.ConstantTimeCompare(h.importDigest[:], digest[:]) == 1 {
+			publisher = "scratch-import"
+		}
+		if !strings.EqualFold(scheme, "Bearer") || publisher == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeStorageError(w, requestID, 401, "UNAUTHENTICATED", "invalid service credentials", nil)
 			return
 		}
 		repoID := r.PathValue("repoId")
+		if raw := r.PathValue("projectId"); raw != "" {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+				writeStorageError(w, requestID, 400, "INVALID_ARGUMENT", "invalid project ID", nil)
+				return
+			}
+			repoID = scratchRepo(id)
+		}
 		if !identifierPattern.MatchString(repoID) {
 			writeStorageError(w, requestID, 400, "INVALID_ARGUMENT", ErrInvalidArgument.Error(), nil)
 			return
@@ -111,13 +146,17 @@ func (h *storageHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, s
 			writeStorageError(w, requestID, 403, "PERMISSION_DENIED", "repository access denied", nil)
 			return
 		}
-		if err := endpoint(w, r, repoID); err != nil {
+		if err := endpoint(w, r.WithContext(context.WithValue(r.Context(), publisherKey{}, publisher)), repoID); err != nil {
 			status, code, message := 503, "STORAGE_UNAVAILABLE", ErrUnavailable.Error()
 			var conflict *RefConflict
 			var details map[string]any
 			switch {
 			case errors.Is(err, ErrInvalidArgument):
 				status, code, message = 400, "INVALID_ARGUMENT", ErrInvalidArgument.Error()
+			case errors.Is(err, errPublicationMismatch):
+				status, code, message = 409, "PUBLICATION_MISMATCH", err.Error()
+			case errors.Is(err, errPublicationNotFound):
+				status, code, message = 404, "PUBLICATION_NOT_FOUND", err.Error()
 			case errors.Is(err, ErrHashMismatch):
 				status, code, message = 400, "OBJECT_HASH_MISMATCH", ErrHashMismatch.Error()
 			case errors.Is(err, ErrRepoNotFound):

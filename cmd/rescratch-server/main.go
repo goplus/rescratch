@@ -35,6 +35,7 @@ func run() error {
 	configPath := flag.String("config", "config/rescratch.local.yaml", "configuration file")
 	listen := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	fixture := flag.String("fixture", "", "explicit offline JSON fixture; bypass database")
+	archiveOnly := flag.Bool("archive-only", false, "serve only private Catalog and Storage endpoints")
 	storageDir := flag.String("storage-dir", "", "enable local Storage with this object directory")
 	storageRepos := flag.String("storage-repos", "", "comma-separated repository IDs allowed by the Storage token")
 	kodoBucket := flag.String("storage-kodo-bucket", "", "enable Storage using this Kodo bucket")
@@ -45,6 +46,9 @@ func run() error {
 		return errors.New("unexpected command arguments")
 	}
 	storageEnabled := *storageDir != "" || *kodoBucket != ""
+	if *archiveOnly && !storageEnabled {
+		return errors.New("archive-only requires a storage backend")
+	}
 	if *storageDir != "" && *kodoBucket != "" {
 		return errors.New("choose either local Storage or Kodo")
 	}
@@ -71,19 +75,23 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	reader, closeReader, err := openReader(ctx, *configPath, *fixture)
-	if err != nil {
-		return err
+	var handler http.Handler = http.NotFoundHandler()
+	if !*archiveOnly {
+		reader, closeReader, err := openReader(ctx, *configPath, *fixture)
+		if err != nil {
+			return err
+		}
+		defer closeReader()
+		adminAuth, err := administratorAuthorizer()
+		if err != nil {
+			return err
+		}
+		handler, err = webserver.NewHandler(reader, *fixture != "", webserver.WithAdminAuthorizer(adminAuth))
+		if err != nil {
+			return err
+		}
 	}
-	defer closeReader()
-	adminAuth, err := administratorAuthorizer()
-	if err != nil {
-		return err
-	}
-	handler, err := webserver.NewHandler(reader, *fixture != "", webserver.WithAdminAuthorizer(adminAuth))
-	if err != nil {
-		return err
-	}
+
 	if storageEnabled {
 		db, _, err := openDatabase(*configPath, false)
 		if err != nil {
@@ -103,12 +111,13 @@ func run() error {
 			return fmt.Errorf("open Storage: %w", err)
 		}
 		defer objects.Close()
-		internal, err := storage.NewHandler(objects, token, repositories)
+		internal, err := storage.NewPublisherHandler(objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories)
 		if err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
 		mux := http.NewServeMux()
 		mux.Handle(storage.InternalPrefix, internal)
+		mux.Handle(storage.CatalogPrefix, internal)
 		mux.Handle("/", handler)
 		handler = mux
 	}

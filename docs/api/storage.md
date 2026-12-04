@@ -2,7 +2,7 @@
 
 ## 本地存储
 
-本地和 Kodo 后端都要求 PostgreSQL 模式，不传 `-fixture`，并要求 `-listen` 使用回环地址。默认值为 `127.0.0.1:8080`。应用[数据库迁移](../开发说明.md#安装与升级-m1-业务表)后再启动。Storage 会打开第二个可写连接池，配置的数据库用户须对 `mirror.repositories`、`mirror.repository_objects`、`mirror.repository_commits` 和 `mirror.blobs` 拥有读写所需权限，并能读取 `mirror.assets` 以核对旧素材摘要。
+本地和 Kodo 后端都要求 PostgreSQL 模式，不传 `-fixture`，并要求 `-listen` 使用回环地址。默认值为 `127.0.0.1:8080`。应用[数据库迁移](../开发说明.md#安装与升级-m1-业务表)后再启动。归档服务使用 PR1 的归档账号，管理 `mirror` 下的 15 张表。
 
 回环入口使用 HTTP，并与 Web API 共用监听器。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
 
@@ -39,7 +39,7 @@ go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-kodo-
 | `GET .../commits/{commitId}/files` | 按路径字节序返回固定快照的文件清单 |
 | `GET .../commits/{commitId}/file?path=...` | 按查询参数中 URL 编码的相对路径流式返回固定快照里的文件 |
 
-带 `X-Content-MD5` 上传时，已有的 SHA-256 仓库映射必须指向相同 MD5 的素材对象。映射冲突返回 `400 OBJECT_HASH_MISMATCH`，原引用保留。
+上传时同时校验指定的 MD5 和路径中的 SHA-256，验证成功后登记到 `blob_digests`。同一 MD5 对应多个可见 SHA-256 时返回缺失，由调用方重新提供原字节。
 
 对象上传正文和下载使用 30 秒空闲超时，持续有进度时可超过该总时长。上传正文校验结束后，后端写入和索引登记最多等待 5 分钟。
 

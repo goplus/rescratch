@@ -1,0 +1,290 @@
+package storage
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/goplus/rescratch/api/catalog"
+	"github.com/goplus/rescratch/model"
+)
+
+func (objects *Objects) publish(ctx context.Context, publisher, key string, id int64, p catalog.Publication) (catalog.Receipt, bool, error) {
+	var empty catalog.Receipt
+	if err := validatePublication(id, &p); err != nil {
+		return empty, false, err
+	}
+	body, err := json.Marshal(p)
+	if err != nil {
+		return empty, false, err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(body))
+	if p.RawMetadata != nil || p.Thumbnail != nil {
+		project, saved, receipt, err := publicationReceipt(ctx, objects.snapshots.db, publisher, key)
+		switch {
+		case err == nil:
+			if project != id || saved != digest {
+				return empty, false, errPublicationMismatch
+			}
+			return receipt, false, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return empty, false, err
+		}
+		if err := objects.validateAttachments(ctx, p, id); err != nil {
+			return empty, false, err
+		}
+	}
+	tx, err := objects.snapshots.db.BeginTx(ctx, nil)
+	if err != nil {
+		return empty, false, err
+	}
+	defer tx.Rollback()
+	// The publication lock also serializes retries against another project using the same key.
+	_, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,11))`, publisher+"/"+key)
+	if err != nil {
+		return empty, false, err
+	}
+	storedID, old, receipt, err := publicationReceipt(ctx, tx, publisher, key)
+	if err == nil {
+		if old != digest || id != storedID {
+			return empty, false, errPublicationMismatch
+		}
+		return receipt, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return empty, false, err
+	}
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, id); err != nil {
+		return empty, false, err
+	}
+	receipt = catalog.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: time.Now().UTC().Truncate(time.Microsecond), MissingAssets: []model.MissingAsset{}}
+	var exists bool
+	var mapped *string
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),(SELECT repo_id FROM mirror.projects WHERE project_id=$1)`, id).Scan(&exists, &mapped)
+	if err != nil {
+		return empty, false, err
+	}
+	if mapped != nil && *mapped != p.RepoID {
+		return empty, false, ErrInvalidArgument
+	}
+	if exists || p.Metadata != nil {
+		if err = writeObservation(ctx, tx, id, publisher, key, p, &receipt); err != nil {
+			return empty, false, err
+		}
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		return empty, false, err
+	}
+	var provenance catalog.Provenance
+	if p.Provenance != nil {
+		provenance = *p.Provenance
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO mirror.catalog_publication_operations(publisher_id,publication_id,project_id,request_sha256,receipt_json,source_run_id,source_task_id,observation_id,published_at) VALUES ($1,$2,$3,$4,$5,$6,nullif($7,''),$8,$9)`, publisher, key, id, digest, string(raw), provenance.RunID, provenance.TaskID, receipt.ObservationID, receipt.PublishedAt)
+	if err != nil {
+		return empty, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return empty, false, err
+	}
+	return receipt, true, nil
+}
+
+func writeObservation(ctx context.Context, tx *sql.Tx, id int64, publisher, key string, p catalog.Publication, r *catalog.Receipt) error {
+	var meta, metrics any
+	var modified any
+	if p.Metadata != nil {
+		b, _ := json.Marshal(p.Metadata)
+		meta = string(b)
+		modified = p.Metadata.History.Modified
+	}
+	if p.Metrics != nil {
+		b, _ := json.Marshal(p.Metrics)
+		metrics = string(b)
+	}
+	status := "active"
+	if p.Result == "gone" {
+		status = "gone"
+	} else if p.Result == "error" && p.Metadata == nil {
+		status = "error"
+	}
+	// A metadata-only failure may precede the first source snapshot.
+	_, err := tx.ExecContext(ctx, `INSERT INTO mirror.projects(project_id,status,status_since,first_seen_at,last_observed_at)
+ VALUES ($1,$2,$3,$3,$3) ON CONFLICT(project_id) DO NOTHING`, id, status, p.ObservedAt)
+	if err != nil {
+		return err
+	}
+	thumb, err := objectID(ctx, tx, p.RepoID, p.Thumbnail, "")
+	if err != nil {
+		return err
+	}
+	raw, err := objectID(ctx, tx, p.RepoID, p.RawMetadata, "")
+	if err != nil {
+		return err
+	}
+	var source *int64
+	missing := []model.MissingAsset{}
+	if p.Source != nil {
+		source, err = objectID(ctx, tx, p.RepoID, &catalog.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, "")
+		if err != nil {
+			return err
+		}
+		missing, err = writeVersion(ctx, tx, id, p, *source, r)
+		if err != nil {
+			return err
+		}
+	}
+	if p.Source != nil {
+		r.MissingAssets = missing
+		r.FilesComplete = new(len(missing) == 0)
+	}
+	var run *uuid.UUID
+	if p.Provenance != nil {
+		run = p.Provenance.RunID
+	}
+	var summary catalog.RequestSummary
+	if p.RequestSummary != nil {
+		summary = *p.RequestSummary
+	}
+	missed, _ := json.Marshal(missing)
+	err = tx.QueryRowContext(ctx, `INSERT INTO mirror.observations(project_id,run_id,observed_at,result,metadata_blob_id,project_blob_id,version_id,upstream_modified_at,
+ request_count,response_bytes,duration_ms,error_code,repo_id,commit_id,collection_status,missing_assets,attributes,metrics,thumbnail_blob_id,files_complete,publisher_id,publication_id)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,nullif($12,''),CASE WHEN $14::text IS NULL THEN NULL ELSE $13 END,$14,$15,$16,$17,$18,$19,CASE WHEN $7::char(64) IS NULL THEN NULL ELSE jsonb_array_length($16::jsonb)=0 END,$20,$21)
+ RETURNING observation_id`, id, run, p.ObservedAt, p.Result, raw, source, r.VersionID, modified, summary.RequestCount, summary.ResponseBytes, summary.DurationMS, p.ErrorCode,
+		p.RepoID, r.CommitID, p.Status, string(missed), meta, metrics, thumb, publisher, key).Scan(&r.ObservationID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE mirror.projects SET status_since=CASE WHEN $2>=last_observed_at AND status<>$3 THEN $2 ELSE status_since END,
+ status=CASE WHEN $2>=last_observed_at THEN $3 ELSE status END, first_seen_at=least(first_seen_at,$2),last_observed_at=greatest(last_observed_at,$2),updated_at_db=now()
+ WHERE project_id=$1`, id, p.ObservedAt, status)
+	if err != nil {
+		return err
+	}
+	if err = updateCatalogHistory(ctx, tx, id, p, r); err != nil {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT observed_at,upstream_modified_at FROM mirror.observations WHERE project_id=$1 AND result='ok'
+ ORDER BY observed_at DESC,observation_id DESC LIMIT 1`, id).Scan(&r.SourceObservedAt, &r.SourceModifiedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+func writeVersion(ctx context.Context, tx *sql.Tx, id int64, p catalog.Publication, source int64, r *catalog.Receipt) ([]model.MissingAsset, error) {
+	version := p.Source.SHA256
+	var head, previous *string
+	var oldFiles []byte
+	var late bool
+	err := tx.QueryRowContext(ctx, `SELECT main_commit_id FROM mirror.repositories WHERE repo_id=$1 FOR UPDATE`, p.RepoID).Scan(&head)
+	if err != nil {
+		return nil, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT (SELECT commit_id FROM mirror.project_versions WHERE project_id=$1 AND version_id=$2),
+ EXISTS(SELECT 1 FROM mirror.observations WHERE project_id=$1 AND result='ok' AND observed_at>$3)`, id, version, p.ObservedAt).Scan(&previous, &late)
+	if err != nil {
+		return nil, err
+	}
+	files := p.Snapshot.Files
+	if p.Snapshot.Kind == "reuse" {
+		err = tx.QueryRowContext(ctx, `SELECT files FROM mirror.repository_commits WHERE repo_id=$1 AND commit_id=$2`, p.RepoID, p.Snapshot.CommitID).Scan(&oldFiles)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrCommitNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(oldFiles, &files); err != nil {
+			return nil, err
+		}
+	} else if !sameString(head, p.Snapshot.ExpectedHead) {
+		return nil, &RefConflict{CurrentHead: head}
+	}
+	if err = checkFiles(p, files); err != nil {
+		return nil, err
+	}
+	manifest, _, err := canonicalManifest(files)
+	if err != nil {
+		return nil, err
+	}
+	var improves, sameHead bool
+	err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT $4::jsonb @> files FROM mirror.repository_commits WHERE repo_id=$1 AND commit_id=$2),true),
+ coalesce((SELECT $4::jsonb=files FROM mirror.repository_commits WHERE repo_id=$1 AND commit_id=$3),false)`, p.RepoID, previous, head, string(manifest)).Scan(&improves, &sameHead)
+	if err != nil {
+		return nil, err
+	}
+	var commit string
+	switch {
+	case p.Snapshot.Kind == "reuse" && (late || !improves || sameHead):
+		commit = p.Snapshot.CommitID
+	case sameHead:
+		commit = *head
+	default:
+		mode := model.CommitModeMain
+		if late || !improves {
+			mode = model.CommitModeDetached
+		}
+		snap, _, e := commitInTransaction(ctx, tx, p.RepoID, "catalog:"+uuid.NewString(), SnapshotRequest{Mode: mode, ParentCommitID: head, Files: files})
+		if e != nil {
+			return nil, e
+		}
+		commit = snap.CommitID
+	}
+	r.VersionID = &version
+	r.CommitID = &commit
+	_, err = tx.ExecContext(ctx, `UPDATE mirror.projects SET repo_id=$2 WHERE project_id=$1 AND repo_id IS NULL`, id, p.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	var missing = []model.MissingAsset{}
+	for _, a := range p.Assets {
+		if a.Status != "ok" {
+			missing = append(missing, model.MissingAsset{MD5Ext: a.MD5Ext, Reason: model.MissingAssetReason(a.Status)})
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO mirror.project_versions(project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete,repo_id,commit_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8=0,$9,$10) ON CONFLICT(project_id,version_id) DO UPDATE SET first_seen_at=least(project_versions.first_seen_at,excluded.first_seen_at),
+ repo_id=excluded.repo_id,commit_id=excluded.commit_id,asset_count=excluded.asset_count,missing_asset_count=excluded.missing_asset_count,complete=excluded.complete WHERE $11`,
+		id, version, p.Source.Format, p.Source.Size, source, p.ObservedAt, len(p.Assets), len(missing), p.RepoID, commit, improves)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range p.Assets {
+		blob, err := objectID(ctx, tx, p.RepoID, a.Object, a.MD5Ext[:32])
+		if err != nil {
+			return nil, err
+		}
+		if !improves {
+			continue
+		}
+		var sha *string
+		status := string(a.Status)
+		if blob != nil {
+			sha = &a.SHA256
+			status = "verified"
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO mirror.assets(md5ext,asset_id,data_format,blob_id,content_sha256,status,first_seen_at,last_seen_at,last_checked_at)
+ VALUES($1,split_part($1,'.',1),split_part($1,'.',2),$2,$3,$4,$5,$5,$5) ON CONFLICT(md5ext) DO UPDATE SET
+ blob_id=coalesce(excluded.blob_id,assets.blob_id),content_sha256=coalesce(excluded.content_sha256,assets.content_sha256),
+ status=CASE WHEN excluded.blob_id IS NULL AND assets.blob_id IS NOT NULL THEN assets.status ELSE excluded.status END,
+ last_seen_at=greatest(assets.last_seen_at,excluded.last_seen_at),last_checked_at=greatest(assets.last_checked_at,excluded.last_checked_at)`, a.MD5Ext, blob, sha, status, p.ObservedAt)
+		if err != nil {
+			return nil, err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO mirror.project_version_assets(project_id,version_id,md5ext,status,first_seen_at,last_checked_at)
+ VALUES($1,$2,$3,$4,$5,$5) ON CONFLICT(project_id,version_id,md5ext) DO UPDATE SET status=excluded.status,last_checked_at=excluded.last_checked_at`, id, version, a.MD5Ext, a.Status, p.ObservedAt)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return missing, nil
+}
+func sameString(a, b *string) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}

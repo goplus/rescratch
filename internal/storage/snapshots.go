@@ -78,7 +78,27 @@ SELECT main_commit_id FROM mirror.repositories WHERE repo_id = $1`, repoID).Scan
 }
 
 func (s *Snapshots) Commit(ctx context.Context, repoID, operationID string, request SnapshotRequest) (Receipt, bool, error) {
-	if !identifierPattern.MatchString(repoID) || !identifierPattern.MatchString(operationID) ||
+	if !identifierPattern.MatchString(operationID) {
+		return Receipt{}, false, ErrInvalidArgument
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	defer tx.Rollback()
+
+	receipt, created, err := commitInTransaction(ctx, tx, repoID, operationID, request)
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Receipt{}, false, err
+	}
+	return receipt, created, nil
+}
+
+func commitInTransaction(ctx context.Context, tx *sql.Tx, repoID, operationID string, request SnapshotRequest) (Receipt, bool, error) {
+	if !identifierPattern.MatchString(repoID) ||
 		(request.Mode != model.CommitModeMain && request.Mode != model.CommitModeDetached) ||
 		(request.ParentCommitID != nil && !identifierPattern.MatchString(*request.ParentCommitID)) {
 		return Receipt{}, false, ErrInvalidArgument
@@ -87,12 +107,6 @@ func (s *Snapshots) Commit(ctx context.Context, repoID, operationID string, requ
 	if err != nil {
 		return Receipt{}, false, err
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return Receipt{}, false, err
-	}
-	defer tx.Rollback()
-
 	// 串行化同一仓库的快照提交与引用更新，避免并发重放各自插入提交。
 	var head *string
 	err = tx.QueryRowContext(ctx, `
@@ -122,7 +136,7 @@ FROM mirror.repository_commits WHERE repo_id = $1 AND operation_id = $2`,
 			receipt.Ref = new("refs/heads/main")
 			receipt.PreviousCommitID = parent
 		}
-		return receipt, false, tx.Commit()
+		return receipt, false, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Receipt{}, false, err
@@ -194,9 +208,6 @@ WHERE repo_id = $1 AND main_commit_id IS NOT DISTINCT FROM $3`, repoID, receipt.
 		}
 		receipt.Ref = new("refs/heads/main")
 		receipt.PreviousCommitID = head
-	}
-	if err := tx.Commit(); err != nil {
-		return Receipt{}, false, err
 	}
 	return receipt, true, nil
 }
