@@ -1,4 +1,4 @@
-package storage
+package gitserver
 
 import (
 	"bytes"
@@ -15,11 +15,56 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/api/catalog"
+	service "github.com/goplus/rescratch/internal/gitserver/catalog"
+	"github.com/goplus/rescratch/internal/storage"
+	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/model"
 )
 
+func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
+	repos := []string{"scratch-1"}
+	for _, tokens := range [][2]string{{"same", "same"}, {"sync", "invalid token"}, {"", "import"}} {
+		if _, err := NewHandler(nil, nil, tokens[0], tokens[1], repos); err == nil {
+			t.Errorf("accepted invalid credentials %q", tokens)
+		}
+	}
+	h, err := NewHandler(nil, nil, "sync", "import", repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path, token, code string
+		want                      int
+	}{
+		{"GET", CatalogPrefix + "invalid/sync-state", "", "UNAUTHENTICATED", 401},
+		{"GET", CatalogPrefix + "01/sync-state", "sync", "INVALID_ARGUMENT", 400},
+		{"GET", CatalogPrefix + "2/sync-state", "import", "PERMISSION_DENIED", 403},
+		{"GET", CatalogPrefix + "1/publications/bad.id", "import", "INVALID_ARGUMENT", 400},
+		{"PUT", CatalogPrefix + "1/publications/first", "sync", "INVALID_ARGUMENT", 400},
+		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "import", "PERMISSION_DENIED", 403},
+		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "sync", "INVALID_ARGUMENT", 400},
+	} {
+		t.Run(tc.path+"/"+tc.token, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			var response struct {
+				Code      string
+				RequestID string
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != tc.want || response.Code != tc.code || response.RequestID == "" || response.RequestID != w.Header().Get("X-Request-ID") {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 func TestCatalogPublicationHTTP(t *testing.T) {
-	db := newSnapshotTestDB(t)
+	db := testpostgres.New(t, "../../migrations")
 	db.SetMaxOpenConns(1)
 	role := "archive_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA mirror TO " + role + "; GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON mirror.collection_run_results,mirror.collection_runs,mirror.request_attempts,mirror.crawl_state,mirror.pending_source_retries,mirror.sync_commit_plans FROM " + role + "; SET ROLE " + role); err != nil {
@@ -30,7 +75,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	objects, err := OpenLocalObjects(NewSnapshots(db), t.TempDir())
+	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +89,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	for i, id := range ids {
 		repos[i] = "scratch-" + id
 	}
-	handler, err := NewPublisherHandler(objects, "sync-token", "import-token", repos)
+	handler, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", repos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,10 +106,12 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	for _, id := range ids {
-		var state catalog.State
-		if err := json.Unmarshal(send("GET", CatalogPrefix+id+"/sync-state", "sync-token", nil, "", 200), &state); err != nil || state.Exists || state.RepoID != "scratch-"+id {
-			t.Fatalf("unexpected initial state: %+v, %v", state, err)
-		}
+		raw := send("GET", CatalogPrefix+id+"/sync-state", "sync-token", nil, "", 200)
+		// Check wire names and explicit nulls independently of the Go response types.
+		assertJSONFields(t, raw, map[string]string{
+			"projectId": id, "repoId": strconv.Quote("scratch-" + id), "exists": "false",
+			"headCommitId": "null", "currentVersion": "null",
+		})
 	}
 	id, _ := strconv.ParseInt(ids[0], 10, 64)
 	repo := repos[0]
@@ -78,14 +125,14 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send("PUT", InternalPrefix+repo, "import-token", nil, "", 201)
-	denied := send("PUT", InternalPrefix+repo+"/operations/direct", "import-token", []byte(`{"mode":"main","expectedHead":null,"files":[]}`), "application/json", 403)
+	send("PUT", storage.InternalPrefix+repo, "import-token", nil, "", 201)
+	denied := send("PUT", storage.InternalPrefix+repo+"/operations/direct", "import-token", []byte(`{"mode":"main","expectedHead":null,"files":[]}`), "application/json", 403)
 	if !bytes.Contains(denied, []byte("PERMISSION_DENIED")) {
 		t.Fatalf("import commit: %s", denied)
 	}
 	send("PUT", url, "sync-token", body, "application/json", 409)
 	send("GET", url, "sync-token", nil, "", 404)
-	send("PUT", InternalPrefix+repo+"/objects/"+file.SHA256, "import-token", source, "application/octet-stream", 201)
+	send("PUT", storage.InternalPrefix+repo+"/objects/"+file.SHA256, "import-token", source, "application/octet-stream", 201)
 	// Fail after the commit and observation have been written, before publishing the receipt.
 	if _, err = db.Exec("RESET ROLE; ALTER TABLE mirror.catalog_publication_operations ADD CHECK (publication_id <> 'first'); SET ROLE " + role); err != nil {
 		t.Fatal(err)
@@ -98,7 +145,12 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	if _, err = db.Exec("RESET ROLE; ALTER TABLE mirror.catalog_publication_operations DROP CONSTRAINT catalog_publication_operations_publication_id_check; SET ROLE " + role); err != nil {
 		t.Fatal(err)
 	}
+	send("HEAD", url, "sync-token", nil, "", 404)
 	first := send("PUT", url, "sync-token", body, "application/json", 201)
+	assertJSONFields(t, first, map[string]string{
+		"publicationId": `"first"`, "collectionStatus": `"complete"`, "filesComplete": "true", "missingAssets": "[]",
+	})
+	send("HEAD", url, "sync-token", nil, "", 200)
 	for _, replay := range [][]byte{send("PUT", url, "sync-token", body, "application/json", 200), send("GET", url, "sync-token", nil, "", 200)} {
 		if !bytes.Equal(first, replay) {
 			t.Fatalf("receipt changed: %s / %s", first, replay)
@@ -126,7 +178,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	original := p.Source
 	next := []byte(`{"targets":[{}]}`)
 	nextFile := model.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(next)), Size: int64(len(next))}
-	send("PUT", InternalPrefix+repo+"/objects/"+nextFile.SHA256, "sync-token", next, "application/octet-stream", 201)
+	send("PUT", storage.InternalPrefix+repo+"/objects/"+nextFile.SHA256, "sync-token", next, "application/octet-stream", 201)
 	publish := func(key string, want int) catalog.Receipt {
 		t.Helper()
 		data, err := json.Marshal(p)
@@ -178,6 +230,9 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	p.Assets = []catalog.Asset{{MD5Ext: assetFile.Path, Status: "missing"}}
 	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *state.Head}
 	partial := publish("partial", 201)
+	assertJSONFields(t, send("GET", base+"/publications/partial", "sync-token", nil, "", 200), map[string]string{
+		"publicationId": `"partial"`, "collectionStatus": `"partial"`, "filesComplete": "false",
+	})
 	if partial.FilesComplete == nil || *partial.FilesComplete || len(partial.MissingAssets) != 1 {
 		t.Fatalf("partial receipt: %+v", partial)
 	}
@@ -202,5 +257,18 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	}
 	if err = json.Unmarshal(send("GET", base+"/publications/partial", "sync-token", nil, "", 200), &partial); err != nil || *partial.FilesComplete || len(partial.MissingAssets) != 1 {
 		t.Fatalf("partial receipt after repair: %+v, %v", partial, err)
+	}
+}
+
+func assertJSONFields(t *testing.T, raw []byte, want map[string]string) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range want {
+		if string(fields[key]) != value {
+			t.Errorf("field %s = %s, want %s", key, fields[key], value)
+		}
 	}
 }

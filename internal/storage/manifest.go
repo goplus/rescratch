@@ -19,6 +19,15 @@ var (
 	sha256Pattern     = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
+// ValidIdentifier 检查仓库或提交编号是否可以作为路径的一段。
+func ValidIdentifier(id string) bool { return identifierPattern.MatchString(id) }
+
+// ValidateManifest 使用与提交快照相同的文件清单规则。
+func ValidateManifest(files []model.RepositoryFile) error {
+	_, _, err := canonicalManifest(files)
+	return err
+}
+
 func canonicalManifest(files []model.RepositoryFile) ([]byte, string, error) {
 	if files == nil {
 		return nil, "", fmt.Errorf("%w: files must be an array", ErrInvalidArgument)

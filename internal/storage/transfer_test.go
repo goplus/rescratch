@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/goplus/rescratch/internal/repohttp"
 )
 
 const transferChunkDelay = 50 * time.Millisecond
@@ -74,8 +76,8 @@ func TestStorageTransfersOutliveServerDeadlines(t *testing.T) {
 	objects.backend = pacedBackend{objectBackend: objects.backend, content: content}
 	const token = "test-service-token"
 	handler := &storageHTTP{
-		objects: objects, tokenDigest: sha256.Sum256([]byte(token)),
-		allowed: map[string]bool{"demo": true}, idleTimeout: 2 * time.Second,
+		objects: objects, access: repohttp.NewAccess(map[string]string{"repository": token}, []string{"demo"}, nil),
+		idleTimeout: 2 * time.Second,
 	}
 	server := httptest.NewUnstartedServer(handler.routes())
 	// 14 个字节各间隔 50 ms，传输仍会跨过服务器的总时限。

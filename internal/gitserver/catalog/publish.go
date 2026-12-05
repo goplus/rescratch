@@ -1,4 +1,4 @@
-package storage
+package catalog
 
 import (
 	"context"
@@ -7,16 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/api/catalog"
+	api "github.com/goplus/rescratch/api/catalog"
+	"github.com/goplus/rescratch/internal/storage"
 	"github.com/goplus/rescratch/model"
 	"github.com/lib/pq"
 )
 
-func (objects *Objects) publish(ctx context.Context, publisher, key string, id int64, p catalog.Publication) (catalog.Receipt, bool, error) {
-	var empty catalog.Receipt
+func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, p api.Publication) (api.Receipt, bool, error) {
+	var empty api.Receipt
 	if err := validatePublication(id, &p); err != nil {
 		return empty, false, err
 	}
@@ -26,21 +28,21 @@ func (objects *Objects) publish(ctx context.Context, publisher, key string, id i
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
 	if p.RawMetadata != nil || p.Thumbnail != nil {
-		project, saved, receipt, err := publicationReceipt(ctx, objects.snapshots.db, publisher, key)
+		project, saved, receipt, err := publicationReceipt(ctx, s.db, publisher, key)
 		switch {
 		case err == nil:
 			if project != id || saved != digest {
-				return empty, false, errPublicationMismatch
+				return empty, false, ErrPublicationMismatch
 			}
 			return receipt, false, nil
 		case !errors.Is(err, sql.ErrNoRows):
 			return empty, false, err
 		}
-		if err := objects.validateAttachments(ctx, p, id); err != nil {
+		if err := s.validateAttachments(ctx, p, id); err != nil {
 			return empty, false, err
 		}
 	}
-	tx, err := objects.snapshots.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return empty, false, err
 	}
@@ -53,7 +55,7 @@ func (objects *Objects) publish(ctx context.Context, publisher, key string, id i
 	storedID, old, receipt, err := publicationReceipt(ctx, tx, publisher, key)
 	if err == nil {
 		if old != digest || id != storedID {
-			return empty, false, errPublicationMismatch
+			return empty, false, ErrPublicationMismatch
 		}
 		return receipt, false, nil
 	}
@@ -63,7 +65,7 @@ func (objects *Objects) publish(ctx context.Context, publisher, key string, id i
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, id); err != nil {
 		return empty, false, err
 	}
-	receipt = catalog.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: time.Now().UTC().Truncate(time.Microsecond), MissingAssets: []model.MissingAsset{}}
+	receipt = api.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: time.Now().UTC().Truncate(time.Microsecond), MissingAssets: []model.MissingAsset{}}
 	var exists bool
 	var mapped *string
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),(SELECT repo_id FROM mirror.projects WHERE project_id=$1)`, id).Scan(&exists, &mapped)
@@ -71,10 +73,10 @@ func (objects *Objects) publish(ctx context.Context, publisher, key string, id i
 		return empty, false, err
 	}
 	if mapped != nil && *mapped != p.RepoID {
-		return empty, false, ErrInvalidArgument
+		return empty, false, storage.ErrInvalidArgument
 	}
 	if exists || p.Metadata != nil {
-		if err = writeObservation(ctx, tx, id, publisher, key, p, &receipt); err != nil {
+		if err = s.writeObservation(ctx, tx, id, publisher, key, p, &receipt); err != nil {
 			return empty, false, err
 		}
 	}
@@ -82,7 +84,7 @@ func (objects *Objects) publish(ctx context.Context, publisher, key string, id i
 	if err != nil {
 		return empty, false, err
 	}
-	var provenance catalog.Provenance
+	var provenance api.Provenance
 	if p.Provenance != nil {
 		provenance = *p.Provenance
 	}
@@ -96,7 +98,7 @@ func (objects *Objects) publish(ctx context.Context, publisher, key string, id i
 	return receipt, true, nil
 }
 
-func writeObservation(ctx context.Context, tx *sql.Tx, id int64, publisher, key string, p catalog.Publication, r *catalog.Receipt) error {
+func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, publisher, key string, p api.Publication, r *api.Receipt) error {
 	var meta, metrics any
 	var modified any
 	if p.Metadata != nil {
@@ -120,22 +122,22 @@ func writeObservation(ctx context.Context, tx *sql.Tx, id int64, publisher, key 
 	if err != nil {
 		return err
 	}
-	thumb, err := objectID(ctx, tx, p.RepoID, p.Thumbnail, "")
+	thumb, err := s.objectID(ctx, tx, p.RepoID, p.Thumbnail, "")
 	if err != nil {
 		return err
 	}
-	raw, err := objectID(ctx, tx, p.RepoID, p.RawMetadata, "")
+	raw, err := s.objectID(ctx, tx, p.RepoID, p.RawMetadata, "")
 	if err != nil {
 		return err
 	}
 	var source *int64
 	missing := []model.MissingAsset{}
 	if p.Source != nil {
-		source, err = objectID(ctx, tx, p.RepoID, &catalog.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, "")
+		source, err = s.objectID(ctx, tx, p.RepoID, &api.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, "")
 		if err != nil {
 			return err
 		}
-		missing, err = writeVersion(ctx, tx, id, p, *source, r)
+		missing, err = s.writeVersion(ctx, tx, id, p, *source, r)
 		if err != nil {
 			return err
 		}
@@ -148,7 +150,7 @@ func writeObservation(ctx context.Context, tx *sql.Tx, id int64, publisher, key 
 	if p.Provenance != nil {
 		run = p.Provenance.RunID
 	}
-	var summary catalog.RequestSummary
+	var summary api.RequestSummary
 	if p.RequestSummary != nil {
 		summary = *p.RequestSummary
 	}
@@ -178,12 +180,11 @@ func writeObservation(ctx context.Context, tx *sql.Tx, id int64, publisher, key 
 	return err
 }
 
-func writeVersion(ctx context.Context, tx *sql.Tx, id int64, p catalog.Publication, source int64, r *catalog.Receipt) ([]model.MissingAsset, error) {
+func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.Publication, source int64, r *api.Receipt) ([]model.MissingAsset, error) {
 	version := p.Source.SHA256
-	var head, previous *string
-	var oldFiles []byte
+	var previous *string
 	var late bool
-	err := tx.QueryRowContext(ctx, `SELECT main_commit_id FROM mirror.repositories WHERE repo_id=$1 FOR UPDATE`, p.RepoID).Scan(&head)
+	head, err := s.repository.HeadInTx(ctx, tx, p.RepoID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -199,52 +200,11 @@ func writeVersion(ctx context.Context, tx *sql.Tx, id int64, p catalog.Publicati
 		return nil, err
 	}
 	if omittedAsset {
-		return nil, ErrInvalidArgument
+		return nil, storage.ErrInvalidArgument
 	}
-	files := p.Snapshot.Files
-	if p.Snapshot.Kind == "reuse" {
-		err = tx.QueryRowContext(ctx, `SELECT files FROM mirror.repository_commits WHERE repo_id=$1 AND commit_id=$2`, p.RepoID, p.Snapshot.CommitID).Scan(&oldFiles)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrCommitNotFound
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(oldFiles, &files); err != nil {
-			return nil, err
-		}
-	} else if !sameString(head, p.Snapshot.ExpectedHead) {
-		return nil, &RefConflict{CurrentHead: head}
-	}
-	if err = checkFiles(p, files); err != nil {
-		return nil, err
-	}
-	manifest, _, err := canonicalManifest(files)
+	commit, improves, err := s.publishSnapshot(ctx, tx, p, previous, head, late)
 	if err != nil {
 		return nil, err
-	}
-	var improves, sameHead bool
-	err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT $4::jsonb @> files FROM mirror.repository_commits WHERE repo_id=$1 AND commit_id=$2),true),
- coalesce((SELECT $4::jsonb=files FROM mirror.repository_commits WHERE repo_id=$1 AND commit_id=$3),false)`, p.RepoID, previous, head, string(manifest)).Scan(&improves, &sameHead)
-	if err != nil {
-		return nil, err
-	}
-	var commit string
-	switch {
-	case p.Snapshot.Kind == "reuse" && (late || !improves || sameHead):
-		commit = p.Snapshot.CommitID
-	case sameHead:
-		commit = *head
-	default:
-		mode := model.CommitModeMain
-		if late || !improves {
-			mode = model.CommitModeDetached
-		}
-		snap, _, e := commitInTransaction(ctx, tx, p.RepoID, "catalog:"+uuid.NewString(), SnapshotRequest{Mode: mode, ParentCommitID: head, Files: files})
-		if e != nil {
-			return nil, e
-		}
-		commit = snap.CommitID
 	}
 	r.VersionID = &version
 	r.CommitID = &commit
@@ -266,7 +226,7 @@ func writeVersion(ctx context.Context, tx *sql.Tx, id int64, p catalog.Publicati
 		return nil, err
 	}
 	for _, a := range p.Assets {
-		blob, err := objectID(ctx, tx, p.RepoID, a.Object, a.MD5Ext[:32])
+		blob, err := s.objectID(ctx, tx, p.RepoID, a.Object, a.MD5Ext[:32])
 		if err != nil {
 			return nil, err
 		}
@@ -295,6 +255,75 @@ func writeVersion(ctx context.Context, tx *sql.Tx, id int64, p catalog.Publicati
 	}
 	return missing, nil
 }
+
+// publishSnapshot chooses which immutable files describe this observation. A late or
+// less complete observation can have its own snapshot without moving the main ref.
+func (s *Service) publishSnapshot(ctx context.Context, tx *sql.Tx, p api.Publication, previous, head *string, late bool) (string, bool, error) {
+	cache := make(map[string][]model.RepositoryFile)
+	filesAt := func(commit string) ([]model.RepositoryFile, error) {
+		if files, ok := cache[commit]; ok {
+			return files, nil
+		}
+		files, err := s.repository.FilesInTx(ctx, tx, p.RepoID, commit)
+		if err == nil {
+			cache[commit] = files
+		}
+		return files, err
+	}
+
+	files := p.Snapshot.Files
+	if p.Snapshot.Kind == "reuse" {
+		var err error
+		files, err = filesAt(p.Snapshot.CommitID)
+		if err != nil {
+			return "", false, err
+		}
+	} else if !sameString(head, p.Snapshot.ExpectedHead) {
+		return "", false, &storage.RefConflict{CurrentHead: head}
+	}
+	if err := checkFiles(p, files); err != nil {
+		return "", false, err
+	}
+
+	present := make(map[model.RepositoryFile]bool, len(files))
+	for _, f := range files {
+		present[f] = true
+	}
+	improves := true
+	if previous != nil {
+		old, err := filesAt(*previous)
+		if err != nil {
+			return "", false, err
+		}
+		for _, f := range old {
+			if !present[f] {
+				improves = false
+				break
+			}
+		}
+	}
+	sameHead := false
+	if head != nil {
+		current, err := filesAt(*head)
+		if err != nil {
+			return "", false, err
+		}
+		sameHead = slices.Equal(files, current)
+	}
+	switch {
+	case p.Snapshot.Kind == "reuse" && (late || !improves || sameHead):
+		return p.Snapshot.CommitID, improves, nil
+	case sameHead:
+		return *head, improves, nil
+	}
+	mode := model.CommitModeMain
+	if late || !improves {
+		mode = model.CommitModeDetached
+	}
+	snapshot, _, err := s.repository.CommitInTx(ctx, tx, p.RepoID, "catalog:"+uuid.NewString(), storage.SnapshotRequest{Mode: mode, ParentCommitID: head, Files: files})
+	return snapshot.CommitID, improves, err
+}
+
 func sameString(a, b *string) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }

@@ -65,12 +65,23 @@ INSERT INTO mirror.repositories (repo_id) VALUES ($1) ON CONFLICT (repo_id) DO N
 }
 
 func (s *Snapshots) MainHead(ctx context.Context, repoID string) (*string, error) {
+	return readHead(ctx, s.db, repoID, false)
+}
+
+type rowReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readHead(ctx context.Context, db rowReader, repoID string, forUpdate bool) (*string, error) {
 	if !identifierPattern.MatchString(repoID) {
 		return nil, ErrInvalidArgument
 	}
+	query := "SELECT main_commit_id FROM mirror.repositories WHERE repo_id = $1"
+	if forUpdate {
+		query += " FOR UPDATE"
+	}
 	var head *string
-	err := s.db.QueryRowContext(ctx, `
-SELECT main_commit_id FROM mirror.repositories WHERE repo_id = $1`, repoID).Scan(&head)
+	err := db.QueryRowContext(ctx, query, repoID).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrRepoNotFound
 	}
@@ -108,12 +119,7 @@ func commitInTransaction(ctx context.Context, tx *sql.Tx, repoID, operationID st
 		return Receipt{}, false, err
 	}
 	// 串行化同一仓库的快照提交与引用更新，避免并发重放各自插入提交。
-	var head *string
-	err = tx.QueryRowContext(ctx, `
-SELECT main_commit_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE`, repoID).Scan(&head)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Receipt{}, false, ErrRepoNotFound
-	}
+	head, err := readHead(ctx, tx, repoID, true)
 	if err != nil {
 		return Receipt{}, false, err
 	}
@@ -213,11 +219,15 @@ WHERE repo_id = $1 AND main_commit_id IS NOT DISTINCT FROM $3`, repoID, receipt.
 }
 
 func (s *Snapshots) ListFiles(ctx context.Context, repoID, commitID string) ([]model.RepositoryFile, error) {
+	return listFiles(ctx, s.db, repoID, commitID)
+}
+
+func listFiles(ctx context.Context, db rowReader, repoID, commitID string) ([]model.RepositoryFile, error) {
 	if !identifierPattern.MatchString(repoID) || !identifierPattern.MatchString(commitID) {
 		return nil, ErrInvalidArgument
 	}
 	var manifest []byte
-	err := s.db.QueryRowContext(ctx, `
+	err := db.QueryRowContext(ctx, `
 SELECT commit.files FROM mirror.repositories AS repo
 LEFT JOIN mirror.repository_commits AS commit ON commit.repo_id = repo.repo_id AND commit.commit_id = $2
 WHERE repo.repo_id = $1`, repoID, commitID).Scan(&manifest)

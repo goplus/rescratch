@@ -12,22 +12,23 @@
 
 ## 1. 首版范围
 
-M1 定义两套接口。**Sync API** 接收一批作品 ID，由有界 Worker 逐项采集和结算。**Storage API** 提供通用仓库、对象协商、快照提交、引用更新和固定版本读取。
-
-Git Server 是一个服务，内部包含 Storage 和 Web。Web 通过 Go 接口读 Storage。Discover 在采集进程内向 Sync 交接。Sync 通过 Git Server 暴露的私有 Storage HTTP API 写入并读取归档对象。 [#16 §1–7](https://github.com/goplus/rescratch/issues/16)
+调度端向 Sync 提交作品 ID。Sync 管采集任务和重试，Git Server 管作品成果。Git Server 内的 Catalog 决定作品版本、观察和历史，Storage 管仓库、对象、快照和文件。两组接口和返回码见[归档成果交接](api/catalog.md)与[通用仓库接口](api/storage.md)。下图为目标调用关系；独立 Sync 入口和 Web 读取切换由 [#53 的 PR3](https://github.com/goplus/rescratch/issues/53) 接入。
 
 ```mermaid
 flowchart LR
-    Discover -->|run_id 与作品 ID 批次| Sync
+    Scheduler[调度端] -->|作品 ID 批次| Sync
     Sync -->|请求元数据、源码、素材| Scratch
-    Sync -->|观察与版本映射| PG[(Scratch 业务 PG)]
+    Sync -->|运行、任务和恢复计划| Tasks[(Sync 表)]
     subgraph GitServer[Git Server]
         Storage[Storage]
+        Catalog[Catalog]
         Web[Web]
+        Catalog -->|在同一次事务中提交快照| Storage
+        Web -->|读作品、版本和历史| Catalog
         Web -->|Go 接口，按提交读| Storage
     end
-    Sync -->|HTTP 上传对象、提交快照| Storage
-    Web -->|业务查询| PG
+    Sync -->|HTTP 上传对象| Storage
+    Sync -->|HTTP 查状态、发布及取回执| Catalog
     Clients[Web 前端 / CLI] -->|只读 API| Web
 ```
 
@@ -38,7 +39,7 @@ flowchart LR
 | [#13](https://github.com/goplus/rescratch/pull/13) | 固定 1,000 个作品及清单 SHA-256，两轮使用同一清单。 |
 | [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) | 单采集进程重启后续跑原轮次。源码水位与素材补偿独立。 |
 | [#15](https://github.com/goplus/rescratch/pull/15/files) | Discover 做公开性和变化检查，向 Sync 交接需要采集或补件的任务。 |
-| [#16](https://github.com/goplus/rescratch/issues/16) | Storage 唯一负责仓库快照与 refs，Sync 写业务映射，Web 聚合并读取固定快照。 |
+| [#16](https://github.com/goplus/rescratch/issues/16) · [#52](https://github.com/goplus/rescratch/issues/52) | Storage 管理仓库快照与 refs，Catalog 保存作品与快照的映射，Web 按固定快照读取。 |
 | [#10](https://github.com/goplus/rescratch/pull/10) · [#17](https://github.com/goplus/rescratch/pull/17) | 以现有十四张表和行模型为基础，明确复用与调整。 |
 | [#18](https://github.com/goplus/rescratch/issues/18) · [#19](https://github.com/goplus/rescratch/pull/19/files) | 保留 Web/CLI 的版本选择、历史详情、缺件、原件与流式 ZIP 契约。 |
 
@@ -48,7 +49,7 @@ flowchart LR
 
 交接用有界队列，PostgreSQL 中的 `(run_id, project_id)` 行负责持久化进度。批次只是分派单位，每个项目独立结算。Discover 可直接结算已确认不可访问、检查失败或完整未变化的项目，Discover 和 Sync 共用同一个业务提交函数。 [#13](https://github.com/goplus/rescratch/pull/13) · [#14](https://github.com/goplus/rescratch/issues/14) · [#15](https://github.com/goplus/rescratch/pull/15/files)
 
-### 交接接口
+### 采集进程内的交接接口
 
 ```go
 type ProjectTask struct {
@@ -67,7 +68,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, runID uuid.UUID, tasks []Projec
 
 ### 执行失败与重试
 
-- PG 暂态故障或提交结果未知等执行错误在进程内有限重试。耗尽后，能确认快照未提交且 PG 可写时，以稳定原因码结算为 `failed`。结果未知、快照已提交但业务映射仍未落库，或 PG 无法写入时，停止本轮并保留未终态的任务和原计划，以便恢复原轮次。全部任务达到终态后才结算轮次。
+- PG 暂态故障在进程内有限重试。发布结果未知或本地结算失败时保留原计划和未终态的任务，恢复时按第 4 节查询或重放。全部任务达到终态后才结算轮次。
 
 ### 公开性校验与文件采集
 
@@ -101,7 +102,7 @@ Scratch 3 造型或声音省略 `md5ext` 时，从 `assetId` 和 `dataFormat` �
 
 ## 3. Sync → Storage
 
-一个 Scratch 作品映射到一个稳定的 `repoId`，由 Sync 保存映射。Storage 只处理仓库 ID、相对路径、普通文件字节、快照和引用。每个仓库有一个 `refs/heads/main`，由其业务写入方更新。目录由文件路径隐式形成。首版提交采用**全量文件清单、只上传缺少的对象**。替换文件时同路径引用新对象，删除文件时从新清单省略。旧提交可继续访问原清单。
+一个 Scratch 作品映射到一个稳定的 `repoId`，由 Catalog 在 `sync-state` 中返回，包括未收录的作品。Storage 只处理仓库 ID、相对路径、普通文件字节、快照和引用。每个仓库有一个 `refs/heads/main`。目录由文件路径隐式形成。首版提交采用**全量文件清单、只上传缺少的对象**。替换文件时同路径引用新对象，删除文件时从新清单省略。旧提交可继续访问原清单。
 
 ### 3.1 私有 Storage HTTP 路由
 
@@ -120,7 +121,7 @@ Scratch 3 造型或声音省略 `md5ext` 时，从 `assetId` 和 `dataFormat` �
 
 XBuilder 保存后可用返回的 `commitId` 调用这两条读路由。Storage 先校验仓库读权限，再按仓库及该提交定位清单。文件路径解码后按 §3.4 校验，并从该清单查找对象。提交不存在返回 `404 COMMIT_NOT_FOUND`，路径不在清单中返回 `404 FILE_NOT_FOUND`。
 
-Sync 更新 `main` 前读取 Storage 的 `GET /refs/heads/main`，把返回的 `commitId` 作为 `expectedHead`。待补件源码通过 `GET /objects/{sha256}` 读取。
+通用仓库客户端更新 `main` 前读取 `GET /refs/heads/main`。Sync 发布作品时采用本次 `sync-state` 返回的 `headCommitId` 作为 `expectedHead`，待补件源码通过 `GET /objects/{sha256}` 读取。
 
 仓库根路径的完整形式为 `PUT /internal/v1/repos/{repoId}`。路由中的 `repoId`、`operationId` 和 `commitId` 使用单个 ASCII URL 路径段，允许字母、数字、连字符和下划线。`sha256` 为 64 位小写十六进制。
 
@@ -222,16 +223,16 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 ### 写入顺序
 
-1. **准备文件。** Sync 检查任务有无终态或待提交计划。新任务确认公开性、取得所需数据，通过 Storage HTTP API 查询可复用对象并上传缺少的对象。Scratch 适配器产生目录清单。缩略图及脱敏元数据走业务对象路径。项目级串行化覆盖计划准备和落库，其他作品独立运行。
-2. **保存计划。** 在业务 PG 以 `(run_id, project_id)` 持久化脱敏观察、确认的缺件、对象引用、决定同步动作的时间和水位、固定仓库请求及 `operationId`。`operationId` 由任务键和持久化的计划代次组成。同一次尝试的网络重试及重启沿用同一代次。无需生成文件提交的观察可直接进行第 4 步。
-3. **提交快照。** 提交超时、结果未知或回包丢失时，以原计划和原 `operationId` 重发 `PUT /operations/{operationId}`。Storage 已提交时返回 `200` 和原持久回执。确认 `REF_CONFLICT` 后停止该计划，记录原因并将项目结算为 `failed`。Web 使用已发布的业务映射读取固定提交。
-4. **发布业务映射。** 事务内检查已有终态，同时写入 `repoId/commitId`、版本 `complete`、`asset_count`、`missing_asset_count`、原件与素材引用、观察与历史、当轮缺件、适用的水位和终态，并结清计划。事务失败时重放原归档操作，复用回执后重新发布。
+1. **准备文件。** 新任务从 Catalog 读取一次作品状态，在返回的仓库内核验或上传原件、素材及附件。已有待发布计划的任务直接恢复原计划。
+2. **保存计划。** Sync 按 `(run_id, project_id)` 保存完整发布请求和稳定的 `publicationId`。替换文件树时固定观察到的仓库头，复用文件树时固定对应的 `commitId`。计划包括脱敏观察、素材与缺件、对象引用和适用的文件清单。
+3. **统一发布。** Sync 向 Catalog 提交计划。Catalog 和 Storage 在 Git Server 内共用同一数据库事务，提交适用的快照和主线更新、作品记录、观察、历史及回执。任一步失败则全部回滚；已上传的对象可供重试。HTTP 超时后用原发布编号查询回执或原样重放。明确的 `REF_CONFLICT` 结束这份计划。
+4. **结算任务。** Sync 收到回执后，在自己的事务中写回归档结果、适用的源码水位和任务终态，并清除计划。本地结算失败时，恢复后复用原回执。
 
 ### 素材暂态失败
 
 原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中按项目写入 `pending_source_retries`。已有记录时，仅当本次 `observed_at` 严格晚于已有记录才原子替换。同一时间和更早的观察均保留已有记录。该表以 `project_id` 为主键，保存 `observed_at`、`modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
 
-下一轮先重新确认公开性。若当前 `modified` 非空、与该记录一致且对象可用，复用原件并只请求缺少的素材。若 `modified` 变化、为空或对象不可用，则重新获取原件。Discover 发现待补件记录时将公开项目交给 Sync 处理。在发布事务内，仅当待补记录的 `project_id`、`repo_id`、`modified` 和 `source_sha256` 均与本次成功发布的源码匹配时删除。`modified` 使用 PostgreSQL `IS NOT DISTINCT FROM` 比较。该记录仅供 Sync 恢复，其引用的对象纳入保留范围。
+下一轮先重新确认公开性。若当前 `modified` 非空、与该记录一致且对象可用，复用原件并只请求缺少的素材。若 `modified` 变化、为空或对象不可用，则重新获取原件。Discover 发现待补件记录时将公开项目交给 Sync 处理。Sync 收到回执后，在采集任务结算事务内，仅当待补记录的 `project_id`、`repo_id`、`modified` 和 `source_sha256` 均与本次成功发布的源码匹配时删除。`modified` 使用 PostgreSQL `IS NOT DISTINCT FROM` 比较。该记录仅供 Sync 恢复，其引用的对象纳入保留范围。
 
 ### 进程重启
 
@@ -247,7 +248,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 | `versionId` | 原始源码字节 SHA-256，业务表以 `(projectId, versionId)` 定位。 |
 | `historyId` | 一次源码切换事件，关联触发观察及当时快照。 |
 | `commitId` | Storage 快照身份，包含文件树与父提交关系。Web 固定此 ID 读取。 |
-| `operationId` | 仓库内一次归档操作，用于恢复固定回执。 |
+| `operationId` / `publicationId` | 前者标识仓库内的通用快照操作；后者标识一个发布方的一次作品发布，供 Sync 和导入工具查询、重放回执。 |
 
 ### 文件布局与数据归属
 
@@ -283,14 +284,14 @@ Storage 管理以下表。仓库内的提交和对象引用均使用带 `repo_id
 
 | 表 | 字段与约束 | 读写规则 |
 | --- | --- | --- |
-| `sync_commit_plans` | 主键 `(run_id, project_id)`，同时引用 `collection_run_results` 对应任务。`repo_id text`、`operation_id text`、`request jsonb` 和 `publication jsonb` 均非空。 | 请求保存 §3.4 的完整载荷。发布数据保存脱敏观察及其时间、上游 modified、源码版本和对象引用、素材清单与缺件、缩略图及脱敏元数据引用。Sync 在发出 PUT 前写入，重启或提交结果未知时原样重放。业务发布或确认失败结算时，在写任务终态的同一事务删除计划。 |
-| `pending_source_retries` | `project_id bigint` 为主键，`repo_id text`、`source_sha256` 和 `observed_at timestamptz` 非空，`modified timestamptz` 可空。源码摘要为 64 位小写十六进制。`project_id` 独立于 `projects`，对象引用通过 Storage API 解析。 | 素材暂态失败时随任务终态写入，仅按 §4 的观察时间条件替换。下轮确认公开性和非空 modified 匹配后，按仓库和摘要取回源码。发布事务按 §4 的源码匹配条件清除对应记录。 |
+| `sync_commit_plans` | 每个 `(run_id, project_id)` 保存发布编号、请求摘要、阶段及完整发布请求。 | 按 §4 保存固定观察、对象清单及仓库头或复用的提交。首次发布与重试使用同一份计划。Sync 在本地任务结算的事务中清除已完成计划。 |
+| `pending_source_retries` | `project_id bigint` 为主键，`repo_id text`、`source_sha256` 和 `observed_at timestamptz` 非空，`modified timestamptz` 可空。源码摘要为 64 位小写十六进制。`project_id` 独立于 `projects`，对象引用通过 Storage API 解析。 | 素材暂态失败时随任务终态写入，仅按 §4 的观察时间条件替换。下轮确认公开性和非空 modified 匹配后，按仓库和摘要取回源码。Sync 的任务结算事务按 §4 的源码匹配条件清除对应记录。 |
 
 `sync_commit_plans` 和 `pending_source_retries` 的 Storage 标识由 Sync 通过 HTTP 使用。Go 行模型和 PostgreSQL 迁移按以上字段与约束实现。
 
 ### 版本更新场景
 
-Sync 按 `(observedAt, observationId)` 升序重算源码切换，以同一顺序下最新的成功源码观察确定当前版本。Web 历史列表和 `resolve` 的 `~N`、时间点选择按同一键倒序读取切换，`~0` 的源码版本须与 `currentVersion` 一致。
+Catalog 按 `(observedAt, observationId)` 升序重算源码切换，以同一顺序下最新的成功源码观察确定当前版本。Web 历史列表和 `resolve` 的 `~N`、时间点选择按同一键倒序读取切换，`~0` 的源码版本须与 `currentVersion` 一致。
 
 | 场景 | Storage 和业务的变化 |
 | --- | --- |
@@ -316,13 +317,13 @@ M1 验收 Storage 私有 HTTP 的对象读写、提交和固定快照读取。Gi
 | --- | --- |
 | 通用文件树归档 | 用非 Scratch 的嵌套目录、文本及二进制文件提交两次，验证对象协商、替换、删除、CAS 冲突及按旧提交读原字节。通过私有 HTTP API 上传、提交和读取对象，通过 Web 的固定版本读取能力验证旧提交。首次上传返回 `201`，重复上传返回 `204`，首次提交返回 `201`。推进 `main` 后用返回的旧 `commitId` 列文件、读取原字节，缺少的路径返回 `404 FILE_NOT_FOUND`。 |
 | 批次交接 | 用不同完成顺序的 Worker 跑两个批次。容量不足时返回 `ErrQueueFull`，该次提交不入队任何任务。重复交接和重启不重复结算，执行并发受 Worker 数量约束。 |
-| 跨失败点恢复 | 分别在上传后、计划持久化后、Storage 事务提交后、业务事务提交后中断；重启沿原轮次，每项只结算一次。验证同键异参冲突。首次更新 `main` 时以 `null` 为预期头，随后验证脱离 ref 的提交不移动 `main`。推进 `main` 后重放原操作，返回原提交及其原有回执字段。 |
+| 跨失败点恢复 | 分别在上传后、计划持久化后、Git Server 发布事务内、发布已提交但 Sync 尚未结算时中断。事务内失败要同时撤销快照和作品记录；提交后恢复要取回原回执，任务只结算一次。 |
 | 业务时间与版本 | 验证 A → B → A、相同原件但 modified 变化、仅指标变化、迟到观察、源码失败后同水位重试。依次入库 X、B、A，且观察顺序为 X、A、B。查询 A 与 B 之间的时点应得到 A，当前版本仍为 B。 |
 | 缺件及并发读取 | 部分缺件时默认 409。允许缺件可导出并有清单。补齐后持旧弱 ETag 得到 200 和新包，旧轮次仍显示缺件。并发发布时旧下载只读固定清单。模拟对象物理丢失和修复。 |
 | 素材跨项目复用 | 两个项目引用同一素材，第二个项目对该素材发出 0 次上游下载请求。模拟下载字节 MD5 不匹配，确认该对象无法登记为可用。仅私有来源命中且调用方无读权限时，返回 `missing`，目标仓库未建立引用。 |
 | 固定清单两轮 | 单机跑同一份 1,000 个 ID，两轮的四种终态分别合计 1,000。完整未变作品只发一次元数据请求。按 #4 统计取得率与完整导出率，离线重放使用原任务标识。 |
 | PG 暂态故障 | 在写终态的业务事务注入一次 PG 失败，恢复后在原 `runId` 完成结算。该任务只有一个终态，本轮正常收尾。 |
-| 提交回包丢失 | 在 Storage 已提交后断开 HTTP 响应。重放原计划和原 `operationId` 返回 `200` 和原 `commitId`，该操作只产生一条提交和一次 ref 更新。 |
+| 发布回包丢失 | Git Server 提交后断开 HTTP 响应。用原 `publicationId` 重放完整请求，返回 `200` 和原回执，观察、历史和快照数量保持不变。 |
 | 同 modified 补件 | 用尚无 `projects` 行的作品首采，保存原件后模拟素材暂态失败。任务结算为 `failed`，已发布版本和水位保持原值。下一轮仍公开且 modified 相同、对象可用时，原件下载请求数为 0，补件后发布版本。 |
 | 同一时刻的源码切换 | 依次入库 A(t0)、A(t1)、B(t1)，再补录 t0 与 t1 之间的 C。重算后 A(t1) 新建历史事件，其 `historyId` 大于 B(t1) 的历史 ID。历史列表和 `~0` 仍以 B(t1) 为最新切换，`currentVersion` 为 B。 |
 | 旧版本与待补记录 | B 等待补件时，先补录观察时间更早的 A 并模拟素材暂态失败。A 结算为 `failed`，B 的待补记录保留。A 后续成功归档时仍保留 B 的记录。发布与该记录匹配的 B 后，记录在同一业务事务内删除。 |

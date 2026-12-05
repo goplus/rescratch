@@ -12,7 +12,7 @@ go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml 
 
 | 方法和路径 | 结果 |
 | --- | --- |
-| GET `/sync-state` | 返回 `exists`、仓库、当前提交、版本、水位、文件、素材和缩略图等引用。未收录返回 200 和 `exists=false`。 |
+| GET `/sync-state` | 在同一数据库读视图中返回 `repoId`、`headCommitId`、作品版本、水位、文件和附件引用。未收录返回 200、`exists=false` 及目标 `repoId`。调用方按返回的仓库 ID 上传对象。 |
 | PUT `/publications/{publicationId}` | 首次接受返回 201。相同发布方以原编号重放返回 200 和原回执；同键异参返回 409 `PUBLICATION_MISMATCH`。 |
 | GET `/publications/{publicationId}` | 返回该发布方的固定回执。未找到返回 404 `PUBLICATION_NOT_FOUND`。 |
 
@@ -22,6 +22,6 @@ go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml 
 {"observedAt":"2026-12-04T02:00:00Z","repoId":"scratch-382035329","result":"gone","collectionStatus":"inaccessible"}
 ```
 
-有源码时，先向作品仓库上传对象，再提交脱敏元数据、源码、全部素材引用及快照。首次提交用 `snapshot.kind=replace` 和完整文件清单；复用快照用 `kind=reuse` 和对应的 `commitId`。同一源码版本再次发布时须包含此前登记的全部素材，包括仍然缺失的素材。漏传返回 400 `INVALID_ARGUMENT`。服务端按对象引用核对清单，并在同一数据库事务中写入快照、观察、历史和回执。回执包含作品 ID、观察 ID、源码版本、固定提交、文件完整性、缺件和源码水位。[完整请求样例与字段说明](https://github.com/goplus/rescratch/issues/52)
+有源码时，先向作品仓库上传对象，再提交脱敏元数据、源码、全部素材引用及快照。`snapshot.kind=replace` 携带完整文件清单，`expectedHead` 取本次查询的 `headCommitId`，空仓库取 `null`。复用快照用 `kind=reuse` 和固定的 `commitId`。同一源码版本再次发布时须包含此前登记的全部素材，包括仍然缺失的素材。漏传返回 400 `INVALID_ARGUMENT`。Catalog 在发布事务中调用 Storage 核对对象和提交快照。快照、主线更新、作品记录、历史和回执要么全部提交，要么一起回滚。回执包含作品 ID、观察 ID、源码版本、固定提交、文件完整性、缺件和源码水位。[完整请求样例与字段说明](https://github.com/goplus/rescratch/issues/52)
 
 对象尚未上传返回 409 `OBJECT_REQUIRED`，仓库头变化返回 409 `REF_CONFLICT`。无效参数返回 400，令牌无效返回 401，仓库超出白名单返回 403。发生超时或 503 时，保留原编号与请求内容，查询回执或重放。

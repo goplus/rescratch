@@ -1,26 +1,19 @@
 package storage
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"mime"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
-	"github.com/google/uuid"
-
+	"github.com/goplus/rescratch/internal/repohttp"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -45,34 +38,17 @@ func ValidateHandlerConfig(token string, repositories []string) error {
 }
 
 func NewHandler(objects *Objects, token string, repositories []string) (http.Handler, error) {
-	return NewPublisherHandler(objects, token, "", repositories)
-}
-
-func NewPublisherHandler(objects *Objects, token, importToken string, repositories []string) (http.Handler, error) {
-	if importToken != "" {
-		if importToken == token {
-			return nil, fmt.Errorf("%w: publisher tokens must differ", ErrInvalidArgument)
-		}
-		if err := ValidateHandlerConfig(importToken, repositories); err != nil {
-			return nil, err
-		}
-	}
 	if err := ValidateHandlerConfig(token, repositories); err != nil {
 		return nil, err
 	}
-	allowed := make(map[string]bool, len(repositories))
-	for _, repoID := range repositories {
-		allowed[repoID] = true
-	}
-	h := &storageHTTP{
-		objects: objects, tokenDigest: sha256.Sum256([]byte(token)), allowed: allowed,
-		idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout,
-	}
-	if importToken != "" {
-		digest := sha256.Sum256([]byte(importToken))
-		h.importDigest = &digest
-	}
-	return h.routes(), nil
+	access := repohttp.NewAccess(map[string]string{"repository": token}, repositories, nil)
+	return NewRepositoryHandler(objects, access), nil
+}
+
+// NewRepositoryHandler 使用调用方提供的权限处理通用仓库操作。
+func NewRepositoryHandler(objects *Objects, access *repohttp.Access) http.Handler {
+	h := &storageHTTP{objects: objects, access: access, idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout}
+	return h.routes()
 }
 
 func (h *storageHTTP) routes() http.Handler {
@@ -86,23 +62,14 @@ func (h *storageHTTP) routes() http.Handler {
 	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handleJSON(h.commit))
 	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handleJSON(h.files))
 	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.handle(h.file))
-	h.catalogRoutes(mux)
 	return mux
 }
 
-const importPublisher = "scratch-import"
-
-var errImportCommit = errors.New("use a catalog publication to commit imported projects")
-
-type publisherKey struct{}
-
 type storageHTTP struct {
-	importDigest *[sha256.Size]byte
-	objects      *Objects
-	tokenDigest  [sha256.Size]byte
-	allowed      map[string]bool
-	idleTimeout  time.Duration
-	jsonTimeout  time.Duration
+	objects     *Objects
+	access      *repohttp.Access
+	idleTimeout time.Duration
+	jsonTimeout time.Duration
 }
 
 func (h *storageHTTP) handleJSON(endpoint func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {
@@ -115,75 +82,51 @@ func (h *storageHTTP) handleJSON(endpoint func(http.ResponseWriter, *http.Reques
 
 func (h *storageHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		requestID := uuid.NewString()
-		w.Header().Set("X-Request-ID", requestID)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
-		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		digest := sha256.Sum256([]byte(token))
-		publisher := ""
-		if subtle.ConstantTimeCompare(h.tokenDigest[:], digest[:]) == 1 {
-			publisher = "sync"
-		}
-		if h.importDigest != nil && subtle.ConstantTimeCompare(h.importDigest[:], digest[:]) == 1 {
-			publisher = importPublisher
-		}
-		if !strings.EqualFold(scheme, "Bearer") || publisher == "" {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeStorageError(w, requestID, 401, "UNAUTHENTICATED", "invalid service credentials", nil)
+		caller := h.access.Authenticate(w, r)
+		if caller == "" {
 			return
 		}
 		repoID := r.PathValue("repoId")
-		if raw := r.PathValue("projectId"); raw != "" {
-			id, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
-				writeStorageError(w, requestID, 400, "INVALID_ARGUMENT", "invalid project ID", nil)
-				return
-			}
-			repoID = scratchRepo(id)
-		}
 		if !identifierPattern.MatchString(repoID) {
-			writeStorageError(w, requestID, 400, "INVALID_ARGUMENT", ErrInvalidArgument.Error(), nil)
+			WriteHTTPError(w, ErrInvalidArgument)
 			return
 		}
-		if !h.allowed[repoID] {
-			writeStorageError(w, requestID, 403, "PERMISSION_DENIED", "repository access denied", nil)
+		if !h.access.Allow(w, r, repoID, caller) {
 			return
 		}
-		if err := endpoint(w, r.WithContext(context.WithValue(r.Context(), publisherKey{}, publisher)), repoID); err != nil {
-			status, code, message := 503, "STORAGE_UNAVAILABLE", ErrUnavailable.Error()
-			var conflict *RefConflict
-			var details map[string]any
-			switch {
-			case errors.Is(err, ErrInvalidArgument):
-				status, code, message = 400, "INVALID_ARGUMENT", ErrInvalidArgument.Error()
-			case errors.Is(err, errImportCommit):
-				status, code, message = http.StatusForbidden, "PERMISSION_DENIED", err.Error()
-			case errors.Is(err, errPublicationMismatch):
-				status, code, message = 409, "PUBLICATION_MISMATCH", err.Error()
-			case errors.Is(err, errPublicationNotFound):
-				status, code, message = 404, "PUBLICATION_NOT_FOUND", err.Error()
-			case errors.Is(err, ErrHashMismatch):
-				status, code, message = 400, "OBJECT_HASH_MISMATCH", ErrHashMismatch.Error()
-			case errors.Is(err, ErrRepoNotFound):
-				status, code, message = 404, "REPO_NOT_FOUND", ErrRepoNotFound.Error()
-			case errors.Is(err, ErrObjectNotFound):
-				status, code, message = 404, "OBJECT_NOT_FOUND", ErrObjectNotFound.Error()
-			case errors.Is(err, ErrCommitNotFound):
-				status, code, message = 404, "COMMIT_NOT_FOUND", ErrCommitNotFound.Error()
-			case errors.Is(err, ErrFileNotFound):
-				status, code, message = 404, "FILE_NOT_FOUND", ErrFileNotFound.Error()
-			case errors.Is(err, ErrObjectRequired):
-				status, code, message = 409, "OBJECT_REQUIRED", ErrObjectRequired.Error()
-			case errors.Is(err, ErrOperationMismatch):
-				status, code, message = 409, "OPERATION_MISMATCH", ErrOperationMismatch.Error()
-			case errors.As(err, &conflict):
-				status, code, message = 409, "REF_CONFLICT", conflict.Error()
-				details = map[string]any{"currentHead": conflict.CurrentHead}
-			}
-			writeStorageError(w, requestID, status, code, message, details)
+		if err := endpoint(w, r, repoID); err != nil {
+			WriteHTTPError(w, err)
 		}
 	}
+}
+
+// WriteHTTPError 将仓库操作错误映射为私有接口约定的状态码和错误码。
+func WriteHTTPError(w http.ResponseWriter, err error) {
+	status, code, message := 503, "STORAGE_UNAVAILABLE", ErrUnavailable.Error()
+	var conflict *RefConflict
+	var details map[string]any
+	switch {
+	case errors.Is(err, ErrInvalidArgument):
+		status, code, message = 400, "INVALID_ARGUMENT", ErrInvalidArgument.Error()
+	case errors.Is(err, ErrHashMismatch):
+		status, code, message = 400, "OBJECT_HASH_MISMATCH", ErrHashMismatch.Error()
+	case errors.Is(err, ErrRepoNotFound):
+		status, code, message = 404, "REPO_NOT_FOUND", ErrRepoNotFound.Error()
+	case errors.Is(err, ErrObjectNotFound):
+		status, code, message = 404, "OBJECT_NOT_FOUND", ErrObjectNotFound.Error()
+	case errors.Is(err, ErrCommitNotFound):
+		status, code, message = 404, "COMMIT_NOT_FOUND", ErrCommitNotFound.Error()
+	case errors.Is(err, ErrFileNotFound):
+		status, code, message = 404, "FILE_NOT_FOUND", ErrFileNotFound.Error()
+	case errors.Is(err, ErrObjectRequired):
+		status, code, message = 409, "OBJECT_REQUIRED", ErrObjectRequired.Error()
+	case errors.Is(err, ErrOperationMismatch):
+		status, code, message = 409, "OPERATION_MISMATCH", ErrOperationMismatch.Error()
+	case errors.As(err, &conflict):
+		status, code, message = 409, "REF_CONFLICT", conflict.Error()
+		details = map[string]any{"currentHead": conflict.CurrentHead}
+	}
+	repohttp.Error(w, status, code, message, details)
 }
 
 func (h *storageHTTP) create(w http.ResponseWriter, r *http.Request, repoID string) error {
@@ -194,7 +137,7 @@ func (h *storageHTTP) create(w http.ResponseWriter, r *http.Request, repoID stri
 	if err != nil {
 		return err
 	}
-	writeJSON(w, createdStatus(created), map[string]string{"repoId": repoID})
+	repohttp.WriteJSON(w, repohttp.CreatedStatus(created), map[string]string{"repoId": repoID})
 	return nil
 }
 
@@ -202,14 +145,14 @@ func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID strin
 	var body struct {
 		Objects []ObjectQuery `json:"objects"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		return err
+	if !repohttp.ReadJSON(w, r, &body) {
+		return ErrInvalidArgument
 	}
-	result, err := h.objects.Check(r.Context(), repoID, body.Objects, slices.Collect(maps.Keys(h.allowed)))
+	result, err := h.objects.Check(r.Context(), repoID, body.Objects, h.access.Repositories())
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, result)
+	repohttp.WriteJSON(w, http.StatusOK, result)
 	return nil
 }
 
@@ -259,14 +202,11 @@ func (h *storageHTTP) head(w http.ResponseWriter, r *http.Request, repoID string
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]*string{"commitId": head})
+	repohttp.WriteJSON(w, http.StatusOK, map[string]*string{"commitId": head})
 	return nil
 }
 
 func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID string) error {
-	if r.Context().Value(publisherKey{}) == importPublisher {
-		return errImportCommit
-	}
 	var body struct {
 		Mode           model.CommitMode `json:"mode"`
 		ExpectedHead   json.RawMessage  `json:"expectedHead"`
@@ -277,8 +217,8 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID stri
 			Size   *int64 `json:"size"`
 		} `json:"files"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		return err
+	if !repohttp.ReadJSON(w, r, &body) {
+		return ErrInvalidArgument
 	}
 	var parentField json.RawMessage
 	switch {
@@ -304,7 +244,7 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID stri
 	if err != nil {
 		return err
 	}
-	writeJSON(w, createdStatus(created), receipt)
+	repohttp.WriteJSON(w, repohttp.CreatedStatus(created), receipt)
 	return nil
 }
 
@@ -313,7 +253,7 @@ func (h *storageHTTP) files(w http.ResponseWriter, r *http.Request, repoID strin
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string][]model.RepositoryFile{"files": files})
+	repohttp.WriteJSON(w, http.StatusOK, map[string][]model.RepositoryFile{"files": files})
 	return nil
 }
 
@@ -385,43 +325,4 @@ func (w *downloadWriter) Write(p []byte) (int, error) {
 		w.timer.Reset(w.timeout)
 	}
 	return n, err
-}
-
-func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
-	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if contentType != "application/json" {
-		return ErrInvalidArgument
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
-	if err != nil || !utf8.Valid(body) {
-		return ErrInvalidArgument
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(target) != nil || decoder.Decode(new(any)) != io.EOF {
-		return ErrInvalidArgument
-	}
-	return nil
-}
-
-func createdStatus(created bool) int {
-	if created {
-		return http.StatusCreated
-	}
-	return http.StatusOK
-}
-
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
-}
-
-func writeStorageError(w http.ResponseWriter, requestID string, status int, code, message string, details map[string]any) {
-	writeJSON(w, status, struct {
-		Code      string         `json:"code"`
-		Message   string         `json:"message"`
-		RequestID string         `json:"requestId"`
-		Details   map[string]any `json:"details,omitempty"`
-	}{code, message, requestID, details})
 }

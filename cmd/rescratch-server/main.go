@@ -20,6 +20,8 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/goplus/rescratch/config"
+	"github.com/goplus/rescratch/internal/gitserver"
+	"github.com/goplus/rescratch/internal/gitserver/catalog"
 	"github.com/goplus/rescratch/internal/storage"
 	"github.com/goplus/rescratch/internal/webserver"
 )
@@ -111,13 +113,13 @@ func run() error {
 			return fmt.Errorf("open Storage: %w", err)
 		}
 		defer objects.Close()
-		internal, err := storage.NewPublisherHandler(objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories)
+		internal, err := gitserver.NewHandler(catalog.New(db, objects), objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories)
 		if err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
 		mux := http.NewServeMux()
 		mux.Handle(storage.InternalPrefix, internal)
-		mux.Handle(storage.CatalogPrefix, internal)
+		mux.Handle(gitserver.CatalogPrefix, internal)
 		mux.Handle("/", handler)
 		handler = mux
 	}

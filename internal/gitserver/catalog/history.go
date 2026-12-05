@@ -1,11 +1,11 @@
-package storage
+package catalog
 
 import (
 	"context"
 	"database/sql"
 	"errors"
 
-	"github.com/goplus/rescratch/api/catalog"
+	api "github.com/goplus/rescratch/api/catalog"
 )
 
 // Keep existing event IDs when inserting an out-of-order observation between two events.
@@ -14,7 +14,7 @@ const sourceTransitions = `WITH ordered AS (
  FROM mirror.observations o WHERE project_id=$1 AND result='ok' WINDOW timeline AS (ORDER BY observed_at,observation_id)
 ), changes AS (SELECT * FROM ordered WHERE prev IS DISTINCT FROM version_id)`
 
-func updateCatalogHistory(ctx context.Context, tx *sql.Tx, id int64, p catalog.Publication, r *catalog.Receipt) error {
+func updateCatalogHistory(ctx context.Context, tx *sql.Tx, id int64, p api.Publication, r *api.Receipt) error {
 	if p.Source != nil {
 		_, err := tx.ExecContext(ctx, sourceTransitions+`
  DELETE FROM mirror.version_history h WHERE h.project_id=$1 AND NOT EXISTS(SELECT 1 FROM changes WHERE observation_id=h.observation_id)`, id)

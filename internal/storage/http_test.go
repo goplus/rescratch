@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goplus/rescratch/internal/repohttp"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -314,8 +315,8 @@ func TestLocalStorageHTTP(t *testing.T) {
 
 	const limit = 500 * time.Millisecond
 	timedHandler := (&storageHTTP{
-		objects: objects, tokenDigest: sha256.Sum256([]byte(token)),
-		allowed: map[string]bool{"target": true}, jsonTimeout: limit,
+		objects: objects, access: repohttp.NewAccess(map[string]string{"repository": token}, []string{"target"}, nil),
+		jsonTimeout: limit,
 	}).routes()
 	original := objects.backend
 	defer func() { objects.backend = original }()
