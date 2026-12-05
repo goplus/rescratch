@@ -75,7 +75,7 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	const maxBytes = 64 << 20
 	scratch := collection.Scratch{Client: client, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes,
 		MetadataURL: "https://api.scratch.mit.edu/projects", ProjectURL: "https://projects.scratch.mit.edu", AssetURL: "https://assets.scratch.mit.edu/internalapi/asset",
-		BackupURL: "https://cdn.assets.scratch.mit.edu/internalapi/asset", ThumbnailURL: "https://cdn2.scratch.mit.edu/get_image/project"}
+		BackupURL: "https://cdn.assets.scratch.mit.edu/internalapi/asset", ThumbnailURL: "https://uploads.scratch.mit.edu/get_image/project"}
 	if *fixture != "" {
 		u, err := api.ServiceURL(*fixture)
 		if err != nil || u.Scheme != "https" || (u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
