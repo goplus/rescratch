@@ -1,0 +1,24 @@
+name: 缺陷（Bug）
+description: 报告现有代码偏离约定的行为，跟踪修复和按原条件复测的结果。
+type: Bug
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现条件与步骤
+      description: 写明版本、运行环境和最短操作步骤。作品相关问题可附作品 ID 或样例，偶发问题写已知触发条件。
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      description: 在这些条件下，用户应该看到什么？
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 写明错误提示、退出码或观察到的差异。相关日志和截图请先脱敏。
+  - type: textarea
+    id: impact
+    attributes:
+      label: 影响范围
+      description: 哪些操作、作品或调用方受影响？目前能确认多少就写多少。

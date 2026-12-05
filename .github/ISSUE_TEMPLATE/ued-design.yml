@@ -1,0 +1,28 @@
+name: 产品与体验设计（UED-Design）
+description: 确定产品面向谁、用户怎样操作，以及不同情况下会看到什么。
+type: UED-Design
+body:
+  - type: markdown
+    attributes:
+      value: 创建 Issue 后，在右侧 `Fields` 将 `Proposal` 设为 `Draft`。提审时邀请产品或业务负责人。
+  - type: textarea
+    id: scope
+    attributes:
+      label: 用户、目标与非目标
+      description: 谁在什么场景遇到了什么问题？这次解决到哪一步，哪些需求留待以后？
+  - type: textarea
+    id: experience
+    attributes:
+      label: 用户场景与交互约定
+      description: 从用户入口写到最终结果，说明关键操作、可见状态和提示。沿用已有产品决议时附上 Issue 链接。
+      placeholder: 例如，用户选中一个缺少声音文件的作品版本，点击下载时看到什么？继续或取消后分别会发生什么？
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: 边界、反例与取舍
+      description: 选一个容易误解的场景，写清期望行为，以及作出这个选择的原因。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 测试与验收
+      description: 给出样例、操作步骤和用户能观察到的结果。列明单测应覆盖的交互状态，以及需要走通的完整路径。
