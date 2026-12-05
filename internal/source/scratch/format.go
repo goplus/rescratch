@@ -2,6 +2,21 @@ package scratch
 
 import "path"
 
+// SupportsExportFormat 判断导出清单中的格式值是否合法。unknown 表示按原始字节归档。
+func SupportsExportFormat(format string) bool {
+	switch format {
+	case "scratch3_json", "scratch2_json", "sb2_zip", "scratch1_binary", "unknown":
+		return true
+	}
+	return false
+}
+
+// SourcePath 返回源码在仓库快照和导出包中的文件名。
+func SourcePath(format string) string {
+	name, _ := SourceFile(format)
+	return name
+}
+
 // SourceFile 返回原始项目格式的归档文件名与下载 MIME 类型。
 // 未识别格式保留原字节，以通用二进制文件提供下载。
 func SourceFile(format string) (string, string) {

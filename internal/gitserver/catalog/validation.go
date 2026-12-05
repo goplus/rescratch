@@ -59,8 +59,7 @@ func validatePublication(id int64, p *api.Publication) error {
 	default:
 		return storage.ErrInvalidArgument
 	}
-	filename, _ := scratch.SourceFile(string(p.Source.Format))
-	if filename != p.Source.Path {
+	if scratch.SourcePath(string(p.Source.Format)) != p.Source.Path {
 		return storage.ErrInvalidArgument
 	}
 	if p.Snapshot.Kind == "reuse" {

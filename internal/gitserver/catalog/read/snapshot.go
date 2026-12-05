@@ -9,7 +9,7 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
-	pack "github.com/goplus/rescratch/internal/export"
+	pack "github.com/goplus/rescratch/internal/gitserver/export"
 	"github.com/goplus/rescratch/internal/source/scratch"
 	"github.com/goplus/rescratch/model"
 )
@@ -82,12 +82,12 @@ func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history 
 	}
 	v.Files = make(map[string]model.RepositoryFile, len(files))
 	for _, f := range files {
-		if f.Path != pack.SourcePath(v.Format) && !scratch.ValidMD5Ext(f.Path) {
+		if f.Path != scratch.SourcePath(v.Format) && !scratch.ValidMD5Ext(f.Path) {
 			return nil, ErrStorageUnavailable
 		}
 		v.Files[f.Path] = f
 	}
-	source, ok := v.Files[pack.SourcePath(v.Format)]
+	source, ok := v.Files[scratch.SourcePath(v.Format)]
 	if !ok || source.SHA256 != v.Version || source.Size != v.Size {
 		return nil, errors.New("invalid archived source")
 	}
@@ -107,7 +107,7 @@ func (v *versionSnapshot) export(id int64) pack.Plan {
 	files := make([]pack.File, 0, len(v.Files)+1)
 	for _, f := range v.Files {
 		file := pack.File{Path: f.Path, RepoID: v.Repo, CommitID: v.Commit, ByteSize: f.Size, VerificationStatus: "verified", HashAlgorithm: "sha256", ContentHash: f.SHA256}
-		if f.Path != pack.SourcePath(v.Format) {
+		if f.Path != scratch.SourcePath(v.Format) {
 			file.HashAlgorithm, file.ContentHash = "md5", f.Path[:32]
 			m.Assets = append(m.Assets, f.Path)
 		}
@@ -123,7 +123,7 @@ func (v *versionSnapshot) export(id int64) pack.Plan {
 func (v *versionSnapshot) detail(id, historyID int64) api.ProjectVersionDetailResponse {
 	detail := api.ProjectVersionDetailResponse{ProjectID: id, Version: api.ProjectVersionResponse{VersionID: v.Version, Format: v.Format, ByteSize: v.Size, FirstObservedAt: v.Observed, SourceModifiedAt: v.Modified, Complete: len(v.Missing) == 0, MissingAssetCount: int32(len(v.Missing))}, MissingAssets: append([]api.MissingAssetResponse{}, v.Missing...), Assets: []api.VersionAssetResponse{}}
 	for _, file := range v.Files {
-		if file.Path == pack.SourcePath(v.Format) {
+		if file.Path == scratch.SourcePath(v.Format) {
 			continue
 		}
 		path := fmt.Sprintf("/api/v1/projects/%d/versions/%s/assets/%s", id, v.Version, file.Path)

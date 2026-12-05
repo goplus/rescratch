@@ -60,7 +60,7 @@ func Prepare(plan Plan) (*Archive, error) {
 	if m.LayoutVersion != 1 || m.ProjectID <= 0 || !hex256.MatchString(m.VersionID) || m.FirstObservedAt.IsZero() {
 		return nil, errors.New("invalid export manifest")
 	}
-	if !SupportsFormat(m.Format) {
+	if !scratch.SupportsExportFormat(m.Format) {
 		return nil, errors.New("unsupported project format")
 	}
 	m.FirstObservedAt = m.FirstObservedAt.UTC()
@@ -85,7 +85,7 @@ func Prepare(plan Plan) (*Archive, error) {
 	files := append([]File{}, plan.Files...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	seen := map[string]bool{}
-	source := SourcePath(m.Format)
+	source := scratch.SourcePath(m.Format)
 	for _, f := range files {
 		if seen[f.Path] || (f.BlobID <= 0 && (f.RepoID == "" || f.CommitID == "")) || f.ByteSize < 0 || f.VerificationStatus != "verified" {
 			return nil, errors.New("unavailable or duplicate export file")
@@ -148,20 +148,6 @@ func Prepare(plan Plan) (*Archive, error) {
 	}
 	digest := sha256.Sum256(digestInput)
 	return &Archive{files: files, manifest: manifest, etag: `W/"` + hex.EncodeToString(digest[:]) + `"`, incomplete: len(missing) > 0}, nil
-}
-
-// SupportsFormat reports whether the format is valid in an export manifest.
-func SupportsFormat(format string) bool {
-	switch format {
-	case "scratch3_json", "scratch2_json", "sb2_zip", "scratch1_binary", "unknown":
-		return true
-	}
-	return false
-}
-
-func SourcePath(format string) string {
-	name, _ := scratch.SourceFile(format)
-	return name
 }
 
 func (a *Archive) ETag() string     { return a.etag }

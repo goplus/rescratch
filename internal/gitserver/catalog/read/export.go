@@ -6,8 +6,9 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
-	pack "github.com/goplus/rescratch/internal/export"
+	pack "github.com/goplus/rescratch/internal/gitserver/export"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
 // 一次 SQL 固定源码、当前素材状态及首次源码观察时有效的脱敏元数据快照。
@@ -110,7 +111,7 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, his
 	if source.BlobID == 0 || source.ByteSize != data.ByteSize {
 		return pack.Plan{}, ErrArchivedObjectLost
 	}
-	source.Path = pack.SourcePath(data.Format)
+	source.Path = scratch.SourcePath(data.Format)
 	plan.Files = append(plan.Files, source)
 	if data.Metadata != nil {
 		metadata := exportFile(found[*data.Metadata])

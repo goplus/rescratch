@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	pack "github.com/goplus/rescratch/internal/export"
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
 // 完整 hash 使用主键条件；前缀最多取两项，只为区分唯一和冲突。
@@ -26,7 +26,7 @@ func (s *Reader) GetVersionSource(ctx context.Context, id int64, prefix string, 
 		return SourceReference{}, err
 	}
 	if v != nil {
-		ref, err := v.file(pack.SourcePath(v.Format))
+		ref, err := v.file(scratch.SourcePath(v.Format))
 		return SourceReference{VersionID: v.Version, Format: v.Format, ByteSize: v.Size, File: &ref}, err
 	}
 	var exists bool
