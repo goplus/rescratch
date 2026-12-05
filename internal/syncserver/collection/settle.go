@@ -55,6 +55,9 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 		receipt, err = s.catalog.Publish(ctx, id, key, body)
 	}
 	if err != nil {
+		if errors.Is(err, archiveerr.Authentication) {
+			return s.recordPublicationAuthenticationFailure(ctx, run, id, key, err)
+		}
 		if errors.Is(err, archiveerr.Permission) || errors.Is(err, archiveerr.Conflict) {
 			// A definitive rejection never advances the source watermark. Retain the request for diagnosis.
 			return reject(archiveerr.Code(err))
@@ -129,4 +132,29 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// The existing local settlement JSON keeps the authentication count across restarts.
+// Counting the failure and settling the last attempt are atomic.
+func (s *Worker) recordPublicationAuthenticationFailure(ctx context.Context, run uuid.UUID, id int64, key string, cause error) error {
+	result, err := s.pg.DB.ExecContext(ctx, `WITH counted AS (
+ UPDATE sync.sync_commit_plans SET publication=jsonb_set(publication, '{authenticationFailures}',
+ to_jsonb(coalesce((publication->>'authenticationFailures')::integer,0)+1))
+ WHERE run_id=$1 AND project_id=$2 AND publication_id=$3
+ RETURNING repo_id,(publication->>'authenticationFailures')::integer AS failures
+ )
+ UPDATE sync.collection_run_results r SET status='failed',finished_at=now(),error_code=$4,publication_id=$3,repo_id=counted.repo_id
+ FROM counted WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting') AND counted.failures >= $5`,
+		run, id, key, archiveerr.Code(cause), maxAuthenticationAttempts)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated == 0 {
+		return cause
+	}
+	return nil
 }

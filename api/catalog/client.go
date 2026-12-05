@@ -29,13 +29,15 @@ func (e *ResponseError) classified() error {
 	code := e.Code
 	var kind archiveerr.Kind
 	switch {
-	case e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden:
+	case e.Status == http.StatusUnauthorized:
+		kind = archiveerr.Authentication
+		if code == "" {
+			code = "UNAUTHENTICATED"
+		}
+	case e.Status == http.StatusForbidden:
 		kind = archiveerr.Permission
 		if code == "" {
 			code = "PERMISSION_DENIED"
-			if e.Status == http.StatusUnauthorized {
-				code = "UNAUTHENTICATED"
-			}
 		}
 	case e.Status == http.StatusBadRequest || e.Status == http.StatusNotFound || e.Status == http.StatusConflict:
 		kind = archiveerr.Conflict

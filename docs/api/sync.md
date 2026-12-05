@@ -35,3 +35,5 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 首次提交返回 `202` 和 `runId/status/projectCount/resultsPath`。同一提交方使用相同编号和同一组 ID 返回 `200` 和原轮次，排序及重试时的来源名称不影响匹配。批内重复、非正整数、空列表或超过 `-max-projects`（默认 1,000）均整批返回 `400 INVALID_ARGUMENT`。同号更换 ID 集合返回 `409 REQUEST_MISMATCH`，另一轮仍在运行时提交新编号返回 `409 RUN_ACTIVE`。
 
 分页参数为 `limit`（1～200，默认 50）及上一页的 `nextMarker`。末页省略 `nextMarker`。任务尚未执行时 `phase` 为 `null`，当轮没有缺件时 `missingAssets` 为 `[]`，取得回执前省略 `receipt`。已结算的回执直接从 Sync 的结果表读取。
+
+Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号和请求内容，累计三次 401 后将该项目标记为 `failed` 并记录原因码。尚未生成发布计划时，认证重试以该项目第三次处理为上限。Catalog 返回 403 时直接记录拒绝结果。

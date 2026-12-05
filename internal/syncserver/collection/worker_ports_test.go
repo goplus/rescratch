@@ -186,3 +186,74 @@ func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		atState, recovers bool
+	}{
+		{"publication recovers after restart", false, true},
+		{"publication retry limit survives restart", false, false},
+		{"state retries are bounded", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, run, scratch, archive, remote := workerWithPorts(t)
+			cause := &archiveerr.Error{Kind: archiveerr.Authentication, Code: "UNAUTHENTICATED"}
+			if tc.atState {
+				remote.stateErr = cause
+			}
+			var planned json.RawMessage
+			var publicationID string
+			calls := 0
+			remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+				calls++
+				if calls == 1 {
+					planned, publicationID = bytes.Clone(body), key
+				}
+				if key != publicationID || !bytes.Equal(planned, body) {
+					return catalog.Receipt{}, errors.New("authentication retry changed the fixed publication")
+				}
+				if !tc.recovers || calls == 1 {
+					return catalog.Receipt{}, cause
+				}
+				var p catalog.Publication
+				if err := json.Unmarshal(body, &p); err != nil {
+					return catalog.Receipt{}, err
+				}
+				return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status, PublishedAt: p.ObservedAt,
+					CommitID: &p.Snapshot.CommitID, SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}, nil
+			}
+
+			last := maxAuthenticationAttempts
+			if tc.recovers {
+				last = 2
+			}
+			for attempt := 1; attempt <= last; attempt++ {
+				err := NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1)
+				if attempt < last && !errors.Is(err, archiveerr.Authentication) || attempt == last && err != nil {
+					t.Fatalf("attempt %d: %v", attempt, err)
+				}
+				var status, code string
+				var receipt, watermark bool
+				err = db.QueryRow(`SELECT status,coalesce(error_code,''),receipt_json IS NOT NULL,
+ EXISTS(SELECT 1 FROM sync.crawl_state WHERE project_id=$2)
+ FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &code, &receipt, &watermark)
+				wantStatus, wantCode := "collecting", ""
+				if attempt == last {
+					if tc.recovers {
+						wantStatus = "complete"
+					} else {
+						wantStatus, wantCode = "failed", "UNAUTHENTICATED"
+					}
+				}
+				settled := attempt == last && tc.recovers
+				if err != nil || status != wantStatus || code != wantCode || receipt != settled || watermark != settled {
+					t.Fatalf("attempt %d: status=%s code=%s receipt=%v watermark=%v (%v)", attempt, status, code, receipt, watermark, err)
+				}
+			}
+			if tc.atState && calls != 0 || !tc.atState && calls != last {
+				t.Fatalf("publish calls = %d for %d attempts", calls, last)
+			}
+		})
+	}
+}

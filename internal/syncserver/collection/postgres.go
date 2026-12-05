@@ -20,14 +20,30 @@ import (
 
 type Postgres struct{ DB *sql.DB }
 
-// A fixed credential or repository scope cannot be repaired by repeating this task.
+const maxAuthenticationAttempts = 3
+
+// Before a publication plan exists, the task's claim count bounds authentication retries.
 func (p Postgres) settleAccessError(ctx context.Context, run uuid.UUID, id int64, err error) error {
-	if !errors.Is(err, archiveerr.Permission) {
+	auth := errors.Is(err, archiveerr.Authentication)
+	if !auth && !errors.Is(err, archiveerr.Permission) {
 		return err
 	}
-	_, err = p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),error_code=$3
- WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, archiveerr.Code(err))
-	return err
+	result, updateErr := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r SET status='failed',finished_at=now(),error_code=$3
+ WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')
+ AND (NOT $4::boolean OR (attempt_count >= $5 AND NOT EXISTS (
+ SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)))`,
+		run, id, archiveerr.Code(err), auth, maxAuthenticationAttempts)
+	if updateErr != nil || !auth {
+		return updateErr
+	}
+	updated, updateErr := result.RowsAffected()
+	if updateErr != nil {
+		return updateErr
+	}
+	if updated == 0 {
+		return err
+	}
+	return nil
 }
 
 const manifestProjectCount = 1000

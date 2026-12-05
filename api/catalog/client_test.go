@@ -24,7 +24,7 @@ func TestPublishClassifiesFailures(t *testing.T) {
 		kind   archiveerr.Kind
 		code   string
 	}{
-		{"unauthenticated", 401, strings.NewReader("{}"), archiveerr.Permission, "UNAUTHENTICATED"},
+		{"unauthenticated", 401, strings.NewReader("{}"), archiveerr.Authentication, "UNAUTHENTICATED"},
 		{"forbidden", 403, strings.NewReader("{}"), archiveerr.Permission, "PERMISSION_DENIED"},
 		{"invalid request", 400, strings.NewReader(`{"code":"INVALID_ARGUMENT"}`), archiveerr.Conflict, "INVALID_ARGUMENT"},
 		{"missing", 404, strings.NewReader(`{"code":"NOT_FOUND"}`), archiveerr.Conflict, "NOT_FOUND"},

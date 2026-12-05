@@ -7,8 +7,9 @@ import "errors"
 type Kind string
 
 const (
-	Transient  Kind = "temporary archive failure"
-	Permission Kind = "archive access denied"
+	Transient      Kind = "temporary archive failure"
+	Authentication Kind = "archive credentials not accepted"
+	Permission     Kind = "archive access denied"
 	// Conflict means the fixed publication was definitively rejected.
 	// Its code distinguishes missing objects, invalid arguments and stale heads.
 	Conflict Kind = "publication rejected"
