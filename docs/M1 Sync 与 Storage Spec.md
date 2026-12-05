@@ -256,7 +256,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 Sync 生成的树保存原件与当次可用的外部素材。JSON 原件用 `project.json`，SB2 ZIP 用 `project.sb2`，Scratch 1.4 用 `project.sb`，未知格式用 `project.bin`。素材以经校验的 `md5ext` 命名。保留原件字节及内嵌资源。业务侧保存属性、指标、缩略图、脱敏元数据和缺件原因。Web 导出再按 #19 拼入 `source/project.json` 和 `source/version.json`，使用 `layoutVersion: 1`。 [#16 §6–9](https://github.com/goplus/rescratch/issues/16) · [#19 §4.2](https://github.com/goplus/rescratch/pull/19/files)
 
-Storage 保存仓库、提交、清单、refs 和回执。`blobs` 是 Kodo 对象的唯一物理索引。Storage 负责登记源码和素材对象，清单以 SHA-256 标识内容并关联对应的 `blob_id`。素材行新增 `content_sha256` 保存已核验字节的 SHA-256，复用现有大小和物理位置字段。源码沿用 `content_hash` 中的 SHA-256。已有素材行缺少 SHA-256 时，从可用的 Kodo 对象校验并回填。缩略图和脱敏快照由业务层按摘要归档。 [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) · [#17](https://github.com/goplus/rescratch/pull/17)
+Storage 保存仓库、提交、清单、refs 和回执。`blobs` 是 Kodo 对象的唯一物理索引。Storage 负责登记源码和素材对象，清单以 SHA-256 标识内容并关联对应的 `blob_id`。素材行新增 `content_sha256` 保存已核验字节的 SHA-256，复用现有大小和物理位置字段。源码沿用 `content_hash` 中的 SHA-256。缩略图和脱敏快照由业务层按摘要归档。 [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) · [#17](https://github.com/goplus/rescratch/pull/17)
 
 ### 素材复用与修复
 
