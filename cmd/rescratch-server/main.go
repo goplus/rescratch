@@ -49,6 +49,9 @@ func run() error {
 		return errors.New("unexpected command arguments")
 	}
 	storageEnabled := *storageDir != "" || *kodoBucket != ""
+	if *archiveOnly && *syncURL != "" {
+		return errors.New("-archive-only cannot be combined with -sync-url")
+	}
 	if *archiveOnly && !storageEnabled {
 		return errors.New("archive-only requires a storage backend")
 	}
@@ -75,6 +78,14 @@ func run() error {
 		if err := storage.ValidateHandlerConfig(token, repositories); err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
+	}
+	var syncAdmin webserver.AdminReader
+	if *syncURL != "" {
+		reports, err := webserver.NewSyncReports(*syncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
+		if err != nil {
+			return err
+		}
+		syncAdmin = reports
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -114,13 +125,6 @@ func run() error {
 		adminAuth, err := administratorAuthorizer()
 		if err != nil {
 			return err
-		}
-		var syncAdmin webserver.AdminReader
-		if *syncURL != "" {
-			syncAdmin, err = webserver.NewSyncReports(*syncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
-			if err != nil {
-				return err
-			}
 		}
 		opts := []webserver.HandlerOption{webserver.WithAdminAuthorizer(adminAuth), webserver.WithSyncReports(syncAdmin)}
 		if objects != nil {

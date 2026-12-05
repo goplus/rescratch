@@ -29,6 +29,9 @@ func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 		{"region without bucket", "test-token", "demo", "Kodo region and prefix require -storage-kodo-bucket", []string{"-storage-kodo-region", "na0"}},
 		{"public listener", "test-token", "demo", "Storage requires PostgreSQL mode and a loopback listen address", []string{"-listen", "0.0.0.0:8080"}},
 		{"fixture mode", "test-token", "demo", "Storage requires PostgreSQL mode and a loopback listen address", []string{"-fixture", "projects.json"}},
+		{"archive-only requires storage", "test-token", "", "archive-only requires a storage backend", []string{"-archive-only", "-storage-dir="}},
+		{"archive-only with Sync reports", "test-token", "", "-archive-only cannot be combined with -sync-url", []string{"-archive-only", "-sync-url", "http://127.0.0.1:8091"}},
+		{"Sync read token required", "test-token", "", "invalid Sync read token configuration: RESCRATCH_SYNC_READ_TOKEN", []string{"-sync-url", "http://127.0.0.1:8091"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			originalFlags, originalArgs := flag.CommandLine, os.Args
@@ -41,6 +44,7 @@ func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 			}
 			os.Args = append(os.Args, tc.flags...)
 			t.Setenv("RESCRATCH_STORAGE_TOKEN", tc.token)
+			t.Setenv("RESCRATCH_SYNC_READ_TOKEN", "")
 			if err := run(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected startup error %q, got %v", tc.want, err)
 			}

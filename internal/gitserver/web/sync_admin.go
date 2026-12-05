@@ -3,6 +3,7 @@ package webserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,7 +29,7 @@ func NewSyncReports(endpoint, token string) (*SyncReports, error) {
 		return nil, err
 	}
 	if _, err := NewTokenAuthorizer(token); err != nil {
-		return nil, err
+		return nil, errors.New("invalid Sync read token configuration: RESCRATCH_SYNC_READ_TOKEN requires 16 to 4096 bytes without spaces, tabs or newlines")
 	}
 	return &SyncReports{baseURL: strings.TrimRight(u.String(), "/") + syncapi.RunsPath, token: token,
 		client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
