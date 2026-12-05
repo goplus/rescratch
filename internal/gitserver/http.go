@@ -18,7 +18,12 @@ import (
 const CatalogPrefix = "/internal/v1/catalog/projects/"
 
 func NewHandler(service *catalog.Service, objects *storage.Objects, token, importToken string, repos []string) (http.Handler, error) {
-	if err := storage.ValidateHandlerConfig(token, repos); err != nil {
+	return NewArchiveHandler(service, objects, token, importToken, repos, false)
+}
+
+// NewArchiveHandler 可为采集令牌开放新作品归档，显式仓库清单保留原权限。
+func NewArchiveHandler(service *catalog.Service, objects *storage.Objects, token, importToken string, repos []string, allowNewProjects bool) (http.Handler, error) {
+	if err := storage.ValidateAccessConfig(token, repos, allowNewProjects); err != nil {
 		return nil, err
 	}
 	const importer = "scratch-import"
@@ -27,7 +32,7 @@ func NewHandler(service *catalog.Service, objects *storage.Objects, token, impor
 		if token == importToken {
 			return nil, fmt.Errorf("%w: publisher tokens must differ", storage.ErrInvalidArgument)
 		}
-		if err := storage.ValidateHandlerConfig(importToken, repos); err != nil {
+		if err := storage.ValidateAccessConfig(importToken, repos, allowNewProjects); err != nil {
 			return nil, err
 		}
 		credentials[importer] = importToken
@@ -38,6 +43,9 @@ func NewHandler(service *catalog.Service, objects *storage.Objects, token, impor
 		}
 		return ""
 	})
+	if allowNewProjects {
+		access = access.WithNumberedRepositories("sync", catalog.RepoPrefix)
+	}
 	h := catalogHTTP{service: service, access: access}
 	mux := http.NewServeMux()
 	mux.Handle(storage.InternalPrefix, storage.NewRepositoryHandler(objects, access))
@@ -65,7 +73,7 @@ func (h catalogHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, in
 			repohttp.Error(w, 400, "INVALID_ARGUMENT", "invalid project ID", nil)
 			return
 		}
-		if !h.access.Allow(w, r, catalog.RepoID(id), caller) {
+		if !h.access.Allow(w, r, catalog.RepoID(id), caller, repohttp.ArchiveOperation) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)

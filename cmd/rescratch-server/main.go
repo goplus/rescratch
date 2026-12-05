@@ -40,6 +40,7 @@ func run() error {
 	archiveOnly := flag.Bool("archive-only", false, "serve only private Catalog and Storage endpoints")
 	storageDir := flag.String("storage-dir", "", "enable local Storage with this object directory")
 	storageRepos := flag.String("storage-repos", "", "comma-separated repository IDs allowed by the Storage token")
+	allowNewProjects := flag.Bool("allow-new-projects", false, "allow the Storage token to archive newly discovered Scratch projects")
 	kodoBucket := flag.String("storage-kodo-bucket", "", "enable Storage using this Kodo bucket")
 	kodoRegion := flag.String("storage-kodo-region", "", "Kodo region ID")
 	kodoPrefix := flag.String("storage-kodo-prefix", "", "Kodo object prefix reserved for this database")
@@ -49,6 +50,9 @@ func run() error {
 		return errors.New("unexpected command arguments")
 	}
 	storageEnabled := *storageDir != "" || *kodoBucket != ""
+	if *allowNewProjects && !storageEnabled {
+		return errors.New("-allow-new-projects requires a storage backend")
+	}
 	if *archiveOnly && !storageEnabled {
 		return errors.New("archive-only requires a storage backend")
 	}
@@ -72,7 +76,7 @@ func run() error {
 				repositories[i] = strings.TrimSpace(repo)
 			}
 		}
-		if err := storage.ValidateHandlerConfig(token, repositories); err != nil {
+		if err := storage.ValidateAccessConfig(token, repositories, *allowNewProjects); err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
 	}
@@ -100,7 +104,7 @@ func run() error {
 			return fmt.Errorf("open Storage: %w", err)
 		}
 		defer objects.Close()
-		internal, err = gitserver.NewHandler(catalog.New(db, objects), objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories)
+		internal, err = gitserver.NewArchiveHandler(catalog.New(db, objects), objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories, *allowNewProjects)
 		if err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}

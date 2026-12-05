@@ -59,6 +59,10 @@ func validObjectQuery(q ObjectQuery) bool {
 }
 
 func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string) (ObjectCheck, error) {
+	return s.checkScoped(ctx, repoID, queries, readableRepos, "")
+}
+
+func (s *Objects) checkScoped(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string, numericRepoPrefix string) (ObjectCheck, error) {
 	result := ObjectCheck{Available: []AvailableObject{}, Missing: []ObjectQuery{}}
 	if queries == nil || len(queries) > maxCheckObjects {
 		return ObjectCheck{}, ErrInvalidArgument
@@ -71,8 +75,14 @@ func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuer
 	if _, err := s.snapshots.MainHead(ctx, repoID); err != nil {
 		return ObjectCheck{}, err
 	}
+	// PostgreSQL substring 返回匹配的编号，未开启范围或仓库名不匹配时返回 NULL。
+	var numberPattern *string
+	if numericRepoPrefix != "" {
+		pattern := "^" + regexp.QuoteMeta(numericRepoPrefix) + "([1-9][0-9]{0,18})$"
+		numberPattern = &pattern
+	}
 	for _, query := range queries {
-		candidate, err := s.reuse(ctx, repoID, query, readableRepos)
+		candidate, err := s.reuse(ctx, repoID, query, readableRepos, numberPattern)
 		if err != nil {
 			return ObjectCheck{}, err
 		}
@@ -92,7 +102,7 @@ type indexedObject struct {
 	verifiedAt sql.NullTime
 }
 
-func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string) (*AvailableObject, error) {
+func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string, numberPattern *string) (*AvailableObject, error) {
 	db := s.snapshots.db
 	rows, err := db.QueryContext(ctx, `
 SELECT repo_id, sha256, blob_id, object_key, byte_size, last_verified_at
@@ -102,13 +112,14 @@ FROM (
     FROM mirror.repository_objects AS object
     JOIN mirror.blobs AS blob USING (blob_id)
     WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
-      AND (object.repo_id = $3 OR object.repo_id = ANY($4::text[]))
+      AND (object.repo_id = $3 OR object.repo_id = ANY($4::text[])
+           OR substring(object.repo_id FROM $5::text)::numeric <= 9223372036854775807)
       AND (($1 = 'sha256' AND object.sha256 = $2)
         OR ($1 = 'md5' AND ((blob.blob_kind='asset' AND blob.hash_algorithm='md5' AND blob.content_hash=$2)
              OR EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$2))))
     ORDER BY blob.blob_id, (object.repo_id = $3) DESC, object.repo_id, object.sha256
 ) AS candidates
-ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos))
+ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos), numberPattern)
 	if err != nil {
 		return nil, err
 	}

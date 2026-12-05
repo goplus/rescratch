@@ -33,6 +33,15 @@ func upstreamGate(t *testing.T) *collection.RateGate {
 	return gate
 }
 
+func scratchFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("../../../testdata/m1/scratch", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 func TestCollectorWithStorage(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
@@ -49,17 +58,9 @@ func TestCollectorWithStorage(t *testing.T) {
 	defer archiveServer.Close()
 	archive := repository.RepositoryClient{Client: archiveServer.Client(), BaseURL: archiveServer.URL, Token: token, MaxObjectBytes: 1 << 20}
 
-	fixture := func(path string) []byte {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join("../../../testdata/m1/scratch", path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	source := fixture("project-a.json")
+	source := scratchFixture(t, "project-a.json")
 	const assetName = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
-	asset := fixture(filepath.Join("assets", assetName))
+	asset := scratchFixture(t, filepath.Join("assets", assetName))
 	assetRequests := 0
 	gate := upstreamGate(t)
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

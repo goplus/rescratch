@@ -13,7 +13,9 @@ import (
 	"github.com/goplus/rescratch/model"
 )
 
-func RepoID(id int64) string { return "scratch-" + strconv.FormatInt(id, 10) }
+const RepoPrefix = "scratch-"
+
+func RepoID(id int64) string { return RepoPrefix + strconv.FormatInt(id, 10) }
 
 func (s *Service) ProjectState(ctx context.Context, id int64) (api.State, error) {
 	// Catalog facts and Storage refs must all describe the same publication.

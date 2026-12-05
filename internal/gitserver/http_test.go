@@ -63,6 +63,44 @@ func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 	}
 }
 
+func TestArchiveScopeOnlyGrantsCollectionOperations(t *testing.T) {
+	h, err := NewArchiveHandler(nil, nil, "sync", "import", []string{"scratch-1", "demo"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An invalid request body yields 400 only after the route grants access.
+	for _, tc := range []struct {
+		method, path, token string
+		want                int
+	}{
+		{"PUT", CatalogPrefix + "2/publications/first", "sync", 400},
+		{"PUT", CatalogPrefix + "2/publications/first", "import", 403},
+		{"POST", storage.InternalPrefix + "scratch-2/objects/check", "sync", 400},
+		{"POST", storage.InternalPrefix + "scratch-2/objects/check", "import", 403},
+		{"PUT", storage.InternalPrefix + "scratch-2/operations/direct", "sync", 403},
+		{"GET", storage.InternalPrefix + "scratch-2/refs/heads/main", "sync", 403},
+		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "sync", 400},
+		{"PUT", storage.InternalPrefix + "demo/operations/direct", "sync", 400},
+		{"PUT", storage.InternalPrefix + "demo/operations/direct", "import", 403},
+		{"POST", storage.InternalPrefix + "other/objects/check", "sync", 403},
+		{"POST", storage.InternalPrefix + "scratch-02/objects/check", "sync", 403},
+		{"POST", storage.InternalPrefix + "scratch-0/objects/check", "sync", 403},
+		{"POST", storage.InternalPrefix + "scratch-draft/objects/check", "sync", 403},
+		{"POST", storage.InternalPrefix + "scratch-9223372036854775807/objects/check", "sync", 400},
+		{"POST", storage.InternalPrefix + "scratch-9223372036854775808/objects/check", "sync", 403},
+	} {
+		t.Run(tc.path+"/"+tc.token, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("expected %d, got %d: %s", tc.want, w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestCatalogReplaysReceiptsFrom2491f18(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
 	h, err := NewHandler(service.New(db, nil), nil, "sync-token", "", []string{"scratch-7"})

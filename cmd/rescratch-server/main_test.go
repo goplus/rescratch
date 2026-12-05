@@ -22,6 +22,9 @@ func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 	}{
 		{"missing token", "", "demo", "RESCRATCH_STORAGE_TOKEN must be set", nil},
 		{"missing repositories", "test-token", "", "-storage-repos must list at least one repository ID", nil},
+		{"new projects without a list", "test-token", "", "configuration could not be loaded", []string{"-allow-new-projects"}},
+		{"new projects need a backend", "test-token", "", "-allow-new-projects requires a storage backend", []string{"-allow-new-projects", "-storage-dir="}},
+		{"new projects need a token", "", "", "RESCRATCH_STORAGE_TOKEN must be set", []string{"-allow-new-projects"}},
 		{"invalid repository", "test-token", "demo, bad/id", `invalid repository ID "bad/id"`, nil},
 		{"empty item", "test-token", "demo, ", `invalid repository ID ""`, nil},
 		{"spaces trimmed", "test-token", "demo, import-demo", "configuration could not be loaded", nil},

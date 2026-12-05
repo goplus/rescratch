@@ -12,6 +12,15 @@
 go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
 ```
 
+采集端需要处理名单外的新作品时，给 Git Server 加上 `-allow-new-projects`。如果只运行作品归档，可以省略 `-storage-repos`。Sync 继续使用 `RESCRATCH_STORAGE_TOKEN`，Git Server 按以下范围授权。
+
+| 使用服务令牌访问的仓库 | 允许的操作 |
+| --- | --- |
+| `-storage-repos` 中明确列出的仓库 | 沿用原权限，包括通用快照提交 |
+| 开启 `-allow-new-projects` 后，名单外形如 `scratch-12345` 的作品仓库 | 查询作品状态、建仓、检查和读写对象，通过 Catalog 发布和查询回执 |
+
+作品编号采用正的 64 位整数的标准十进制写法，例如 `scratch-01` 不属于这个范围。仅通过新规则获准的作品仓库，直接提交通用快照会返回 `403 PERMISSION_DENIED`。共用同一令牌的命令行具有相同权限。可选导入令牌仍按显式名单授权。对象查重只从当前令牌可读取的仓库复用已验证的文件。
+
 ## Kodo 存储
 
 应用相同的 PostgreSQL 迁移，使用和目标 Bucket 及前缀配套的数据库。已有本地对象需要迁移字节后才能切换后端。环境变量 `QINIU_ACCESS_KEY` 和 `QINIU_SECRET_KEY` 提供 Kodo 凭据，`RESCRATCH_STORAGE_TOKEN` 提供私有 API 令牌。

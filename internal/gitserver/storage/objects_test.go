@@ -74,6 +74,70 @@ func TestFailedAssetUploadCanBeRetried(t *testing.T) {
 	}
 }
 
+func TestObjectReuseHonorsReadableRepositoryScope(t *testing.T) {
+	ctx := t.Context()
+	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	const target = "work-100"
+	if _, err := snapshots.CreateRepository(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := OpenLocalObjects(snapshots, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+
+	for _, tc := range []struct {
+		origin string
+		want   bool
+	}{
+		{"work-1", true},
+		{"work-9223372036854775807", true},
+		{"explicit", true},
+		{"private", false},
+		{"work-0", false},
+		{"work-01", false},
+		{"work--1", false},
+		{"work-1backup", false},
+		{"work-9223372036854775808", false},
+		{"work-10000000000000000000", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			if _, err := snapshots.CreateRepository(ctx, tc.origin); err != nil {
+				t.Fatal(err)
+			}
+			// 每个来源使用不同文件，前一个用例在目标仓中复用的文件不会影响判断。
+			data := []byte(tc.origin)
+			digest := fmt.Sprintf("%x", sha256.Sum256(data))
+			md5Digest := fmt.Sprintf("%x", md5.Sum(data))
+			if _, err := objects.Upload(ctx, tc.origin, digest, md5Digest, int64(len(data)), bytes.NewReader(data)); err != nil {
+				t.Fatal(err)
+			}
+			queries := []ObjectQuery{{Algorithm: model.HashAlgorithmMD5, Digest: md5Digest}}
+			static, err := objects.Check(ctx, target, queries, []string{"explicit"})
+			if err != nil || (len(static.Available) == 1) != (tc.origin == "explicit") {
+				t.Fatalf("static access: %+v, %v", static, err)
+			}
+			result, err := objects.checkScoped(ctx, target, queries, []string{"explicit"}, "work-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want {
+				if len(result.Available) != 1 || result.Available[0].SHA256 != digest || len(result.Missing) != 0 {
+					t.Fatalf("expected readable object: %+v", result)
+				}
+			} else {
+				if len(result.Available) != 0 || len(result.Missing) != 1 {
+					t.Fatalf("inaccessible origin matched: %+v", result)
+				}
+				if _, _, err := objects.OpenObject(ctx, target, digest); !errors.Is(err, ErrObjectNotFound) {
+					t.Fatalf("unexpected target reference: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestSharedObjectCheckDoesNotOverwriteConcurrentRepair(t *testing.T) {
 	snapshots := NewSnapshots(newSnapshotTestDB(t))
 	ctx := t.Context()

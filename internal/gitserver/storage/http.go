@@ -24,10 +24,15 @@ const objectIdleTimeout = 30 * time.Second
 const jsonRequestTimeout = 10 * time.Second
 
 func ValidateHandlerConfig(token string, repositories []string) error {
+	return ValidateAccessConfig(token, repositories, false)
+}
+
+// ValidateAccessConfig 允许另有仓库范围授权的调用方省略逐仓清单。
+func ValidateAccessConfig(token string, repositories []string, hasRepositoryScope bool) error {
 	if token == "" || strings.ContainsAny(token, " \r\n\t") {
 		return fmt.Errorf("%w: RESCRATCH_STORAGE_TOKEN must be set and contain no whitespace", ErrInvalidArgument)
 	}
-	if len(repositories) == 0 {
+	if len(repositories) == 0 && !hasRepositoryScope {
 		return fmt.Errorf("%w: -storage-repos must list at least one repository ID", ErrInvalidArgument)
 	}
 	for _, repoID := range repositories {
@@ -55,14 +60,14 @@ func NewRepositoryHandler(objects *Objects, access *repohttp.Access) http.Handle
 func (h *storageHTTP) routes() http.Handler {
 	mux := http.NewServeMux()
 	const repo = InternalPrefix + "{repoId}"
-	mux.HandleFunc("PUT "+repo, h.handleJSON(h.create))
-	mux.HandleFunc("POST "+repo+"/objects/check", h.handleJSON(h.check))
-	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.handle(h.upload))
-	mux.HandleFunc("GET "+repo+"/objects/{sha256}", h.handle(h.object))
-	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.handleJSON(h.head))
-	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handleJSON(h.commit))
-	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handleJSON(h.files))
-	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.handle(h.file))
+	mux.HandleFunc("PUT "+repo, h.handleJSON(repohttp.ArchiveOperation, h.create))
+	mux.HandleFunc("POST "+repo+"/objects/check", h.handleJSON(repohttp.ArchiveOperation, h.check))
+	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.handle(repohttp.ArchiveOperation, h.upload))
+	mux.HandleFunc("GET "+repo+"/objects/{sha256}", h.handle(repohttp.ArchiveOperation, h.object))
+	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.handleJSON(repohttp.RepositoryOperation, h.head))
+	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handleJSON(repohttp.RepositoryOperation, h.commit))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handleJSON(repohttp.RepositoryOperation, h.files))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.handle(repohttp.RepositoryOperation, h.file))
 	return mux
 }
 
@@ -73,15 +78,17 @@ type storageHTTP struct {
 	jsonTimeout time.Duration
 }
 
-func (h *storageHTTP) handleJSON(endpoint func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {
-	return h.handle(func(w http.ResponseWriter, r *http.Request, repoID string) error {
+type repositoryEndpoint func(w http.ResponseWriter, r *http.Request, repoID, caller string) error
+
+func (h *storageHTTP) handleJSON(operation repohttp.Operation, endpoint repositoryEndpoint) http.HandlerFunc {
+	return h.handle(operation, func(w http.ResponseWriter, r *http.Request, repoID, caller string) error {
 		ctx, cancel := context.WithTimeout(r.Context(), h.jsonTimeout)
 		defer cancel()
-		return endpoint(w, r.WithContext(ctx), repoID)
+		return endpoint(w, r.WithContext(ctx), repoID, caller)
 	})
 }
 
-func (h *storageHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, string) error) http.HandlerFunc {
+func (h *storageHTTP) handle(operation repohttp.Operation, endpoint repositoryEndpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller := h.access.Authenticate(w, r)
 		if caller == "" {
@@ -92,10 +99,10 @@ func (h *storageHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, s
 			WriteHTTPError(w, ErrInvalidArgument)
 			return
 		}
-		if !h.access.Allow(w, r, repoID, caller) {
+		if !h.access.Allow(w, r, repoID, caller, operation) {
 			return
 		}
-		if err := endpoint(w, r, repoID); err != nil {
+		if err := endpoint(w, r, repoID, caller); err != nil {
 			WriteHTTPError(w, err)
 		}
 	}
@@ -130,7 +137,7 @@ func WriteHTTPError(w http.ResponseWriter, err error) {
 	repohttp.Error(w, status, code, message, details)
 }
 
-func (h *storageHTTP) create(w http.ResponseWriter, r *http.Request, repoID string) error {
+func (h *storageHTTP) create(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
 	if r.ContentLength != 0 {
 		return ErrInvalidArgument
 	}
@@ -142,12 +149,12 @@ func (h *storageHTTP) create(w http.ResponseWriter, r *http.Request, repoID stri
 	return nil
 }
 
-func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID string) error {
+func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID, caller string) error {
 	var body repository.ObjectCheckRequest
 	if !repohttp.ReadJSON(w, r, &body) {
 		return ErrInvalidArgument
 	}
-	result, err := h.objects.Check(r.Context(), repoID, body.Objects, h.access.Repositories())
+	result, err := h.objects.checkScoped(r.Context(), repoID, body.Objects, h.access.Repositories(), h.access.NumberedPrefix(caller))
 	if err != nil {
 		return err
 	}
@@ -155,7 +162,7 @@ func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID strin
 	return nil
 }
 
-func (h *storageHTTP) upload(w http.ResponseWriter, r *http.Request, repoID string) error {
+func (h *storageHTTP) upload(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	md5Header := r.Header.Values("X-Content-MD5")
 	if contentType != "application/octet-stream" || r.ContentLength < 0 ||
@@ -196,7 +203,7 @@ func (r *uploadReader) Read(p []byte) (int, error) {
 	return r.body.Read(p)
 }
 
-func (h *storageHTTP) head(w http.ResponseWriter, r *http.Request, repoID string) error {
+func (h *storageHTTP) head(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
 	head, err := h.objects.snapshots.MainHead(r.Context(), repoID)
 	if err != nil {
 		return err
@@ -205,7 +212,7 @@ func (h *storageHTTP) head(w http.ResponseWriter, r *http.Request, repoID string
 	return nil
 }
 
-func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID string) error {
+func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
 	var body repository.CommitRequest
 	if !repohttp.ReadJSON(w, r, &body) {
 		return ErrInvalidArgument
@@ -238,7 +245,7 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID stri
 	return nil
 }
 
-func (h *storageHTTP) files(w http.ResponseWriter, r *http.Request, repoID string) error {
+func (h *storageHTTP) files(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
 	files, err := h.objects.snapshots.ListFiles(r.Context(), repoID, r.PathValue("commitId"))
 	if err != nil {
 		return err
@@ -247,7 +254,7 @@ func (h *storageHTTP) files(w http.ResponseWriter, r *http.Request, repoID strin
 	return nil
 }
 
-func (h *storageHTTP) file(w http.ResponseWriter, r *http.Request, repoID string) error {
+func (h *storageHTTP) file(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
 	query := r.URL.Query()["path"]
 	if len(query) != 1 {
 		return ErrInvalidArgument
@@ -257,7 +264,7 @@ func (h *storageHTTP) file(w http.ResponseWriter, r *http.Request, repoID string
 	})
 }
 
-func (h *storageHTTP) object(w http.ResponseWriter, r *http.Request, repoID string) error {
+func (h *storageHTTP) object(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
 	return h.streamObject(w, r, func(ctx context.Context) (io.ReadCloser, int64, error) {
 		return h.objects.OpenObject(ctx, repoID, r.PathValue("sha256"))
 	})
