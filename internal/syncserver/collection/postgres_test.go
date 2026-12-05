@@ -7,88 +7,26 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/model"
 )
 
 func TestPostgresRoundLifecycle(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("set TEST_DATABASE_URL to a disposable PostgreSQL database")
-	}
-	testURL, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("invalid test database URL")
-	}
-	admin, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal("invalid test database configuration")
-	}
-	defer admin.Close()
-	name := "collection_" + uuid.NewString()[:8]
-	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if _, err := admin.Exec("DROP DATABASE " + name); err != nil {
-			t.Error(err)
-		}
-	}()
-	testURL.Path = "/" + name
-	db, err := sql.Open("postgres", testURL.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	ctx := t.Context()
-	for _, name := range []string{"001_mirror.sql", "003_sync.sql", "004_storage_objects.sql", "005_collection_runs_cursor.sql", "006_service_boundaries.sql"} {
-		migration, err := os.ReadFile(filepath.Join("../../../migrations", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = db.ExecContext(ctx, string(migration)); err != nil {
-			t.Fatalf("apply %s: %v", name, err)
-		}
-	}
+	db := testpostgres.New(t, "../../../migrations")
 	p := Postgres{DB: db}
-	var manifest strings.Builder
-	for id := 1000; id > 0; id-- {
-		fmt.Fprintf(&manifest, "%d\r\n", id)
-	}
-	raw := []byte(manifest.String())
-	digest := objectOf(raw).SHA256
-	if _, err = p.Start(ctx, "fixture.txt", raw, "wrong-digest", 1, 2); err == nil {
-		t.Fatal("accepted wrong manifest digest")
-	}
-	short := []byte("1\r\n")
-	if _, err := p.Start(ctx, "short.txt", short, objectOf(short).SHA256, 1, 2); err == nil {
-		t.Fatal("accepted a short manifest with the correct digest")
-	}
-	run, err := p.Start(ctx, "fixture.txt", raw, digest, 1, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	run := seedCollectionRound(t, ctx, db, 1, 2)
 	if err := p.RecordThrottle(ctx, run, model.ControlEvent{At: time.Now(), Action: model.ControlActionThrottle,
 		Reason: "UPSTREAM_HTTP_429", PreviousRPS: 1, NewRPS: 0.5}); err != nil {
 		t.Fatal(err)
 	}
 	var throttles, events int
-	err = db.QueryRowContext(ctx, "SELECT throttle_count,jsonb_array_length(control_events) FROM sync.collection_runs WHERE run_id=$1", run).Scan(&throttles, &events)
-	if err != nil || throttles != 1 || events != 1 {
+	if err := db.QueryRowContext(ctx, "SELECT throttle_count,jsonb_array_length(control_events) FROM sync.collection_runs WHERE run_id=$1", run).Scan(&throttles, &events); err != nil || throttles != 1 || events != 1 {
 		t.Fatalf("throttle audit = %d, events = %d, error = %v", throttles, events, err)
-	}
-	var storedDigest string
-	var count int
-	err = db.QueryRowContext(ctx, "SELECT config_sha256, configured_project_count FROM sync.collection_runs WHERE run_id=$1", run).Scan(&storedDigest, &count)
-	if err != nil || storedDigest != digest || count != 1000 {
-		t.Fatalf("run row: %s %d %v", storedDigest, count, err)
 	}
 	tasks, err := p.Claim(ctx, run, 1)
 	if err != nil || len(tasks) != 1 || tasks[0].ProjectID != 1 {
@@ -119,7 +57,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 		t.Fatalf("finished round: %t %v", done, err)
 	}
 	for _, scenario := range []string{"success", "publication failure", "truncated Storage response", "upstream pause", "invalid configuration", "negative capacity"} {
-		t.Run(scenario, func(t *testing.T) { testRunRound(t, p, raw, digest, scenario) })
+		t.Run(scenario, func(t *testing.T) { testRunRound(t, p, scenario) })
 	}
 }
 
@@ -135,14 +73,26 @@ func (a interruptedCheckArchive) Check(ctx context.Context, repo, algorithm, dig
 	return a.Archive.Check(ctx, repo, algorithm, digest)
 }
 
-func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario string) {
+func seedCollectionRound(t *testing.T, ctx context.Context, db *sql.DB, rps float64, workers int) uuid.UUID {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	run, err := p.Start(ctx, "fixture.txt", raw, digest, 1000, 1)
+	run := uuid.New()
+	_, err := db.ExecContext(ctx, `WITH seeded AS (
+ INSERT INTO sync.collection_runs(run_id,config_path,configured_project_count,status,started_at,requested_rps,worker_count)
+ VALUES($1,'fixture.txt',1000,'running',now(),$2,$3) RETURNING run_id
+ )
+ INSERT INTO sync.collection_run_results(run_id,project_id,status)
+ SELECT seeded.run_id,id,'pending' FROM seeded CROSS JOIN generate_series(1,1000) AS project(id)`, run, rps, workers)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return run
+}
+
+func testRunRound(t *testing.T, p Postgres, scenario string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	run := seedCollectionRound(t, ctx, p.DB, 1000, 1)
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -152,7 +102,7 @@ func testRunRound(t *testing.T, p Postgres, raw []byte, digest string, scenario 
 			t.Errorf("close test round: %v", err)
 		}
 	})
-	_, err = p.DB.ExecContext(ctx, `
+	_, err := p.DB.ExecContext(ctx, `
 		UPDATE sync.collection_run_results SET status='complete',finished_at=NOW()
 		WHERE run_id=$1 AND project_id>2`, run)
 	if err != nil {

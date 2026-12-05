@@ -23,7 +23,7 @@ import (
 	gitcatalog "github.com/goplus/rescratch/internal/gitserver/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
-	web "github.com/goplus/rescratch/internal/gitserver/web"
+	"github.com/goplus/rescratch/internal/gitserver/web"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/model"
 )

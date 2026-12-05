@@ -79,9 +79,9 @@ func run() error {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
 	}
-	var syncAdmin webserver.AdminReader
+	var syncAdmin web.AdminReader
 	if *syncURL != "" {
-		reports, err := webserver.NewSyncReports(*syncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
+		reports, err := web.NewSyncReports(*syncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
 		if err != nil {
 			return err
 		}
@@ -126,11 +126,11 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		opts := []webserver.HandlerOption{webserver.WithAdminAuthorizer(adminAuth), webserver.WithSyncReports(syncAdmin)}
+		opts := []web.HandlerOption{web.WithAdminAuthorizer(adminAuth), web.WithSyncReports(syncAdmin)}
 		if objects != nil {
-			opts = append(opts, webserver.WithBlobReader(objects))
+			opts = append(opts, web.WithBlobReader(objects))
 		}
-		handler, err = webserver.NewHandler(reader, *fixture != "", opts...)
+		handler, err = web.NewHandler(reader, *fixture != "", opts...)
 		if err != nil {
 			return err
 		}
@@ -177,9 +177,9 @@ func run() error {
 	}
 }
 
-func openReader(ctx context.Context, path, fixture string) (webserver.ProjectReader, func(), error) {
+func openReader(ctx context.Context, path, fixture string) (web.ProjectReader, func(), error) {
 	if fixture != "" {
-		reader, err := webserver.LoadFixture(fixture)
+		reader, err := web.LoadFixture(fixture)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -210,12 +210,12 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 }
 
 // 管理 token 仅从部署环境读取；未配置时管理请求拒绝认证。
-func administratorAuthorizer() (webserver.AdminAuthorizer, error) {
+func administratorAuthorizer() (web.AdminAuthorizer, error) {
 	token, ok := os.LookupEnv("RESCRATCH_ADMIN_TOKEN")
 	if !ok {
 		return nil, nil
 	}
-	return webserver.NewTokenAuthorizer(token)
+	return web.NewTokenAuthorizer(token)
 }
 
 func openDatabase(path string, readOnly bool) (*sql.DB, time.Duration, error) {

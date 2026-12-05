@@ -1,5 +1,5 @@
 // Package webserver 实现 rescratch-server 内的只读 Web API 模块。
-package webserver
+package web
 
 import (
 	"context"
