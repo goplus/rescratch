@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { getHistory, getProject, listHistory, listProjects } from "./api";
+import { getHistory, getProject, getVersionAssets, getVersionExport, listHistory, listProjects } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -92,4 +92,26 @@ it("keeps legacy completeness and missing assets unknown", async () => {
   const { data } = await getHistory("100", "4");
   expect(data.event.observedComplete).toBeNull();
   expect(data.missingAssets).toBeNull();
+});
+
+it("passes the selected history ID to the version detail and incomplete export requests", async () => {
+  const versionId = "a".repeat(64);
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({
+      version: {
+        versionId, format: "scratch3_json", byteSize: 12, firstObservedAt: "2026-12-02T00:00:00Z",
+        assetCount: 0, missingAssetCount: 0, complete: true,
+      },
+      assets: [],
+    }))
+    .mockResolvedValueOnce(new Response("zip fixture", { headers: { "Content-Type": "application/zip" } }));
+  vi.stubGlobal("fetch", fetch);
+  const { signal } = new AbortController();
+  await getVersionAssets("100", versionId, signal, "7");
+  await getVersionExport("100", versionId, true, signal, "7");
+  const path = `/api/v1/projects/100/versions/${versionId}`;
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    `${path}?historyId=7`,
+    `${path}/export?allowIncomplete=true&historyId=7`,
+  ]);
 });

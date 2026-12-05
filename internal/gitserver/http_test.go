@@ -349,3 +349,54 @@ func assertJSONFields(t *testing.T, raw []byte, want map[string]string) {
 		}
 	}
 }
+
+func TestNumberedRepositoryArchiveAccess(t *testing.T) {
+	db := testpostgres.New(t, "../../migrations")
+	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	h, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", []string{"scratch-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("synthetic archive object")
+	objectPath := "/objects/" + fmt.Sprintf("%x", sha256.Sum256(payload))
+	request := func(method, repo, path, token string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, storage.InternalPrefix+repo+path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/octet-stream")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	steps := []struct {
+		method, path string
+		body         []byte
+		want         int
+	}{
+		{"PUT", "", nil, 201},
+		{"PUT", objectPath, payload, 201},
+		{"GET", objectPath, nil, 200},
+	}
+	for _, step := range steps {
+		allowed := request(step.method, "scratch-2", step.path, "sync-token", step.body)
+		if allowed.Code != step.want || step.method == "GET" && !bytes.Equal(allowed.Body.Bytes(), payload) {
+			t.Fatalf("Sync %s %s: %d %s", step.method, step.path, allowed.Code, allowed.Body)
+		}
+		denied := request(step.method, "scratch-2", step.path, "import-token", step.body)
+		if denied.Code != 403 {
+			t.Fatalf("import %s %s: %d %s", step.method, step.path, denied.Code, denied.Body)
+		}
+		assertJSONFields(t, denied.Body.Bytes(), map[string]string{"code": `"PERMISSION_DENIED"`})
+		for _, invalid := range []string{"scratch-01", "scratch-0", "scratch-9223372036854775808"} {
+			w := request(step.method, invalid, step.path, "sync-token", step.body)
+			if w.Code != 403 {
+				t.Fatalf("Sync %s %s%s: %d %s", step.method, invalid, step.path, w.Code, w.Body)
+			}
+		}
+	}
+}

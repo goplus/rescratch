@@ -67,3 +67,37 @@ func TestPublishClassifiesFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestStateIdentifiesRequestedProject(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		invalid    bool
+	}{
+		{"catalog repository", `{"projectId":42,"repoId":"catalog-chosen","exists":true,"headCommitId":"fixed"}`, false},
+		{"different project", `{"projectId":9,"repoId":"catalog-chosen","exists":true}`, true},
+		{"missing repository", `{"projectId":42,"exists":false}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Client{Repository: repository.RepositoryClient{
+				BaseURL: "https://git.example",
+				Token:   "test",
+				Client: &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodGet || req.URL.Path != "/internal/v1/catalog/projects/42/sync-state" {
+						t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				})},
+			}}
+			state, err := c.State(t.Context(), 42)
+			if tc.invalid {
+				if !errors.Is(err, archiveerr.Transient) {
+					t.Fatalf("mismatched identity accepted: %+v %v", state, err)
+				}
+				return
+			}
+			if err != nil || state.ProjectID != 42 || state.RepoID != "catalog-chosen" || !state.Exists || state.Head == nil || *state.Head != "fixed" {
+				t.Fatalf("state = %+v, %v", state, err)
+			}
+		})
+	}
+}
