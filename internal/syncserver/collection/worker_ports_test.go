@@ -1,0 +1,188 @@
+package collection
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/goplus/rescratch/api/archiveerr"
+	"github.com/goplus/rescratch/api/catalog"
+	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/model"
+)
+
+const workerProject int64 = 382035329
+
+type workerCatalog struct {
+	state      catalog.State
+	stateErr   error
+	stateCalls int
+	publish    func(int64, string, json.RawMessage) (catalog.Receipt, error)
+}
+
+func (c *workerCatalog) State(_ context.Context, project int64) (catalog.State, error) {
+	c.stateCalls++
+	if project != workerProject {
+		return catalog.State{}, fmt.Errorf("unexpected project %d", project)
+	}
+	return c.state, c.stateErr
+}
+
+func (c *workerCatalog) Publish(_ context.Context, project int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+	return c.publish(project, key, body)
+}
+
+type workerMetadataTransport struct{}
+
+func (workerMetadataTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path != "/meta/382035329" {
+		return nil, fmt.Errorf("unexpected Scratch request %s", req.URL.Path)
+	}
+	const metadata = `{"id":382035329,"public":true,"history":{"modified":"2026-01-02T00:00:00Z"}}`
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(metadata))}, nil
+}
+
+// Only the Sync ledger is real. Neither Scratch nor Git Server listens on a socket.
+func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, Scratch, *archiveFixture, *workerCatalog) {
+	t.Helper()
+	db := testpostgres.New(t, "../../../migrations")
+	run := uuid.New()
+	_, err := db.ExecContext(t.Context(), `INSERT INTO sync.collection_runs(run_id,config_path,configured_project_count,status,started_at,requested_rps,worker_count)
+		VALUES($1,'test',1,'running',now(),1,1)`, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(t.Context(), `INSERT INTO sync.collection_run_results(run_id,project_id,status) VALUES($1,$2,'pending')`, run, workerProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch := Scratch{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, MetadataURL: "https://scratch.invalid/meta"}
+	source := []byte(`{"targets":[]}`)
+	sourceObject := objectOf(source)
+	thumb := []byte("existing thumbnail")
+	thumbObject := objectOf(thumb)
+	file := model.RepositoryFile{Path: "project.json", SHA256: sourceObject.SHA256, Size: sourceObject.Size}
+	modified := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	state := catalog.State{
+		ProjectID: workerProject, Exists: true, RepoID: "existing-repo", ThumbnailModified: &modified,
+		Thumbnail: &catalog.Object{SHA256: thumbObject.SHA256, Size: thumbObject.Size},
+		Current: &catalog.Version{CommitID: "existing-commit", Modified: &modified, Complete: true,
+			Source: catalog.Source{RepositoryFile: file, Format: model.ProjectFormatScratch3JSON}, Files: []model.RepositoryFile{file}},
+	}
+	archive := &archiveFixture{sha: map[string][]byte{file.SHA256: source, thumbObject.SHA256: thumb}}
+	return db, run, scratch, archive, &workerCatalog{state: state}
+}
+
+func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
+	db, run, scratch, archive, remote := workerWithPorts(t)
+	var accepted catalog.Receipt
+	var request json.RawMessage
+	var calls int
+	lost := &archiveerr.Error{Kind: archiveerr.Transient, Code: "RESPONSE_LOST"}
+	remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+		calls++
+		if calls > 1 {
+			if key != accepted.PublicationID || id != accepted.ProjectID || !bytes.Equal(request, body) {
+				return catalog.Receipt{}, errors.New("replayed publication changed")
+			}
+			return accepted, nil
+		}
+		var p catalog.Publication
+		if err := json.Unmarshal(body, &p); err != nil {
+			return catalog.Receipt{}, err
+		}
+		if id != workerProject || key == "" || p.Status != model.CollectionResultComplete ||
+			p.Snapshot == nil || p.Snapshot.Kind != "reuse" || p.Snapshot.CommitID != remote.state.Current.CommitID ||
+			p.RawMetadata == nil || p.RawMetadata.Size == 0 || objectOf(archive.sha[p.RawMetadata.SHA256]) != Object(*p.RawMetadata) {
+			return catalog.Receipt{}, fmt.Errorf("unexpected publication for project %d: %s", id, body)
+		}
+		request = bytes.Clone(body)
+		accepted = catalog.Receipt{ProjectID: id, PublicationID: key, PublishedAt: p.ObservedAt, Status: p.Status,
+			RepoID: p.RepoID, CommitID: &p.Snapshot.CommitID, SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}
+		return catalog.Receipt{}, lost
+	}
+	execute := func() error { return NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1) }
+	if err := execute(); !errors.Is(err, lost) {
+		t.Fatalf("first run returned %v, want transient failure", err)
+	}
+	var status string
+	var plan, hasReceipt, watermark bool
+	readProgress := func() {
+		t.Helper()
+		err := db.QueryRowContext(t.Context(), `SELECT status,receipt_json IS NOT NULL,
+			EXISTS(SELECT 1 FROM sync.sync_commit_plans WHERE run_id=r.run_id AND project_id=r.project_id),
+			EXISTS(SELECT 1 FROM sync.crawl_state WHERE project_id=r.project_id)
+			FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &hasReceipt, &plan, &watermark)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	readProgress()
+	if status != "collecting" || !plan || hasReceipt || watermark {
+		t.Fatalf("before retry: status=%s plan=%v receipt=%v watermark=%v", status, plan, hasReceipt, watermark)
+	}
+	if err := execute(); err != nil {
+		t.Fatal(err)
+	}
+	readProgress()
+	if status != "complete" || plan || !hasReceipt || !watermark || remote.stateCalls != 1 || calls != 2 {
+		t.Fatalf("after retry: status=%s plan=%v receipt=%v watermark=%v state calls=%d publish calls=%d", status, plan, hasReceipt, watermark, remote.stateCalls, calls)
+	}
+	var key, commit string
+	err := db.QueryRowContext(t.Context(), `SELECT receipt_json->>'publicationId',commit_id FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&key, &commit)
+	if err != nil || key != accepted.PublicationID || commit != *accepted.CommitID {
+		t.Fatalf("settled receipt: key=%s commit=%s err=%v", key, commit, err)
+	}
+}
+
+func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		atState bool
+		err     *archiveerr.Error
+	}{
+		{"state permission", true, &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED"}},
+		{"publication permission", false, &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED"}},
+		{"publication conflict", false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "REF_CONFLICT"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, run, scratch, archive, remote := workerWithPorts(t)
+			if tc.atState {
+				remote.stateErr = tc.err
+			}
+			calls := 0
+			remote.publish = func(int64, string, json.RawMessage) (catalog.Receipt, error) {
+				calls++
+				return catalog.Receipt{}, tc.err
+			}
+			if err := NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			var status, code string
+			var plan, hasReceipt, watermark bool
+			err := db.QueryRowContext(t.Context(), `SELECT status,error_code,receipt_json IS NOT NULL,
+				EXISTS(SELECT 1 FROM sync.sync_commit_plans WHERE run_id=r.run_id AND project_id=r.project_id),
+				EXISTS(SELECT 1 FROM sync.crawl_state WHERE project_id=r.project_id)
+				FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &code, &hasReceipt, &plan, &watermark)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCalls := 1
+			if tc.atState {
+				wantCalls = 0
+			}
+			if status != "failed" || code != tc.err.Code || plan != !tc.atState || hasReceipt || watermark || calls != wantCalls {
+				t.Fatalf("status=%s code=%s plan=%v receipt=%v watermark=%v publish calls=%d", status, code, plan, hasReceipt, watermark, calls)
+			}
+		})
+	}
+}

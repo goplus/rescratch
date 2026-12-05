@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/api/repository"
 )
 
@@ -24,6 +25,30 @@ type ResponseError struct {
 func (e *ResponseError) Error() string   { return fmt.Sprintf("Catalog HTTP %d: %s", e.Status, e.Code) }
 func (e *ResponseError) HTTPStatus() int { return e.Status }
 
+func (e *ResponseError) classified() error {
+	code := e.Code
+	var kind archiveerr.Kind
+	switch {
+	case e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden:
+		kind = archiveerr.Permission
+		if code == "" {
+			code = "PERMISSION_DENIED"
+			if e.Status == http.StatusUnauthorized {
+				code = "UNAUTHENTICATED"
+			}
+		}
+	case e.Status == http.StatusBadRequest || e.Status == http.StatusNotFound || e.Status == http.StatusConflict:
+		kind = archiveerr.Conflict
+	case e.Status == http.StatusTooManyRequests || e.Status >= 500:
+		kind = archiveerr.Transient
+	default:
+		// An unrecognized response does not establish whether publication succeeded.
+		return e
+	}
+	return &archiveerr.Error{Kind: kind, Code: code, Cause: e,
+		RepairObjects: e.Status == http.StatusConflict && code == "OBJECT_REQUIRED"}
+}
+
 func (c Client) call(ctx context.Context, method string, project int64, path string, body []byte, result any) error {
 	endpoint := "/internal/v1/catalog/projects/" + strconv.FormatInt(project, 10) + path
 	resp, err := c.Repository.ServiceRequest(ctx, method, endpoint, "application/json", "", body)
@@ -35,26 +60,32 @@ func (c Client) call(ctx context.Context, method string, project int64, path str
 	const limit = 16 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: err}
 	}
 	if len(raw) > limit {
-		return errors.New("Catalog response exceeds size limit")
+		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("Catalog response exceeds size limit")}
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		var message struct {
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(raw, &message)
-		return &ResponseError{Status: resp.StatusCode, Code: message.Code}
+		return (&ResponseError{Status: resp.StatusCode, Code: message.Code}).classified()
 	}
-	return json.Unmarshal(raw, result)
+	if err := json.Unmarshal(raw, result); err != nil {
+		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: err}
+	}
+	return nil
 }
 
 func (c Client) State(ctx context.Context, project int64) (State, error) {
 	var state State
 	err := c.call(ctx, http.MethodGet, project, "/sync-state", nil, &state)
 	if err == nil && (state.ProjectID != project || state.RepoID == "") {
-		err = errors.New("Catalog state does not identify the requested project and repository")
+		err = &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("Catalog state does not identify the requested project and repository")}
 	}
 	return state, err
 }

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/api/repository"
 	api "github.com/goplus/rescratch/api/sync"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
 	"github.com/goplus/rescratch/internal/testpostgres"
@@ -339,7 +338,7 @@ func TestWorkerDatabaseFailureKeepsRunRecoverable(t *testing.T) {
 ALTER TABLE sync.collection_run_results ADD CONSTRAINT test_reset_fails CHECK (status<>'pending') NOT VALID`); err != nil {
 		t.Fatal(err)
 	}
-	worker := collection.NewWorker(s.DB, collection.Scratch{}, repository.RepositoryClient{}, time.Minute)
+	worker := collection.NewWorker(s.DB, collection.Scratch{}, nil, nil, time.Minute)
 	_, err = s.drive(ctx, worker)
 	var pgError *pq.Error
 	if !errors.As(err, &pgError) || pgError.Constraint != "test_reset_fails" {

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/api/catalog"
+	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -44,21 +44,20 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	}
 	key := publicationID.String
 	receipt, err := s.catalog.Publish(ctx, id, key, body)
-	var status *catalog.ResponseError
-	if errors.As(err, &status) && status.Status == 409 && status.Code == "OBJECT_REQUIRED" {
+	if archiveerr.NeedsObjects(err) {
 		repaired, repairErr := s.repairObjects(ctx, requestKey{run, id}, body)
 		if repairErr != nil {
 			return s.pg.settleAccessError(ctx, run, id, repairErr)
 		}
 		if !repaired {
-			return reject(status.Code)
+			return reject(archiveerr.Code(err))
 		}
 		receipt, err = s.catalog.Publish(ctx, id, key, body)
 	}
 	if err != nil {
-		if errors.As(err, &status) && (status.Status == 400 || status.Status == 401 || status.Status == 403 || status.Status == 404 || status.Status == 409) {
+		if errors.Is(err, archiveerr.Permission) || errors.Is(err, archiveerr.Conflict) {
 			// A definitive rejection never advances the source watermark. Retain the request for diagnosis.
-			return reject(status.Code)
+			return reject(archiveerr.Code(err))
 		}
 		return err
 	}
@@ -73,7 +72,7 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 		return err
 	}
 	if receipt.ProjectID != id || receipt.PublicationID != key || receipt.RepoID != repo || receipt.Status != original.Status {
-		return fmt.Errorf("publication receipt does not match project %d", id)
+		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: fmt.Errorf("publication receipt does not match project %d", id)}
 	}
 	if receipt.MissingAssets != nil && len(receipt.MissingAssets) > 0 {
 		saved.Missing = receipt.MissingAssets

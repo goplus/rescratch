@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -190,10 +191,10 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 	}
 	for _, file := range state.Files {
 		object, ok, err := c.Archive.Check(ctx, state.RepoID, "sha256", file.SHA256)
-		if errors.Is(err, errArchiveUnavailable) {
+		if errors.Is(err, archiveerr.Transient) {
 			object, ok, err = c.Archive.Check(ctx, state.RepoID, "sha256", file.SHA256)
 		}
-		if errors.Is(err, errArchiveUnavailable) {
+		if errors.Is(err, archiveerr.Transient) {
 			result.Status, result.ErrorCode = model.CollectionResultFailed, "ARCHIVE_UNAVAILABLE"
 			return result, nil, state, nil
 		}
@@ -246,7 +247,7 @@ func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if !errors.Is(err, errArchiveUnavailable) {
+			if !errors.Is(err, archiveerr.Transient) {
 				return err
 			}
 			result.Status, result.ErrorCode = model.CollectionResultFailed, "ARCHIVE_UNAVAILABLE"
@@ -322,7 +323,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 	r.Assets = assets
 	for _, name := range assets {
 		object, missing, err := c.asset(ctx, key, r.RepoID, name, nil)
-		if err != nil && !errors.Is(err, errArchiveUnavailable) {
+		if err != nil && !errors.Is(err, archiveerr.Transient) {
 			return err
 		}
 		if ctx.Err() != nil {

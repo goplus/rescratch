@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/goplus/rescratch/api/archiveerr"
 )
 
 type RepositoryClient struct {
@@ -22,7 +24,7 @@ type RepositoryClient struct {
 
 var repositoryID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 var objectDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var ErrUnavailable = errors.New("Storage temporarily unavailable")
+var ErrUnavailable error = &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("Storage temporarily unavailable")}
 
 type responseError struct {
 	operation string
@@ -38,7 +40,15 @@ func storageStatus(operation string, status int) error {
 	if status == http.StatusTooManyRequests || status >= 500 {
 		return fmt.Errorf("%w: %s returned HTTP %d", ErrUnavailable, operation, status)
 	}
-	return responseError{operation: operation, status: status}
+	err := responseError{operation: operation, status: status}
+	switch status {
+	case http.StatusUnauthorized:
+		return &archiveerr.Error{Kind: archiveerr.Permission, Code: "UNAUTHENTICATED", Cause: err}
+	case http.StatusForbidden:
+		return &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED", Cause: err}
+	default:
+		return err
+	}
 }
 
 func closeSmallResponse(body io.ReadCloser) {

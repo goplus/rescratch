@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/api/repository"
 	api "github.com/goplus/rescratch/api/sync"
 	"github.com/goplus/rescratch/internal/syncserver"
@@ -95,7 +96,8 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	if err != nil {
 		return err
 	}
-	worker := collection.NewWorker(db, scratch, repository.RepositoryClient{Client: client, BaseURL: *gitURL, Token: gitToken, MaxObjectBytes: maxBytes}, 5*time.Minute)
+	archive := repository.RepositoryClient{Client: client, BaseURL: *gitURL, Token: gitToken, MaxObjectBytes: maxBytes}
+	worker := collection.NewWorker(db, scratch, archive, catalog.Client{Repository: archive}, 5*time.Minute)
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	_, err = db.ExecContext(check, "SELECT r.run_id, t.receipt_json FROM sync.collection_runs r JOIN sync.collection_run_results t USING(run_id) LIMIT 0")
 	cancel()

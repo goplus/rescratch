@@ -3,23 +3,28 @@ package collection
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/api/repository"
 )
+
+type Catalog interface {
+	State(context.Context, int64) (catalog.State, error)
+	Publish(context.Context, int64, string, json.RawMessage) (catalog.Receipt, error)
+}
 
 type Worker struct {
 	pg        Postgres
-	archive   repository.RepositoryClient
-	catalog   catalog.Client
+	archive   Archive
+	catalog   Catalog
 	collector Collector
 }
 
-func NewWorker(db *sql.DB, scratch Scratch, archive repository.RepositoryClient, metadataTTL time.Duration) *Worker {
-	w := &Worker{pg: Postgres{DB: db}, archive: archive, catalog: catalog.Client{Repository: archive}}
+func NewWorker(db *sql.DB, scratch Scratch, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
+	w := &Worker{pg: Postgres{DB: db}, archive: archive, catalog: publications}
 	scratch.Audit = w.pg.Audit
 	scratch.RecordThrottle = w.pg.RecordThrottle
 	w.collector = Collector{Scratch: scratch, Archive: archive, State: w.state, Publish: w.publish, MetadataTTL: metadataTTL, SetPhase: w.setPhase}

@@ -1,4 +1,4 @@
-package collection
+package syncarchive_test
 
 import (
 	"bytes"
@@ -20,6 +20,7 @@ import (
 	"github.com/goplus/rescratch/internal/gitserver"
 	"github.com/goplus/rescratch/internal/gitserver/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
+	"github.com/goplus/rescratch/internal/syncserver/collection"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -101,9 +102,9 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	}))
 	defer scratch.Close()
 	client := repository.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: "test-worker", MaxObjectBytes: 1 << 20}
-	newWorker := func() *Worker {
-		return NewWorker(db, Scratch{Client: scratch.Client(), Gate: &testGate{}, Attempts: 1, MaxBytes: 1 << 20,
-			MetadataURL: scratch.URL + "/meta", ProjectURL: scratch.URL + "/source", ProjectHost: "127.0.0.1", AssetURL: scratch.URL + "/asset", BackupURL: scratch.URL + "/backup", ThumbnailURL: scratch.URL + "/thumb"}, client, time.Minute)
+	newWorker := func() *collection.Worker {
+		return collection.NewWorker(db, collection.Scratch{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
+			MetadataURL: scratch.URL + "/meta", ProjectURL: scratch.URL + "/source", ProjectHost: "127.0.0.1", AssetURL: scratch.URL + "/asset", BackupURL: scratch.URL + "/backup", ThumbnailURL: scratch.URL + "/thumb"}, client, api.Client{Repository: client}, time.Minute)
 	}
 	submit := func() uuid.UUID {
 		t.Helper()

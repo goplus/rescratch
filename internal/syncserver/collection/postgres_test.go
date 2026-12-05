@@ -1,7 +1,6 @@
 package collection
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -122,98 +120,6 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 	}
 	for _, scenario := range []string{"success", "publication failure", "truncated Storage response", "upstream pause", "invalid configuration", "negative capacity"} {
 		t.Run(scenario, func(t *testing.T) { testRunRound(t, p, raw, digest, scenario) })
-	}
-	t.Run("real Storage", func(t *testing.T) { testCollectorWithStorage(t, db) })
-}
-
-func testCollectorWithStorage(t *testing.T, db *sql.DB) {
-	t.Helper()
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer objects.Close()
-	const token = "local-integration-token"
-	handler, err := storage.NewHandler(objects, token, []string{"scratch-1", "scratch-2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	archiveServer := httptest.NewTLSServer(handler)
-	defer archiveServer.Close()
-	archive := HTTPArchive{Client: archiveServer.Client(), BaseURL: archiveServer.URL, Token: token, MaxObjectBytes: 1 << 20}
-
-	fixture := func(path string) []byte {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join("../../../testdata/m1/scratch", path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	source := fixture("project-a.json")
-	_, names, err := sourceLayout(source)
-	if err != nil || len(names) != 1 {
-		t.Fatalf("source fixture assets = %v, err = %v", names, err)
-	}
-	asset := fixture(filepath.Join("assets", names[0]))
-	assetRequests := 0
-	gate := &testGate{}
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/metadata/1", "/metadata/2":
-			fmt.Fprintf(w, `{"id":%s,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`, filepath.Base(r.URL.Path))
-		case "/project/1", "/project/2":
-			_, _ = w.Write(source)
-		case "/asset/" + names[0] + "/get/":
-			_, _ = w.Write(asset)
-		default:
-			t.Errorf("unexpected Scratch request %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer upstream.Close()
-	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	var result Result
-	collector := Collector{
-		Scratch: Scratch{
-			Client: upstream.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, ProjectHost: "127.0.0.1",
-			MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project", AssetURL: upstream.URL + "/asset",
-			Audit: func(_ context.Context, attempt model.RequestAttempt) error {
-				if attempt.EndpointKind == model.EndpointAsset {
-					assetRequests++
-				}
-				return nil
-			},
-		},
-		Archive: archive,
-		State: func(_ context.Context, id int64) (ProjectState, error) {
-			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil
-		},
-		Publish: func(_ context.Context, _ uuid.UUID, _ int64, r Result) error {
-			result = r
-			return nil
-		},
-		MetadataTTL: time.Minute,
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	for _, id := range []int64{1, 2} {
-		if err := collector.Process(ctx, uuid.New(), ProjectTask{ProjectID: id}); err != nil {
-			t.Fatalf("collect project %d: %v", id, err)
-		}
-		if result.Status != model.CollectionResultComplete || !result.FilesComplete || result.RepoID != fmt.Sprintf("scratch-%d", id) ||
-			len(result.Files) != 2 || result.Source.Object != objectOf(source) || result.Files[1] != (File{Path: names[0], Object: objectOf(asset)}) {
-			t.Fatalf("project %d archive result: %+v", id, result)
-		}
-		for index, want := range [][]byte{source, asset} {
-			got, found, err := archive.Read(ctx, result.RepoID, result.Files[index].SHA256)
-			if err != nil || !found || !bytes.Equal(got, want) {
-				t.Fatalf("read %s from %s: found = %v, bytes = %d, err = %v", result.Files[index].Path, result.RepoID, found, len(got), err)
-			}
-		}
-		if assetRequests != 1 {
-			t.Fatalf("after project %d: Scratch asset requests = %d, want 1", id, assetRequests)
-		}
 	}
 }
 

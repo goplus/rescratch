@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/model"
 	"github.com/lib/pq"
 )
@@ -21,21 +22,11 @@ type Postgres struct{ DB *sql.DB }
 
 // A fixed credential or repository scope cannot be repaired by repeating this task.
 func (p Postgres) settleAccessError(ctx context.Context, run uuid.UUID, id int64, err error) error {
-	var response interface{ HTTPStatus() int }
-	if !errors.As(err, &response) {
-		return err
-	}
-	var code string
-	switch response.HTTPStatus() {
-	case 401:
-		code = "UNAUTHENTICATED"
-	case 403:
-		code = "PERMISSION_DENIED"
-	default:
+	if !errors.Is(err, archiveerr.Permission) {
 		return err
 	}
 	_, err = p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),error_code=$3
- WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code)
+ WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, archiveerr.Code(err))
 	return err
 }
 
