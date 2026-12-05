@@ -1,0 +1,28 @@
+name: 功能设计（Feat-Design）
+description: 确定一项模块功能的输入、输出、处理流程和错误行为。
+type: Feat-Design
+body:
+  - type: markdown
+    attributes:
+      value: 创建 Issue 后，在右侧 `Fields` 将 `Proposal` 设为 `Draft`。提审时邀请熟悉该模块的同事。
+  - type: textarea
+    id: scope
+    attributes:
+      label: 背景、目标与非目标
+      description: 谁需要这项功能？本次要交付什么能力，哪些相关需求留待以后？
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 功能流程与行为约定
+      description: 写出输入、关键步骤、输出和状态变化。引用上层决议，写清本模块还需决定的行为。
+      placeholder: 例如，命令行读取指定历史版本时，如何固定版本，成功时向调用方返回哪些原始字节？
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: 边界、反例与取舍
+      description: 给出一个非法输入、依赖失败或旧数据的例子，写清预期处理、选择理由和必须保留的已有行为。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 单元测试与验收
+      description: 列出单测须覆盖的正常和异常路径。给一组真实或固定样例的输入和预期输出，说明如何验收。

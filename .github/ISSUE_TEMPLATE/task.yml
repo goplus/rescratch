@@ -1,0 +1,25 @@
+name: 事务性任务（Task）
+description: 跟踪与代码直接相关、行为已经确定的事务性工作，例如补单元测试。
+type: Task
+body:
+  - type: markdown
+    attributes:
+      value: |
+        排入计划时，在右侧 `Assignees` 选一位主负责人。新增模块功能请选「功能设计」。
+  - type: textarea
+    id: deliverable
+    attributes:
+      label: 工作范围与依据
+      description: 本次要完成哪项代码工作？附上已有决议、接口约定或父任务，写明本次交付范围。
+      placeholder: 例如，给既定的版本历史排序规则补回归测试。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收方法
+      description: 写明用什么样本、做什么操作、预期看到什么结果。多项验收可以用勾选清单。
+      placeholder: 例如，输入 A→B→A 的观察序列，历史应返回三条记录，两次 A 指向同一个内容版本。
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依赖与交接（按需）
+      description: 需要谁提供样本、接口或验证结果？有独立跟踪的依赖时附上 Issue 链接。

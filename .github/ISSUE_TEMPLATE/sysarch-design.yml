@@ -1,0 +1,28 @@
+name: 系统架构设计（SysArch-Design）
+description: 确定跨模块职责、核心协议、数据归属或兼容方式。
+type: SysArch-Design
+body:
+  - type: markdown
+    attributes:
+      value: 创建 Issue 后，在右侧 `Fields` 将 `Proposal` 设为 `Draft`。提审时邀请架构负责人和受影响的模块负责人。
+  - type: textarea
+    id: scope
+    attributes:
+      label: 背景、目标与非目标
+      description: 哪个调用方遇到了什么限制？本次调整覆盖哪些模块，哪些问题留给后续设计？
+  - type: textarea
+    id: contract
+    attributes:
+      label: 模块职责与接口契约
+      description: 沿一次调用说明输入、输出、谁写入、何时可读。在这里定义本次新增的协议和状态，沿用的定义链接到原决议。
+      placeholder: 例如，Sync 把文件树交给 Storage 后，什么结果表示快照已经发布？重试同一操作应返回哪个 commit？
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: 边界、反例与取舍
+      description: 解释关键取舍，以及重试、并发或中断时仍须成立的约定。涉及旧数据或协议迁移时写明兼容和回退方式。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 测试与验收
+      description: 列出各模块须由单测覆盖的成功和失败路径。选一组输入，说明调用双方如何联调、什么结果算通过。
