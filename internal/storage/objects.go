@@ -115,7 +115,8 @@ FROM (
     WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
       AND (object.repo_id = $3 OR object.repo_id = ANY($4::text[]))
       AND (($1 = 'sha256' AND object.sha256 = $2)
-        OR ($1 = 'md5' AND EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$2)))
+        OR ($1 = 'md5' AND ((blob.blob_kind='asset' AND blob.hash_algorithm='md5' AND blob.content_hash=$2)
+             OR EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$2))))
     ORDER BY blob.blob_id, (object.repo_id = $3) DESC, object.repo_id, object.sha256
 ) AS candidates
 ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos))

@@ -1,6 +1,8 @@
 # 归档成果交接
 
-使用归档数据库账号启动私有接口。进程监听回环地址，跨机调用由私有 HTTPS 反向代理转发。设置环境变量 `RESCRATCH_STORAGE_TOKEN` 供 Sync 使用；有独立导入方时设置另一个 `RESCRATCH_IMPORT_TOKEN`。两者共用仓库白名单，发布记录按身份隔离。
+使用 `rescratch_git` 数据库账号启动私有接口。[账号配置与验证](../采集与归档数据库迁移.md)
+
+进程监听回环地址，跨机调用由私有 HTTPS 反向代理转发。`RESCRATCH_STORAGE_TOKEN` 对应发布方 `sync`，可选的 `RESCRATCH_IMPORT_TOKEN` 对应 `scratch-import`。两者必须不同，共用仓库白名单，回执按发布方隔离。导入方可创建仓库、查询和上传对象、读取快照，通过成果发布接口更新作品；直接调用通用提交接口返回 403。
 
 ```sh
 go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-dir ./objects -storage-repos scratch-382035329

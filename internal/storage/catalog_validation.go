@@ -115,7 +115,8 @@ func objectID(ctx context.Context, tx *sql.Tx, repo string, o *catalog.Object, m
 	var id int64
 	err := tx.QueryRowContext(ctx, `SELECT b.blob_id FROM mirror.repository_objects r JOIN mirror.blobs b USING(blob_id)
  WHERE r.repo_id=$1 AND r.sha256=$2 AND b.byte_size=$3 AND b.verification_status='verified' AND b.storage_encoding='identity'
- AND ($4='' OR EXISTS(SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=b.blob_id AND d.algorithm='md5' AND d.digest=$4))`, repo, o.SHA256, o.Size, md5).Scan(&id)
+ AND ($4='' OR (b.blob_kind='asset' AND b.hash_algorithm='md5' AND b.content_hash=$4)
+      OR EXISTS(SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=b.blob_id AND d.algorithm='md5' AND d.digest=$4))`, repo, o.SHA256, o.Size, md5).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrObjectRequired
 	}

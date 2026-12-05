@@ -267,7 +267,7 @@ func TestPublicationRollbackAtCatalogWrites(t *testing.T) {
 	}
 }
 
-func TestPublishWithLegacyAssetAfterDigestVerification(t *testing.T) {
+func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 	ctx := t.Context()
 	db := newSnapshotTestDB(t)
 	snapshots := NewSnapshots(db)
@@ -305,16 +305,21 @@ func TestPublishWithLegacyAssetAfterDigestVerification(t *testing.T) {
 	ref := catalog.Asset{MD5Ext: md + ".svg", Status: "ok", Object: &catalog.Object{SHA256: sha, Size: int64(len(raw))}}
 	p.Assets = []catalog.Asset{ref}
 	p.Snapshot.Files = append(p.Snapshot.Files, model.RepositoryFile{Path: ref.MD5Ext, SHA256: sha, Size: ref.Size})
-	_, _, err = objects.publish(ctx, "sync", "upgrade", sampleProject, p)
-	if !errors.Is(err, ErrObjectRequired) {
-		t.Fatalf("unverified legacy digest: %v", err)
+	queries := []ObjectQuery{{Algorithm: model.HashAlgorithmMD5, Digest: md}}
+	check, err := objects.Check(ctx, p.RepoID, queries, nil)
+	if err != nil || len(check.Available) != 1 || check.Available[0].SHA256 != sha || check.Available[0].Size != ref.Size {
+		t.Fatalf("legacy MD5 lookup: %+v, %v", check, err)
 	}
-	created, err := objects.Upload(ctx, p.RepoID, sha, md, ref.Size, bytes.NewReader(raw))
-	if err != nil || created {
-		t.Fatalf("verification of existing object: created=%t error=%v", created, err)
+	wrong := strings.Repeat("a", 32) + ".svg"
+	p.Assets[0].MD5Ext = wrong
+	p.Snapshot.Files[1].Path = wrong
+	if _, _, err = objects.publish(ctx, "sync", "upgrade", sampleProject, p); !errors.Is(err, ErrObjectRequired) {
+		t.Fatalf("wrong legacy MD5 accepted: %v", err)
 	}
+	p.Assets[0].MD5Ext = ref.MD5Ext
+	p.Snapshot.Files = []model.RepositoryFile{p.Source.RepositoryFile, {Path: ref.MD5Ext, SHA256: sha, Size: ref.Size}}
 	receipt, created, err := objects.publish(ctx, "sync", "upgrade", sampleProject, p)
 	if err != nil || !created || receipt.FilesComplete == nil || !*receipt.FilesComplete {
-		t.Fatalf("publication after verification: %+v, %v", receipt, err)
+		t.Fatalf("publication with legacy digest: %+v, %v", receipt, err)
 	}
 }

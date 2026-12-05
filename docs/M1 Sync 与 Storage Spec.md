@@ -161,7 +161,7 @@ Storage 先校验目标仓库写权限。登记引用前，候选对象须已登
 
 ### 3.3 上传对象
 
-`PUT /objects/{sha256}` 使用 `Content-Type: application/octet-stream` 和 `Content-Length`，正文为原始字节。上传 Scratch 外部素材时携带 `X-Content-MD5`，值为 `md5ext` 中的 32 位小写 MD5。Storage 流式校验字节数和 SHA-256，存在 MD5 请求头时一并校验，并由存储适配器选择相应的物理键。带 MD5 请求头时，已有仓库映射必须指向相同 MD5 的素材对象，冲突返回 `400 OBJECT_HASH_MISMATCH`。
+`PUT /objects/{sha256}` 使用 `Content-Type: application/octet-stream` 和 `Content-Length`，正文为原始字节。上传 Scratch 外部素材时携带 `X-Content-MD5`，值为 `md5ext` 中的 32 位小写 MD5。Storage 流式校验字节数和 SHA-256，存在 MD5 请求头时一并校验。新对象按 SHA-256 建索引，MD5 作为经过校验的辅助摘要保存。请求摘要与实际字节不符时返回 `400 OBJECT_HASH_MISMATCH`。
 
 首次建立本仓库的对象引用时返回 `201`。已有引用且对象可用时返回 `204`，包括使用原摘要成功修复物理对象的情况。两种响应均无正文。摘要或长度不匹配时返回 `400`，且不会登记为可用对象。
 
@@ -257,7 +257,7 @@ Storage 保存仓库、提交、清单、refs 和回执。`blobs` 是 Kodo 对�
 
 ### 素材复用与修复
 
-Sync 在下载前从校验过格式的 `md5ext` 提取 MD5，通过 `POST /objects/check` 查找已校验且可用的素材。命中时复用响应的 SHA-256 与大小，Storage 在内部登记当前仓库的引用。查无可用对象时才向上游下载，校验 MD5、计算 SHA-256，再由存储适配器按去扩展名的 MD5 物理键写入。补写已登记对象时必须匹配已登记的 SHA-256，摘要不符时报告校验失败。`md5ext` 用于上游下载和导出文件名。
+Sync 在下载前从校验过格式的 `md5ext` 提取 MD5，通过 `POST /objects/check` 查找已校验且可用的素材。命中时复用响应的 SHA-256 与大小，Storage 在内部登记当前仓库的引用。查无可用对象时才向上游下载，校验 MD5、计算 SHA-256，再通过 SHA-256 地址上传原字节。已有仓库引用的已验证旧素材可沿用原 MD5 和物理键。补写已登记对象时必须匹配已登记的 SHA-256，摘要不符时报告校验失败。`md5ext` 用于上游下载和导出文件名。
 
 ### 数据库表调整
 

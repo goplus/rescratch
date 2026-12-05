@@ -90,6 +90,10 @@ func (h *storageHTTP) routes() http.Handler {
 	return mux
 }
 
+const importPublisher = "scratch-import"
+
+var errImportCommit = errors.New("use a catalog publication to commit imported projects")
+
 type publisherKey struct{}
 
 type storageHTTP struct {
@@ -122,7 +126,7 @@ func (h *storageHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, s
 			publisher = "sync"
 		}
 		if h.importDigest != nil && subtle.ConstantTimeCompare(h.importDigest[:], digest[:]) == 1 {
-			publisher = "scratch-import"
+			publisher = importPublisher
 		}
 		if !strings.EqualFold(scheme, "Bearer") || publisher == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -153,6 +157,8 @@ func (h *storageHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, s
 			switch {
 			case errors.Is(err, ErrInvalidArgument):
 				status, code, message = 400, "INVALID_ARGUMENT", ErrInvalidArgument.Error()
+			case errors.Is(err, errImportCommit):
+				status, code, message = http.StatusForbidden, "PERMISSION_DENIED", err.Error()
 			case errors.Is(err, errPublicationMismatch):
 				status, code, message = 409, "PUBLICATION_MISMATCH", err.Error()
 			case errors.Is(err, errPublicationNotFound):
@@ -258,6 +264,9 @@ func (h *storageHTTP) head(w http.ResponseWriter, r *http.Request, repoID string
 }
 
 func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID string) error {
+	if r.Context().Value(publisherKey{}) == importPublisher {
+		return errImportCommit
+	}
 	var body struct {
 		Mode           model.CommitMode `json:"mode"`
 		ExpectedHead   json.RawMessage  `json:"expectedHead"`

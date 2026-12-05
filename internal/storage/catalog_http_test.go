@@ -78,10 +78,14 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send("PUT", InternalPrefix+repo, "sync-token", nil, "", 201)
+	send("PUT", InternalPrefix+repo, "import-token", nil, "", 201)
+	denied := send("PUT", InternalPrefix+repo+"/operations/direct", "import-token", []byte(`{"mode":"main","expectedHead":null,"files":[]}`), "application/json", 403)
+	if !bytes.Contains(denied, []byte("PERMISSION_DENIED")) {
+		t.Fatalf("import commit: %s", denied)
+	}
 	send("PUT", url, "sync-token", body, "application/json", 409)
 	send("GET", url, "sync-token", nil, "", 404)
-	send("PUT", InternalPrefix+repo+"/objects/"+file.SHA256, "sync-token", source, "application/octet-stream", 201)
+	send("PUT", InternalPrefix+repo+"/objects/"+file.SHA256, "import-token", source, "application/octet-stream", 201)
 	// Fail after the commit and observation have been written, before publishing the receipt.
 	if _, err = db.Exec("RESET ROLE; ALTER TABLE mirror.catalog_publication_operations ADD CHECK (publication_id <> 'first'); SET ROLE " + role); err != nil {
 		t.Fatal(err)

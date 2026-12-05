@@ -2,7 +2,7 @@
 
 ## 本地存储
 
-本地和 Kodo 后端都要求 PostgreSQL 模式，不传 `-fixture`，并要求 `-listen` 使用回环地址。默认值为 `127.0.0.1:8080`。应用[数据库迁移](../开发说明.md#安装与升级-m1-业务表)后再启动。归档服务使用 PR1 的归档账号，管理 `mirror` 下的 15 张表。
+本地和 Kodo 后端都要求 PostgreSQL 模式，不传 `-fixture`，并要求 `-listen` 使用回环地址。默认值为 `127.0.0.1:8080`。应用[数据库迁移](../开发说明.md#安装与升级-m1-业务表)后再启动。归档服务使用 `rescratch_git` 数据库账号。建账号和授权见[采集与归档数据库迁移](../采集与归档数据库迁移.md)和[授权脚本](../../config/service-grants.sql)。
 
 回环入口使用 HTTP，并与 Web API 共用监听器。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
 
@@ -22,11 +22,11 @@ go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-kodo-
 
 对象前缀由字母、数字、连字符、下划线和分隔符 `/` 组成。上传凭证限定到单个对象键，并允许按原摘要修复。协商读取 Kodo 对象元信息，下载通过 SDK 签名的源站地址。归档前缀应保留历史对象，参见 M1 规格的保留规则。
 
-修复旧素材需要已有的 SHA-256 记录。若旧索引及其引用均缺少该摘要，上传会返回 `503 STORAGE_UNAVAILABLE`。请从原对象[回填素材的 SHA-256](../开发说明.md#回填已有素材的-sha-256)，再进行修复。
+已有仓库引用且已验证的旧素材可直接按原 MD5 查询和发布。新对象用 SHA-256 建索引；对象缺失时，可向对应的 SHA-256 地址补传原字节。
 
 ## 路由
 
-请求携带 `Authorization: Bearer <service-token>`。当同一令牌有权读写两个仓库时，目标仓库可通过对象协商复用源仓库的已验证对象。
+请求携带 `Authorization: Bearer <service-token>`。通用仓库提交使用 `RESCRATCH_STORAGE_TOKEN`；导入令牌调用 `PUT .../operations/{operationId}` 返回 `403 PERMISSION_DENIED`。导入方通过[归档成果交接](catalog.md)发布作品。当同一令牌有权读写两个仓库时，目标仓库可通过对象协商复用源仓库的已验证对象。
 
 | 方法和路径 | 行为 |
 | --- | --- |
