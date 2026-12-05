@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -24,6 +25,10 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 	key := flags.String("publication-id", "", "")
 	objects := flags.String("objects", "", "")
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			_, err := io.WriteString(out, help)
+			return err
+		}
 		return invalid(err.Error())
 	}
 	id, err := strconv.ParseInt(flags.Arg(0), 10, 64)

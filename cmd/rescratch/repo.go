@@ -44,6 +44,10 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	command := args[0]
 	args = args[1:]
 	if command == "repo" {
+		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+			_, err := io.WriteString(out, help)
+			return err
+		}
 		if len(args) == 0 || (args[0] != "create" && args[0] != "cat") {
 			return invalid("repo 需要 create 或 cat")
 		}
@@ -63,6 +67,10 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 		flags.StringVarP(&message, "message", "m", "", "")
 	}
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			_, err := io.WriteString(out, help)
+			return err
+		}
 		return invalid(err.Error())
 	}
 	want := 0

@@ -45,18 +45,52 @@ func TestLogTerminalAndCursorFailures(t *testing.T) {
 }
 
 func TestCommandHelpAndInvalidUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"--help"}, {"cat", "--help"}, {"log", "-h"}} {
-		var out bytes.Buffer
-		if err := run(context.Background(), args, &out); err != nil || !strings.Contains(out.String(), "rescratch cat") {
-			t.Fatalf("help %v: %v", args, err)
+	for _, args := range [][]string{nil, {"--help"}, {"cat", "--help"}, {"log", "-h"}, {"push", "-h"}, {"import", "--help"}, {"repo", "-h"}, {"repo", "cat", "-h"}} {
+		var out, diag bytes.Buffer
+		err := run(context.Background(), args, &out)
+		if code := reportError(&diag, err); code != 0 || diag.Len() != 0 {
+			t.Fatalf("help %v: exit=%d %s", args, code, diag.String())
+		}
+		for _, want := range []string{"rescratch cat", "RESCRATCH_STORAGE_TOKEN", "RESCRATCH_IMPORT_TOKEN", "--message", "--commit", "--repo", "--git-url"} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("help %v missing %q", args, want)
+			}
 		}
 	}
-	for _, args := range [][]string{{"unknown"}, {"cat"}, {"log", "100", "--unknown"}, {"cat", "100", "--api-url", "file:///tmp"}, {"cat", "100", "--output="}, {"export", "100", "--max-unpacked-bytes", "0"}} {
+	for _, args := range [][]string{{"unknown"}, {"cat"}, {"log", "100", "--unknown"}, {"push", "--unknown"}, {"import", "--unknown"}, {"cat", "100", "--api-url", "file:///tmp"}, {"cat", "100", "--output="}, {"export", "100", "--max-unpacked-bytes", "0"}} {
 		var out bytes.Buffer
 		err, ok := run(context.Background(), args, &out).(*cliError)
 		if !ok || err.exit != 2 || out.Len() != 0 {
 			t.Fatalf("arguments %v: %v", args, err)
 		}
+	}
+}
+
+func TestRepositoryHTTPExitCodes(t *testing.T) {
+	t.Setenv("RESCRATCH_STORAGE_TOKEN", "test-token")
+	for _, tc := range []struct {
+		status, exit int
+		prefix       string
+	}{
+		{400, 2, "INVALID_ARGUMENT:"},
+		{404, 3, "NOT_FOUND:"},
+		{503, 1, "REQUEST_FAILED:"},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			t.Cleanup(s.Close)
+			previous := http.DefaultClient
+			http.DefaultClient = s.Client()
+			t.Cleanup(func() { http.DefaultClient = previous })
+			args := []string{"init", "--repo", "example", "--git-url", s.URL}
+			var out, diag bytes.Buffer
+			if code := reportError(&diag, run(t.Context(), args, &out)); code != tc.exit || !strings.HasPrefix(diag.String(), tc.prefix) ||
+				!strings.Contains(diag.String(), fmt.Sprintf("HTTP %d", tc.status)) || out.Len() != 0 {
+				t.Fatalf("HTTP %d produced exit %d, stdout=%q, stderr=%q", tc.status, code, out.String(), diag.String())
+			}
+		})
 	}
 }
 

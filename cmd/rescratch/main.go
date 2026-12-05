@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -22,7 +23,8 @@ const help = `用法：rescratch log <作品 ID> [选项]
       rescratch push -m <说明> | pull | ls [--commit ID] | repo cat <路径> [--commit ID]
       rescratch import <作品 ID> --publication <JSON> --publication-id <编号> [--objects <对象目录>]
 
-仓库命令通过 RESCRATCH_GIT_URL 和 RESCRATCH_STORAGE_TOKEN 连接 Git Server。
+仓库命令读取 RESCRATCH_STORAGE_TOKEN，Scratch 导入命令读取 RESCRATCH_IMPORT_TOKEN。
+两者均可用 --git-url 或环境变量 RESCRATCH_GIT_URL 指定 Git Server 地址。
 
   --date YYYY-MM-DD       列出 UTC 当日全部记录，每页取 200 条
   --limit N               只取一页，最多 N 条（1–200，普通查询默认 50）
@@ -33,6 +35,10 @@ const help = `用法：rescratch log <作品 ID> [选项]
   --max-bytes N           下载字节上限（cat 默认 1 GiB，export 默认 4 GiB）
   --max-unpacked-bytes N  export 解压后的总字节上限（默认 4 GiB）
   --api-url URL           服务地址（默认 http://127.0.0.1:8080）
+  --repo ID               init 要绑定的仓库
+  -m, --message TEXT      push 的提交说明
+  --commit ID             ls 和 repo cat 读取指定提交
+  --git-url URL           仓库和导入命令使用的 Git Server 地址
   -h, --help              显示帮助
 
 示例：
@@ -168,6 +174,17 @@ func reportError(stderr io.Writer, err error) int {
 		if errors.As(err, &failure) {
 			fmt.Fprintln(stderr, failure)
 			return failure.exit
+		}
+		var response interface{ HTTPStatus() int }
+		if errors.As(err, &response) {
+			switch response.HTTPStatus() {
+			case http.StatusBadRequest:
+				fmt.Fprintln(stderr, invalid(err.Error()))
+				return 2
+			case http.StatusNotFound:
+				fmt.Fprintln(stderr, "NOT_FOUND:", err)
+				return 3
+			}
 		}
 		fmt.Fprintln(stderr, "REQUEST_FAILED:", err)
 		return 1
