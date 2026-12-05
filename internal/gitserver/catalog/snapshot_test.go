@@ -81,6 +81,19 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 			}
 		})
 	}
+	t.Run("return to previously complete version", func(t *testing.T) {
+		repo := &snapshotRepository{commits: map[string][]model.RepositoryFile{"other": {{Path: "project.json", SHA256: strings.Repeat("d", 64), Size: 1}}, "full": full, "partial": partial}}
+		req := p
+		req.Snapshot = &api.Snapshot{Kind: "reuse", CommitID: "partial"}
+		observation, improves, err := New(nil, repo).publishSnapshot(t.Context(), nil, req, new("full"), new("other"), false)
+		if err != nil || observation != "partial" || improves || len(repo.writes) != 1 {
+			t.Fatalf("revert: %s %v %+v %v", observation, improves, repo.writes, err)
+		}
+		w := repo.writes[0]
+		if w.Mode != model.CommitModeMain || !sameString(w.ParentCommitID, new("other")) || !slices.Equal(w.Files, full) {
+			t.Fatalf("main: %+v", w)
+		}
+	})
 	t.Run("stale head", func(t *testing.T) {
 		repo := &snapshotRepository{}
 		p.Snapshot = &api.Snapshot{Kind: "replace", ExpectedHead: new("old"), Files: partial}

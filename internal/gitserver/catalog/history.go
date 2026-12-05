@@ -41,7 +41,11 @@ func updateCatalogHistory(ctx context.Context, tx *sql.Tx, id int64, p api.Publi
 		_, err := tx.ExecContext(ctx, `UPDATE mirror.projects p SET title=a->>'title',description=a->>'description',instructions=a->>'instructions',
  author_username=a#>>'{author,username}',author_user_id=(a#>>'{author,id}')::bigint,created_at=(a#>>'{history,created}')::timestamptz,
  shared_at=(a#>>'{history,shared}')::timestamptz,remix_parent_id=nullif((a#>>'{remix,parent}')::bigint,$1),remix_root_id=nullif((a#>>'{remix,root}')::bigint,$1)
- FROM (SELECT attributes a FROM mirror.observations WHERE project_id=$1 AND attributes IS NOT NULL ORDER BY observed_at DESC,observation_id DESC LIMIT 1) latest WHERE p.project_id=$1`, id)
+ FROM (SELECT attributes a,observed_at,observation_id FROM mirror.observations WHERE project_id=$1 AND attributes IS NOT NULL ORDER BY observed_at DESC,observation_id DESC LIMIT 1) latest WHERE p.project_id=$1 AND NOT EXISTS (
+ SELECT 1 FROM mirror.project_attribute_history h JOIN mirror.observations o ON o.observation_id=h.source_observation_id
+ WHERE h.project_id=$1 AND o.attributes IS NULL AND (h.valid_from,h.source_observation_id)>(latest.observed_at,latest.observation_id)) AND NOT EXISTS (
+ SELECT 1 FROM mirror.observations o WHERE o.project_id=$1 AND o.attributes IS NULL AND o.metadata_blob_id IS NOT NULL
+ AND (o.observed_at,o.observation_id)>(latest.observed_at,latest.observation_id))`, id)
 		if err != nil {
 			return err
 		}
@@ -50,11 +54,17 @@ func updateCatalogHistory(ctx context.Context, tx *sql.Tx, id int64, p api.Publi
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `WITH old AS (SELECT * FROM jsonb_populate_recordset(NULL::mirror.project_attribute_history,$2::jsonb)), facts AS (
- SELECT observed_at,observation_id,attributes,thumbnail_blob_id FROM mirror.observations WHERE project_id=$1 AND attributes IS NOT NULL
- UNION ALL SELECT h.valid_from,h.source_observation_id,jsonb_build_object('title',h.title,'description',h.description,'instructions',h.instructions),h.thumbnail_blob_id
+ SELECT observed_at,observation_id,attributes,thumbnail_blob_id,error_code FROM mirror.observations WHERE project_id=$1 AND attributes IS NOT NULL
+ UNION ALL SELECT h.valid_from,h.source_observation_id,jsonb_build_object('title',h.title,'description',h.description,'instructions',h.instructions),h.thumbnail_blob_id,NULL
  FROM old h
+), groups AS (
+ SELECT *,count(*) FILTER (WHERE thumbnail_blob_id IS NOT NULL OR error_code IS DISTINCT FROM 'THUMBNAIL_UNAVAILABLE')
+ OVER (ORDER BY observed_at,observation_id) AS cover_group FROM facts
+), covers AS (
+ SELECT observed_at,observation_id,attributes,first_value(thumbnail_blob_id)
+ OVER (PARTITION BY cover_group ORDER BY observed_at,observation_id) AS thumbnail_blob_id FROM groups
 ), daily AS (SELECT DISTINCT ON(observed_at) *,jsonb_build_array(attributes->'title',attributes->'description',attributes->'instructions',thumbnail_blob_id) AS value
- FROM facts ORDER BY observed_at,observation_id DESC),
+ FROM covers ORDER BY observed_at,observation_id DESC),
  ordered AS (SELECT *,lag(value) OVER (ORDER BY observed_at) prev FROM daily)
  INSERT INTO mirror.project_attribute_history(project_id,valid_from,valid_to,title,description,instructions,thumbnail_blob_id,metadata_hash,source_observation_id)
  SELECT $1,observed_at,lead(observed_at) OVER(ORDER BY observed_at),attributes->>'title',attributes->>'description',attributes->>'instructions',thumbnail_blob_id,
@@ -82,9 +92,7 @@ func updateCatalogHistory(ctx context.Context, tx *sql.Tx, id int64, p api.Publi
 	}
 	if p.RawMetadata != nil {
 		_, err := tx.ExecContext(ctx, `INSERT INTO mirror.raw_metadata_snapshots(project_id,observed_at,blob_id,metadata_hash,source_observation_id)
- SELECT project_id,observed_at,metadata_blob_id,$2,observation_id FROM mirror.observations WHERE observation_id=$1 AND NOT EXISTS(
- SELECT 1 FROM (SELECT metadata_hash FROM mirror.raw_metadata_snapshots WHERE project_id=$3 AND observed_at<= $4 ORDER BY observed_at DESC LIMIT 1) last WHERE metadata_hash=$2)
- ON CONFLICT(project_id,observed_at) DO NOTHING`, r.ObservationID, p.RawMetadata.SHA256, id, p.ObservedAt)
+ SELECT project_id,observed_at,metadata_blob_id,$2,observation_id FROM mirror.observations WHERE observation_id=$1`, r.ObservationID, p.RawMetadata.SHA256)
 		return err
 	}
 	return nil

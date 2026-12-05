@@ -193,6 +193,42 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 	if _, _, err = service.Publish(ctx, "sync", "attachments", sampleProject, p); !errors.Is(err, ErrPublicationMismatch) {
 		t.Fatalf("changed replay: %v", err)
 	}
+	p.RawMetadata = metadata
+	p.Thumbnail = nil
+	p.Status, p.ErrorCode = "failed", "THUMBNAIL_UNAVAILABLE"
+	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *first.CommitID}
+	originalTime := p.ObservedAt
+	other := upload([]byte(fmt.Sprintf(`{"id":%d,"public":true,"title":"changed"}`, sampleProject)))
+	for _, entry := range []struct {
+		key   string
+		hours int
+		raw   *catalog.Object
+	}{
+		{"later", 48, metadata}, {"between", 24, other}, {"same-time", 48, other},
+	} {
+		p.RawMetadata = entry.raw
+		p.ObservedAt = originalTime.Add(time.Duration(entry.hours) * time.Hour)
+		r, _, err := service.Publish(ctx, "sync", entry.key, sampleProject, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var digest string
+		if err := db.QueryRow(`SELECT metadata_hash FROM mirror.raw_metadata_snapshots WHERE source_observation_id=$1`, r.ObservationID).Scan(&digest); err != nil || digest != entry.raw.SHA256 {
+			t.Fatalf("%s snapshot = %s, %v", entry.key, digest, err)
+		}
+	}
+	var cover int64
+	if err := db.QueryRow(`SELECT thumbnail_blob_id FROM mirror.project_attribute_history WHERE project_id=$1 AND valid_to IS NULL`, sampleProject).Scan(&cover); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE mirror.blobs SET storage_encoding='zstd' WHERE blob_id=$1`, cover); err != nil {
+		t.Fatal(err)
+	}
+	state, err = service.ProjectState(ctx, sampleProject)
+	if err != nil || state.Thumbnail != nil {
+		t.Fatalf("unreadable thumbnail returned: %+v, %v", state.Thumbnail, err)
+	}
+
 }
 
 func TestNonSourcePublicationRetries(t *testing.T) {
@@ -371,6 +407,25 @@ func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 	if err != nil || !created || receipt.FilesComplete == nil || !*receipt.FilesComplete {
 		t.Fatalf("publication with legacy digest: %+v, %v", receipt, err)
 	}
+	const target = "scratch-42"
+	if _, err := snapshots.CreateRepository(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := objects.Upload(ctx, target, sha, "", ref.Size, bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	check, err = objects.Check(ctx, target, queries, []string{p.RepoID})
+	if err != nil || len(check.Missing) != 1 {
+		t.Fatalf("unchecked target MD5: %+v, %v", check, err)
+	}
+	if _, err := objects.Upload(ctx, target, sha, md, ref.Size, bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	check, err = objects.Check(ctx, target, queries, []string{p.RepoID})
+	if err != nil || len(check.Available) != 1 {
+		t.Fatalf("verified target MD5: %+v, %v", check, err)
+	}
+
 }
 
 func TestLatePartialObservationUpdatesVersionFirstSeen(t *testing.T) {

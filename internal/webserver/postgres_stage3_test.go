@@ -190,7 +190,7 @@ func TestCollectionRunCursorIndexAfterMigration(t *testing.T) {
 
 const stage3TestSchema = `
 ALTER TABLE mirror.blobs ADD COLUMN blob_kind text, ADD COLUMN hash_algorithm text, ADD COLUMN content_hash text;
-CREATE TABLE mirror.raw_metadata_snapshots(project_id bigint,observed_at timestamptz,blob_id bigint);
+CREATE TABLE mirror.raw_metadata_snapshots(project_id bigint,observed_at timestamptz,blob_id bigint,source_observation_id bigint);
 CREATE TABLE mirror.collection_runs(run_id uuid PRIMARY KEY,config_sha256 text,configured_project_count integer,
  status text,started_at timestamptz,finished_at timestamptz,throttle_count integer,pause_count integer,control_events jsonb);
 ALTER TABLE mirror.collection_run_results ADD COLUMN version_id char(64),ADD COLUMN missing_asset_count integer DEFAULT 0,
@@ -262,7 +262,7 @@ func stage3Database(t *testing.T) (*PostgreSQLReader, *sql.Tx, stage3Fixture) {
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(ctx, `
- INSERT INTO mirror.raw_metadata_snapshots VALUES(1000,'2026-12-03T00:00:00Z',1004),(1000,'2026-12-03T02:00:00Z',303);
+ INSERT INTO mirror.raw_metadata_snapshots VALUES(1000,'2026-12-03T00:00:00Z',1004,1),(1000,'2026-12-03T02:00:00Z',303,2);
  INSERT INTO mirror.collection_runs VALUES('00000000-0000-0000-0000-000000000004',repeat('a',64),1,'succeeded','2026-12-03T02:00:00Z','2026-12-03T03:00:00Z',0,0,'[]');`); err != nil {
 		t.Fatal(err)
 	}
@@ -407,6 +407,15 @@ func readZIP(t *testing.T, data []byte) map[string][]byte {
 func TestPostgreSQLExportHTTPAndConcurrentRepair(t *testing.T) {
 	reader, tx, f := stage3Database(t)
 	ctx := context.Background()
+	// A later observation at the same timestamp must not change this version's export.
+	if _, err := tx.Exec(`INSERT INTO mirror.observations(observation_id,project_id,version_id,result,observed_at)
+ VALUES(10000,1000,$1,'ok','2026-12-03T00:00:00Z');
+`, f.hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO mirror.raw_metadata_snapshots VALUES(1000,'2026-12-03T00:00:00Z',303,10001)`); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := reader.GetExportPlan(ctx, 1000, f.hash[:8])
 	if err != nil {
 		t.Fatal(err)

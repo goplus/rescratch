@@ -331,6 +331,15 @@ func (s *Service) publishSnapshot(ctx context.Context, tx *sql.Tx, p api.Publica
 			return "", false, err
 		}
 		sameHead = slices.Equal(files, current)
+		if !late && !improves && !slices.Equal(current, cache[*previous]) {
+			// Keep this observation's poorer tree separate while reverting main to the best known tree.
+			_, _, err = s.repository.CommitInTx(ctx, tx, p.RepoID, "catalog:"+uuid.NewString(), storage.SnapshotRequest{
+				Mode: model.CommitModeMain, ParentCommitID: head, Files: cache[*previous],
+			})
+			if err != nil {
+				return "", false, err
+			}
+		}
 	}
 	switch {
 	case p.Snapshot.Kind == "reuse" && (late || !improves || sameHead):
