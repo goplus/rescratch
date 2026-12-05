@@ -15,8 +15,8 @@ import (
 	"slices"
 
 	api "github.com/goplus/rescratch/api/catalog"
+	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/source/scratch"
-	"github.com/goplus/rescratch/internal/storage"
 	"github.com/goplus/rescratch/model"
 )
 

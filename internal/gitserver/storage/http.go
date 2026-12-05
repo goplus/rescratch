@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goplus/rescratch/internal/repohttp"
+	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 	"github.com/goplus/rescratch/model"
 )
 

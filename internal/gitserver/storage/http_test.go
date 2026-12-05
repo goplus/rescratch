@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goplus/rescratch/internal/repohttp"
+	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -90,7 +90,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	}
 	fixture := func(name string) (model.RepositoryFile, []byte) {
 		t.Helper()
-		raw, err := os.ReadFile(filepath.Join("../../testdata/m1/storage", name))
+		raw, err := os.ReadFile(filepath.Join("../../../testdata/m1/storage", name))
 		if err != nil {
 			t.Fatal(err)
 		}

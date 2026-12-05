@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goplus/rescratch/internal/repohttp"
+	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 )
 
 const transferChunkDelay = 50 * time.Millisecond

@@ -11,8 +11,8 @@ import (
 
 	api "github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/catalog"
-	"github.com/goplus/rescratch/internal/repohttp"
-	"github.com/goplus/rescratch/internal/storage"
+	"github.com/goplus/rescratch/internal/gitserver/repohttp"
+	"github.com/goplus/rescratch/internal/gitserver/storage"
 )
 
 const CatalogPrefix = "/internal/v1/catalog/projects/"

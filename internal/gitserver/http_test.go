@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/api/catalog"
 	service "github.com/goplus/rescratch/internal/gitserver/catalog"
-	"github.com/goplus/rescratch/internal/storage"
+	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/model"
 )

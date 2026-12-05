@@ -146,7 +146,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 
 func registerSnapshotFixture(t *testing.T, db *sql.DB, repo, path string) model.RepositoryFile {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("../../testdata/m1/storage", path))
+	raw, err := os.ReadFile(filepath.Join("../../../testdata/m1/storage", path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,5 +166,5 @@ SELECT $3, $1, blob_id FROM inserted`, digest, len(raw), repo)
 
 func newSnapshotTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	return testpostgres.New(t, "../../migrations")
+	return testpostgres.New(t, "../../../migrations")
 }

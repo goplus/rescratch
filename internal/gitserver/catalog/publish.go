@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/internal/storage"
+	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/model"
 	"github.com/lib/pq"
 )

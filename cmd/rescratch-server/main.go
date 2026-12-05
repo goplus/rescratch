@@ -22,7 +22,7 @@ import (
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/gitserver"
 	"github.com/goplus/rescratch/internal/gitserver/catalog"
-	"github.com/goplus/rescratch/internal/storage"
+	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/webserver"
 )
 
