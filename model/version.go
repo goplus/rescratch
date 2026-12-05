@@ -65,32 +65,42 @@ const (
 	ObservationResultError ObservationResult = "error" // 本次观察失败。
 )
 
+// ObservationCollectionStatus 表示本次观察记录的采集终态。
+type ObservationCollectionStatus string
+
+const (
+	ObservationCollectionComplete     ObservationCollectionStatus = "complete"
+	ObservationCollectionPartial      ObservationCollectionStatus = "partial"
+	ObservationCollectionInaccessible ObservationCollectionStatus = "inaccessible"
+	ObservationCollectionFailed       ObservationCollectionStatus = "failed"
+)
+
 // Observation 由 Git Server 写入；可选 RunID 是采集服务的外部引用。
 // 同一发布方重放相同发布 ID 只对应一次观察。
 type Observation struct {
-	PublisherID        *string                 `db:"publisher_id"`
-	PublicationID      *string                 `db:"publication_id"`
-	FilesComplete      *bool                   `db:"files_complete"`
-	CollectionStatus   *CollectionResultStatus `db:"collection_status"`
-	MissingAssets      []MissingAsset          `db:"missing_assets"`
-	Attributes         json.RawMessage         `db:"attributes"`
-	Metrics            json.RawMessage         `db:"metrics"`
-	ThumbnailBlobID    *int64                  `db:"thumbnail_blob_id"`
-	RepoID             *string                 `db:"repo_id"`
-	CommitID           *string                 `db:"commit_id"`
-	ObservationID      int64                   `db:"observation_id"`       // 内部观察 ID，主键。
-	ProjectID          int64                   `db:"project_id"`           // 关联的已收录项目。
-	RunID              *uuid.UUID              `db:"run_id"`               // 所属运行。
-	ObservedAt         time.Time               `db:"observed_at"`          // 本次观察时间。
-	Result             ObservationResult       `db:"result"`               // 观察结果。
-	MetadataBlobID     *int64                  `db:"metadata_blob_id"`     // 本次脱敏元数据 blob，可为空。
-	ProjectBlobID      *int64                  `db:"project_blob_id"`      // 本次下载的源码 blob，跳过下载时为空。
-	VersionID          *string                 `db:"version_id"`           // 本次有效源码版本；跳过下载仍记录，失败时可为空。
-	UpstreamModifiedAt *time.Time              `db:"upstream_modified_at"` // Scratch history.modified。
-	RequestCount       *int32                  `db:"request_count"`        // 本项目本轮上游请求总数。
-	ResponseBytes      *int64                  `db:"response_bytes"`       // 本项目本轮响应字节数。
-	DurationMS         *int64                  `db:"duration_ms"`          // 本项目本轮耗时（毫秒）。
-	ErrorCode          *string                 `db:"error_code"`           // 失败原因码。
+	PublisherID        *string                      `db:"publisher_id"`
+	PublicationID      *string                      `db:"publication_id"`
+	FilesComplete      *bool                        `db:"files_complete"`
+	CollectionStatus   *ObservationCollectionStatus `db:"collection_status"` // 旧观察可能没有记录采集终态。
+	MissingAssets      *[]MissingAsset              `db:"missing_assets"`    // NULL 表示未记录，空数组表示已确认无缺件。
+	Attributes         json.RawMessage              `db:"attributes"`
+	Metrics            json.RawMessage              `db:"metrics"`
+	ThumbnailBlobID    *int64                       `db:"thumbnail_blob_id"`
+	RepoID             *string                      `db:"repo_id"`
+	CommitID           *string                      `db:"commit_id"`
+	ObservationID      int64                        `db:"observation_id"`       // 内部观察 ID，主键。
+	ProjectID          int64                        `db:"project_id"`           // 关联的已收录项目。
+	RunID              *uuid.UUID                   `db:"run_id"`               // 所属运行。
+	ObservedAt         time.Time                    `db:"observed_at"`          // 本次观察时间。
+	Result             ObservationResult            `db:"result"`               // 观察结果。
+	MetadataBlobID     *int64                       `db:"metadata_blob_id"`     // 本次脱敏元数据 blob，可为空。
+	ProjectBlobID      *int64                       `db:"project_blob_id"`      // 本次下载的源码 blob，跳过下载时为空。
+	VersionID          *string                      `db:"version_id"`           // 本次有效源码版本；跳过下载仍记录，失败时可为空。
+	UpstreamModifiedAt *time.Time                   `db:"upstream_modified_at"` // Scratch history.modified。
+	RequestCount       *int32                       `db:"request_count"`        // 本项目本轮上游请求总数。
+	ResponseBytes      *int64                       `db:"response_bytes"`       // 本项目本轮响应字节数。
+	DurationMS         *int64                       `db:"duration_ms"`          // 本项目本轮耗时（毫秒）。
+	ErrorCode          *string                      `db:"error_code"`           // 失败原因码。
 }
 
 // VersionHistoryReason 表示源码内容切换原因。

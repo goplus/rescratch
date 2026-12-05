@@ -13,7 +13,7 @@ import (
 	"github.com/lib/pq"
 )
 
-// A separate database lets both ordinary LOGIN roles authenticate across separate connections.
+// A separate database lets the two service accounts and the legacy account authenticate independently.
 func TestServiceRoleIsolation(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -24,6 +24,14 @@ func TestServiceRoleIsolation(t *testing.T) {
 		t.Fatal("TEST_DATABASE_URL must be a PostgreSQL URL")
 	}
 	admin := connect(t, adminURL)
+	var canCreateDB, canCreateRole bool
+	if err := admin.QueryRowContext(t.Context(), `SELECT rolsuper OR rolcreatedb, rolsuper OR rolcreaterole
+FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole); err != nil {
+		t.Fatal("check test account privileges:", err)
+	}
+	if !canCreateDB || !canCreateRole {
+		t.Skipf("service isolation requires CREATEDB and CREATEROLE; test account has CREATEDB=%t, CREATEROLE=%t", canCreateDB, canCreateRole)
+	}
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
 	syncRole, gitRole := "sync_"+suffix, "git_"+suffix
 	syncPassword, gitPassword := uuid.NewString(), uuid.NewString()
