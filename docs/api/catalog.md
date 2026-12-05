@@ -4,10 +4,10 @@
 
 进程监听回环地址，跨机调用由私有 HTTPS 反向代理转发。`RESCRATCH_STORAGE_TOKEN` 对应发布方 `sync`，供 Sync 和普通仓库命令共用。可选的 `RESCRATCH_IMPORT_TOKEN` 对应发布方 `scratch-import`，须与前者不同，回执按发布方隔离。导入方只能访问 `-storage-repos` 列出的仓库，可建仓、读写对象、读取快照，通过成果发布接口更新作品。
 
-采集新作品时，在 Git Server 启用 `-allow-new-projects`。Sync 可直接查询新 ID，首次查询返回 `exists=false`，需要保存文件时再建仓。此开关默认关闭，关闭时须用 `-storage-repos` 明确指定仓库。
+Sync 可以直接查询任何合法作品 ID 的归档状态。作品尚未收录时返回 `exists=false`，需要保存文件时再建仓。
 
 ```sh
-go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-dir ./objects -allow-new-projects
+go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-dir ./objects
 ```
 
 所有请求携带 `Authorization: Bearer <服务令牌>`。下表路径相对于 `/internal/v1/catalog/projects/{projectId}`，作品 ID 使用十进制正整数。

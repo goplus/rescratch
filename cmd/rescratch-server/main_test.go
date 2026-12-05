@@ -21,10 +21,7 @@ func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 		flags                           []string
 	}{
 		{"missing token", "", "demo", "RESCRATCH_STORAGE_TOKEN must be set", nil},
-		{"missing repositories", "test-token", "", "-storage-repos must list at least one repository ID", nil},
-		{"new projects without a list", "test-token", "", "configuration could not be loaded", []string{"-allow-new-projects"}},
-		{"new projects need a backend", "test-token", "", "-allow-new-projects requires a storage backend", []string{"-allow-new-projects", "-storage-dir="}},
-		{"new projects need a token", "", "", "RESCRATCH_STORAGE_TOKEN must be set", []string{"-allow-new-projects"}},
+		{"no repository list", "test-token", "", "configuration could not be loaded", nil},
 		{"invalid repository", "test-token", "demo, bad/id", `invalid repository ID "bad/id"`, nil},
 		{"empty item", "test-token", "demo, ", `invalid repository ID ""`, nil},
 		{"spaces trimmed", "test-token", "demo, import-demo", "configuration could not be loaded", nil},
@@ -38,8 +35,10 @@ func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 			t.Cleanup(func() { flag.CommandLine, os.Args = originalFlags, originalArgs })
 			flag.CommandLine = flag.NewFlagSet("rescratch-server", flag.ContinueOnError)
 			flag.CommandLine.SetOutput(io.Discard)
-			os.Args = []string{"rescratch-server", "-config", filepath.Join(t.TempDir(), "missing.yaml"),
-				"-storage-dir", t.TempDir(), "-storage-repos", tc.repositories}
+			os.Args = []string{"rescratch-server", "-config", filepath.Join(t.TempDir(), "missing.yaml"), "-storage-dir", t.TempDir()}
+			if tc.repositories != "" {
+				os.Args = append(os.Args, "-storage-repos", tc.repositories)
+			}
 			os.Args = append(os.Args, tc.flags...)
 			t.Setenv("RESCRATCH_STORAGE_TOKEN", tc.token)
 			if err := run(); err == nil || !strings.Contains(err.Error(), tc.want) {

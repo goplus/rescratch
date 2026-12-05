@@ -24,16 +24,8 @@ const objectIdleTimeout = 30 * time.Second
 const jsonRequestTimeout = 10 * time.Second
 
 func ValidateHandlerConfig(token string, repositories []string) error {
-	return ValidateAccessConfig(token, repositories, false)
-}
-
-// ValidateAccessConfig 允许另有仓库范围授权的调用方省略逐仓清单。
-func ValidateAccessConfig(token string, repositories []string, hasRepositoryScope bool) error {
 	if token == "" || strings.ContainsAny(token, " \r\n\t") {
 		return fmt.Errorf("%w: RESCRATCH_STORAGE_TOKEN must be set and contain no whitespace", ErrInvalidArgument)
-	}
-	if len(repositories) == 0 && !hasRepositoryScope {
-		return fmt.Errorf("%w: -storage-repos must list at least one repository ID", ErrInvalidArgument)
 	}
 	for _, repoID := range repositories {
 		if !identifierPattern.MatchString(repoID) {
@@ -46,6 +38,9 @@ func ValidateAccessConfig(token string, repositories []string, hasRepositoryScop
 func NewHandler(objects *Objects, token string, repositories []string) (http.Handler, error) {
 	if err := ValidateHandlerConfig(token, repositories); err != nil {
 		return nil, err
+	}
+	if len(repositories) == 0 {
+		return nil, fmt.Errorf("%w: -storage-repos must list at least one repository ID", ErrInvalidArgument)
 	}
 	access := repohttp.NewAccess(map[string]string{"repository": token}, repositories, nil)
 	return NewRepositoryHandler(objects, access), nil

@@ -35,7 +35,8 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	}
 	defer objects.Close()
 	svc := catalog.New(db, objects)
-	git, err := gitserver.NewHandler(svc, objects, "test-worker", "", []string{repo})
+	const workerToken, importToken = "test-worker", "test-import"
+	git, err := gitserver.NewHandler(svc, objects, workerToken, importToken, []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +102,8 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 		}
 	}))
 	defer scratch.Close()
-	client := repository.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: "test-worker", MaxObjectBytes: 1 << 20}
-	newWorker := func() *collection.Worker {
+	newWorker := func(token string) *collection.Worker {
+		client := repository.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
 		return collection.NewWorker(db, collection.Scratch{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
 			MetadataURL: scratch.URL + "/meta", ProjectURL: scratch.URL + "/source", ProjectHost: "127.0.0.1", AssetURL: scratch.URL + "/asset", BackupURL: scratch.URL + "/backup", ThumbnailURL: scratch.URL + "/thumb"}, client, api.Client{Repository: client}, time.Minute)
 	}
@@ -118,7 +119,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 		return run
 	}
 	run := submit()
-	if err := newWorker().Run(ctx, run, 1, 1); err == nil {
+	if err := newWorker(workerToken).Run(ctx, run, 1, 1); err == nil {
 		t.Fatal("expected lost response")
 	}
 	if !required.Load() {
@@ -141,13 +142,13 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `ALTER TABLE sync.collection_run_results ADD CONSTRAINT fail_settlement CHECK(receipt_json IS NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := newWorker().Run(ctx, run, 1, 1); err == nil {
+	if err := newWorker(workerToken).Run(ctx, run, 1, 1); err == nil {
 		t.Fatal("expected settlement failure")
 	}
 	if _, err := db.ExecContext(ctx, `ALTER TABLE sync.collection_run_results DROP CONSTRAINT fail_settlement`); err != nil {
 		t.Fatal(err)
 	}
-	if err := newWorker().Run(ctx, run, 1, 1); err != nil {
+	if err := newWorker(workerToken).Run(ctx, run, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	var raw []byte
@@ -160,7 +161,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 		plans != 0 || observations != 1 || commits != 1 || upstream.Load() != requests {
 		t.Fatalf("invalid recovery: %+v counts=%d/%d/%d requests=%d/%d: %v", receipt, plans, observations, commits, requests, upstream.Load(), err)
 	}
-	if err := newWorker().Run(ctx, submit(), 1, 1); err != nil {
+	if err := newWorker(workerToken).Run(ctx, submit(), 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if upstream.Load() != requests+1 {
@@ -169,12 +170,12 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM mirror.repository_commits").Scan(&commits); err != nil || commits != 1 {
 		t.Fatalf("second run commits=%d: %v", commits, err)
 	}
-	t.Run("repository outside token scope", func(t *testing.T) {
+	t.Run("repository outside import token scope", func(t *testing.T) {
 		run := submit()
 		if _, err := db.ExecContext(ctx, `INSERT INTO sync.collection_run_results(run_id,project_id,status) VALUES($1,1,'pending')`, run); err != nil {
 			t.Fatal(err)
 		}
-		if err := newWorker().Run(ctx, run, 1, 1); err != nil {
+		if err := newWorker(importToken).Run(ctx, run, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 		var denied, complete int
@@ -207,7 +208,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 			if _, err = db.ExecContext(ctx, `INSERT INTO sync.sync_commit_plans(run_id,project_id,repo_id,operation_id,publication_id,request,publication) VALUES($1,$2,$3,'old-operation',$4,$5,'{}')`, run, id, repo, key, string(body)); err != nil {
 				t.Fatal(err)
 			}
-			if err = newWorker().Run(ctx, run, 1, 1); err != nil {
+			if err = newWorker(workerToken).Run(ctx, run, 1, 1); err != nil {
 				t.Fatal(err)
 			}
 			var reason string

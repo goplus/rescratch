@@ -64,7 +64,7 @@ func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 }
 
 func TestArchiveScopeOnlyGrantsCollectionOperations(t *testing.T) {
-	h, err := NewArchiveHandler(nil, nil, "sync", "import", []string{"scratch-1", "demo"}, true)
+	h, err := NewHandler(nil, nil, "sync", "import", []string{"scratch-1", "demo"})
 	if err != nil {
 		t.Fatal(err)
 	}

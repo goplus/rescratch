@@ -6,20 +6,20 @@
 
 回环入口使用 HTTP，并与 Web API 共用监听器。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
 
-用 `-storage-dir` 指定与数据库配套的本地对象目录，用 `-storage-repos` 列出允许服务令牌读写的仓库 ID。仓库 ID 用逗号分隔，两侧空格会被忽略。令牌从 `RESCRATCH_STORAGE_TOKEN` 环境变量读取。
+用 `-storage-dir` 指定与数据库配套的本地对象目录。Git Server 使用 `RESCRATCH_STORAGE_TOKEN` 校验 Sync 和普通仓库命令的请求。需要通用仓库操作或本地作品导入时，用 `-storage-repos` 列出仓库 ID，以逗号分隔。
 
 ```powershell
 go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
 ```
 
-采集端需要处理名单外的新作品时，给 Git Server 加上 `-allow-new-projects`。如果只运行作品归档，可以省略 `-storage-repos`。Sync 继续使用 `RESCRATCH_STORAGE_TOKEN`，Git Server 按以下范围授权。
+只运行作品归档时，可以省略 `-storage-repos`。升级后，即使原名单只列了 `demo`，持有服务令牌的程序也能归档新发现的作品。通用仓库操作仍按原名单授权。
 
 | 使用服务令牌访问的仓库 | 允许的操作 |
 | --- | --- |
 | `-storage-repos` 中明确列出的仓库 | 沿用原权限，包括通用快照提交 |
-| 开启 `-allow-new-projects` 后，名单外形如 `scratch-12345` 的作品仓库 | 查询作品状态、建仓、检查和读写对象，通过 Catalog 发布和查询回执 |
+| 名单外形如 `scratch-12345` 的作品仓库 | 查询作品状态、建仓、检查和读写对象，通过 Catalog 发布和查询回执 |
 
-作品编号采用正的 64 位整数的标准十进制写法，例如 `scratch-01` 不属于这个范围。仅通过新规则获准的作品仓库，直接提交通用快照会返回 `403 PERMISSION_DENIED`。共用同一令牌的命令行具有相同权限。可选导入令牌仍按显式名单授权。对象查重只从当前令牌可读取的仓库复用已验证的文件。
+作品编号采用正的 64 位整数的标准十进制写法，例如 `scratch-01` 不属于这个范围。向名单外的作品仓库直接提交通用快照会返回 `403 PERMISSION_DENIED`。可选导入令牌仍按显式名单授权。对象查重只从当前令牌可读取的仓库复用已验证的文件。
 
 ## Kodo 存储
 

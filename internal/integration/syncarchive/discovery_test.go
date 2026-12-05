@@ -35,7 +35,7 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	}
 	defer objects.Close()
 	const token = "test-archive-token"
-	handler, err := gitserver.NewArchiveHandler(catalog.New(db, objects), objects, token, "", []string{"demo"}, true)
+	handler, err := gitserver.NewHandler(catalog.New(db, objects), objects, token, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
