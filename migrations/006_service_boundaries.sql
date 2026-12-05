@@ -84,6 +84,7 @@ ALTER TABLE sync.collection_run_results
     ADD COLUMN repo_id text,
     ADD COLUMN commit_id text,
     ADD COLUMN publication_id text,
+    ADD COLUMN receipt_json jsonb CHECK (jsonb_typeof(receipt_json) = 'object'),
     ADD COLUMN phase text CHECK (phase IN ('checking', 'downloading', 'uploading', 'publishing'));
 ALTER TABLE sync.sync_commit_plans
     ADD COLUMN publication_id text,

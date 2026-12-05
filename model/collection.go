@@ -6,6 +6,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,6 +77,7 @@ const (
 // ProjectID 无 projects 外键，允许为尚未成功收录的样本记录 404 或失败。
 type CollectionRunResult struct {
 	PublicationID     *string                `db:"publication_id"` // Git Server 的外部发布引用。
+	ReceiptJSON       *json.RawMessage       `db:"receipt_json"`   // 任务结算时保存的发布回执，旧记录或未取得回执时为空。
 	Phase             *string                `db:"phase"`          // 采集阶段，旧结果为空。
 	RepoID            *string                `db:"repo_id"`
 	CommitID          *string                `db:"commit_id"`
