@@ -85,11 +85,8 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 		scratch.MetadataURL, scratch.ProjectURL, scratch.AssetURL, scratch.BackupURL, scratch.ThumbnailURL = base+"/metadata", base+"/project", base+"/asset", base+"/backup", base+"/thumbnail"
 		scratch.ProjectHost = u.Hostname()
 	} else {
-		contact := strings.TrimSpace(os.Getenv("RESCRATCH_SCRATCH_CONTACT"))
-		if contact == "" || strings.ContainsAny(contact, "\r\n") {
-			return errors.New("RESCRATCH_SCRATCH_CONTACT is required for live Scratch requests")
-		}
-		scratch.UserAgent = "rescratch (" + contact + ")"
+		// 固定 User-Agent，避免退化为 Go 默认的 Go-http-client/1.1。
+		scratch.UserAgent = "rescratch"
 	}
 	service := syncserver.Service{DB: db, MaxProjects: *maxProjects, Workers: *workers, RPS: *rps}
 	h, err := syncserver.NewHandler(service, scheduleToken, readToken)

@@ -4,7 +4,7 @@
 
 ## 启动与提交
 
-应用数据库迁移和服务授权后，在 Sync 的环境里设置 `RESCRATCH_SYNC_DATABASE_URL`（使用 `rescratch_sync` 数据库账号）、`RESCRATCH_STORAGE_TOKEN`（Git Server 给 Sync 的发布令牌）和 `RESCRATCH_SCHEDULE_TOKEN`（调度令牌，至少 16 字节）。启用 Web 管理查询时，两边都要配置独立的 `RESCRATCH_SYNC_READ_TOKEN`。真实上游请求用 `RESCRATCH_SCRATCH_CONTACT` 在 User-Agent 中标记维护方联系方式。令牌仅从环境变量读取。
+应用数据库迁移和服务授权后，在 Sync 的环境里设置 `RESCRATCH_SYNC_DATABASE_URL`（使用 `rescratch_sync` 数据库账号）、`RESCRATCH_STORAGE_TOKEN`（Git Server 给 Sync 的发布令牌）和 `RESCRATCH_SCHEDULE_TOKEN`（调度令牌，至少 16 字节）。启用 Web 管理查询时，两边都要配置独立的 `RESCRATCH_SYNC_READ_TOKEN`。真实上游请求使用固定 User-Agent `rescratch`。令牌仅从环境变量读取。
 
 ```sh
 go run ./cmd/rescratch-sync-server -listen 127.0.0.1:8091 -git-url https://git.example.net

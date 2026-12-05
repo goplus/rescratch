@@ -23,7 +23,6 @@ func setEnvironment(t *testing.T, dsn string) {
 	t.Setenv("RESCRATCH_STORAGE_TOKEN", "storage-test-token")
 	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", scheduleToken)
 	t.Setenv("RESCRATCH_SYNC_READ_TOKEN", "reporting-test-token")
-	t.Setenv("RESCRATCH_SCRATCH_CONTACT", "team@example.org")
 }
 
 func TestStartupValidation(t *testing.T) {
@@ -46,13 +45,11 @@ func TestStartupValidation(t *testing.T) {
 		{"Git token equals scheduler", nil, "RESCRATCH_STORAGE_TOKEN", scheduleToken, "distinct Git Server"},
 		{"reader equals scheduler", nil, "RESCRATCH_SYNC_READ_TOKEN", scheduleToken, "invalid Sync settings"},
 		{"missing database", nil, "RESCRATCH_SYNC_DATABASE_URL", "", "DATABASE_URL is required"},
-		{"live without contact", nil, "RESCRATCH_SCRATCH_CONTACT", " ", "CONTACT is required"},
-		{"multiline contact", nil, "RESCRATCH_SCRATCH_CONTACT", "agent\r\nsecond", "CONTACT is required"},
 		{"non-local fixture", []string{"-scratch-fixture-url", "https://scratch.example"}, "", "", "loopback HTTPS"},
 		{"plain HTTP fixture", []string{"-scratch-fixture-url", "http://127.0.0.1"}, "", "", "loopback HTTPS"},
 		{"fixture with credentials", []string{"-scratch-fixture-url", "https://user@localhost"}, "", "", "loopback HTTPS"},
-		{"local fixture without contact", []string{"-scratch-fixture-url", "https://[::1]:8443/"}, "RESCRATCH_SCRATCH_CONTACT", "", schemaError},
-		{"live with contact", nil, "", "", schemaError},
+		{"local fixture", []string{"-scratch-fixture-url", "https://[::1]:8443/"}, "", "", schemaError},
+		{"live upstream", nil, "", "", schemaError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setEnvironment(t, "postgres://localhost/test")
@@ -86,7 +83,6 @@ func TestStartAndStop(t *testing.T) {
 	query.Del("dbname")
 	dsn.RawQuery = query.Encode()
 	setEnvironment(t, dsn.String())
-	t.Setenv("RESCRATCH_SCRATCH_CONTACT", "")
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
 	address := make(chan string, 1)
