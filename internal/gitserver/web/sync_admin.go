@@ -1,0 +1,79 @@
+package webserver
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	syncapi "github.com/goplus/rescratch/api/sync"
+	api "github.com/goplus/rescratch/api/web"
+)
+
+func WithSyncReports(reader AdminReader) HandlerOption {
+	return func(s *server) { s.admin = reader }
+}
+
+type SyncReports struct {
+	baseURL, token string
+	client         *http.Client
+}
+
+func NewSyncReports(endpoint, token string) (*SyncReports, error) {
+	u, err := syncapi.ServiceURL(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := NewTokenAuthorizer(token); err != nil {
+		return nil, err
+	}
+	return &SyncReports{baseURL: strings.TrimRight(u.String(), "/") + syncapi.RunsPath, token: token,
+		client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+func (s *SyncReports) get(ctx context.Context, suffix string, q url.Values, result any) error {
+	address := s.baseURL + suffix
+	if len(q) > 0 {
+		address += "?" + q.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return ErrStorageUnavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound && suffix != "" {
+		var body struct{ Code string }
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil && body.Code == "COLLECTION_RUN_NOT_FOUND" {
+			return ErrCollectionRunNotFound
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return ErrStorageUnavailable
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(result)
+}
+
+func (s *SyncReports) ListCollectionRuns(ctx context.Context, q url.Values) (r api.ListCollectionRunsResponse, err error) {
+	err = s.get(ctx, "", q, &r)
+	return
+}
+func (s *SyncReports) GetCollectionRun(ctx context.Context, id string) (r api.CollectionRunSummaryResponse, err error) {
+	err = s.get(ctx, "/"+id, nil, &r)
+	return
+}
+func (s *SyncReports) ListCollectionRunResults(ctx context.Context, id string, q url.Values) (r api.ListCollectionRunResultsResponse, err error) {
+	err = s.get(ctx, "/"+id+"/results", q, &r)
+	return
+}
+func (s *SyncReports) GetRunRequestStats(ctx context.Context, id string) (r api.GetRunRequestStatsResponse, err error) {
+	err = s.get(ctx, "/"+id+"/request-stats", nil, &r)
+	return
+}

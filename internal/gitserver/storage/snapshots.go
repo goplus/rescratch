@@ -29,7 +29,8 @@ func (e *RefConflict) Error() string {
 }
 
 type SnapshotRequest struct {
-	Mode model.CommitMode
+	Mode    model.CommitMode
+	Message *string
 	// main 模式下表示调用方期望的当前头，detached 模式下表示可选的父提交。
 	ParentCommitID *string
 	Files          []model.RepositoryFile
@@ -130,9 +131,9 @@ func commitInTransaction(ctx context.Context, tx *sql.Tx, repoID, operationID st
 	var parent *string
 	err = tx.QueryRowContext(ctx, `
 SELECT commit_id, tree_digest, parent_commit_id,
-       mode = $3 AND parent_commit_id IS NOT DISTINCT FROM $4 AND files = $5::jsonb
+       mode = $3 AND parent_commit_id IS NOT DISTINCT FROM $4 AND files = $5::jsonb AND message IS NOT DISTINCT FROM $6
 FROM mirror.repository_commits WHERE repo_id = $1 AND operation_id = $2`,
-		repoID, operationID, request.Mode, request.ParentCommitID, string(manifest)).
+		repoID, operationID, request.Mode, request.ParentCommitID, string(manifest), request.Message).
 		Scan(&receipt.CommitID, &receipt.TreeDigest, &parent, &sameRequest)
 	if err == nil {
 		if !sameRequest {
@@ -192,9 +193,9 @@ SELECT EXISTS (
 	receipt.TreeDigest = digest
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO mirror.repository_commits
-    (repo_id, commit_id, operation_id, mode, parent_commit_id, tree_digest, files)
-VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-		repoID, receipt.CommitID, operationID, request.Mode, request.ParentCommitID, digest, string(manifest))
+    (repo_id, commit_id, operation_id, mode, parent_commit_id, tree_digest, files, message)
+VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+		repoID, receipt.CommitID, operationID, request.Mode, request.ParentCommitID, digest, string(manifest), request.Message)
 	if err != nil {
 		return Receipt{}, false, err
 	}

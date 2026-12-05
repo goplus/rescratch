@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	api "github.com/goplus/rescratch/api/web"
@@ -34,9 +35,14 @@ func exportVersion(ctx context.Context, project *url.URL, id int64, rev, dir, ou
 		output = filepath.Join(dir, fmt.Sprintf("%d-%s.zip", id, version.VersionID[:12]))
 	}
 	endpoint := project.JoinPath("versions", version.VersionID, "export")
-	if allowIncomplete {
-		endpoint.RawQuery = "allowIncomplete=true"
+	query := url.Values{}
+	if rev != "" {
+		query.Set("historyId", strconv.FormatInt(version.HistoryID, 10))
 	}
+	if allowIncomplete {
+		query.Set("allowIncomplete", "true")
+	}
+	endpoint.RawQuery = query.Encode()
 	tmp, err := stageOutput(output)
 	if err != nil {
 		return err

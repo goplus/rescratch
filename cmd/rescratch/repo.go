@@ -1,0 +1,275 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/gofrs/flock"
+	"github.com/goplus/rescratch/api/repository"
+	"github.com/goplus/rescratch/model"
+	"github.com/spf13/pflag"
+)
+
+const workingState = ".rescratch/worktree.json"
+
+type repoWorktree struct {
+	Repo   string                 `json:"repoId"`
+	Commit *string                `json:"commitId"`
+	Files  []model.RepositoryFile `json:"files"`
+}
+
+func (w *repoWorktree) save(ctx context.Context) error {
+	tmp, err := stageOutput(workingState)
+	if err != nil {
+		return err
+	}
+	defer tmp.discard()
+	if err = json.NewEncoder(tmp).Encode(w); err != nil {
+		return err
+	}
+	return tmp.publish(ctx, workingState)
+}
+
+func runRepository(ctx context.Context, args []string, out io.Writer) error {
+	command := args[0]
+	args = args[1:]
+	if command == "repo" {
+		if len(args) == 0 || (args[0] != "create" && args[0] != "cat") {
+			return invalid("repo 需要 create 或 cat")
+		}
+		command = "repo " + args[0]
+		args = args[1:]
+	}
+	flags := pflag.NewFlagSet(command, pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	address := flags.String("git-url", os.Getenv("RESCRATCH_GIT_URL"), "")
+	var repo, commit, message string
+	switch command {
+	case "init":
+		flags.StringVar(&repo, "repo", "", "")
+	case "ls", "repo cat":
+		flags.StringVar(&commit, "commit", "", "")
+	case "push":
+		flags.StringVarP(&message, "message", "m", "", "")
+	}
+	if err := flags.Parse(args); err != nil {
+		return invalid(err.Error())
+	}
+	want := 0
+	if command == "repo cat" || command == "repo create" {
+		want = 1
+	}
+	if flags.NArg() != want {
+		return invalid("参数数量不正确，请运行 rescratch --help")
+	}
+	client := repository.RepositoryClient{BaseURL: *address, Token: os.Getenv("RESCRATCH_STORAGE_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	if command == "repo create" {
+		return client.EnsureRepo(ctx, flags.Arg(0))
+	}
+	if command == "init" {
+		if repo == "" {
+			return invalid("init 需要 --repo")
+		}
+		if _, err := client.Head(ctx, repo); err != nil {
+			return err
+		}
+		if err := os.Mkdir(".rescratch", 0700); err != nil {
+			return fmt.Errorf("创建工作区: %w", err)
+		}
+		return (&repoWorktree{Repo: repo, Files: []model.RepositoryFile{}}).save(ctx)
+	}
+	info, err := os.Lstat(".rescratch")
+	if err != nil || !info.IsDir() {
+		return invalid("请先在当前目录运行 rescratch init --repo <repoId>")
+	}
+	lock := flock.New(".rescratch/worktree.lock")
+	locked, err := lock.TryLock()
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return errors.New("工作区正在使用")
+	}
+	defer lock.Unlock()
+	raw, err := os.ReadFile(workingState)
+	if err != nil {
+		return err
+	}
+	var tree repoWorktree
+	if err = json.Unmarshal(raw, &tree); err != nil {
+		return err
+	}
+	switch command {
+	case "pull":
+		return pullRepository(ctx, client, &tree)
+	case "status", "push":
+		files, err := workingFiles()
+		if err != nil {
+			return err
+		}
+		if command == "status" {
+			return printFileChanges(out, tree.Files, files)
+		}
+		if strings.TrimSpace(message) == "" {
+			return invalid("push 需要 -m 提交说明")
+		}
+		if slices.Equal(files, tree.Files) && tree.Commit != nil {
+			_, err := fmt.Fprintln(out, *tree.Commit)
+			return err
+		}
+		return pushRepository(ctx, client, &tree, files, message, out)
+	}
+	if commit == "" {
+		head, err := client.Head(ctx, tree.Repo)
+		if err != nil {
+			return err
+		}
+		if head == nil {
+			if command == "ls" {
+				return nil
+			}
+			return errors.New("仓库还没有提交")
+		}
+		commit = *head
+	}
+	if command == "ls" {
+		files, err := client.Files(ctx, tree.Repo, commit)
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			if _, err = fmt.Fprintln(out, f.Path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	body, err := client.OpenFile(ctx, tree.Repo, commit, flags.Arg(0))
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	_, err = io.Copy(out, body)
+	return err
+}
+
+func workingFiles() ([]model.RepositoryFile, error) {
+	files := []model.RepositoryFile{}
+	err := fs.WalkDir(os.DirFS("."), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == "." {
+			return err
+		}
+		if strings.EqualFold(d.Name(), ".git") || strings.EqualFold(d.Name(), ".rescratch") {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("工作区仅支持普通文件: %s", path)
+		}
+		if _, err = localRepoPath(path); err != nil {
+			return err
+		}
+		f, err := os.Open(filepath.FromSlash(path))
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		n, err := io.Copy(h, f)
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		files = append(files, model.RepositoryFile{Path: path, SHA256: fmt.Sprintf("%x", h.Sum(nil)), Size: n})
+		return nil
+	})
+	slices.SortFunc(files, func(a, b model.RepositoryFile) int { return strings.Compare(a.Path, b.Path) })
+	return files, err
+}
+
+func fileIndex(files []model.RepositoryFile) map[string]model.RepositoryFile {
+	index := make(map[string]model.RepositoryFile, len(files))
+	for _, f := range files {
+		index[f.Path] = f
+	}
+	return index
+}
+
+func printFileChanges(out io.Writer, base, local []model.RepositoryFile) error {
+	old, current := fileIndex(base), fileIndex(local)
+	for _, f := range local {
+		flag := "M"
+		if _, ok := old[f.Path]; !ok {
+			flag = "A"
+		} else if old[f.Path] == f {
+			continue
+		}
+		if _, err := fmt.Fprintln(out, flag, f.Path); err != nil {
+			return err
+		}
+	}
+	for _, f := range base {
+		if _, ok := current[f.Path]; !ok {
+			if _, err := fmt.Fprintln(out, "D", f.Path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func pushRepository(ctx context.Context, client repository.RepositoryClient, w *repoWorktree, files []model.RepositoryFile, message string, out io.Writer) error {
+	for _, f := range files {
+		_, ok, err := client.Check(ctx, w.Repo, "sha256", f.SHA256)
+		if err != nil {
+			return err
+		}
+		if ok {
+			continue
+		}
+		if f.Size > client.MaxObjectBytes {
+			return fmt.Errorf("文件超过上传上限: %s", f.Path)
+		}
+		file, err := os.Open(filepath.FromSlash(f.Path))
+		if err != nil {
+			return err
+		}
+		err = client.Upload(ctx, w.Repo, repository.Object{SHA256: f.SHA256, Size: f.Size}, "", file)
+		if err = errors.Join(err, file.Close()); err != nil {
+			return fmt.Errorf("上传 %s: %w", f.Path, err)
+		}
+	}
+	// Identical retries must recover the published commit even if its response was lost.
+	intent, err := json.Marshal([]any{w.Repo, w.Commit, files, message})
+	if err != nil {
+		return err
+	}
+	operation := fmt.Sprintf("cli-%x", sha256.Sum256(intent))
+	commit, err := client.CommitMain(ctx, w.Repo, operation, w.Commit, files, message)
+	if err != nil {
+		return err
+	}
+	w.Commit, w.Files = &commit, files
+	if err = w.save(ctx); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, commit)
+	return err
+}

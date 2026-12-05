@@ -14,7 +14,7 @@ type CollectionControlEventResponse struct {
 // CollectionRunSummaryResponse 的项目状态计数来自逐项运行记录。
 type CollectionRunSummaryResponse struct {
 	RunID                  string                           `json:"runId"`
-	ConfigSHA256           string                           `json:"configSha256"`
+	ConfigSHA256           *string                          `json:"configSha256"`
 	ConfiguredProjectCount int64                            `json:"configuredProjectCount"`
 	Status                 string                           `json:"status"`
 	StartedAt              time.Time                        `json:"startedAt"`

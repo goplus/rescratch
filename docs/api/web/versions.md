@@ -1,6 +1,6 @@
 # 版本历史与源码版本 API
 
-供历史页面与 CLI 选择版本。实现依据：[DTO](../../../api/web/history.go)、[HTTP 参数处理](../../../internal/webserver/history.go)、[PostgreSQL 查询](../../../internal/webserver/postgres_history.go)。通用响应头及错误格式见[API 入口](../README.md)。
+供历史页面与 CLI 选择版本。实现依据：[DTO](../../../api/web/history.go)、[HTTP 参数处理](../../../internal/gitserver/web/history.go)、[PostgreSQL 查询](../../../internal/gitserver/catalog/read/history.go)。通用响应头及错误格式见[API 入口](../README.md)。
 
 `projectId`、`historyId` 是正 int64 十进制数。`versionId` 是原始源码字节的小写 SHA-256，可传完整 64 位或至少 8 位的唯一前缀。非法路径参数返回 `400 INVALID_ARGUMENT`，匹配多个不同源码版本返回 `409 AMBIGUOUS_VERSION_PREFIX`。所有接口仅支持 GET，无请求正文，未知或重复查询参数返回 400。
 
@@ -18,7 +18,7 @@
 | `observedAt` | string(date-time) | 切换观察时间，排序第一关键字 |
 | `sourceModifiedAt` | string(date-time)，可省略 | 本次切换观察的上游 modified |
 | `reason` | string | `first_seen` / `content_changed` / `content_reverted` |
-| `observedComplete` | boolean | 触发该事件的采集结果是否为 complete，后续补件不改变 |
+| `observedComplete` | boolean 或 null | 当次观察的文件是否完整，旧记录未保存时为 null |
 
 A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 `versionId`。事件按 `(observedAt DESC, observationId DESC)` 排序，第二项取触发切换的观察 ID，不用历史事件的插入 ID 判断观察先后。observationId 仅用于内部排序与不透明游标，不作为事件 DTO 字段返回。
 
@@ -28,12 +28,14 @@ A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 
 | --- | --- | --- |
 | `projectId` | integer(int64) | 作品 ID |
 | `event` | VersionHistoryItemResponse | 选中的历史事件 |
-| `runId` | string(uuid) | 触发事件的运行 |
+| `runId` | string(uuid) 或 null | 触发事件的运行，直接导入时为 null |
 | `attributes` | object，可省略 | 事件时间点的 title、description、instructions、thumbnailPath |
 | `metrics` | object，可省略 | [ProjectMetricsResponse](projects.md#projectmetricsresponse)，事件时间点有效的指标 |
-| `missingAssets` | object[] | 当轮缺件快照，元素为 md5ext、reason；无缺件为 [] |
+| `missingAssets` | object[] 或 null | 当次观察的缺件。确认无缺件为 []，旧记录未保存时为 null |
 
-属性、指标的区间使用 `[validFrom, validTo)`。没有历史值时省略，不用当前值补齐。指标 `observedAt` 是选中指标的来源观察时间，可早于内容切换时间；未知计数省略，真实 0 返回 0。历史缩略图路径携带该事件的 historyId。
+新发布记录从当次观察读取属性和指标。旧记录的属性、指标区间使用 `[validFrom, validTo)`。没有历史值时省略，不用当前值补齐。指标 `observedAt` 是选中指标的来源观察时间，可早于内容切换时间；未知计数省略，真实 0 返回 0。历史缩略图路径携带该事件的 historyId。
+
+版本详情、原件、素材和 ZIP 均支持可选的正整数 `historyId`。传入时固定该观察关联的仓库和提交，作品、版本和事件必须匹配。省略时使用该版本当前可用的快照。仓库快照引入前的记录继续按留存的对象引用读取。
 
 ### ProjectVersionDetailResponse
 

@@ -1,0 +1,136 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"flag"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/goplus/rescratch/api/repository"
+	api "github.com/goplus/rescratch/api/sync"
+	"github.com/goplus/rescratch/internal/syncserver"
+	"github.com/goplus/rescratch/internal/syncserver/collection"
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, flag.CommandLine, os.Args[1:], net.Listen); err != nil {
+		slog.Error("Sync stopped", "error", err)
+		os.Exit(1)
+	}
+}
+func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(string, string) (net.Listener, error)) error {
+	addr := flags.String("listen", "127.0.0.1:8091", "private loopback address (TLS terminates at the gateway)")
+	gitURL := flags.String("git-url", "", "private Git Server HTTPS URL")
+	fixture := flags.String("scratch-fixture-url", "", "local HTTPS origin serving recorded Scratch responses")
+	workers := flags.Int("workers", 2, "concurrent collectors")
+	rps := flags.Float64("rps", 1, "maximum total Scratch requests per second")
+	maxProjects := flags.Int("max-projects", 1000, "maximum IDs per submitted run")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected command arguments")
+	}
+	host, _, err := net.SplitHostPort(*addr)
+	if err != nil || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
+		return errors.New("Sync HTTP must listen on loopback behind a TLS proxy")
+	}
+	if *workers < 1 || *workers > 64 {
+		return errors.New("invalid worker count")
+	}
+	gate, err := collection.NewRateGate(*rps)
+	if err != nil {
+		return err
+	}
+	if u, err := api.ServiceURL(*gitURL); err != nil || u.Scheme != "https" {
+		return errors.New("-git-url must be the private Git Server HTTPS URL")
+	}
+	gitToken, scheduleToken, readToken := os.Getenv("RESCRATCH_STORAGE_TOKEN"), os.Getenv("RESCRATCH_SCHEDULE_TOKEN"), os.Getenv("RESCRATCH_SYNC_READ_TOKEN")
+	if gitToken == "" || gitToken == scheduleToken || gitToken == readToken {
+		return errors.New("a distinct Git Server service token is required")
+	}
+	dsn := os.Getenv("RESCRATCH_SYNC_DATABASE_URL")
+	if dsn == "" {
+		return errors.New("RESCRATCH_SYNC_DATABASE_URL is required")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return errors.New("invalid Sync database configuration")
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(*workers + 8)
+	client := &http.Client{Timeout: 45 * time.Second}
+	const maxBytes = 64 << 20
+	scratch := collection.Scratch{Client: client, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes,
+		MetadataURL: "https://api.scratch.mit.edu/projects", ProjectURL: "https://projects.scratch.mit.edu", AssetURL: "https://assets.scratch.mit.edu/internalapi/asset",
+		BackupURL: "https://cdn.assets.scratch.mit.edu/internalapi/asset", ThumbnailURL: "https://cdn2.scratch.mit.edu/get_image/project"}
+	if *fixture != "" {
+		u, err := api.ServiceURL(*fixture)
+		if err != nil || u.Scheme != "https" || (u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
+			return errors.New("Scratch fixture must be a loopback HTTPS origin")
+		}
+		base := strings.TrimRight(*fixture, "/")
+		scratch.MetadataURL, scratch.ProjectURL, scratch.AssetURL, scratch.BackupURL, scratch.ThumbnailURL = base+"/metadata", base+"/project", base+"/asset", base+"/backup", base+"/thumbnail"
+		scratch.ProjectHost = u.Hostname()
+	} else {
+		contact := strings.TrimSpace(os.Getenv("RESCRATCH_SCRATCH_CONTACT"))
+		if contact == "" || strings.ContainsAny(contact, "\r\n") {
+			return errors.New("RESCRATCH_SCRATCH_CONTACT is required for live Scratch requests")
+		}
+		scratch.UserAgent = "rescratch (" + contact + ")"
+	}
+	service := syncserver.Service{DB: db, MaxProjects: *maxProjects, Workers: *workers, RPS: *rps}
+	h, err := syncserver.NewHandler(service, scheduleToken, readToken)
+	if err != nil {
+		return err
+	}
+	worker := collection.NewWorker(db, scratch, repository.RepositoryClient{Client: client, BaseURL: *gitURL, Token: gitToken, MaxObjectBytes: maxBytes}, 5*time.Minute)
+	check, cancel := context.WithTimeout(ctx, 5*time.Second)
+	_, err = db.ExecContext(check, "SELECT r.run_id, t.receipt_json FROM sync.collection_runs r JOIN sync.collection_run_results t USING(run_id) LIMIT 0")
+	cancel()
+	if err != nil {
+		return errors.New("Sync database schema or permissions unavailable")
+	}
+	listener, err := listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second}
+	closed := make(chan error, 1)
+	go func() { closed <- server.Serve(listener) }()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	worked := make(chan struct{})
+	go func() { defer close(worked); service.ServeWorker(ctx, worker) }()
+	select {
+	case <-ctx.Done():
+	case err = <-closed:
+	}
+	stop()
+	cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if shutdownErr := server.Shutdown(cleanup); shutdownErr != nil {
+		_ = server.Close()
+		return shutdownErr
+	}
+	select {
+	case <-worked:
+	case <-cleanup.Done():
+		return cleanup.Err()
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}

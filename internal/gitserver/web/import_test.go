@@ -1,0 +1,127 @@
+package webserver
+
+import (
+	"bytes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	capi "github.com/goplus/rescratch/api/catalog"
+	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/gitserver/catalog"
+	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	"github.com/goplus/rescratch/internal/gitserver/storage"
+	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/model"
+)
+
+func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
+	ctx := t.Context()
+	db := testpostgres.New(t, "../../../migrations")
+	db.SetMaxOpenConns(1)
+	snapshots := storage.NewSnapshots(db)
+	objects, err := storage.OpenLocalObjects(snapshots, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { objects.Close() })
+	const id int64 = 100
+	repo := catalog.RepoID(id)
+	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	upload := func(path string, raw []byte, md5sum string) model.RepositoryFile {
+		t.Helper()
+		f := model.RepositoryFile{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Size: int64(len(raw))}
+		if _, err := objects.Upload(ctx, repo, f.SHA256, md5sum, f.Size, bytes.NewReader(raw)); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	original, asset := []byte(`{"targets":[]}`), []byte("archived asset")
+	src := upload("project.json", original, "")
+	assetMD5 := fmt.Sprintf("%x", md5.Sum(asset))
+	name := assetMD5 + ".svg"
+	p := capi.Publication{ObservedAt: time.Now().UTC(), RepoID: repo, Result: "ok", Status: "partial",
+		Metadata: &capi.Metadata{ID: id, Title: new("first"), Public: new(true)}, Metrics: &capi.Metrics{Views: new(int64(2))},
+		Source: &capi.Source{Format: "scratch3_json", RepositoryFile: src}, Assets: []capi.Asset{{MD5Ext: name, Status: "missing"}},
+		Snapshot: &capi.Snapshot{Kind: "replace", Files: []model.RepositoryFile{src}}}
+	c := catalog.New(db, objects)
+	first, _, err := c.Publish(ctx, "import", "first", id, p)
+	if err != nil || first.HistoryID == nil {
+		t.Fatalf("import receipt: %+v %v", first, err)
+	}
+	file := upload(name, asset, assetMD5)
+	p.ObservedAt = p.ObservedAt.Add(time.Hour)
+	p.Status = "complete"
+	p.Metadata.Title = new("after repair")
+	p.Metrics.Views = new(int64(3))
+	p.Assets[0] = capi.Asset{MD5Ext: name, Status: "ok", Object: &capi.Object{SHA256: file.SHA256, Size: file.Size}}
+	p.Snapshot.ExpectedHead = first.CommitID
+	p.Snapshot.Files = append(p.Snapshot.Files, file)
+	if _, _, err := c.Publish(ctx, "import", "repair", id, p); err != nil {
+		t.Fatal(err)
+	}
+	role := "web_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT ON ALL TABLES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON mirror.collection_runs,mirror.collection_run_results,mirror.request_attempts,mirror.crawl_state,mirror.pending_source_retries,mirror.sync_commit_plans FROM " + role + "; SET ROLE " + role); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("RESET ROLE; DROP OWNED BY " + role + "; DROP ROLE " + role); err != nil {
+			t.Error(err)
+		}
+	})
+	reader, err := read.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHandler(reader, false, WithBlobReader(objects))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "/api/v1/projects/100"
+	at := fmt.Sprintf("?historyId=%d", *first.HistoryID)
+	ver := root + "/versions/" + src.SHA256
+	for _, url := range []string{"/health/ready", root, root + "/versions", ver, ver + at} {
+		if w := request(t, h, "GET", url); w.Code != 200 {
+			t.Fatalf("%s: %d %s", url, w.Code, w.Body)
+		}
+	}
+	history := request(t, h, "GET", fmt.Sprintf("%s/history/%d", root, *first.HistoryID))
+	var facts api.ProjectHistoryDetailResponse
+	if history.Code != 200 || json.Unmarshal(history.Body.Bytes(), &facts) != nil || facts.RunID != nil || facts.Attributes == nil || facts.Attributes.Title == nil || *facts.Attributes.Title != "first" || facts.Metrics == nil || facts.Metrics.Views == nil || *facts.Metrics.Views != 2 || facts.Event.ObservedComplete == nil || *facts.Event.ObservedComplete || len(facts.MissingAssets) != 1 {
+		t.Fatalf("immutable import facts: %s", history.Body)
+	}
+	getFile := func(url string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		return w
+	}
+	for _, check := range []struct {
+		url  string
+		want []byte
+	}{{ver + "/raw" + at, original}, {ver + "/assets/" + name, asset}} {
+		w := getFile(check.url)
+		if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), check.want) {
+			t.Fatalf("%s: %d %s", check.url, w.Code, w.Body)
+		}
+	}
+	assertError(t, request(t, h, "GET", ver+"/assets/"+name+at), 404, "ASSET_NOT_FOUND")
+	assertError(t, request(t, h, "GET", ver+"/export"+at), 409, "VERSION_INCOMPLETE")
+	before := getFile(ver + "/export" + at + "&allowIncomplete=true")
+	after := getFile(ver + "/export")
+	if before.Code != 200 || after.Code != 200 {
+		t.Fatalf("zip: %d %s / %d %s", before.Code, before.Body, after.Code, after.Body)
+	}
+	beforeFiles, afterFiles := readZIP(t, before.Body.Bytes()), readZIP(t, after.Body.Bytes())
+	if _, ok := beforeFiles[name]; ok || !bytes.Equal(beforeFiles["project.json"], original) || !bytes.Equal(afterFiles["project.json"], original) || !bytes.Equal(afterFiles[name], asset) {
+		t.Fatal("archive mixed files from different commits")
+	}
+}

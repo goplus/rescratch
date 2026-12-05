@@ -10,7 +10,7 @@ type VersionHistoryItemResponse struct {
 	ObservedAt        time.Time  `json:"observedAt"`
 	SourceModifiedAt  *time.Time `json:"sourceModifiedAt,omitempty"`
 	Reason            string     `json:"reason"`
-	ObservedComplete  bool       `json:"observedComplete"`
+	ObservedComplete  *bool      `json:"observedComplete"`
 }
 
 // ListProjectVersionsResponse 按观察时间、触发观察 ID 倒序分页，HistoryID 仅标识事件。
@@ -46,7 +46,7 @@ type MissingAssetResponse struct {
 type ProjectHistoryDetailResponse struct {
 	ProjectID     int64                         `json:"projectId"`
 	Event         VersionHistoryItemResponse    `json:"event"`
-	RunID         string                        `json:"runId"`
+	RunID         *string                       `json:"runId"`
 	Attributes    *HistoricalAttributesResponse `json:"attributes,omitempty"`
 	Metrics       *ProjectMetricsResponse       `json:"metrics,omitempty"`
 	MissingAssets []MissingAssetResponse        `json:"missingAssets"`

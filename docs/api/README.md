@@ -8,14 +8,15 @@
 | --- | --- | --- |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
-| Web Server | [文件与预览](web/files.md) | 原始项目文件、素材、当前与历史缩略图；Storage 读取依赖需注入 |
+| Web Server | [文件与预览](web/files.md) | 启用 Storage 后读取原始项目文件、素材、当前与历史缩略图 |
 | Web Server | [单版本导出](web/export.md) | 固定清单 ZIP、缺件说明与弱 ETag |
 | Web Server | [采集运行管理](web/collection-runs.md) | Bearer 鉴权、运行列表/详情/结果和真实请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
+| Sync | [私有任务接口](sync.md) | 接收调度端提交的作品 ID，查询任务进度、发布回执和请求统计 |
 | Catalog | [归档成果交接](catalog.md) | 查询作品状态、发布观察、重放和查询固定回执 |
 | Storage | [私有归档接口](storage.md) | 本地或 Kodo 对象、快照提交、固定版本读取 |
 
-项目基础查询与健康检查由 [PR #23](https://github.com/goplus/rescratch/pull/23) 引入；阶段二补充历史与文件读取，阶段三补充 ZIP 导出和管理运行查询。业务查询已有 PostgreSQL 实现。命令行入口可启用[私有 Storage API](storage.md)，Web 文件正文所需的 `BlobReader` 和独立内容域监听仍待装配。完整范围及联调限制见[阶段三开发说明](../开发说明.md#11-web-server-第三阶段)。[M1 接口文档设计](../M1接口文档设计.md) 仍作为完整协议依据，真实 Sync/Storage/Web/CLI 联调需另行验收。
+调度端通过 [Sync 任务接口](sync.md) 提交作品 ID。Sync 通过 [Storage](storage.md) 上传对象，通过 [Catalog](catalog.md) 发布作品并取得回执。Git Server 启用对象存储后可直接提供 Web 文件和 ZIP 导出。管理端通过 Sync 的只读接口查询采集轮次，公开作品读取可以在 Sync 停机期间继续使用。独立内容域的部署约定见[开发说明](../开发说明.md#11-web-server-第三阶段)。
 
 下述通用约定适用于 Web 接口。Storage 私有路由使用 [归档接口专题](storage.md) 中的约定。
 

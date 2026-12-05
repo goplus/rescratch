@@ -1,6 +1,6 @@
 # 项目查询 API
 
-当前实现 ListProjects、GetProject。代码依据：[DTO](../../../api/web/project.go)、[路由和参数处理](../../../internal/webserver/project.go)、[PostgreSQL 只读查询](../../../internal/webserver/postgres.go)。通用响应头、读取模式及错误对象见 [API 入口](../README.md)。
+当前实现 ListProjects、GetProject。代码依据：[DTO](../../../api/web/project.go)、[路由和参数处理](../../../internal/gitserver/web/project.go)、[PostgreSQL 只读查询](../../../internal/gitserver/catalog/read/postgres.go)。通用响应头、读取模式及错误对象见 [API 入口](../README.md)。
 
 ## 实体
 

@@ -18,6 +18,11 @@ import (
 const help = `用法：rescratch log <作品 ID> [选项]
       rescratch cat <作品 ID 或版本引用> [选项]
       rescratch export <作品 ID 或版本引用> [目录] [选项]
+      rescratch repo create <repoId> | init --repo <repoId> | status
+      rescratch push -m <说明> | pull | ls [--commit ID] | repo cat <路径> [--commit ID]
+      rescratch import <作品 ID> --publication <JSON> --publication-id <编号> [--objects <对象目录>]
+
+仓库命令通过 RESCRATCH_GIT_URL 和 RESCRATCH_STORAGE_TOKEN 连接 Git Server。
 
   --date YYYY-MM-DD       列出 UTC 当日全部记录，每页取 200 条
   --limit N               只取一页，最多 N 条（1–200，普通查询默认 50）
@@ -53,6 +58,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	command := args[0]
+	if command == "import" {
+		return importPublication(ctx, args[1:], out)
+	}
+	switch command {
+	case "repo", "init", "status", "push", "pull", "ls":
+		return runRepository(ctx, args, out)
+	}
 	if command != "log" && command != "cat" && command != "export" {
 		return invalid("未知命令，请运行 rescratch --help")
 	}

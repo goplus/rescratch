@@ -1,0 +1,72 @@
+package syncapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestServiceURL(t *testing.T) {
+	for _, raw := range []string{"https://git.internal", "http://127.0.0.1:8091/", "http://[::1]:8091"} {
+		if _, err := ServiceURL(raw); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"http://git.internal", "https://u:p@git.internal", "https://git.internal/subpath", "https://git.internal/?q=1", "https://git.internal/#frag"} {
+		if _, err := ServiceURL(raw); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+
+func TestSubmitResponse(t *testing.T) {
+	id := uuid.New()
+	for _, status := range []int{http.StatusOK, http.StatusAccepted, http.StatusConflict} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != RunsPath || r.Header.Get("Authorization") != "Bearer scheduler" || r.Header.Get("Content-Type") != "application/json" {
+					t.Errorf("unexpected submission: %s %s", r.Method, r.URL.Path)
+				}
+				var in SubmitRequest
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ClientRequestID != "repeat" || len(in.ProjectIDs) != 1 || in.ProjectIDs[0] != 101 {
+					t.Errorf("bad submitted request: %+v, %v", in, err)
+				}
+				w.WriteHeader(status)
+				if status == http.StatusConflict {
+					fmt.Fprint(w, `{"code":"REQUEST_MISMATCH","requestId":"r1"}`)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(Run{RunID: id, Status: "running", ProjectCount: 1, ResultsPath: RunsPath + "/" + id.String() + "/results"})
+			}))
+			defer s.Close()
+			run, err := Submit(t.Context(), s.Client(), s.URL, "scheduler", SubmitRequest{ClientRequestID: "repeat", ProjectIDs: []int64{101}})
+			if status == http.StatusConflict {
+				if err == nil || !strings.Contains(err.Error(), "REQUEST_MISMATCH") || !strings.Contains(err.Error(), "r1") {
+					t.Fatalf("expected Sync conflict code and request ID: %v", err)
+				}
+				return
+			}
+			if err != nil || run.RunID != id || run.ProjectCount != 1 {
+				t.Fatalf("unexpected acknowledgement: %+v, %v", run, err)
+			}
+		})
+	}
+}
+
+func TestSubmitRejectsRedirect(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("client followed a redirect with a private scheduler request")
+	}))
+	defer destination.Close()
+	start := httptest.NewServer(http.RedirectHandler(destination.URL, http.StatusTemporaryRedirect))
+	defer start.Close()
+	_, err := Submit(t.Context(), start.Client(), start.URL, "scheduler", SubmitRequest{})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 307") {
+		t.Fatalf("expected redirect to be rejected: %v", err)
+	}
+}

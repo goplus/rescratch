@@ -1,8 +1,8 @@
 # 文件下载与内容预览 API
 
-供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/webserver/files.go)、[业务对象定位](../../../internal/webserver/postgres_history.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
+供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/gitserver/web/files.go)、[业务对象定位](../../../internal/gitserver/catalog/read/history.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
 
-文件正文通过 Storage 注入的 BlobReader 读取不可变对象。当前 `rescratch-server` 命令入口尚未装配生产读取器：历史和版本元数据可查询，文件下载会返回 `503 SERVICE_UNAVAILABLE`。自动化测试注入内存对象验证真实 HTTP 行为，不宣称已经完成 Kodo 或 Sync/Storage 联调。
+Git Server 配置本地或 Kodo Storage 后，按 Catalog 返回的仓库、固定提交和相对路径读取文件。旧版本和独立附件使用已登记的不可变对象引用。
 
 ## 原始项目文件
 
@@ -10,7 +10,7 @@
 GET /api/v1/projects/{projectId}/versions/{versionId}/raw
 ```
 
-projectId 为正 int64；versionId 是完整小写 SHA-256 或至少 8 位唯一前缀。不接受查询参数，不要求请求正文。成功 `200` 返回归档时的原始字节，不重新序列化 JSON。外部素材缺失不影响读取原件。
+projectId 为正 int64；versionId 是完整小写 SHA-256 或至少 8 位唯一前缀。可用查询参数 `historyId` 固定事件，不要求请求正文。成功 `200` 返回归档时的原始字节，不重新序列化 JSON。外部素材缺失不影响读取原件。
 
 | 格式 | Content-Type | 下载文件名后缀 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb/raw' --output 
 GET /api/v1/projects/{projectId}/versions/{versionId}/assets/{md5ext}
 ```
 
-不接受查询参数。URL 解码一次后，md5ext 必须完整匹配：
+可用查询参数 `historyId` 固定事件。URL 解码一次后，md5ext 必须完整匹配：
 
 ```text
 ^[a-f0-9]{32}[.][a-z0-9]{1,16}$

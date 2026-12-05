@@ -57,6 +57,24 @@ JSON 请求使用 `Content-Type: application/json`。首次创建空快照时，
 
 提交回执包含 `operationId`、`commitId`、`treeDigest`、`ref` 和 `previousCommitId`。可在 `main` 前移后继续按旧 `commitId` 读取。
 
+请求可携带 `message` 字符串记录提交说明。用同一操作编号重试时，说明和文件清单都须与原请求一致。
+
+## 在终端操作普通仓库
+
+安装 `go install ./cmd/rescratch`，设置 `RESCRATCH_GIT_URL` 为 Git Server 的私有 HTTPS 地址，并在环境中设置 `RESCRATCH_STORAGE_TOKEN`。以下示例假定 `demo` 已加入服务的仓库白名单。在空工作目录执行：
+
+```sh
+rescratch repo create demo
+rescratch init --repo demo
+echo hello > hello.txt
+rescratch status
+rescratch push -m "first revision"
+rescratch ls
+rescratch repo cat hello.txt
+```
+
+`push` 输出提交编号。换一个空目录，执行 `rescratch init --repo demo` 和 `rescratch pull` 即可取回文件。用 `rescratch repo cat hello.txt --commit <提交编号>` 读取当时的内容。这些命令只访问 Storage 的仓库接口。
+
 | HTTP | 稳定错误码 |
 | --- | --- |
 | 400 | `INVALID_ARGUMENT`、`OBJECT_HASH_MISMATCH` |

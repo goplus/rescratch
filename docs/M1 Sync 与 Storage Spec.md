@@ -172,6 +172,8 @@ Storage 先校验目标仓库写权限。登记引用前，候选对象须已登
 
 脱离 ref 时使用 `mode: "detached"` 和 `parentCommitId`，无父提交时传 `null`。两种模式均要求 `files`，并拒绝另一模式的父版本字段。空快照使用 `[]`。下例为更新已有 `main`。
 
+通用仓库客户端可附带可选的 `message` 记录提交说明。同一操作重放时沿用原说明，修改说明会返回 `OPERATION_MISMATCH`。
+
 ```json
 {
   "mode": "main",

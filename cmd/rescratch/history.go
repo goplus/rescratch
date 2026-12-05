@@ -80,7 +80,11 @@ func printHistory(out io.Writer, page historyPage, asJSON bool) error {
 	fmt.Fprintln(table, "OBSERVED (UTC)\tHISTORY ID\tVERSION\tREASON\tCOMPLETE")
 	for _, e := range page.Items {
 		short := e.VersionID[:min(12, len(e.VersionID))]
-		fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%t\n", e.ObservedAt.UTC().Format(time.RFC3339Nano), e.HistoryID, short, e.Reason, e.ObservedComplete)
+		complete := "-"
+		if e.ObservedComplete != nil {
+			complete = fmt.Sprint(*e.ObservedComplete)
+		}
+		fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%s\n", e.ObservedAt.UTC().Format(time.RFC3339Nano), e.HistoryID, short, e.Reason, complete)
 	}
 	if err := table.Flush(); err != nil {
 		return err

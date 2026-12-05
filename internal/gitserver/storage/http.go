@@ -209,6 +209,7 @@ func (h *storageHTTP) head(w http.ResponseWriter, r *http.Request, repoID string
 func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID string) error {
 	var body struct {
 		Mode           model.CommitMode `json:"mode"`
+		Message        *string          `json:"message"`
 		ExpectedHead   json.RawMessage  `json:"expectedHead"`
 		ParentCommitID json.RawMessage  `json:"parentCommitId"`
 		Files          []struct {
@@ -229,7 +230,7 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID stri
 	default:
 		return ErrInvalidArgument
 	}
-	request := SnapshotRequest{Mode: body.Mode}
+	request := SnapshotRequest{Mode: body.Mode, Message: body.Message}
 	if body.Files == nil || json.Unmarshal(parentField, &request.ParentCommitID) != nil {
 		return ErrInvalidArgument
 	}

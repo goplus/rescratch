@@ -49,8 +49,8 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   const snapshot = historical.data?.data;
   const sourceId = snapshot?.event.versionId ?? versionId;
   const selectedVersion = useQuery({
-    queryKey: ["project-version-assets", projectId, sourceId],
-    queryFn: ({signal}) => getVersionAssets(projectId, sourceId!, signal),
+    queryKey: ["project-version-assets", projectId, sourceId, historyId],
+    queryFn: ({signal}) => getVersionAssets(projectId, sourceId!, signal, historyId),
     enabled: Boolean(sourceId),
   });
   if (query.isPending) {
@@ -95,7 +95,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   const version = sourceId ? selectedVersion.data?.data.version : current.currentVersion;
   const hash = snapshot?.event.versionId ?? version?.versionId;
   const modifiedAt = snapshot ? snapshot.event.sourceModifiedAt : version?.sourceModifiedAt;
-  const missingCount = snapshot?.missingAssets.length ?? version?.missingAssetCount;
+  const missingCount = snapshot ? snapshot.missingAssets?.length : version?.missingAssetCount;
   const captureTimes = [
     ["镜像首次收录", project.firstSeenAt],
     ["首次观察到此版本", version?.firstObservedAt],
@@ -145,7 +145,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
         })}
       </nav>
       </div>
-      {files ? (fileVersionId ? <VersionAssets key={historyId ?? fileVersionId} projectId={projectId} versionId={fileVersionId} missing={snapshot?.missingAssets} /> : <p>尚未归档源码。</p>) : <div className="batch-overview">
+      {files ? (fileVersionId ? <VersionAssets key={historyId ?? fileVersionId} projectId={projectId} versionId={fileVersionId} historyId={historyId} missing={snapshot?.missingAssets ?? undefined} /> : <p>尚未归档源码。</p>) : <div className="batch-overview">
         <Accordion className="overview-accordion" type="multiple" defaultValue={["description", "instructions"]}>
           {([["description", "作品介绍"], ["instructions", "使用说明"]] as const).map(([field, title]) => (
             <AccordionItem key={field} value={field}>
@@ -162,7 +162,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
                 <div><dt>{snapshot ? "当前上游状态" : "上游状态"}</dt><dd>{statusLabels[project.status]}</dd></div>
               </dl>
               <dl>
-                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>}
+                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete === null ? "完整性未知" : snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>}
                 {version && <>
                   <div><dt>文件格式</dt><dd>{formatLabels[version.format] ?? version.format}</dd></div>
                   <div><dt>源码大小</dt><dd>{version.byteSize} 字节</dd></div>

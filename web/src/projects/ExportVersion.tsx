@@ -10,7 +10,7 @@ function confirmMissing(count: number) {
   return window.confirm(`当前源码版本不完整，缺 ${count} 件。仍要导出不完整包？`);
 }
 
-export function ExportVersion({ projectId, version, current = false }: { projectId: string; version: ProjectVersion; current?: boolean }) {
+export function ExportVersion({ projectId, version, historyId, current = false }: { projectId: string; version: ProjectVersion; current?: boolean; historyId?: string }) {
   const client = useQueryClient();
   const active = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState("");
@@ -24,11 +24,11 @@ export function ExportVersion({ projectId, version, current = false }: { project
     const controller = new AbortController();
     const { signal } = controller;
     active.current = controller;
-    const queryKey = ["project-version-assets", projectId, version.versionId];
+    const queryKey = ["project-version-assets", projectId, version.versionId, historyId];
     let failure = "未能刷新版本状态";
     try {
       setProgress("正在核对版本…");
-      const fresh = await getVersionAssets(projectId, version.versionId, signal);
+      const fresh = await getVersionAssets(projectId, version.versionId, signal, historyId);
       const checked = fresh.data.version;
       if (checked.versionId !== version.versionId) throw new Error("版本不匹配");
       client.setQueryData(queryKey, fresh);
@@ -37,7 +37,7 @@ export function ExportVersion({ projectId, version, current = false }: { project
 
       setProgress("正在下载 ZIP…");
       failure = "ZIP 下载失败";
-      const blob = await getVersionExport(projectId, checked.versionId, !checked.complete, signal);
+      const blob = await getVersionExport(projectId, checked.versionId, !checked.complete, signal, historyId);
       setProgress("正在校验 ZIP…");
       failure = "ZIP 校验失败";
       await saveVersionZip(blob, `${projectId}-${checked.versionId.slice(0, 12)}.zip`, signal);

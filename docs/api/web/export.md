@@ -1,6 +1,6 @@
 # 单版本导出 API
 
-供 CLI 或页面下载一个固定源码版本的 ZIP。实现：[请求处理](../../../internal/webserver/export.go)、[清单查询](../../../internal/webserver/postgres_export.go)、[打包与摘要](../../../internal/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
+供 CLI 或页面下载一个固定源码版本的 ZIP。实现：[请求处理](../../../internal/gitserver/web/export.go)、[清单查询](../../../internal/gitserver/catalog/read/export.go)、[打包与摘要](../../../internal/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
 
 ```text
 GET /api/v1/projects/{projectId}/versions/{versionId}/export
@@ -10,6 +10,7 @@ GET /api/v1/projects/{projectId}/versions/{versionId}/export
 | --- | --- | --- |
 | projectId | 路径，正 int64 | 已收录项目 |
 | versionId | 路径，string | 小写 SHA-256，完整 64 位或至少 8 位唯一前缀 |
+| historyId | 查询，正 int64，可选 | 导出指定观察时的快照及缺件，省略时选该版本当前快照 |
 | format | 查询，string，可选 | 默认 zip，仅接受 zip；显式空值无效 |
 | allowIncomplete | 查询，boolean，可选 | 默认 false，仅接受 true 或 false；显式空值无效 |
 
@@ -48,7 +49,7 @@ X-Content-Type-Options: nosniff
 
 ## 固定清单、版本说明与布局
 
-每次请求用同一 SQL 读视图固定源码、素材可用状态、对象引用及元数据快照，查询结束后不持有跨下载的数据库事务。读取正文期间不再查询“当前素材”或 refs。下载中补齐的资源仅影响下一次导出。
+每次请求先从 Catalog 固定仓库、提交和当时的缺件，再向 Storage 获取该提交的文件清单。读取正文期间不再查询“当前素材”或 refs。下载中补齐的资源仅影响下一次导出。
 
 `layoutVersion: 1` 的 ZIP 内容：
 
@@ -80,7 +81,7 @@ source/version.json：
 }
 ```
 
-assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost。两者按 md5ext 排序，空值为 []；导出说明反映请求时已固定的素材状态，补件后下一次导出会更新。历史轮次的缺件仍独立保存在采集结果中。包内条目按路径排序，时间戳为 1980-01-01 UTC、权限为 0644，使用 archive/zip 默认的 Deflate 压缩器。路径只允许格式对应的原件路径、两条 source 路径和已校验 md5ext，拒绝重复路径与路径穿越；导出计划仅接受文档列出的五种格式，素材摘要必须为文件名 MD5，源码与元数据为 SHA-256。
+assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost。两者按 md5ext 排序，空值为 []；导出说明反映请求时已固定的素材状态，补件后下一次导出会更新。历史事件的当次缺件保存在 Catalog 观察记录中。包内条目按路径排序，时间戳为 1980-01-01 UTC、权限为 0644，使用 archive/zip 默认的 Deflate 压缩器。路径只允许格式对应的原件路径、两条 source 路径和已校验 md5ext，拒绝重复路径与路径穿越；导出计划仅接受文档列出的五种格式，素材摘要必须为文件名 MD5，源码与元数据为 SHA-256。
 
 弱 ETag 的输入使用固定字段顺序 JSON：layoutVersion、按路径排序的 files（每项 path、hashAlgorithm、contentHash），以及完整版本说明 manifest，再计算 SHA-256。只使用数据库登记的内容身份，不读对象正文；blobId、物理地址和 ZIP 编码细节不参与。素材补齐时，即使源码 hash 不变，文件清单与缺件说明变化仍生成新 ETag 和新包。
 
@@ -97,4 +98,4 @@ assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost
 
 已登记可读对象丢失按存储故障处理，不当作允许缺件的省略项。首个对象打开前失败且响应尚未输出时返回 503；输出后失败中断下载，不追加 JSON，不写完整 ZIP 中央目录。打包逐文件核对原始大小与 SHA-256/MD5；数据伴随读取校验错误、长度或摘要不符都不能完成 ZIP。客户端须先写临时文件，完整校验 ZIP（含结束目录及各条目 CRC）后再发布目标文件。
 
-元数据定位仍最多 10 秒；正文使用单独的 30 秒空闲超时和逐次网络写入期限，沿用 [文件读取](files.md) 的取消语义。当前命令行入口未装配生产 Storage，生产导出仍需将 BlobReader 接入。真实 Sync/Storage/Web/CLI 全链路验收继续由 #20 跟踪，临时 PG 和内存对象的测试不替代该项。
+元数据定位仍最多 10 秒；正文使用单独的 30 秒空闲超时和逐次网络写入期限，沿用 [文件读取](files.md) 的取消语义。配置本地 Storage 或 Kodo 后，命令行入口会装配同一套文件读取器。

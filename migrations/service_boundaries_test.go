@@ -86,6 +86,11 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 	}
 	for _, name := range paths {
 		if name == "006_service_boundaries.sql" {
+			if _, err := owner.ExecContext(t.Context(), `INSERT INTO mirror.collection_runs
+				(run_id, config_path, config_sha256, configured_project_count, status, started_at, requested_rps, worker_count)
+				VALUES (md5('pre-cutover')::uuid, 'old-worker', repeat('a', 64), 1, 'succeeded', now(), 1, 1)`); err != nil {
+				t.Fatal(err)
+			}
 			role := pq.QuoteIdentifier(legacyRole)
 			if _, err := owner.ExecContext(t.Context(), "GRANT USAGE ON SCHEMA mirror TO "+role+"; GRANT SELECT ON mirror.collection_runs TO "+role+"; GRANT SELECT(project_id) ON mirror.crawl_state TO "+role); err != nil {
 				t.Fatal(err)
@@ -213,6 +218,55 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 	if !errors.As(err, &unexpected) || unexpected.Code != "P0001" {
 		t.Fatalf("grant check accepted foreign column access: %v", err)
 	}
+
+	t.Run("retire_compatibility_views", func(t *testing.T) {
+		if err := legacy.Close(); err != nil {
+			t.Fatal(err)
+		}
+		role := pq.QuoteIdentifier(legacyRole)
+		if _, err := owner.ExecContext(t.Context(), "ALTER ROLE "+role+" NOLOGIN;"+
+			"REVOKE ALL ON SCHEMA mirror, sync FROM "+role+";"+
+			"REVOKE ALL ON ALL TABLES IN SCHEMA mirror, sync FROM "+role+";"+
+			"REVOKE ALL ON ALL SEQUENCES IN SCHEMA mirror, sync FROM "+role); err != nil {
+			t.Fatal(err)
+		}
+		var oldLogin, oldTable, oldColumn bool
+		if err := owner.QueryRowContext(t.Context(), `SELECT rolcanlogin,
+			has_table_privilege(oid, 'sync.collection_runs', 'SELECT'),
+			has_column_privilege(oid, 'sync.crawl_state', 'project_id', 'SELECT')
+			FROM pg_roles WHERE rolname=$1`, legacyRole).Scan(&oldLogin, &oldTable, &oldColumn); err != nil || oldLogin || oldTable || oldColumn {
+			t.Fatalf("legacy login=%t, table=%t, column=%t: %v", oldLogin, oldTable, oldColumn, err)
+		}
+		cleanupSQL := migrationSQL(t, "../config/retire-sync-views.sql")
+		if _, err := owner.ExecContext(t.Context(), "CREATE VIEW public.old_report AS SELECT run_id FROM mirror.collection_runs"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := owner.ExecContext(t.Context(), cleanupSQL)
+		var dependency *pq.Error
+		if !errors.As(err, &dependency) || dependency.Code != "2BP01" {
+			t.Fatalf("expected dependent view to prevent cleanup: %v", err)
+		}
+		mirrorViews := func(want int) {
+			t.Helper()
+			var count int
+			if err := owner.QueryRowContext(t.Context(), "SELECT count(*) FROM pg_views WHERE schemaname='mirror'").Scan(&count); err != nil || count != want {
+				t.Fatalf("expected %d compatibility views, got %d: %v", want, count, err)
+			}
+		}
+		mirrorViews(6)
+		if _, err := owner.ExecContext(t.Context(), "DROP VIEW public.old_report"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := owner.ExecContext(t.Context(), cleanupSQL); err != nil {
+			t.Fatal(err)
+		}
+		mirrorViews(0)
+		var status string
+		if err := owner.QueryRowContext(t.Context(), `SELECT status FROM sync.collection_runs
+			WHERE run_id=md5('pre-cutover')::uuid AND config_path='old-worker'`).Scan(&status); err != nil || status != "succeeded" {
+			t.Fatalf("old run after cleanup: %q, %v", status, err)
+		}
+	})
 }
 
 func connect(t *testing.T, u *url.URL) *sql.DB {
