@@ -52,10 +52,7 @@ func Submit(ctx context.Context, client *http.Client, baseURL, token string, req
 	var run Run
 	dec := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != 200 && resp.StatusCode != 202 {
-		var failure struct {
-			Code      string `json:"code"`
-			RequestID string `json:"requestId"`
-		}
+		var failure ErrorResponse
 		_ = dec.Decode(&failure)
 		return run, fmt.Errorf("Sync returned HTTP %d (%s, request %s)", resp.StatusCode, failure.Code, failure.RequestID)
 	}

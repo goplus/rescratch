@@ -63,6 +63,45 @@ func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 	}
 }
 
+func TestCatalogReplaysReceiptsFrom2491f18(t *testing.T) {
+	db := testpostgres.New(t, "../../migrations")
+	h, err := NewHandler(service.New(db, nil), nil, "sync-token", "", []string{"scratch-7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed the digests from the old Git Server. Generating them with the
+	// current server would also pass if both sides of the test drifted together.
+	for _, tc := range []struct{ name, digest string }{
+		{"first-publication", "e6a99e98097b4a65eee41b56a1ea3a0d1931a648464287ab011d498e7ec08c8b"},
+		{"reuse-publication", "a220196c37a96e21f14f1c0bc3e73440fa5f5de374de6acd27cf3d552e80e6fd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := db.ExecContext(t.Context(), `INSERT INTO mirror.catalog_publication_operations
+				(publisher_id,publication_id,project_id,request_sha256,receipt_json)
+				VALUES ('sync',$1,7,$2,jsonb_build_object('publicationId',$1::text,'projectId',7,
+					'repoId','scratch-7','collectionStatus','complete','commitId','c7','historyId',42))`, tc.name, tc.digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile("../../api/catalog/testdata/" + tc.name + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("PUT", CatalogPrefix+"7/publications/"+tc.name, bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer sync-token")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != 200 {
+				t.Fatalf("replay returned %d: %s", w.Code, w.Body)
+			}
+			assertJSONFields(t, w.Body.Bytes(), map[string]string{
+				"publicationId": strconv.Quote(tc.name), "commitId": `"c7"`, "historyId": "42",
+			})
+		})
+	}
+}
+
 func TestCatalogPublicationHTTP(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
 	db.SetMaxOpenConns(1)

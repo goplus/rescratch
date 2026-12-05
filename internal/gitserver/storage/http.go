@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goplus/rescratch/api/repository"
 	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 	"github.com/goplus/rescratch/model"
 )
@@ -142,9 +143,7 @@ func (h *storageHTTP) create(w http.ResponseWriter, r *http.Request, repoID stri
 }
 
 func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID string) error {
-	var body struct {
-		Objects []ObjectQuery `json:"objects"`
-	}
+	var body repository.ObjectCheckRequest
 	if !repohttp.ReadJSON(w, r, &body) {
 		return ErrInvalidArgument
 	}
@@ -207,17 +206,7 @@ func (h *storageHTTP) head(w http.ResponseWriter, r *http.Request, repoID string
 }
 
 func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID string) error {
-	var body struct {
-		Mode           model.CommitMode `json:"mode"`
-		Message        *string          `json:"message"`
-		ExpectedHead   json.RawMessage  `json:"expectedHead"`
-		ParentCommitID json.RawMessage  `json:"parentCommitId"`
-		Files          []struct {
-			Path   string `json:"path"`
-			SHA256 string `json:"sha256"`
-			Size   *int64 `json:"size"`
-		} `json:"files"`
-	}
+	var body repository.CommitRequest
 	if !repohttp.ReadJSON(w, r, &body) {
 		return ErrInvalidArgument
 	}

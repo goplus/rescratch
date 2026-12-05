@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	repositorytest "github.com/goplus/rescratch/api/repository/testdata"
 	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 	"github.com/goplus/rescratch/model"
 )
@@ -40,7 +41,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = objects.Close() })
 	const token = "test-service-token"
-	handler, err := NewHandler(objects, token, []string{"generic", "source", "target"})
+	handler, err := NewHandler(objects, token, []string{"generic", "source", "target", "contract"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +109,28 @@ func TestLocalStorageHTTP(t *testing.T) {
 		return receipt
 	}
 
+	send("PUT", "contract", nil, 201)
+	upload("contract", repositorytest.EmptySHA, "", []byte{}, 201)
+	for _, sample := range repositorytest.Exchanges {
+		w := send(sample.Method, "contract"+sample.Path, []byte(sample.Request), sample.Status)
+		got := w.Body.String()
+		if sample.Status == http.StatusCreated {
+			var receipt Receipt
+			if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || receipt.CommitID == "" {
+				t.Fatalf("missing commit ID: %s", got)
+			}
+			got = strings.ReplaceAll(got, receipt.CommitID, "commit-id")
+		}
+		if sample.Status >= 400 {
+			id := w.Header().Get("X-Request-ID")
+			if id == "" {
+				t.Fatalf("missing request ID: %s", got)
+			}
+			got = strings.ReplaceAll(got, id, "request-id")
+		}
+		repositorytest.CheckJSON(t, got, sample.Response)
+	}
+
 	w := request(handler, "PUT", "generic", "", "", "", nil, 401)
 	if w.Header().Get("WWW-Authenticate") != "Bearer" {
 		t.Fatal("missing Bearer challenge")
@@ -156,11 +179,14 @@ func TestLocalStorageHTTP(t *testing.T) {
 		{"object in missing repo", "GET", "source/objects/" + oldFile.SHA256, "", 404, "REPO_NOT_FOUND"},
 		{"invalid digest", "GET", "generic/objects/not-a-digest", "", 400, "INVALID_ARGUMENT"},
 		{"unknown check field", "POST", "generic/objects/check", `{"objects":[],"extra":true}`, 400, "INVALID_ARGUMENT"},
+		{"null queries", "POST", "generic/objects/check", `{"objects":null}`, 400, "INVALID_ARGUMENT"},
+		{"missing queries", "POST", "generic/objects/check", `{}`, 400, "INVALID_ARGUMENT"},
 		{"invalid check digest", "POST", "generic/objects/check", `{"objects":[{"algorithm":"md5","digest":"bad"}]}`, 400, "INVALID_ARGUMENT"},
 		{"check in missing repo", "POST", "source/objects/check", `{"objects":[]}`, 404, "REPO_NOT_FOUND"},
 		{"missing parent field", "PUT", "generic/operations/invalid", `{"mode":"detached","files":[]}`, 400, "INVALID_ARGUMENT"},
 		{"both parent fields", "PUT", "generic/operations/invalid", `{"mode":"main","expectedHead":null,"parentCommitId":null,"files":[]}`, 400, "INVALID_ARGUMENT"},
 		{"no file size", "PUT", "generic/operations/invalid", `{"mode":"detached","parentCommitId":null,"files":[{"path":"file","sha256":"` + oldFile.SHA256 + `"}]}`, 400, "INVALID_ARGUMENT"},
+		{"null file size", "PUT", "generic/operations/invalid", `{"mode":"detached","parentCommitId":null,"files":[{"path":"file","sha256":"` + oldFile.SHA256 + `","size":null}]}`, 400, "INVALID_ARGUMENT"},
 		{"unregistered object", "PUT", "generic/operations/unregistered", `{"mode":"detached","parentCommitId":null,"files":[{"path":"file","sha256":"` + strings.Repeat("0", 64) + `","size":0}]}`, 409, "OBJECT_REQUIRED"},
 		{"operation ID mismatch", "PUT", "generic/operations/first", `{"mode":"main","expectedHead":null,"files":[]}`, 409, "OPERATION_MISMATCH"},
 		{"stale ref", "PUT", "generic/operations/stale", `{"mode":"main","expectedHead":null,"files":[]}`, 409, "REF_CONFLICT"},

@@ -78,12 +78,18 @@ func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string
 	if !repositoryID.MatchString(operation) {
 		return "", errors.New("invalid operation ID")
 	}
-	body, err := json.Marshal(struct {
-		Mode         string                 `json:"mode"`
-		ExpectedHead *string                `json:"expectedHead"`
-		Files        []model.RepositoryFile `json:"files"`
-		Message      string                 `json:"message"`
-	}{"main", parent, files, message})
+	head, err := json.Marshal(parent)
+	if err != nil {
+		return "", err
+	}
+	request := CommitRequest{Mode: model.CommitModeMain, ExpectedHead: head, Message: &message}
+	if files != nil {
+		request.Files = make([]CommitFile, len(files))
+		for i, file := range files {
+			request.Files[i] = CommitFile{Path: file.Path, SHA256: file.SHA256, Size: &files[i].Size}
+		}
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +97,7 @@ func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string
 	if err != nil {
 		return "", err
 	}
-	var receipt struct{ OperationID, CommitID string }
+	var receipt CommitReceipt
 	if err = decodeSnapshotResponse(resp, &receipt); err != nil {
 		return "", err
 	}

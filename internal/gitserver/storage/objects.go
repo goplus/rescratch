@@ -18,6 +18,7 @@ import (
 
 	"github.com/lib/pq"
 
+	"github.com/goplus/rescratch/api/repository"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -46,25 +47,13 @@ type objectBackend interface {
 
 func (s *Objects) Close() error { return s.backend.close() }
 
-type ObjectQuery struct {
-	Algorithm model.HashAlgorithm `json:"algorithm"`
-	Digest    string              `json:"digest"`
-}
-
-type AvailableObject struct {
-	ObjectQuery
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-}
-
-type ObjectCheck struct {
-	Available []AvailableObject `json:"available"`
-	Missing   []ObjectQuery     `json:"missing"`
-}
+type ObjectQuery = repository.ObjectQuery
+type AvailableObject = repository.AvailableObject
+type ObjectCheck = repository.ObjectCheckResponse
 
 const maxCheckObjects = 256
 
-func (q ObjectQuery) valid() bool {
+func validObjectQuery(q ObjectQuery) bool {
 	return (q.Algorithm == model.HashAlgorithmMD5 && md5Pattern.MatchString(q.Digest)) ||
 		(q.Algorithm == model.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
 }
@@ -75,7 +64,7 @@ func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuer
 		return ObjectCheck{}, ErrInvalidArgument
 	}
 	for _, query := range queries {
-		if !query.valid() {
+		if !validObjectQuery(query) {
 			return ObjectCheck{}, ErrInvalidArgument
 		}
 	}

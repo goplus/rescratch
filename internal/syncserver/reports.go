@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	api "github.com/goplus/rescratch/api/sync"
 )
 
 const runSummaryProjection = `SELECT jsonb_strip_nulls(jsonb_build_object(
@@ -49,20 +50,10 @@ const requestStatsSQL = `SELECT EXISTS(SELECT 1 FROM sync.collection_runs WHERE 
  COALESCE(sum(response_bytes),0) bytes,count(*) FILTER(WHERE retry_number>0) retries
  FROM sync.request_attempts WHERE run_id=$1::uuid GROUP BY endpoint_kind) groups),'[]'::jsonb)`
 
-type cursor struct {
-	Version  int        `json:"v"`
-	Resource string     `json:"resource"`
-	RunID    string     `json:"runId,omitempty"`
-	Status   string     `json:"status,omitempty"`
-	At       *time.Time `json:"at,omitempty"`
-	BeforeID string     `json:"beforeId,omitempty"`
-	AfterID  int64      `json:"afterId,omitempty"`
-}
-type page struct {
-	Items      []json.RawMessage `json:"items"`
-	Limit      int               `json:"limit"`
-	NextMarker string            `json:"nextMarker,omitempty"`
-}
+type cursor = api.ReportCursor
+
+// Keep the stored receipt and PostgreSQL timestamps in their original wire format.
+type page = api.ReportPage[json.RawMessage]
 
 var errMarker = errors.New("invalid marker")
 
@@ -188,17 +179,14 @@ func (s Service) results(ctx context.Context, q url.Values, id string) (page, er
 	}
 	return out, nil
 }
-func (s Service) stats(ctx context.Context, id string) (any, error) {
+func (s Service) stats(ctx context.Context, id string) (api.RequestStatsReport[json.RawMessage], error) {
+	out := api.RequestStatsReport[json.RawMessage]{RunID: id}
 	var exists bool
-	var raw []byte
-	if err := s.DB.QueryRowContext(ctx, requestStatsSQL, id).Scan(&exists, &raw); err != nil {
-		return nil, err
+	if err := s.DB.QueryRowContext(ctx, requestStatsSQL, id).Scan(&exists, &out.Items); err != nil {
+		return out, err
 	}
 	if !exists {
-		return nil, sql.ErrNoRows
+		return out, sql.ErrNoRows
 	}
-	return struct {
-		RunID string          `json:"runId"`
-		Items json.RawMessage `json:"items"`
-	}{id, raw}, nil
+	return out, nil
 }

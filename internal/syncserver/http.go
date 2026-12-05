@@ -157,7 +157,7 @@ func unauthorized(w http.ResponseWriter) {
 	failure(w, 401, "UNAUTHENTICATED", "valid service token required")
 }
 func failure(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]string{"code": code, "message": message, "requestId": w.Header().Get("X-Request-ID")})
+	writeJSON(w, status, api.ErrorResponse{Code: code, Message: message, RequestID: w.Header().Get("X-Request-ID")})
 }
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

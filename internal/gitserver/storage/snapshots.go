@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/api/repository"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -35,13 +36,7 @@ type SnapshotRequest struct {
 	Files          []model.RepositoryFile
 }
 
-type Receipt struct {
-	OperationID      string  `json:"operationId"`
-	CommitID         string  `json:"commitId"`
-	TreeDigest       string  `json:"treeDigest"`
-	Ref              *string `json:"ref"`
-	PreviousCommitID *string `json:"previousCommitId"`
-}
+type Receipt = repository.CommitReceipt
 
 type Snapshots struct {
 	db *sql.DB

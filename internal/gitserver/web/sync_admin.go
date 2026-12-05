@@ -50,7 +50,7 @@ func (s *SyncReports) get(ctx context.Context, suffix string, q url.Values, resu
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound && suffix != "" {
-		var body struct{ Code string }
+		var body syncapi.ErrorResponse
 		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil && body.Code == "COLLECTION_RUN_NOT_FOUND" {
 			return ErrCollectionRunNotFound
 		}

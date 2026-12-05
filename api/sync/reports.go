@@ -1,0 +1,100 @@
+package syncapi
+
+import (
+	"time"
+
+	"github.com/goplus/rescratch/api/catalog"
+)
+
+// CollectionControlEventResponse 将内部控制事件转换为消费侧命名。
+type CollectionControlEventResponse struct {
+	At          *time.Time `json:"at,omitempty"`
+	Action      string     `json:"action"`
+	Reason      string     `json:"reason"`
+	PreviousRPS *float64   `json:"previousRps,omitempty"`
+	NewRPS      *float64   `json:"newRps,omitempty"`
+}
+
+// CollectionRunSummaryResponse 的项目状态计数来自逐项运行记录。
+type CollectionRunSummaryResponse struct {
+	RunID                  string                           `json:"runId"`
+	ConfigSHA256           *string                          `json:"configSha256"`
+	ConfiguredProjectCount int64                            `json:"configuredProjectCount"`
+	Status                 string                           `json:"status"`
+	StartedAt              time.Time                        `json:"startedAt"`
+	FinishedAt             *time.Time                       `json:"finishedAt,omitempty"`
+	PendingCount           int64                            `json:"pendingCount"`
+	CollectingCount        int64                            `json:"collectingCount"`
+	CompleteCount          int64                            `json:"completeCount"`
+	PartialCount           int64                            `json:"partialCount"`
+	InaccessibleCount      int64                            `json:"inaccessibleCount"`
+	FailedCount            int64                            `json:"failedCount"`
+	ThrottleCount          int64                            `json:"throttleCount"`
+	PauseCount             int64                            `json:"pauseCount"`
+	PhaseCounts            map[string]int64                 `json:"phaseCounts,omitempty"`
+	ControlEvents          []CollectionControlEventResponse `json:"controlEvents"`
+}
+
+type MissingAsset struct {
+	MD5Ext string `json:"md5ext"`
+	Reason string `json:"reason"`
+}
+
+// CollectionRunItemResponse 供读取方解析当轮的结果。服务端直接返回已保存的回执 JSON。
+type CollectionRunItemResponse struct {
+	ProjectID         int64            `json:"projectId"`
+	Status            string           `json:"status"`
+	VersionID         string           `json:"versionId,omitempty"`
+	MissingAssetCount int32            `json:"missingAssetCount"`
+	MissingAssets     []MissingAsset   `json:"missingAssets"`
+	Phase             *string          `json:"phase"`
+	Receipt           *catalog.Receipt `json:"receipt,omitempty"`
+	AttemptCount      int32            `json:"attemptCount"`
+	ErrorCode         string           `json:"errorCode,omitempty"`
+	StartedAt         *time.Time       `json:"startedAt,omitempty"`
+	FinishedAt        *time.Time       `json:"finishedAt,omitempty"`
+}
+
+// RunRequestStatsItemResponse 的未知分位数显式返回 null，真实零保留。
+type RunRequestStatsItemResponse struct {
+	EndpointKind   string `json:"endpointKind"`
+	RequestCount   int64  `json:"requestCount"`
+	Status2xxCount int64  `json:"status2xxCount"`
+	Status404Count int64  `json:"status404Count"`
+	Status429Count int64  `json:"status429Count"`
+	Status5xxCount int64  `json:"status5xxCount"`
+	FirstByteP50Ms *int64 `json:"firstByteP50Ms"`
+	FirstByteP95Ms *int64 `json:"firstByteP95Ms"`
+	DurationP50Ms  *int64 `json:"durationP50Ms"`
+	DurationP95Ms  *int64 `json:"durationP95Ms"`
+	ResponseBytes  int64  `json:"responseBytes"`
+	RetryCount     int64  `json:"retryCount"`
+}
+
+type RequestStatsReport[Items any] struct {
+	RunID string `json:"runId"`
+	Items Items  `json:"items"`
+}
+
+// ReportCursor 是不透明分页标记编码前的内容。校验和查询由各端实现。
+type ReportCursor struct {
+	Version  int        `json:"v"`
+	Resource string     `json:"resource"`
+	RunID    string     `json:"runId,omitempty"`
+	Status   string     `json:"status,omitempty"`
+	At       *time.Time `json:"at,omitempty"`
+	BeforeID string     `json:"beforeId,omitempty"`
+	AfterID  int64      `json:"afterId,omitempty"`
+}
+
+type ReportPage[T any] struct {
+	Items      []T    `json:"items"`
+	Limit      int    `json:"limit"`
+	NextMarker string `json:"nextMarker,omitempty"`
+}
+
+type ErrorResponse struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"requestId"`
+}

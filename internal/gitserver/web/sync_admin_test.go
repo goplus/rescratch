@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -20,6 +22,10 @@ func TestAdminReportsThroughSync(t *testing.T) {
 	const publicToken = "web-admin-test-token"
 	const readToken = "sync-read-test-token"
 	db := testpostgres.New(t, "../../../migrations")
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("SET TIME ZONE 'UTC'"); err != nil {
+		t.Fatal(err)
+	}
 	syncHandler, err := syncserver.NewHandler(syncserver.Service{DB: db, MaxProjects: 3, Workers: 1, RPS: 1}, "scheduler-test-token", readToken)
 	if err != nil {
 		t.Fatal(err)
@@ -41,8 +47,8 @@ func TestAdminReportsThroughSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO sync.collection_run_results(run_id,project_id,status,phase,finished_at,receipt_json)
- VALUES($1,20,'complete','publishing',now(),'{"publicationId":"publish-20","projectId":20,"commitId":"fixed","filesComplete":true}'),
- ($1,40,'complete','publishing',now(),NULL),($1,60,'pending',NULL,NULL,NULL)`, recent); err != nil {
+ VALUES($1,20,'complete','publishing','2026-01-03 04:05:06.000123+00','{"publicationId":"publish-20","projectId":20,"commitId":"fixed","filesComplete":true}'),
+ ($1,40,'complete','publishing','2026-01-03 04:05:06.000123+00',NULL),($1,60,'pending',NULL,NULL,NULL)`, recent); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO sync.request_attempts(run_id,project_id,endpoint_kind,target_identifier,requested_at,duration_ms,http_status,retry_number,succeeded)
@@ -86,6 +92,7 @@ func TestAdminReportsThroughSync(t *testing.T) {
 			t.Fatalf("private field in public report: %s", w.Body)
 		}
 	}
+	checkReportSamples(t, syncHandler, h, readToken, publicToken)
 	var first, second api.ListCollectionRunsResponse
 	decode("?limit=1", &first)
 	if len(first.Items) != 1 || first.Items[0].RunID != recent || first.Items[0].ConfigSHA256 != nil || first.Limit != 1 || first.NextMarker == "" {
@@ -137,6 +144,62 @@ func TestAdminReportsThroughSync(t *testing.T) {
 		assertError(t, get(resource, readToken), 401, "UNAUTHENTICATED")
 		assertError(t, get(resource, "authenticated-viewer"), 403, "PERMISSION_DENIED")
 		assertError(t, get(resource, publicToken), 503, "SERVICE_UNAVAILABLE")
+	}
+}
+
+// The private service emits the stored receipt and timestamp. The public Web
+// surface projects that same report onto its existing receipt and time types.
+func checkReportSamples(t *testing.T, private, public http.Handler, readToken, adminToken string) {
+	t.Helper()
+	var samples []struct {
+		Name, Path, Code string
+		Status           int
+		Body, WebBody    json.RawMessage
+	}
+	fixture, err := os.ReadFile("../../../api/sync/testdata/reports.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(fixture, &samples); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range samples {
+		for _, endpoint := range []struct {
+			name, base, token string
+			h                 http.Handler
+			want              json.RawMessage
+		}{
+			{"sync", syncapi.RunsPath, readToken, private, sample.Body},
+			{"web", "/api/v1/admin/collection-runs", adminToken, public, sample.WebBody},
+		} {
+			t.Run(sample.Name+"/"+endpoint.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, endpoint.base+sample.Path, nil)
+				req.Header.Set("Authorization", "Bearer "+endpoint.token)
+				out := httptest.NewRecorder()
+				endpoint.h.ServeHTTP(out, req)
+				if out.Code != sample.Status {
+					t.Fatalf("status %d, want %d: %s", out.Code, sample.Status, out.Body)
+				}
+				if sample.Code != "" {
+					var failure syncapi.ErrorResponse
+					if err := json.Unmarshal(out.Body.Bytes(), &failure); err != nil || failure.Code != sample.Code || failure.RequestID == "" || failure.RequestID != out.Header().Get("X-Request-ID") {
+						t.Fatalf("invalid error: %s", out.Body)
+					}
+					return
+				}
+				expected := endpoint.want
+				if len(expected) == 0 {
+					expected = sample.Body
+				}
+				var got, want any
+				if err := json.Unmarshal(expected, &want); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(out.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("got %s; want %s", out.Body, expected)
+				}
+			})
+		}
 	}
 }
 

@@ -11,9 +11,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
+	syncapi "github.com/goplus/rescratch/api/sync"
 	api "github.com/goplus/rescratch/api/web"
 )
 
@@ -100,16 +100,6 @@ func (s *server) unauthenticated(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, 401, "UNAUTHENTICATED", "valid bearer token required")
 }
 
-type runCursor struct {
-	Version  int        `json:"v"`
-	Resource string     `json:"resource"`
-	RunID    string     `json:"runId,omitempty"`
-	Status   string     `json:"status,omitempty"`
-	At       *time.Time `json:"at,omitempty"`
-	BeforeID string     `json:"beforeId,omitempty"`
-	AfterID  int64      `json:"afterId,omitempty"`
-}
-
 func parsePageLimit(raw string, present bool) (int, error) {
 	if !present {
 		return 50, nil
@@ -120,8 +110,8 @@ func parsePageLimit(raw string, present bool) (int, error) {
 	}
 	return n, nil
 }
-func decodeRunCursor(raw string) (runCursor, error) {
-	var c runCursor
+func decodeRunCursor(raw string) (syncapi.ReportCursor, error) {
+	var c syncapi.ReportCursor
 	if len(raw) > 4096 {
 		return c, errors.New("marker too long")
 	}

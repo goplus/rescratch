@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/goplus/rescratch/api/archiveerr"
+	"github.com/goplus/rescratch/model"
 )
 
 type RepositoryClient struct {
@@ -120,13 +121,8 @@ func (a RepositoryClient) EnsureRepo(ctx context.Context, repo string) error {
 }
 
 func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
-	type query struct {
-		Algorithm string `json:"algorithm"`
-		Digest    string `json:"digest"`
-	}
-	body, err := json.Marshal(struct {
-		Objects []query `json:"objects"`
-	}{[]query{{algorithm, digest}}})
+	want := ObjectQuery{Algorithm: model.HashAlgorithm(algorithm), Digest: digest}
+	body, err := json.Marshal(ObjectCheckRequest{Objects: []ObjectQuery{want}})
 	if err != nil {
 		return Object{}, false, err
 	}
@@ -150,20 +146,13 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 	if len(data) > maxCheckResponseBytes {
 		return Object{}, false, errors.New("Storage object check response exceeds read limit")
 	}
-	var result struct {
-		Available []struct {
-			query
-			Object
-		} `json:"available"`
-		Missing []query `json:"missing"`
-	}
+	var result ObjectCheckResponse
 	if err := json.Unmarshal(data, &result); err != nil {
 		return Object{}, false, errors.New("invalid Storage object check response")
 	}
-	want := query{algorithm, digest}
 	if len(result.Available) == 1 && len(result.Missing) == 0 {
 		item := result.Available[0]
-		if item.query == want && objectDigest.MatchString(item.SHA256) && item.Size >= 0 &&
+		if item.ObjectQuery == want && objectDigest.MatchString(item.SHA256) && item.Size >= 0 &&
 			(algorithm != "sha256" || item.SHA256 == digest) {
 			return item.Object, true, nil
 		}
@@ -224,9 +213,4 @@ func (a RepositoryClient) Upload(ctx context.Context, repo string, object Object
 		return nil
 	}
 	return storageStatus("object upload", resp.StatusCode)
-}
-
-type Object struct {
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
 }

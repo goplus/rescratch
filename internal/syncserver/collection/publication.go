@@ -111,7 +111,7 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 		return err
 	}
 	p.RequestSummary = &summary
-	body, err := marshalPublication(p)
+	body, err := catalog.MarshalPublication(p)
 	if err != nil {
 		return err
 	}
@@ -140,19 +140,4 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 		return err
 	}
 	return s.replay(ctx, run, id)
-}
-
-func marshalPublication(p catalog.Publication) ([]byte, error) {
-	if p.Snapshot == nil || p.Snapshot.Kind != "replace" {
-		return json.Marshal(p)
-	}
-	// A null expectedHead explicitly asserts that a new repository has no main head.
-	snapshot := struct {
-		*catalog.Snapshot
-		ExpectedHead *string `json:"expectedHead"`
-	}{p.Snapshot, p.Snapshot.ExpectedHead}
-	return json.Marshal(struct {
-		*catalog.Publication
-		Snapshot any `json:"snapshot"`
-	}{&p, snapshot})
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	repositorytest "github.com/goplus/rescratch/api/repository/testdata"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -156,6 +157,52 @@ func TestCommitMainValidatesReceipt(t *testing.T) {
 			got, err := c.CommitMain(t.Context(), "r", "op", nil, []model.RepositoryFile{}, "save")
 			if (err == nil) != tc.valid || tc.valid && got != "c" || !tc.valid && got != "" {
 				t.Fatalf("unexpected commit=%q err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestRepositoryProtocolExamples(t *testing.T) {
+	for _, sample := range repositorytest.Exchanges {
+		t.Run(sample.Name, func(t *testing.T) {
+			client := snapshotClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != sample.Method || r.URL.Path != "/internal/v1/repos/r"+sample.Path {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				repositorytest.CheckJSON(t, string(body), sample.Request)
+				w.WriteHeader(sample.Status)
+				io.WriteString(w, sample.Response)
+			})
+			switch sample.Path {
+			case "/objects/check":
+				got, found, err := client.Check(t.Context(), "r", "sha256", repositorytest.EmptySHA)
+				if err != nil || !found || got != (Object{SHA256: repositorytest.EmptySHA, Size: 0}) {
+					t.Fatalf("check: object=%+v, found=%t, err=%v", got, found, err)
+				}
+			case "/operations/invalid", "/operations/stale":
+				var files []model.RepositoryFile
+				var parent *string
+				code := "INVALID_ARGUMENT"
+				if sample.Path == "/operations/stale" {
+					files, parent, code = []model.RepositoryFile{}, new("older"), "REF_CONFLICT"
+				}
+				op := strings.TrimPrefix(sample.Path, "/operations/")
+				_, err := client.CommitMain(t.Context(), "r", op, parent, files, "")
+				if err == nil || !strings.Contains(err.Error(), code) {
+					t.Fatalf("expected %s, got %v", code, err)
+				}
+			case "/operations/first":
+				files := []model.RepositoryFile{{Path: "empty", SHA256: repositorytest.EmptySHA, Size: 0}}
+				commit, err := client.CommitMain(t.Context(), "r", "first", nil, files, "")
+				if err != nil || commit != "commit-id" {
+					t.Fatalf("commit=%q err=%v", commit, err)
+				}
+			default:
+				t.Fatal("unknown exchange")
 			}
 		})
 	}
