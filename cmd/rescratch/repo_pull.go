@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/goplus/rescratch/api/repository"
+	"github.com/goplus/rescratch/model"
 )
 
 func localRepoPath(path string) (string, error) {
@@ -39,6 +40,10 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 	if err != nil {
 		return err
 	}
+	return installRepositorySnapshot(ctx, client, w, *head, files)
+}
+
+func installRepositorySnapshot(ctx context.Context, client repository.RepositoryClient, w *repoWorktree, head string, files []model.RepositoryFile) error {
 	local, err := workingFiles()
 	if err != nil {
 		return err
@@ -117,7 +122,7 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 			return fmt.Errorf("文件大小超限: %s", f.Path)
 		}
 		tmp := filepath.Join(stage, fmt.Sprint(i))
-		body, err := client.OpenFile(ctx, w.Repo, *head, f.Path)
+		body, err := client.OpenFile(ctx, w.Repo, head, f.Path)
 		if err != nil {
 			return err
 		}
@@ -164,6 +169,6 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 			return err
 		}
 	}
-	w.Commit, w.Files = head, files
+	w.Commit, w.Files = &head, files
 	return w.save(ctx)
 }

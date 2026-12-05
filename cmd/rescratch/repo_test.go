@@ -179,7 +179,7 @@ func TestStandaloneRepository(t *testing.T) {
 	}
 	t.Chdir(firstDir)
 	remove("empty")
-	call("push", "-m", "delete tracked file")
+	latest := strings.TrimSpace(call("push", "-m", "delete tracked file"))
 	t.Chdir(secondDir)
 	call("pull")
 	if _, err := os.Stat("empty"); !errors.Is(err, fs.ErrNotExist) {
@@ -202,7 +202,7 @@ func TestStandaloneRepository(t *testing.T) {
 		t.Chdir(firstDir)
 		remove("README.TXT")
 		put("readme.txt", "renamed text")
-		call("push", "-m", "rename README")
+		latest = strings.TrimSpace(call("push", "-m", "rename README"))
 		t.Chdir(secondDir)
 		call("pull")
 		if status := call("status"); status != "" {
@@ -214,6 +214,29 @@ func TestStandaloneRepository(t *testing.T) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
+	t.Run("init from the existing remote head", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		put("hello #.txt", "keep local work")
+		reject("init", "--repo", "demo")
+		if got, err := os.ReadFile("hello #.txt"); err != nil || string(got) != "keep local work" {
+			t.Fatalf("init overwrote an existing file: %q, %v", got, err)
+		}
+		remove("hello #.txt")
+		call("init", "--repo", "demo")
+		if status := call("status"); status != "" {
+			t.Fatalf("initialized worktree has changes: %q", status)
+		}
+		if got := strings.TrimSpace(call("push", "-m", "unchanged")); got != latest {
+			t.Fatalf("unchanged push = %s, want %s", got, latest)
+		}
+		put("hello #.txt", "edited after init")
+		pushed := strings.TrimSpace(call("push", "-m", "edit after init"))
+		var parent string
+		if err := db.QueryRow("SELECT parent_commit_id FROM mirror.repository_commits WHERE repo_id='demo' AND commit_id=$1", pushed).Scan(&parent); err != nil || parent != latest {
+			t.Fatalf("parent of %s = %s, want %s (%v)", pushed, parent, latest, err)
+		}
+	})
+
 	var runs int
 	if err := db.QueryRow("SELECT count(*) FROM sync.collection_runs").Scan(&runs); err != nil || runs != 0 {
 		t.Fatalf("sync runs = %d, %v", runs, err)

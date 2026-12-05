@@ -80,13 +80,30 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 		if repo == "" {
 			return invalid("init 需要 --repo")
 		}
-		if _, err := client.Head(ctx, repo); err != nil {
+		head, err := client.Head(ctx, repo)
+		if err != nil {
 			return err
+		}
+		tree := repoWorktree{Repo: repo, Files: []model.RepositoryFile{}}
+		var files []model.RepositoryFile
+		if head != nil {
+			files, err = client.Files(ctx, repo, *head)
+			if err != nil {
+				return err
+			}
 		}
 		if err := os.Mkdir(".rescratch", 0700); err != nil {
 			return fmt.Errorf("创建工作区: %w", err)
 		}
-		return (&repoWorktree{Repo: repo, Files: []model.RepositoryFile{}}).save(ctx)
+		if head == nil {
+			err = tree.save(ctx)
+		} else {
+			err = installRepositorySnapshot(ctx, client, &tree, *head, files)
+		}
+		if err != nil {
+			_ = os.Remove(".rescratch")
+		}
+		return err
 	}
 	info, err := os.Lstat(".rescratch")
 	if err != nil || !info.IsDir() {

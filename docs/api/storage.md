@@ -82,7 +82,7 @@ rescratch ls
 rescratch repo cat hello.txt
 ```
 
-`push` 输出提交编号。换一个空目录，执行 `rescratch init --repo demo` 和 `rescratch pull` 即可取回文件。用 `rescratch repo cat hello.txt --commit <提交编号>` 读取当时的内容。这些命令只访问 Storage 的仓库接口。
+`push` 输出提交编号。换一个空目录，执行 `rescratch init --repo demo` 即可取回已有文件并记录当前提交。工作区里的同名文件内容不同时，初始化会报告冲突。后续用 `rescratch pull` 同步远端更新。用 `rescratch repo cat hello.txt --commit <提交编号>` 读取当时的内容。这些命令只访问 Storage 的仓库接口。
 
 | HTTP | 稳定错误码 |
 | --- | --- |
