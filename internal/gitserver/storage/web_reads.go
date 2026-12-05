@@ -12,16 +12,32 @@ import (
 // OpenBlob opens a Catalog attachment or a legacy file without a repository mapping.
 // The caller has already selected this immutable reference from its Catalog view.
 func (s *Objects) OpenBlob(ctx context.Context, id int64) (io.ReadCloser, error) {
-	var key, encoding, status string
-	var size int64
-	err := s.snapshots.db.QueryRowContext(ctx, `SELECT object_key,byte_size,storage_encoding,verification_status FROM mirror.blobs WHERE blob_id=$1`, id).Scan(&key, &size, &encoding, &status)
+	object := indexedObject{id: id}
+	var encoding, status string
+	err := s.snapshots.db.QueryRowContext(ctx, `SELECT object_key,byte_size,storage_encoding,verification_status,last_verified_at FROM mirror.blobs WHERE blob_id=$1`, id).
+		Scan(&object.key, &object.size, &encoding, &status, &object.verifiedAt)
 	if err != nil {
 		return nil, err
 	}
 	if encoding != "identity" || status != "verified" {
 		return nil, ErrUnavailable
 	}
-	return s.backend.open(ctx, key, size)
+	file, err := s.backend.open(ctx, object.key, object.size)
+	if err != nil {
+		return nil, err
+	}
+	return &objectRead{ReadCloser: file, objects: s, object: object}, nil
+}
+
+type objectRead struct {
+	io.ReadCloser
+	objects *Objects
+	object  indexedObject
+}
+
+// MarkCorrupt records a digest failure against the verification seen when this stream opened.
+func (r *objectRead) MarkCorrupt(ctx context.Context) error {
+	return r.objects.recordObjectFailure(ctx, r.object, errObjectDigest)
 }
 
 type indexDB interface {

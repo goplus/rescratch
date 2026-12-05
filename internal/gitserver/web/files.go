@@ -198,6 +198,13 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 		reader:    &progressReader{reader: body, ctx: ctx, touch: touch},
 		remaining: ref.ByteSize,
 	}
+	if object, ok := body.(interface{ MarkCorrupt(context.Context) error }); ok {
+		reader.markCorrupt = func() {
+			markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_ = object.MarkCorrupt(markCtx)
+		}
+	}
 	if ref.ContentHash != "" {
 		switch ref.HashAlgorithm {
 		case "md5":
@@ -275,11 +282,12 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 // validatedFileReader 在确认末段的校验与 EOF 前不交出该段字节。
 // io.ReadFull/CopyN 会忽略“读够字节时的错误”，因此不能直接读取 Storage 流。
 type validatedFileReader struct {
-	digest    hash.Hash
-	expected  string
-	reader    io.Reader
-	remaining int64
-	done      bool
+	digest      hash.Hash
+	expected    string
+	reader      io.Reader
+	remaining   int64
+	done        bool
+	markCorrupt func()
 }
 
 func (r *validatedFileReader) Read(p []byte) (int, error) {
@@ -337,6 +345,10 @@ func (r *validatedFileReader) finish() error {
 
 func (r *validatedFileReader) checkDigest() error {
 	if r.digest != nil && hex.EncodeToString(r.digest.Sum(nil)) != r.expected {
+		// Writer errors and timeouts never reach digest verification.
+		if r.markCorrupt != nil {
+			r.markCorrupt()
+		}
 		return ErrStorageUnavailable
 	}
 	return nil

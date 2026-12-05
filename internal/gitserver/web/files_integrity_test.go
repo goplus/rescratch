@@ -15,10 +15,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goplus/rescratch/api/repository"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/model"
 )
 
 func TestRawConditionalRequestRequiresBlobReader(t *testing.T) {
@@ -226,6 +228,102 @@ func TestCorruptedLegacyDownloads(t *testing.T) {
 			} else if status != 200 || !errors.Is(err, io.ErrUnexpectedEOF) || len(data) == 0 || len(data) >= len(tc.raw) {
 				t.Fatalf("stream not interrupted: status=%d bytes=%d err=%v", status, len(data), err)
 			}
+			var verification string
+			if err := db.QueryRow("SELECT verification_status FROM mirror.blobs WHERE object_key=$1", tc.key).Scan(&verification); err != nil || verification != "bad_hash" {
+				t.Fatalf("legacy verification = %q, %v", verification, err)
+			}
 		})
+	}
+}
+
+func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
+	ctx := t.Context()
+	db := testpostgres.New(t, "../../../migrations")
+	snapshots := storage.NewSnapshots(db)
+	const repo, file = "integrity", "project.json"
+	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	objects, err := storage.OpenLocalObjects(snapshots, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	privateHandler, err := storage.NewHandler(objects, "private-test-token", []string{repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := httptest.NewTLSServer(privateHandler)
+	t.Cleanup(private.Close)
+	client := repository.RepositoryClient{BaseURL: private.URL, Token: "private-test-token", Client: private.Client(), MaxObjectBytes: 1 << 20}
+	raw := []byte(`{"targets":[],"padding":"` + strings.Repeat("x", 128<<10) + `"}`)
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	size := int64(len(raw))
+	upload := func() {
+		t.Helper()
+		if err := client.Upload(ctx, repo, repository.Object{SHA256: digest, Size: size}, "", bytes.NewReader(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload()
+	commit, _, err := snapshots.Commit(ctx, repo, "first", storage.SnapshotRequest{
+		Mode: model.CommitModeMain, Files: []model.RepositoryFile{{Path: file, SHA256: digest, Size: size}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, _, err := objects.OpenFile(ctx, repo, commit.CommitID, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stale.Close()
+	reader, _ := historyFixture(t)
+	reader.snapshot.Detail.Version.VersionID = digest
+	reader.snapshot.Detail.Version.ByteSize = size
+	reader.snapshot.Source = &FileReference{RepoID: repo, CommitID: commit.CommitID, Path: file, ByteSize: size,
+		VerificationStatus: "verified", HashAlgorithm: "sha256", ContentHash: digest}
+	handler, err := NewHandler(reader, false, WithBlobReader(objects))
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := httptest.NewServer(handler)
+	t.Cleanup(public.Close)
+	download := func() (int, []byte, error) {
+		t.Helper()
+		resp, err := public.Client().Get(public.URL + "/api/v1/projects/100/versions/" + digest + "/raw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, data, err
+	}
+	bad := bytes.Clone(raw)
+	bad[len(bad)-2] ^= 1
+	if err := os.WriteFile(filepath.Join(dir, "repository", digest[:2], digest), bad, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status, data, err := download(); status != 200 || !errors.Is(err, io.ErrUnexpectedEOF) || len(data) >= len(raw) {
+		t.Fatalf("damaged download: status=%d bytes=%d err=%v", status, len(data), err)
+	}
+	if _, found, err := client.Check(ctx, repo, "sha256", digest); err != nil || found {
+		t.Fatalf("object still available after mismatch: %v, %v", found, err)
+	}
+	checkStatus := func(want string) {
+		t.Helper()
+		var got string
+		if err := db.QueryRow("SELECT verification_status FROM mirror.blobs WHERE content_hash=$1", digest).Scan(&got); err != nil || got != want {
+			t.Fatalf("verification = %q, want %q (%v)", got, want, err)
+		}
+	}
+	checkStatus("bad_hash")
+	upload()
+	if err := stale.(interface{ MarkCorrupt(context.Context) error }).MarkCorrupt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkStatus("verified")
+	if status, data, err := download(); status != 200 || err != nil || !bytes.Equal(data, raw) {
+		t.Fatalf("repaired download: status=%d bytes=%d err=%v", status, len(data), err)
 	}
 }

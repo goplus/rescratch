@@ -216,7 +216,7 @@ func (s *Objects) recordObjectFailure(ctx context.Context, object indexedObject,
 	switch {
 	case errors.Is(cause, fs.ErrNotExist):
 		status = "missing"
-	case errors.Is(cause, errObjectSize):
+	case errors.Is(cause, errObjectSize), errors.Is(cause, errObjectDigest):
 		status = "bad_hash"
 	default:
 		return cause
@@ -476,15 +476,15 @@ WHERE repo.repo_id = $1`, repoID, digest).Scan(&id, &key, &size, &encoding, &sta
 	if *status != "verified" {
 		return nil, 0, ErrObjectUnverified
 	}
-	file, err := s.backend.open(ctx, *key, *size)
+	object := indexedObject{id: *id, key: *key, size: *size, verifiedAt: verifiedAt}
+	file, err := s.backend.open(ctx, object.key, object.size)
 	if err != nil {
-		object := indexedObject{id: *id, key: *key, size: *size, verifiedAt: verifiedAt}
 		if failure := s.recordObjectFailure(ctx, object, err); failure != nil {
 			return nil, 0, errors.Join(ErrUnavailable, failure)
 		}
 		return nil, 0, ErrObjectUnverified
 	}
-	return file, *size, nil
+	return &objectRead{ReadCloser: file, objects: s, object: object}, object.size, nil
 }
 
 func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename string) (io.ReadCloser, int64, error) {
