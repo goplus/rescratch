@@ -2,14 +2,14 @@
 
 ## 本地存储
 
-本地和 Kodo 后端都要求 PostgreSQL 模式，不传 `-fixture`，并要求 `-listen` 使用回环地址。默认值为 `127.0.0.1:8080`。应用[数据库迁移](../开发说明.md#安装与升级-m1-业务表)后再启动。Storage 会打开第二个可写连接池，配置的数据库用户须对 `mirror.repositories`、`mirror.repository_objects`、`mirror.repository_commits` 和 `mirror.blobs` 拥有读写所需权限，并能读取 `mirror.assets` 以核对旧素材摘要。
+本地和 Kodo 后端都要求 PostgreSQL 模式，不传 `-fixture`，并要求 `-listen` 使用回环地址。默认值为 `127.0.0.1:8080`。应用[数据库迁移](../开发说明.md#安装与升级-m1-业务表)后再启动。归档服务使用 `rescratch_git` 数据库账号。建账号和授权见[采集与归档数据库迁移](../采集与归档数据库迁移.md)和[授权脚本](../../config/service-grants.sql)。
 
-回环入口使用 HTTP，并与 Web API 共用监听器。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
+回环入口使用 HTTP，下例只启动归档接口。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
 
 用 `-storage-dir` 指定与数据库配套的本地对象目录，用 `-storage-repos` 列出允许服务令牌读写的仓库 ID。仓库 ID 用逗号分隔，两侧空格会被忽略。令牌从 `RESCRATCH_STORAGE_TOKEN` 环境变量读取。
 
 ```powershell
-go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
+go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
 ```
 
 ## Kodo 存储
@@ -17,16 +17,16 @@ go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "
 应用相同的 PostgreSQL 迁移，使用和目标 Bucket 及前缀配套的数据库。已有本地对象需要迁移字节后才能切换后端。环境变量 `QINIU_ACCESS_KEY` 和 `QINIU_SECRET_KEY` 提供 Kodo 凭据，`RESCRATCH_STORAGE_TOKEN` 提供私有 API 令牌。
 
 ```powershell
-go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-kodo-bucket xscratch -storage-kodo-region na0 -storage-kodo-prefix "<经确认的对象前缀>" -storage-repos demo
+go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-kodo-bucket xscratch -storage-kodo-region na0 -storage-kodo-prefix "<经确认的对象前缀>" -storage-repos demo
 ```
 
 对象前缀由字母、数字、连字符、下划线和分隔符 `/` 组成。上传凭证限定到单个对象键，并允许按原摘要修复。协商读取 Kodo 对象元信息，下载通过 SDK 签名的源站地址。归档前缀应保留历史对象，参见 M1 规格的保留规则。
 
-修复旧素材需要已有的 SHA-256 记录。若旧索引及其引用均缺少该摘要，上传会返回 `503 STORAGE_UNAVAILABLE`。请从原对象[回填素材的 SHA-256](../开发说明.md#回填已有素材的-sha-256)，再进行修复。
+已有仓库引用且已验证的旧素材可直接按原 MD5 查询和发布。新对象用 SHA-256 建索引；对象缺失时，可向对应的 SHA-256 地址补传原字节。
 
 ## 路由
 
-请求携带 `Authorization: Bearer <service-token>`。当同一令牌有权读写两个仓库时，目标仓库可通过对象协商复用源仓库的已验证对象。
+请求携带 `Authorization: Bearer <service-token>`。通用仓库提交使用 `RESCRATCH_STORAGE_TOKEN`；导入令牌调用 `PUT .../operations/{operationId}` 返回 `403 PERMISSION_DENIED`。导入方通过[归档成果交接](catalog.md)发布作品。当同一令牌有权读写两个仓库时，目标仓库可通过对象协商复用源仓库的已验证对象。
 
 | 方法和路径 | 行为 |
 | --- | --- |
@@ -39,7 +39,7 @@ go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-kodo-
 | `GET .../commits/{commitId}/files` | 按路径字节序返回固定快照的文件清单 |
 | `GET .../commits/{commitId}/file?path=...` | 按查询参数中 URL 编码的相对路径流式返回固定快照里的文件 |
 
-带 `X-Content-MD5` 上传时，已有的 SHA-256 仓库映射必须指向相同 MD5 的素材对象。映射冲突返回 `400 OBJECT_HASH_MISMATCH`，原引用保留。
+上传时同时校验指定的 MD5 和路径中的 SHA-256，验证成功后登记到 `blob_digests`。同一 MD5 对应多个可见 SHA-256 时返回缺失，由调用方重新提供原字节。
 
 对象上传正文和下载使用 30 秒空闲超时，持续有进度时可超过该总时长。上传正文校验结束后，后端写入和索引登记最多等待 5 分钟。
 

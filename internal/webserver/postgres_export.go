@@ -23,7 +23,10 @@ const exportPlanSQL = fileVersionCTE + `
  FROM selected v LEFT JOIN mirror.blobs b ON b.blob_id=v.project_blob_id
  LEFT JOIN LATERAL (SELECT rm.blob_id FROM mirror.raw_metadata_snapshots rm
  WHERE rm.project_id=v.project_id AND rm.observed_at<=v.first_seen_at
- ORDER BY rm.observed_at DESC LIMIT 1) meta ON true
+ AND NOT EXISTS (SELECT 1 FROM mirror.observations o WHERE rm.observed_at=v.first_seen_at
+ AND o.project_id=v.project_id AND o.version_id=v.version_id AND o.result='ok'
+ AND o.observed_at=v.first_seen_at AND o.observation_id<rm.source_observation_id)
+ ORDER BY rm.observed_at DESC,rm.source_observation_id DESC LIMIT 1) meta ON true
  LEFT JOIN mirror.blobs mb ON mb.blob_id=meta.blob_id
  LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('md5ext',va.md5ext,'status',va.status,
  'file',CASE WHEN ab.blob_id IS NULL THEN NULL ELSE jsonb_build_object('blobId',ab.blob_id,'byteSize',ab.byte_size,

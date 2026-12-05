@@ -32,8 +32,8 @@ type ProjectMetricHistory struct {
 	SourceObservationID int64      `db:"source_observation_id"` // 触发本区间的观察。
 }
 
-// RawMetadataSnapshot 对应 raw_metadata_snapshots，ProjectID、ObservedAt 为复合主键。
-// 元数据原文去除 project_token 后保存在 Kodo；仅 stats 变化时不新增快照。
+// RawMetadataSnapshot 对应 raw_metadata_snapshots，项目、时间和来源观察共同定位快照。
+// 多条观察可以引用同一份脱敏元数据文件。
 type RawMetadataSnapshot struct {
 	ProjectID           int64     `db:"project_id"`            // 所属项目 ID。
 	ObservedAt          time.Time `db:"observed_at"`           // 元数据快照观察时间。

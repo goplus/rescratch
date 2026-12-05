@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -89,7 +90,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	}
 	fixture := func(name string) (model.RepositoryFile, []byte) {
 		t.Helper()
-		raw, err := os.ReadFile(filepath.Join("../../testdata/m1/storage", name))
+		raw, err := os.ReadFile(filepath.Join("../../../testdata/m1/storage", name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,10 +125,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	binary, binaryBytes := fixture("raw.bin")
 	md5Digest := fmt.Sprintf("%x", md5.Sum(binaryBytes))
 	upload("generic", oldFile.SHA256, "", oldBytes, 201)
-	w = upload("generic", oldFile.SHA256, fmt.Sprintf("%x", md5.Sum(oldBytes)), oldBytes, 400)
-	if !strings.Contains(w.Body.String(), "OBJECT_HASH_MISMATCH") {
-		t.Fatalf("conflicting object mapping: %s", w.Body)
-	}
+	upload("generic", oldFile.SHA256, fmt.Sprintf("%x", md5.Sum(oldBytes)), oldBytes, 204)
 	upload("generic", oldFile.SHA256, "", oldBytes, 204)
 	w = upload("generic", binary.SHA256, strings.Repeat("f", 32), binaryBytes, 400)
 	if !strings.Contains(w.Body.String(), "OBJECT_HASH_MISMATCH") {
@@ -216,7 +214,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 		t.Fatalf("old manifest: %s", files.Body)
 	}
 
-	assetPath := filepath.Join(dir, "asset", md5Digest[:2], md5Digest)
+	assetPath := filepath.Join(dir, "repository", binary.SHA256[:2], binary.SHA256)
 	assetRoute := commitFile(first.CommitID, binary.Path)
 	corrupted := bytes.Clone(binaryBytes)
 	corrupted[0] ^= 1
@@ -317,8 +315,8 @@ func TestLocalStorageHTTP(t *testing.T) {
 
 	const limit = 500 * time.Millisecond
 	timedHandler := (&storageHTTP{
-		objects: objects, tokenDigest: sha256.Sum256([]byte(token)),
-		allowed: map[string]bool{"target": true}, jsonTimeout: limit,
+		objects: objects, access: repohttp.NewAccess(map[string]string{"repository": token}, []string{"target"}, nil),
+		jsonTimeout: limit,
 	}).routes()
 	original := objects.backend
 	defer func() { objects.backend = original }()
