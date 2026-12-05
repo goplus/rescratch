@@ -147,7 +147,7 @@ func TestExportColumnPrivilegesAndReadiness(t *testing.T) {
 
 const stage3TestSchema = `
 ALTER TABLE mirror.blobs ADD COLUMN blob_kind text;
-CREATE TABLE mirror.raw_metadata_snapshots(project_id bigint,observed_at timestamptz,blob_id bigint);
+CREATE TABLE mirror.raw_metadata_snapshots(project_id bigint,observed_at timestamptz,blob_id bigint,source_observation_id bigint);
 `
 
 type stage3Fixture struct {
@@ -194,7 +194,7 @@ func stage3Database(t *testing.T) (*read.Reader, *sql.Tx, stage3Fixture) {
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(ctx, `
- INSERT INTO mirror.raw_metadata_snapshots VALUES(1000,'2026-12-03T00:00:00Z',1004),(1000,'2026-12-03T02:00:00Z',303)`); err != nil {
+ INSERT INTO mirror.raw_metadata_snapshots VALUES(1000,'2026-12-03T00:00:00Z',1004,1),(1000,'2026-12-03T02:00:00Z',303,2)`); err != nil {
 		t.Fatal(err)
 	}
 	return reader, tx, f
@@ -237,6 +237,15 @@ func readZIP(t *testing.T, data []byte) map[string][]byte {
 func TestPostgreSQLExportHTTPAndConcurrentRepair(t *testing.T) {
 	reader, tx, f := stage3Database(t)
 	ctx := context.Background()
+	// A later observation at the same timestamp must not change this version's export.
+	if _, err := tx.Exec(`INSERT INTO mirror.observations(observation_id,project_id,version_id,result,observed_at)
+ VALUES(10000,1000,$1,'ok','2026-12-03T00:00:00Z');
+`, f.hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO mirror.raw_metadata_snapshots VALUES(1000,'2026-12-03T00:00:00Z',303,10001)`); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := reader.GetExportPlan(ctx, 1000, f.hash[:8], 0)
 	if err != nil {
 		t.Fatal(err)

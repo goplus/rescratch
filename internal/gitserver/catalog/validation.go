@@ -144,7 +144,7 @@ func (s *Service) validateAttachments(ctx context.Context, p api.Publication, id
 			return storage.ErrInvalidArgument
 		}
 		body, size, err := s.repository.OpenObject(ctx, p.RepoID, ref.SHA256)
-		if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrRepoNotFound) {
+		if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrRepoNotFound) || errors.Is(err, storage.ErrObjectUnverified) {
 			return storage.ErrObjectRequired
 		}
 		if err != nil {

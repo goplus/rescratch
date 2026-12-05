@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/goplus/rescratch/api/repository"
@@ -70,7 +71,10 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 			remove = append(remove, filepath.FromSlash(f.Path))
 		}
 	}
-	type install struct{ tmp, path string }
+	type install struct {
+		tmp, path       string
+		replacesTracked bool
+	}
 	var installs []install
 	for i, f := range files {
 		path, err := localRepoPath(f.Path)
@@ -84,6 +88,18 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 		}
 		if (exists != tracked) || (tracked && got != old) {
 			return fmt.Errorf("本地文件与远端变更冲突: %s", f.Path)
+		}
+		if !exists {
+			// 文件系统可能把不同大小写的路径解析到同一个文件。
+			if info, err := root.Lstat(path); err == nil && !info.IsDir() {
+				replacesRemoved := slices.ContainsFunc(remove, func(candidate string) bool {
+					previous, err := root.Lstat(candidate)
+					return err == nil && os.SameFile(info, previous)
+				})
+				if !replacesRemoved {
+					return fmt.Errorf("本地文件与远端变更冲突: %s", f.Path)
+				}
+			}
 		}
 		for parent := filepath.Dir(path); parent != "."; parent = filepath.Dir(parent) {
 			key := filepath.ToSlash(parent)
@@ -119,7 +135,7 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 		if n != f.Size || fmt.Sprintf("%x", hash.Sum(nil)) != f.SHA256 {
 			return fmt.Errorf("下载文件校验失败: %s", f.Path)
 		}
-		installs = append(installs, install{tmp, path})
+		installs = append(installs, install{tmp: tmp, path: path, replacesTracked: tracked})
 	}
 	for _, path := range remove {
 		if err := root.Remove(path); err != nil {
@@ -135,9 +151,13 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 		if err := root.MkdirAll(filepath.Dir(file.path), 0755); err != nil {
 			return err
 		}
-		if info, err := root.Lstat(file.path); err == nil && info.IsDir() {
-			if err := root.Remove(file.path); err != nil {
-				return err
+		if info, err := root.Lstat(file.path); err == nil {
+			if info.IsDir() {
+				if err := root.Remove(file.path); err != nil {
+					return err
+				}
+			} else if !file.replacesTracked {
+				return fmt.Errorf("本地文件与远端变更冲突: %s", file.path)
 			}
 		}
 		if err := root.Rename(file.tmp, file.path); err != nil {

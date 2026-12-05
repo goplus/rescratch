@@ -20,6 +20,7 @@ type versionSnapshot struct {
 	Modified                      *time.Time
 	Size                          int64
 	Missing                       []api.MissingAssetResponse
+	AssetPaths                    []string
 	MetadataID                    *int64
 	Files                         map[string]model.RepositoryFile
 }
@@ -50,8 +51,10 @@ func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history 
  'missing',CASE WHEN $3<>0 THEN e.missing_assets ELSE
  (SELECT coalesce(jsonb_agg(jsonb_build_object('md5ext',va.md5ext,'reason',va.status) ORDER BY va.md5ext),'[]')
  FROM mirror.project_version_assets va WHERE va.project_id=v.project_id AND va.version_id=v.version_id AND va.status<>'ok') END,
- 'metadataId',CASE WHEN $3<>0 THEN e.metadata_blob_id ELSE
- (SELECT o.metadata_blob_id FROM mirror.observations o WHERE o.project_id=v.project_id AND o.version_id=v.version_id AND o.commit_id=v.commit_id AND o.result='ok' ORDER BY o.observed_at,o.observation_id LIMIT 1) END)
+ 'assetPaths',CASE WHEN $3<>0 AND e.missing_assets IS NULL THEN
+ (SELECT jsonb_agg(va.md5ext ORDER BY va.md5ext) FROM mirror.project_version_assets va
+ WHERE va.project_id=v.project_id AND va.version_id=v.version_id) END,
+ 'metadataId',CASE WHEN $3<>0 THEN e.metadata_blob_id ELSE (` + versionFirstMetadata + `) END)
  FROM selected v LEFT JOIN event e ON true WHERE (CASE WHEN $3=0 THEN v.commit_id ELSE e.commit_id END) IS NOT NULL)`
 	var exists, event bool
 	var count int64
@@ -90,6 +93,12 @@ func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history 
 	source, ok := v.Files[scratch.SourcePath(v.Format)]
 	if !ok || source.SHA256 != v.Version || source.Size != v.Size {
 		return nil, errors.New("invalid archived source")
+	}
+	// 没有旧采集结果时，用固定提交核对引用素材，不套用当前版本的可用状态。
+	for _, name := range v.AssetPaths {
+		if _, found := v.Files[name]; !found {
+			v.Missing = append(v.Missing, api.MissingAssetResponse{MD5Ext: name, Reason: "missing"})
+		}
 	}
 	return &v, nil
 }

@@ -58,7 +58,7 @@ func (*Objects) VerifiedObjectsByID(ctx context.Context, tx *sql.Tx, repoID stri
 SELECT r.blob_id, r.sha256, b.byte_size
 FROM mirror.repository_objects r JOIN mirror.blobs b USING (blob_id)
 WHERE r.repo_id = $1 AND r.blob_id = ANY($2::bigint[])
-  AND b.verification_status = 'verified'`, repoID, pq.Array(ids))
+  AND b.verification_status = 'verified' AND b.storage_encoding = 'identity'`, repoID, pq.Array(ids))
 	if err != nil {
 		return nil, err
 	}

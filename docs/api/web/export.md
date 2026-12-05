@@ -63,7 +63,7 @@ X-Content-Type-Options: nosniff
 | source/project.json | 首次观察该源码时有效的脱敏非 stats 元数据快照；没有快照时省略 |
 | source/version.json | 本服务生成的版本说明，始终存在 |
 
-元数据取 `raw_metadata_snapshots.observed_at <= project_versions.first_seen_at` 的最近记录，不用当前元数据覆盖历史。上游 token 必须已由写入方移除；Web 只消费已归档并校验的对象，不接受客户端指定原始元数据或 Kodo key。source/project.json 限制 8 MiB，在写 ZIP 条目前核对大小、摘要并解析为单个 JSON 对象；拒绝任意层级的 project_token 键（含 Unicode 转义），不重新序列化安全的原始字节。这是写入侧脱敏之外的防线，源码和素材仍流式传输，不适用该元数据大小限制。
+元数据取 `raw_metadata_snapshots.observed_at <= project_versions.first_seen_at` 的最近记录，同一时刻按来源观察编号排序，截止到该版本首次出现的那条观察。显式指定 `historyId` 时取该次观察保存的元数据。上游 token 必须已由写入方移除；Web 只消费已归档并校验的对象，不接受客户端指定原始元数据或 Kodo key。source/project.json 限制 8 MiB，在写 ZIP 条目前核对大小、摘要并解析为单个 JSON 对象；拒绝任意层级的 project_token 键（含 Unicode 转义），不重新序列化安全的原始字节。这是写入侧脱敏之外的防线，源码和素材仍流式传输，不适用该元数据大小限制。
 
 source/version.json：
 

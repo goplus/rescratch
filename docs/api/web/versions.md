@@ -138,7 +138,7 @@ GET /api/v1/projects/{projectId}/history/{historyId}
 curl 'http://127.0.0.1:8080/api/v1/projects/100/history/300'
 ```
 
-返回的 missingAssets 来自该事件所属运行。即使源码 A 的素材随后补齐，第一次 A 的 observedComplete 和 missingAssets 仍保留当时值。
+返回的 missingAssets 来自触发事件的观察，已确认的旧采集结果由迁移写回。即使源码 A 的素材随后补齐，第一次 A 的 observedComplete 和 missingAssets 仍保留当时值。
 
 ## 获取源码版本详情
 
@@ -166,4 +166,4 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb'
 
 ## 当前边界
 
-历史详情读取 Catalog 中该次观察保存的属性、指标和缺件。带 `historyId` 的文件请求使用该观察记录的仓库和提交，后续补件后仍可查看当时的状态。没有采集轮次的直接导入同样可以查历史，其 `runId` 为空。
+历史详情读取 Catalog 中该次观察保存的属性、指标和缺件。带 `historyId` 的文件请求使用该观察记录的仓库和提交，后续补件后仍可查看当时的状态。旧观察有固定提交但缺少采集结果时，版本文件详情会用该提交的实际文件清单核对素材引用。没有采集轮次的直接导入同样可以查历史，其 `runId` 为空。

@@ -77,3 +77,21 @@ func TestProjectFirstSeenRequiresMetadata(t *testing.T) {
 	publishProjectObservation(t, service, earlierMetadata, metadata)
 	checkFirstSeen(earlierMetadata)
 }
+
+func TestLateMetadataKeepsLegacyTitle(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	service := New(db, nil)
+	jan2 := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	meta := &api.Metadata{ID: sampleProject, Public: new(true), Title: new("new-title")}
+	publishProjectObservation(t, service, jan2, meta)
+	// Before the service split, attributes were kept only in attribute history.
+	if _, err := db.Exec(`UPDATE mirror.observations SET attributes=NULL WHERE project_id=$1`, sampleProject); err != nil {
+		t.Fatal(err)
+	}
+	meta.Title = new("old-title")
+	publishProjectObservation(t, service, jan2.AddDate(0, 0, -1), meta)
+	var title string
+	if err := db.QueryRow(`SELECT title FROM mirror.projects WHERE project_id=$1`, sampleProject).Scan(&title); err != nil || title != "new-title" {
+		t.Fatalf("title = %s, %v", title, err)
+	}
+}

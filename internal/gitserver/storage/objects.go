@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"io/fs"
@@ -23,13 +24,14 @@ import (
 )
 
 var (
-	ErrObjectNotFound = errors.New("object not found")
-	ErrFileNotFound   = errors.New("file not found")
-	ErrHashMismatch   = errors.New("object length or digest mismatch")
-	ErrUnavailable    = errors.New("archived object unavailable")
-	errObjectSize     = errors.New("archived object size mismatch")
-	errObjectDigest   = errors.New("archived object digest mismatch")
-	md5Pattern        = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	ErrObjectNotFound   = errors.New("object not found")
+	ErrFileNotFound     = errors.New("file not found")
+	ErrHashMismatch     = errors.New("object length or digest mismatch")
+	ErrUnavailable      = errors.New("archived object unavailable")
+	ErrObjectUnverified = fmt.Errorf("archived object needs upload: %w", ErrUnavailable)
+	errObjectSize       = errors.New("archived object size mismatch")
+	errObjectDigest     = errors.New("archived object digest mismatch")
+	md5Pattern          = regexp.MustCompile(`^[a-f0-9]{32}$`)
 )
 
 type Objects struct {
@@ -179,8 +181,10 @@ ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, candidate.i
 SELECT blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
 FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
 WHERE object.repo_id = $1 AND object.sha256 = $2
-  AND blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'`,
-			repoID, candidate.SHA256).Scan(&target.id, &target.key, &target.size, &target.verifiedAt)
+  AND blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
+  AND ($3 <> 'md5' OR (blob.blob_kind='asset' AND blob.hash_algorithm='md5' AND blob.content_hash=$4)
+       OR EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$4))`,
+			repoID, candidate.SHA256, query.Algorithm, query.Digest).Scan(&target.id, &target.key, &target.size, &target.verifiedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -466,13 +470,19 @@ WHERE repo.repo_id = $1`, repoID, digest).Scan(&id, &key, &size, &encoding, &sta
 	if key == nil {
 		return nil, 0, ErrObjectNotFound
 	}
-	if *encoding != "identity" || *status != "verified" {
+	if *encoding != "identity" {
 		return nil, 0, ErrUnavailable
+	}
+	if *status != "verified" {
+		return nil, 0, ErrObjectUnverified
 	}
 	file, err := s.backend.open(ctx, *key, *size)
 	if err != nil {
 		object := indexedObject{id: *id, key: *key, size: *size, verifiedAt: verifiedAt}
-		return nil, 0, errors.Join(ErrUnavailable, s.recordObjectFailure(ctx, object, err))
+		if failure := s.recordObjectFailure(ctx, object, err); failure != nil {
+			return nil, 0, errors.Join(ErrUnavailable, failure)
+		}
+		return nil, 0, ErrObjectUnverified
 	}
 	return file, *size, nil
 }

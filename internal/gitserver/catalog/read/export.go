@@ -11,6 +11,13 @@ import (
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
+const versionFirstMetadata = `SELECT rm.blob_id FROM mirror.raw_metadata_snapshots rm
+ WHERE rm.project_id=v.project_id AND rm.observed_at<=v.first_seen_at
+ AND NOT EXISTS (SELECT 1 FROM mirror.observations o WHERE rm.observed_at=v.first_seen_at
+ AND o.project_id=v.project_id AND o.version_id=v.version_id AND o.result='ok'
+ AND o.observed_at=v.first_seen_at AND o.observation_id<rm.source_observation_id)
+ ORDER BY rm.observed_at DESC,rm.source_observation_id DESC LIMIT 1`
+
 // 一次 SQL 固定源码、当前素材状态及首次源码观察时有效的脱敏元数据快照。
 const exportPlanSQL = fileVersionCTE + `
  SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),(SELECT count(*) FROM matches),
@@ -19,9 +26,7 @@ const exportPlanSQL = fileVersionCTE + `
  'source',v.project_blob_id,'byteSize',v.byte_size,'metadata',meta.blob_id,
  'assets',COALESCE(a.items,'[]'::jsonb))
  FROM selected v
- LEFT JOIN LATERAL (SELECT rm.blob_id FROM mirror.raw_metadata_snapshots rm
- WHERE rm.project_id=v.project_id AND rm.observed_at<=v.first_seen_at
- ORDER BY rm.observed_at DESC LIMIT 1) meta ON true
+ LEFT JOIN LATERAL (` + versionFirstMetadata + `) meta ON true
  LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('md5ext',va.md5ext,'status',va.status,
  'file',asset.blob_id) ORDER BY va.md5ext) items
  FROM mirror.project_version_assets va LEFT JOIN mirror.assets asset ON asset.md5ext=va.md5ext

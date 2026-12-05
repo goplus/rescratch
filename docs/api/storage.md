@@ -4,12 +4,12 @@
 
 本地和 Kodo 后端都要求 PostgreSQL 模式，不传 `-fixture`，并要求 `-listen` 使用回环地址。默认值为 `127.0.0.1:8080`。应用[数据库迁移](../开发说明.md#安装与升级-m1-业务表)后再启动。归档服务使用 `rescratch_git` 数据库账号。建账号和授权见[采集与归档数据库迁移](../采集与归档数据库迁移.md)和[授权脚本](../../config/service-grants.sql)。
 
-回环入口使用 HTTP，并与 Web API 共用监听器。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
+回环入口使用 HTTP，下例只启动归档接口。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
 
 用 `-storage-dir` 指定与数据库配套的本地对象目录。Git Server 使用 `RESCRATCH_STORAGE_TOKEN` 校验 Sync 和普通仓库命令的请求。需要通用仓库操作或本地作品导入时，用 `-storage-repos` 列出仓库 ID，以逗号分隔。
 
 ```powershell
-go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
+go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
 ```
 
 只运行作品归档时，可以省略 `-storage-repos`。升级后，即使原名单只列了 `demo`，持有服务令牌的程序也能归档新发现的作品。通用仓库操作仍按原名单授权。
@@ -26,7 +26,7 @@ go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-dir "
 应用相同的 PostgreSQL 迁移，使用和目标 Bucket 及前缀配套的数据库。已有本地对象需要迁移字节后才能切换后端。环境变量 `QINIU_ACCESS_KEY` 和 `QINIU_SECRET_KEY` 提供 Kodo 凭据，`RESCRATCH_STORAGE_TOKEN` 提供私有 API 令牌。
 
 ```powershell
-go run ./cmd/rescratch-server -config config/rescratch.local.yaml -storage-kodo-bucket xscratch -storage-kodo-region na0 -storage-kodo-prefix "<经确认的对象前缀>" -storage-repos demo
+go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-kodo-bucket xscratch -storage-kodo-region na0 -storage-kodo-prefix "<经确认的对象前缀>" -storage-repos demo
 ```
 
 对象前缀由字母、数字、连字符、下划线和分隔符 `/` 组成。上传凭证限定到单个对象键，并允许按原摘要修复。协商读取 Kodo 对象元信息，下载通过 SDK 签名的源站地址。归档前缀应保留历史对象，参见 M1 规格的保留规则。

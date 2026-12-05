@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,7 +30,8 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	const id = 382035329
 	repo := catalog.RepoID(id)
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	dir := t.TempDir()
+	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +172,26 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM mirror.repository_commits").Scan(&commits); err != nil || commits != 1 {
 		t.Fatalf("second run commits=%d: %v", commits, err)
 	}
+	t.Run("restore a missing archived thumbnail", func(t *testing.T) {
+		before := upstream.Load()
+		var thumbKey string
+		err := db.QueryRowContext(ctx, "SELECT object_key FROM mirror.blobs WHERE storage_sha256=$1", objectOf(thumb.Bytes()).SHA256).Scan(&thumbKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(dir, thumbKey)); err != nil {
+			t.Fatal(err)
+		}
+		run := submit()
+		if err := newWorker(workerToken).Run(ctx, run, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		err = db.QueryRowContext(ctx, "SELECT status FROM sync.collection_run_results WHERE run_id=$1 AND receipt_json IS NOT NULL", run).Scan(&status)
+		if err != nil || status != "complete" || upstream.Load() != before+2 {
+			t.Fatalf("thumbnail recovery status=%q requests=%d: %v", status, upstream.Load()-before, err)
+		}
+	})
 	t.Run("repository outside import token scope", func(t *testing.T) {
 		run := submit()
 		if _, err := db.ExecContext(ctx, `INSERT INTO sync.collection_run_results(run_id,project_id,status) VALUES($1,1,'pending')`, run); err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -48,9 +49,12 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	src := upload("project.json", original, "")
 	assetMD5 := fmt.Sprintf("%x", md5.Sum(asset))
 	name := assetMD5 + ".svg"
-	p := capi.Publication{ObservedAt: time.Now().UTC(), RepoID: repo, Result: "ok", Status: "partial",
+	firstMetadata := []byte(`{"id":100,"public":true,"title":"first"}`)
+	firstObject := upload("metadata", firstMetadata, "")
+	p := capi.Publication{ObservedAt: time.Now().UTC().Truncate(time.Microsecond), RepoID: repo, Result: "ok", Status: "partial",
 		Metadata: &capi.Metadata{ID: id, Title: new("first"), Public: new(true)}, Metrics: &capi.Metrics{Views: new(int64(2))},
-		Source: &capi.Source{Format: "scratch3_json", RepositoryFile: src}, Assets: []capi.Asset{{MD5Ext: name, Status: "missing"}},
+		RawMetadata: &capi.Object{SHA256: firstObject.SHA256, Size: firstObject.Size},
+		Source:      &capi.Source{Format: "scratch3_json", RepositoryFile: src}, Assets: []capi.Asset{{MD5Ext: name, Status: "missing"}},
 		Snapshot: &capi.Snapshot{Kind: "replace", Files: []model.RepositoryFile{src}}}
 	c := catalog.New(db, objects)
 	first, _, err := c.Publish(ctx, "import", "first", id, p)
@@ -62,6 +66,8 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	p.Status = "complete"
 	p.Metadata.Title = new("after repair")
 	p.Metrics.Views = new(int64(3))
+	metadata := upload("metadata", []byte(`{"id":100,"public":true,"title":"after repair"}`), "")
+	p.RawMetadata = &capi.Object{SHA256: metadata.SHA256, Size: metadata.Size}
 	p.Assets[0] = capi.Asset{MD5Ext: name, Status: "ok", Object: &capi.Object{SHA256: file.SHA256, Size: file.Size}}
 	p.Snapshot.ExpectedHead = first.CommitID
 	p.Snapshot.Files = append(p.Snapshot.Files, file)
@@ -123,4 +129,53 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	if _, ok := beforeFiles[name]; ok || !bytes.Equal(beforeFiles["project.json"], original) || !bytes.Equal(afterFiles["project.json"], original) || !bytes.Equal(afterFiles[name], asset) {
 		t.Fatal("archive mixed files from different commits")
 	}
+	for _, files := range []map[string][]byte{beforeFiles, afterFiles} {
+		if !bytes.Equal(files["source/project.json"], firstMetadata) {
+			t.Fatalf("wrong first-observation metadata: %s", files["source/project.json"])
+		}
+	}
+
+	t.Run("legacy observation with a fixed commit", func(t *testing.T) {
+		run := uuid.New()
+		if _, err := db.Exec("RESET ROLE"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE mirror.observations SET publisher_id=NULL, publication_id=NULL,
+			run_id=$2, missing_assets=NULL, files_complete=NULL, collection_status=NULL WHERE observation_id=$1`, first.ObservationID, run); err != nil {
+			t.Fatal(err)
+		}
+		checkMissing := func(reason string) {
+			t.Helper()
+			view := getFile(ver + at)
+			var detail api.ProjectVersionDetailResponse
+			if view.Code != 200 || json.Unmarshal(view.Body.Bytes(), &detail) != nil || detail.Version.Complete ||
+				len(detail.MissingAssets) != 1 || detail.MissingAssets[0].MD5Ext != name || detail.MissingAssets[0].Reason != reason {
+				t.Fatalf("legacy version detail: %d %s", view.Code, view.Body)
+			}
+			assertError(t, request(t, h, "GET", ver+"/export"+at), 409, "VERSION_INCOMPLETE")
+		}
+		checkMissing("missing")
+
+		if _, err := db.Exec(`INSERT INTO sync.collection_runs(run_id,config_path,configured_project_count,status,started_at,requested_rps,worker_count)
+			VALUES($1,'legacy',1,'succeeded',now(),1,1)`, run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO sync.collection_run_results
+			(run_id,project_id,status,observation_id,version_id,missing_asset_count,missing_assets,finished_at)
+			VALUES($1,$2,'partial',$3,$4,1,jsonb_build_array(jsonb_build_object('md5ext',$5::text,'reason','bad_hash')),now())`,
+			run, id, first.ObservationID, src.SHA256, name); err != nil {
+			t.Fatal(err)
+		}
+		migration, err := os.ReadFile("../../../migrations/009_legacy_observation_files.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(migration)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("SET ROLE " + role); err != nil {
+			t.Fatal(err)
+		}
+		checkMissing("bad_hash")
+	})
 }

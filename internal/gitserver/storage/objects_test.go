@@ -254,8 +254,9 @@ func TestDownloadFailurePreservesVerifiedObject(t *testing.T) {
 					return nil, observed
 				},
 			}
-			if _, _, err := objects.OpenObject(ctx, repo, digest); !errors.Is(err, ErrUnavailable) {
-				t.Fatalf("failed download: %v", err)
+			_, _, err := objects.OpenObject(ctx, repo, digest)
+			if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrObjectUnverified) != (name != "temporary timeout") {
+				t.Fatalf("wrong classification for failed download: %v", err)
 			}
 			objects.backend = original
 			body, _, err := objects.OpenObject(ctx, repo, digest)

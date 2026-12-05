@@ -185,6 +185,35 @@ func TestStandaloneRepository(t *testing.T) {
 	if _, err := os.Stat("empty"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("tracked file survived remote delete: %v", err)
 	}
+	// On case-insensitive filesystems, protect the untracked alias and still allow a tracked rename.
+	put("readme.txt", "local text")
+	if _, err := os.Stat("README.TXT"); err == nil {
+		t.Chdir(firstDir)
+		put("README.TXT", "remote text")
+		call("push", "-m", "add README")
+		t.Chdir(secondDir)
+		reject("pull")
+		if data, err := os.ReadFile("readme.txt"); err != nil || string(data) != "local text" {
+			t.Fatalf("untracked alias changed: %q %v", data, err)
+		}
+		remove("readme.txt")
+		call("pull")
+
+		t.Chdir(firstDir)
+		remove("README.TXT")
+		put("readme.txt", "renamed text")
+		call("push", "-m", "rename README")
+		t.Chdir(secondDir)
+		call("pull")
+		if status := call("status"); status != "" {
+			t.Fatalf("working tree after case-only rename: %q", status)
+		}
+		if data, err := os.ReadFile("readme.txt"); err != nil || string(data) != "renamed text" {
+			t.Fatalf("case-only rename: %q %v", data, err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
 	var runs int
 	if err := db.QueryRow("SELECT count(*) FROM sync.collection_runs").Scan(&runs); err != nil || runs != 0 {
 		t.Fatalf("sync runs = %d, %v", runs, err)
