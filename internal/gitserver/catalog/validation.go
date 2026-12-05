@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image/png"
 	"io"
 	"regexp"
 	"slices"
@@ -163,11 +162,7 @@ func (s *Service) validateAttachments(ctx context.Context, p api.Publication, id
 			return storage.ErrHashMismatch
 		}
 		if i == 0 {
-			cfg, err := png.DecodeConfig(bytes.NewReader(data))
-			if err != nil || cfg.Width > 480 || cfg.Height > 360 {
-				return storage.ErrInvalidArgument
-			}
-			if _, err = png.Decode(bytes.NewReader(data)); err != nil {
+			if _, err = scratch.CheckThumbnail(data); err != nil {
 				return storage.ErrInvalidArgument
 			}
 		} else {

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image/png"
 	"net/http"
 	"regexp"
 	"slices"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/api/archiveerr"
+	"github.com/goplus/rescratch/internal/source/scratch"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -348,11 +348,8 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 		id := strconv.FormatInt(key.project, 10)
 		out, err := c.Scratch.get(ctx, key, model.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(c.Scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", func(data []byte) string {
-				config, err := png.DecodeConfig(bytes.NewReader(data))
-				if err != nil || config.Width > 480 || config.Height > 360 {
-					return "INVALID_THUMBNAIL"
-				}
-				if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+				// 上游按内容而不是扩展名返回，PNG 与 WebP 都要接受。
+				if _, err := scratch.CheckThumbnail(data); err != nil {
 					return "INVALID_THUMBNAIL"
 				}
 				return ""
