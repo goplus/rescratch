@@ -5,9 +5,8 @@ import (
 	"database/sql"
 	"io"
 
-	"github.com/lib/pq"
-
 	"github.com/goplus/rescratch/model"
+	"github.com/lib/pq"
 )
 
 // OpenBlob opens a Catalog attachment or a legacy file without a repository mapping.

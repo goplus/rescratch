@@ -83,3 +83,13 @@ it("reads the selected event and keeps its missing assets, unknown metrics, and 
   expect(data.attributes).toBeUndefined();
   expect(data.missingAssets).toEqual([{ md5ext: "old.wav", reason: "missing" }]);
 });
+
+it("keeps legacy completeness and missing assets unknown", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    projectId: 100, event: { historyId: 4, versionId: "a".repeat(64), reason: "first_seen", observedAt: "2026-12-02T00:00:00Z", observedComplete: null },
+    missingAssets: null,
+  })));
+  const { data } = await getHistory("100", "4");
+  expect(data.event.observedComplete).toBeNull();
+  expect(data.missingAssets).toBeNull();
+});

@@ -32,7 +32,22 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, his
 		return pack.Plan{}, err
 	}
 	if v != nil {
-		return v.export(id), nil
+		plan := v.export(id)
+		if v.MetadataID != nil {
+			ids := []int64{*v.MetadataID}
+			found, err := s.storage.Describe(ctx, ids)
+			if err != nil {
+				return pack.Plan{}, err
+			}
+			info, ok := found[*v.MetadataID]
+			if !ok {
+				return pack.Plan{}, ErrArchivedObjectLost
+			}
+			meta := exportFile(info)
+			meta.Path = "source/project.json"
+			plan.Files = append(plan.Files, meta)
+		}
+		return plan, nil
 	}
 	var exists bool
 	var count int64

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	capi "github.com/goplus/rescratch/api/catalog"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/gitserver/catalog"

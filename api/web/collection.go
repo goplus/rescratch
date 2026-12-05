@@ -1,6 +1,10 @@
 package web
 
-import "time"
+import (
+	"time"
+
+	"github.com/goplus/rescratch/api/catalog"
+)
 
 // CollectionControlEventResponse 将内部控制事件转换为消费侧命名。
 type CollectionControlEventResponse struct {
@@ -27,6 +31,7 @@ type CollectionRunSummaryResponse struct {
 	FailedCount            int64                            `json:"failedCount"`
 	ThrottleCount          int64                            `json:"throttleCount"`
 	PauseCount             int64                            `json:"pauseCount"`
+	PhaseCounts            map[string]int64                 `json:"phaseCounts,omitempty"`
 	ControlEvents          []CollectionControlEventResponse `json:"controlEvents"`
 }
 
@@ -44,6 +49,8 @@ type CollectionRunItemResponse struct {
 	VersionID         string                 `json:"versionId,omitempty"`
 	MissingAssetCount int32                  `json:"missingAssetCount"`
 	MissingAssets     []MissingAssetResponse `json:"missingAssets"`
+	Phase             *string                `json:"phase"`
+	Receipt           *catalog.Receipt       `json:"receipt,omitempty"`
 	AttemptCount      int32                  `json:"attemptCount"`
 	ErrorCode         string                 `json:"errorCode,omitempty"`
 	StartedAt         *time.Time             `json:"startedAt,omitempty"`

@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 )

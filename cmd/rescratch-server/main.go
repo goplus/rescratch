@@ -17,14 +17,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lib/pq"
-
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/gitserver"
 	"github.com/goplus/rescratch/internal/gitserver/catalog"
 	read "github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/gitserver/web"
+	"github.com/lib/pq"
 )
 
 func main() {

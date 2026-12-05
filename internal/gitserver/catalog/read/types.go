@@ -55,10 +55,10 @@ type Revision struct {
 
 // FileReference 是一次业务读视图固定的对象引用，不包含 Kodo key 或临时 URL。
 type FileReference struct {
-	RepoID, CommitID, Path, SHA256 string `json:"-"`
-	BlobID                         int64  `json:"blobId"`
-	ByteSize                       int64  `json:"byteSize"`
-	VerificationStatus             string `json:"verificationStatus"`
+	RepoID, CommitID, Path, HashAlgorithm, ContentHash string `json:"-"`
+	BlobID                                             int64  `json:"blobId"`
+	ByteSize                                           int64  `json:"byteSize"`
+	VerificationStatus                                 string `json:"verificationStatus"`
 }
 
 // SourceReference 只包含 raw 定位所需信息，不加载素材清单或观察历史。

@@ -21,7 +21,6 @@ type versionSnapshot struct {
 	Size                          int64
 	Missing                       []api.MissingAssetResponse
 	MetadataID                    *int64
-	Metadata                      *pack.File
 	Files                         map[string]model.RepositoryFile
 }
 
@@ -66,27 +65,16 @@ func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history 
 	if !event {
 		return nil, ErrHistoryNotFound
 	}
+	// Versions from before repository snapshots use their original object references.
 	if raw == nil {
 		return nil, nil
-	} // A version created before repository snapshots existed.
+	}
 	var v versionSnapshot
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, err
 	}
 	if s.storage == nil {
 		return nil, ErrStorageUnavailable
-	}
-	if v.MetadataID != nil {
-		found, err := s.storage.Describe(ctx, []int64{*v.MetadataID})
-		if err != nil {
-			return nil, err
-		}
-		info, ok := found[*v.MetadataID]
-		if !ok {
-			return nil, ErrArchivedObjectLost
-		}
-		meta := exportFile(info)
-		v.Metadata = &meta
 	}
 	files, err := s.storage.ListFiles(ctx, v.Repo, v.Commit)
 	if err != nil {
@@ -111,7 +99,7 @@ func (v *versionSnapshot) file(name string) (FileReference, error) {
 	if !ok {
 		return FileReference{}, ErrAssetNotFound
 	}
-	return FileReference{RepoID: v.Repo, CommitID: v.Commit, Path: name, ByteSize: f.Size, VerificationStatus: "verified", SHA256: f.SHA256}, nil
+	return FileReference{RepoID: v.Repo, CommitID: v.Commit, Path: name, ByteSize: f.Size, VerificationStatus: "verified", HashAlgorithm: "sha256", ContentHash: f.SHA256}, nil
 }
 
 func (v *versionSnapshot) export(id int64) pack.Plan {
@@ -128,11 +116,7 @@ func (v *versionSnapshot) export(id int64) pack.Plan {
 	for _, missing := range m.MissingAssets {
 		m.Assets = append(m.Assets, missing.MD5Ext)
 	}
-	if v.Metadata != nil {
-		metadata := *v.Metadata
-		metadata.Path = "source/project.json"
-		files = append(files, metadata)
-	}
+
 	return pack.Plan{Manifest: m, Files: files}
 }
 

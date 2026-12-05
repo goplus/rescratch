@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	api "github.com/goplus/rescratch/api/web"
 )
 

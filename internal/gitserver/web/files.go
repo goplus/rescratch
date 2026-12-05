@@ -3,6 +3,7 @@ package webserver
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -197,9 +198,17 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 		reader:    &progressReader{reader: body, ctx: ctx, touch: touch},
 		remaining: ref.ByteSize,
 	}
-	if ref.SHA256 != "" {
-		reader.digest = sha256.New()
-		reader.expected = ref.SHA256
+	if ref.ContentHash != "" {
+		switch ref.HashAlgorithm {
+		case "md5":
+			reader.digest = md5.New()
+		case "sha256":
+			reader.digest = sha256.New()
+		default:
+			s.readError(w, r, ErrStorageUnavailable)
+			return
+		}
+		reader.expected = ref.ContentHash
 		reader.reader = io.TeeReader(reader.reader, reader.digest)
 	}
 	// 只预读少量字节用于签名识别，并在发送响应头前捕获首段读取失败。

@@ -11,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/lib/pq"
-
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	_ "github.com/lib/pq"
 )
 
 const queryTestData = `

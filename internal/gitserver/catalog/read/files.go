@@ -112,5 +112,5 @@ func (s *Reader) blob(ctx context.Context, id int64) (FileReference, error) {
 	if !ok {
 		return FileReference{}, ErrArchivedObjectLost
 	}
-	return FileReference{BlobID: id, ByteSize: b.Size, VerificationStatus: b.Status}, nil
+	return FileReference{BlobID: id, ByteSize: b.Size, VerificationStatus: b.Status, HashAlgorithm: b.Algorithm, ContentHash: b.Digest}, nil
 }

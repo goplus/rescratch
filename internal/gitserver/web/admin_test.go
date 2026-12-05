@@ -139,7 +139,7 @@ func TestSyncReportsProxyAndOutage(t *testing.T) {
 	}
 	path := "/api/v1/admin/collection-runs/" + run1 + "/results?status=partial&limit=1"
 	w := get(path)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"projectId":42`) || !strings.Contains(w.Body.String(), `"nextMarker":"next"`) || strings.Contains(w.Body.String(), "privateValue") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"projectId":42`) || !strings.Contains(w.Body.String(), `"phase":"publishing"`) || !strings.Contains(w.Body.String(), `"nextMarker":"next"`) || strings.Contains(w.Body.String(), "privateValue") {
 		t.Fatalf("proxied result %d %s", w.Code, w.Body)
 	}
 	upstream.Close()

@@ -20,11 +20,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
-
 	api "github.com/goplus/rescratch/api/web"
 	pack "github.com/goplus/rescratch/internal/export"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	"github.com/lib/pq"
 )
 
 const run1 = "00000000-0000-0000-0000-000000000001"

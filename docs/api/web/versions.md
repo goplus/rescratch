@@ -146,7 +146,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/history/300'
 GET /api/v1/projects/{projectId}/versions/{versionId}
 ```
 
-不接受查询参数。成功 `200 ProjectVersionDetailResponse`。hash 前缀先唯一解析，再读取同一视图下的源码摘要与素材清单；404 表示没有该版本，409 表示前缀不唯一。
+可用 `historyId` 指定历史事件。成功 `200 ProjectVersionDetailResponse`。hash 前缀先唯一解析，再读取同一视图下的源码摘要与素材清单；404 表示没有该版本，409 表示前缀不唯一。
 
 详情查询只读取页面需要的版本摘要与 assets 清单，不生成或解码各素材的对象引用映射，也不查询源码对象引用。文件下载通过独立的原件/单素材查询定位对象，HTTP 响应字段保持上述定义。
 
@@ -166,4 +166,4 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb'
 
 ## 当前边界
 
-PostgreSQL 查询基于已合并的 M1 模型，不创建表或迁移。业务查询和 HTTP 行为已用临时 PostgreSQL、测试中的对象读取器验证；Sync/Storage 的 repo/commit 映射仍待其实现合并后对接，真实历史页面与 CLI 联调另行验收。实现不从旧事件推测 Git commit，不自行读取未确定的 refs。
+历史详情读取 Catalog 中该次观察保存的属性、指标和缺件。带 `historyId` 的文件请求使用该观察记录的仓库和提交，后续补件后仍可查看当时的状态。没有采集轮次的直接导入同样可以查历史，其 `runId` 为空。
