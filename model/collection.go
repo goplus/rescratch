@@ -6,6 +6,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,11 +22,14 @@ const (
 	CollectionRunStatusCancelled CollectionRunStatus = "cancelled" // 本轮被取消。
 )
 
-// CollectionRun 对应 collection_runs，主键为 RunID。
+// CollectionRun 对应 sync.collection_runs，主键为 RunID。
 type CollectionRun struct {
+	RequestedBy            *string             `db:"requested_by"` // 提交方身份，旧轮次为空。
+	ClientRequestID        *string             `db:"client_request_id"`
+	RequestSHA256          *string             `db:"request_sha256"`           // 任务请求摘要。
 	RunID                  uuid.UUID           `db:"run_id"`                   // 本轮运行 ID。
 	ConfigPath             string              `db:"config_path"`              // 固定样本配置文件路径。
-	ConfigSHA256           string              `db:"config_sha256"`            // 配置文件内容的 SHA-256。
+	ConfigSHA256           *string             `db:"config_sha256"`            // 固定清单的原始字节摘要，无文件来源时为空。
 	ConfiguredProjectCount int32               `db:"configured_project_count"` // 本轮计划处理的项目数。
 	Status                 CollectionRunStatus `db:"status"`                   // 当前运行状态。
 	StartedAt              time.Time           `db:"started_at"`               // 本轮开始时间。
@@ -72,6 +76,11 @@ const (
 // CollectionRunResult 对应 collection_run_results，复合主键为 RunID、ProjectID。
 // ProjectID 无 projects 外键，允许为尚未成功收录的样本记录 404 或失败。
 type CollectionRunResult struct {
+	PublicationID     *string                `db:"publication_id"` // Git Server 的外部发布引用。
+	ReceiptJSON       *json.RawMessage       `db:"receipt_json"`   // 任务结算时保存的发布回执，旧记录或未取得回执时为空。
+	Phase             *string                `db:"phase"`          // 采集阶段，旧结果为空。
+	RepoID            *string                `db:"repo_id"`
+	CommitID          *string                `db:"commit_id"`
 	RunID             uuid.UUID              `db:"run_id"`              // 所属运行。
 	ProjectID         int64                  `db:"project_id"`          // Scratch 项目 ID。
 	Status            CollectionResultStatus `db:"status"`              // 本轮任务状态。

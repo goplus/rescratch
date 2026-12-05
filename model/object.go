@@ -2,6 +2,14 @@ package model
 
 import "time"
 
+// BlobDigest 是从对象原始字节校验的辅助摘要；相同 MD5 可对应不同物理对象。
+type BlobDigest struct {
+	BlobID     int64         `db:"blob_id"`
+	Algorithm  HashAlgorithm `db:"algorithm"`
+	Digest     string        `db:"digest"`
+	VerifiedAt time.Time     `db:"verified_at"`
+}
+
 // BlobKind 表示 Kodo 对象的用途。
 type BlobKind string
 

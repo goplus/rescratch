@@ -1,0 +1,229 @@
+package migrations
+
+import (
+	"database/sql"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
+)
+
+// A separate database lets the two service accounts and the legacy account authenticate independently.
+func TestServiceRoleIsolation(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set TEST_DATABASE_URL to a disposable PostgreSQL cluster")
+	}
+	adminURL, err := url.Parse(dsn)
+	if err != nil || (adminURL.Scheme != "postgres" && adminURL.Scheme != "postgresql") {
+		t.Fatal("TEST_DATABASE_URL must be a PostgreSQL URL")
+	}
+	admin := connect(t, adminURL)
+	var canCreateDB, canCreateRole bool
+	if err := admin.QueryRowContext(t.Context(), `SELECT rolsuper OR rolcreatedb, rolsuper OR rolcreaterole
+FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole); err != nil {
+		t.Fatal("check test account privileges:", err)
+	}
+	if !canCreateDB || !canCreateRole {
+		t.Skipf("service isolation requires CREATEDB and CREATEROLE; test account has CREATEDB=%t, CREATEROLE=%t", canCreateDB, canCreateRole)
+	}
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	syncRole, gitRole := "sync_"+suffix, "git_"+suffix
+	syncPassword, gitPassword := uuid.NewString(), uuid.NewString()
+	legacyRole, legacyPassword := "legacy_"+suffix, uuid.NewString()
+	for _, login := range []struct{ name, password string }{{syncRole, syncPassword}, {gitRole, gitPassword}, {legacyRole, legacyPassword}} {
+		name := pq.QuoteIdentifier(login.name)
+		if _, err := admin.ExecContext(t.Context(), "CREATE ROLE "+name+" LOGIN PASSWORD "+pq.QuoteLiteral(login.password)); err != nil {
+			t.Fatal("create test login:", err)
+		}
+		t.Cleanup(func() {
+			if _, err := admin.Exec("DROP ROLE " + name); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	database := "rescratch_roles_" + suffix
+	if _, err := admin.ExecContext(t.Context(), "CREATE DATABASE "+database); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP DATABASE " + database); err != nil {
+			t.Error(err)
+		}
+	})
+	dbURL := *adminURL
+	dbURL.Path = "/" + database
+	q := dbURL.Query()
+	q.Del("dbname")
+	dbURL.RawQuery = q.Encode()
+	owner := connect(t, &dbURL)
+	paths, err := filepath.Glob("*.sql")
+	if err != nil || len(paths) == 0 {
+		t.Fatal("find migration files:", err)
+	}
+	legacyURL := dbURL
+	legacyURL.User = url.UserPassword(legacyRole, legacyPassword)
+	legacy := connect(t, &legacyURL)
+	checkLegacy := func(t *testing.T) {
+		t.Helper()
+		for _, stmt := range []string{"SELECT * FROM mirror.collection_runs LIMIT 0", "SELECT project_id FROM mirror.crawl_state LIMIT 0"} {
+			if _, err := legacy.ExecContext(t.Context(), stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+		for _, stmt := range []string{"SELECT fail_count FROM mirror.crawl_state LIMIT 0", "UPDATE mirror.crawl_state SET fail_count=0 WHERE false"} {
+			_, err := legacy.ExecContext(t.Context(), stmt)
+			var denied *pq.Error
+			if !errors.As(err, &denied) || denied.Code != "42501" {
+				t.Fatalf("%s: expected permission denied, got %v", stmt, err)
+			}
+		}
+	}
+	for _, name := range paths {
+		if name == "006_service_boundaries.sql" {
+			role := pq.QuoteIdentifier(legacyRole)
+			if _, err := owner.ExecContext(t.Context(), "GRANT USAGE ON SCHEMA mirror TO "+role+"; GRANT SELECT ON mirror.collection_runs TO "+role+"; GRANT SELECT(project_id) ON mirror.crawl_state TO "+role); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("legacy_before_upgrade", checkLegacy)
+		}
+		if _, err := owner.ExecContext(t.Context(), migrationSQL(t, name)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+	}
+	t.Run("legacy_after_upgrade", checkLegacy)
+	grants := strings.NewReplacer("rescratch_sync", syncRole, "rescratch_git", gitRole).Replace(migrationSQL(t, "../config/service-grants.sql"))
+	if _, err := owner.ExecContext(t.Context(), grants); err != nil {
+		t.Fatal(err)
+	}
+
+	// Select one writable column from every physical table and compatibility view.
+	rows, err := owner.QueryContext(t.Context(), `SELECT n.nspname, c.relname, c.relkind = 'v', a.attname
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL (SELECT attname FROM pg_attribute
+    WHERE attrelid=CASE WHEN c.relkind='v' THEN to_regclass(format('sync.%I',c.relname)) ELSE c.oid END AND attnum>0
+    AND NOT attisdropped AND attidentity='' AND attgenerated='' ORDER BY attnum LIMIT 1) a
+WHERE n.nspname IN ('sync','mirror') AND c.relkind IN ('r','v') ORDER BY 1,2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type relation struct {
+		schema, name string
+		view         bool
+		column       string
+	}
+	var relations []relation
+	for rows.Next() {
+		var r relation
+		if err := rows.Scan(&r.schema, &r.name, &r.view, &r.column); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		relations = append(relations, r)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cross int
+	if err := owner.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_constraint k
+JOIN pg_class a ON a.oid=k.conrelid JOIN pg_class b ON b.oid=k.confrelid
+WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnamespace)
+ AND (a.relnamespace<>b.relnamespace OR NOT k.convalidated)`).Scan(&cross); err != nil || cross != 0 {
+		t.Fatalf("invalid or cross-service foreign keys: %d, %v", cross, err)
+	}
+
+	for _, tc := range []struct {
+		role, password, schema string
+		own, foreign           int
+	}{
+		{syncRole, syncPassword, "sync", 6, 15}, {gitRole, gitPassword, "mirror", 15, 6},
+	} {
+		t.Run(tc.schema, func(t *testing.T) {
+			loginURL := dbURL
+			loginURL.User = url.UserPassword(tc.role, tc.password)
+			db := connect(t, &loginURL)
+			var session, current string
+			if err := db.QueryRow("SELECT session_user,current_user").Scan(&session, &current); err != nil || session != tc.role || current != tc.role {
+				t.Fatalf("authenticated as %q/%q: %v", session, current, err)
+			}
+			var own, foreign, views int
+			for _, r := range relations {
+				table := pq.QuoteIdentifier(r.schema) + "." + pq.QuoteIdentifier(r.name)
+				col := pq.QuoteIdentifier(r.column)
+				allowed := r.schema == tc.schema && !r.view
+				switch {
+				case r.view:
+					views++
+				case allowed:
+					own++
+				default:
+					foreign++
+				}
+				// Zero-row writes exercise all four permissions without supplying business records.
+				for _, stmt := range []string{"SELECT 1 FROM " + table + " WHERE false",
+					"INSERT INTO " + table + " (" + col + ") SELECT NULL WHERE false",
+					"UPDATE " + table + " SET " + col + "=DEFAULT WHERE false", "DELETE FROM " + table + " WHERE false"} {
+					_, err := db.ExecContext(t.Context(), stmt)
+					var denied *pq.Error
+					if allowed && err != nil || !allowed && (!errors.As(err, &denied) || denied.Code != "42501") {
+						t.Fatalf("%s: %v", stmt, err)
+					}
+				}
+			}
+			if own != tc.own || foreign != tc.foreign || views != 6 {
+				t.Fatalf("checked %d own, %d foreign, %d views", own, foreign, views)
+			}
+			ids, err := os.ReadFile("../testdata/project-ids.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			projects := strings.Fields(string(ids))
+			if len(projects) != 54 {
+				t.Fatalf("expected 54 sample projects, got %d", len(projects))
+			}
+			for _, id := range projects {
+				var stored string
+				if tc.schema == "sync" {
+					err = db.QueryRow("INSERT INTO sync.crawl_state(project_id) VALUES ($1) RETURNING project_id", id).Scan(&stored)
+				} else {
+					err = db.QueryRow("INSERT INTO mirror.repositories(repo_id) VALUES ($1) RETURNING repo_id", "scratch-"+id).Scan(&stored)
+					stored = strings.TrimPrefix(stored, "scratch-")
+				}
+				if err != nil || stored != id {
+					t.Fatalf("sample project %s: got %q, error %v", id, stored, err)
+				}
+			}
+			t.Logf("54 sample projects; %d owned tables, %d foreign tables and %d restricted views", own, foreign, views)
+		})
+	}
+
+	// Deployment must also catch inherited or column-only grants left by an older installation.
+	if _, err := owner.ExecContext(t.Context(), "GRANT SELECT (project_id) ON mirror.projects TO "+pq.QuoteIdentifier(syncRole)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = owner.ExecContext(t.Context(), grants)
+	var unexpected *pq.Error
+	if !errors.As(err, &unexpected) || unexpected.Code != "P0001" {
+		t.Fatalf("grant check accepted foreign column access: %v", err)
+	}
+}
+
+func connect(t *testing.T, u *url.URL) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("postgres", u.String())
+	if err != nil {
+		t.Fatal("invalid test database connection")
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.PingContext(t.Context()); err != nil {
+		t.Fatal("connect to test database:", err)
+	}
+	return db
+}
