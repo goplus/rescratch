@@ -28,7 +28,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" 'http://127.0.0.1:8080/
 | GET /api/v1/admin/collection-runs | 管理端运行列表，查看每轮规模、进度和结果 |
 | GET /api/v1/admin/collection-runs/{runId} | 查看单轮的状态计数和限速/暂停事件 |
 
-运行列表参数：limit 默认 50，1～200；marker 首页省略或为空，后续原样回传 nextMarker，最多 4096 字符。按 `(startedAt DESC, runId DESC)` 排序，游标包含两项排序键。运行详情不接受查询参数。
+运行列表的 `limit` 默认 50，取值 1～200，允许前导零。`marker` 首页省略或为空，后续原样回传 `nextMarker`，最多 4096 字符。按 `(startedAt DESC, runId DESC)` 排序，游标包含两项排序键。运行详情不接受查询参数。
 
 运行列表返回 `{"items": [...], "limit": 50, "nextMarker": "..."}`，无结果为 []，末页省略 nextMarker；详情直接返回下面的运行对象。
 
@@ -57,7 +57,7 @@ GET /api/v1/admin/collection-runs/{runId}/results
 | 查询参数 | 类型/默认值 | 含义 |
 | --- | --- | --- |
 | status | string，可选 | pending / collecting / complete / partial / inaccessible / failed；空串等同省略 |
-| limit | integer，默认 50 | 1～200，显式空值无效 |
+| limit | integer，默认 50 | 1～200，允许前导零，显式空值无效 |
 | marker | string，可选 | 绑定 runId 与 status，不能跨轮次、筛选条件或与运行列表混用 |
 
 按 projectId 升序，返回 items、limit 及有下一页才出现的 nextMarker。项目可以尚未出现在公开项目列表，例如首次返回 404 的样本仍可在本轮结果中找到。

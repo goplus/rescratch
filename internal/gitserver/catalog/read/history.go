@@ -165,7 +165,13 @@ func (s *Reader) GetVersion(ctx context.Context, id int64, prefix string, histor
 		return api.ProjectVersionDetailResponse{}, err
 	}
 	if v != nil {
-		return v.detail(id, historyID), nil
+		if v.Commit != "" {
+			return v.detail(id, historyID), nil
+		}
+		if v.legacyMissing == nil {
+			return api.ProjectVersionDetailResponse{}, ErrHistorySnapshotUnavailable
+		}
+		prefix = v.Version
 	}
 	var exists bool
 	var count int64
@@ -201,10 +207,16 @@ func (s *Reader) GetVersion(ctx context.Context, id int64, prefix string, histor
 	if err != nil {
 		return detail, err
 	}
+	if v != nil {
+		detail.Version.SourceModifiedAt = v.Modified
+		detail.Version.MissingAssetCount = int32(len(v.Missing))
+		detail.Version.Complete = len(v.Missing) == 0
+	}
 	detail.MissingAssets = []api.MissingAssetResponse{}
 	for i := range detail.Assets {
 		asset := &detail.Assets[i]
-		if size, ok := sizes[refs.Assets[i].BlobID]; ok {
+		asset.Status = v.legacyAssetStatus(asset.MD5Ext, asset.Status)
+		if size, ok := sizes[refs.Assets[i].BlobID]; ok && (v == nil || asset.Status == "ok") {
 			asset.ByteSize = new(size)
 		}
 		if !scratch.ValidMD5Ext(asset.MD5Ext) {
@@ -222,6 +234,9 @@ func (s *Reader) GetVersion(ctx context.Context, id int64, prefix string, histor
 		default:
 			return api.ProjectVersionDetailResponse{}, ErrStorageUnavailable
 		}
+	}
+	if v != nil && len(detail.MissingAssets) != len(v.Missing) {
+		return api.ProjectVersionDetailResponse{}, ErrHistorySnapshotUnavailable
 	}
 	return detail, nil
 }

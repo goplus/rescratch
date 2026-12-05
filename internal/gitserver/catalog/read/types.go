@@ -23,13 +23,14 @@ type ProjectFilter struct {
 }
 
 var (
-	ErrVersionNotFound    = errors.New("version not found")
-	ErrHistoryNotFound    = errors.New("history event not found")
-	ErrThumbnailNotFound  = errors.New("thumbnail not found")
-	ErrAssetNotFound      = errors.New("asset not found")
-	ErrAmbiguousVersion   = errors.New("ambiguous version prefix")
-	ErrStorageUnavailable = errors.New("archive reader unavailable")
-	ErrArchivedObjectLost = errors.New("archived object lost")
+	ErrVersionNotFound            = errors.New("version not found")
+	ErrHistoryNotFound            = errors.New("history event not found")
+	ErrHistorySnapshotUnavailable = errors.New("historical asset availability was not recorded")
+	ErrThumbnailNotFound          = errors.New("thumbnail not found")
+	ErrAssetNotFound              = errors.New("asset not found")
+	ErrAmbiguousVersion           = errors.New("ambiguous version prefix")
+	ErrStorageUnavailable         = errors.New("archive reader unavailable")
+	ErrArchivedObjectLost         = errors.New("archived object lost")
 )
 
 // HistoryFilter 的 BeforeAt/BeforeObservationID 是倒序分页完整排序键，Limit 包含探测下一页的一行。

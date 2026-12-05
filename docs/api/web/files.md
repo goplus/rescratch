@@ -90,6 +90,7 @@ SVG 校验额外拒绝同一元素上的重复属性（按命名空间与属性�
 | 404 | ASSET_NOT_FOUND | 所选版本不引用该素材或该素材已登记不可用 |
 | 404 | HISTORY_NOT_FOUND / THUMBNAIL_NOT_FOUND | 没有历史事件或没有归档缩略图 |
 | 409 | AMBIGUOUS_VERSION_PREFIX | 源码前缀不唯一 |
+| 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 素材请求指定了无法确定素材状态的旧观察 |
 | 405 | METHOD_NOT_ALLOWED | GET 以外的方法，含 HEAD |
 | 503 | SERVICE_UNAVAILABLE | 读取器未装配、数据库/Storage 不可用、未校验对象或首次读取失败 |
 

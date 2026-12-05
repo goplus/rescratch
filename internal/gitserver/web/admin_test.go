@@ -119,7 +119,16 @@ func TestSyncReportsProxyAndOutage(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
-		io.WriteString(w, `{"items":[{"projectId":42,"status":"partial","phase":"publishing","privateValue":"redacted"}],"limit":1,"nextMarker":"next"}`)
+		switch r.URL.Query().Get("limit") {
+		case "2":
+			writeJSON(w, 400, syncapi.ErrorResponse{Code: "INVALID_ARGUMENT"})
+		case "3":
+			writeJSON(w, 400, syncapi.ErrorResponse{Code: "INVALID_MARKER"})
+		case "4":
+			writeJSON(w, 401, syncapi.ErrorResponse{Code: "UNAUTHENTICATED"})
+		default:
+			io.WriteString(w, `{"items":[{"projectId":42,"status":"partial","phase":"publishing","privateValue":"redacted"}],"limit":1,"nextMarker":"next"}`)
+		}
 	}))
 	defer upstream.Close()
 	reports, err := NewSyncReports(upstream.URL, "private-read-token")
@@ -137,13 +146,17 @@ func TestSyncReportsProxyAndOutage(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	path := "/api/v1/admin/collection-runs/" + run1 + "/results?status=partial&limit=1"
-	w := get(path)
+	path := "/api/v1/admin/collection-runs/" + run1 + "/results?status=partial&limit="
+	w := get(path + "1")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"projectId":42`) || !strings.Contains(w.Body.String(), `"phase":"publishing"`) || !strings.Contains(w.Body.String(), `"nextMarker":"next"`) || strings.Contains(w.Body.String(), "privateValue") {
 		t.Fatalf("proxied result %d %s", w.Code, w.Body)
 	}
+	assertError(t, get(path+"0"), 400, "INVALID_ARGUMENT")
+	assertError(t, get(path+"2"), 400, "INVALID_ARGUMENT")
+	assertError(t, get(path+"3"), 400, "INVALID_MARKER")
+	assertError(t, get(path+"4"), 503, "SERVICE_UNAVAILABLE")
 	upstream.Close()
-	assertError(t, get(path), 503, "SERVICE_UNAVAILABLE")
+	assertError(t, get(path+"1"), 503, "SERVICE_UNAVAILABLE")
 	if w := get("/health/ready"); w.Code != 200 {
 		t.Fatalf("readiness depends on Sync: %d %s", w.Code, w.Body)
 	}

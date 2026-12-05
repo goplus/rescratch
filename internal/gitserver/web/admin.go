@@ -19,6 +19,8 @@ import (
 
 var ErrUnauthenticated = errors.New("unauthenticated")
 var ErrCollectionRunNotFound = errors.New("collection run not found")
+var errInvalidReportQuery = errors.New("invalid report query")
+var errInvalidReportMarker = errors.New("invalid report marker")
 
 const adminTokenMinBytes = 16
 const adminTokenMaxBytes = 4096
@@ -100,15 +102,18 @@ func (s *server) unauthenticated(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, 401, "UNAUTHENTICATED", "valid bearer token required")
 }
 
-func parsePageLimit(raw string, present bool) (int, error) {
-	if !present {
-		return 50, nil
+func normalizePageLimit(q url.Values) error {
+	if !q.Has("limit") {
+		return nil
 	}
+	raw := q.Get("limit")
 	n, err := strconv.Atoi(raw)
 	if err != nil || !digits(raw) || n < 1 || n > 200 {
-		return 0, errors.New("invalid page limit")
+		return errInvalidReportQuery
 	}
-	return n, nil
+	// Public pagination accepts leading zeroes. Sync expects canonical decimal.
+	q.Set("limit", strconv.Itoa(n))
+	return nil
 }
 func decodeRunCursor(raw string) (syncapi.ReportCursor, error) {
 	var c syncapi.ReportCursor
@@ -146,9 +151,7 @@ func (s *server) runList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid query parameters")
 		return
 	}
-	_, present := q["limit"]
-	_, err = parsePageLimit(q.Get("limit"), present)
-	if err != nil {
+	if err := normalizePageLimit(q); err != nil {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "limit must be between 1 and 200")
 		return
 	}
@@ -210,10 +213,8 @@ func (s *server) runResults(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, present := q["limit"]
-	_, err := parsePageLimit(q.Get("limit"), present)
 	status := q.Get("status")
-	if err != nil || !validResultStatus(status) {
+	if err := normalizePageLimit(q); err != nil || !validResultStatus(status) {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid result filter or limit")
 		return
 	}

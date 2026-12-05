@@ -37,7 +37,7 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, his
 	if err != nil {
 		return pack.Plan{}, err
 	}
-	if v != nil {
+	if v != nil && v.Commit != "" {
 		plan := v.export(id)
 		if v.MetadataID != nil {
 			ids := []int64{*v.MetadataID}
@@ -54,6 +54,12 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, his
 			plan.Files = append(plan.Files, meta)
 		}
 		return plan, nil
+	}
+	if v != nil {
+		if v.legacyMissing == nil {
+			return pack.Plan{}, ErrHistorySnapshotUnavailable
+		}
+		prefix = v.Version
 	}
 	var exists bool
 	var count int64
@@ -84,6 +90,11 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, his
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return pack.Plan{}, err
 	}
+	if v != nil {
+		data.Metadata = v.MetadataID
+		data.MissingAssetCount = len(v.Missing)
+		data.Complete = len(v.Missing) == 0
+	}
 	if data.Source == 0 || data.AssetCount != len(data.Assets) {
 		return pack.Plan{}, ErrStorageUnavailable
 	}
@@ -103,8 +114,10 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, his
 	if data.Metadata != nil {
 		ids = append(ids, *data.Metadata)
 	}
-	for _, asset := range data.Assets {
-		if asset.File != nil {
+	for i := range data.Assets {
+		asset := &data.Assets[i]
+		asset.Status = v.legacyAssetStatus(asset.MD5Ext, asset.Status)
+		if asset.Status == "ok" && asset.File != nil {
 			ids = append(ids, *asset.File)
 		}
 	}
@@ -138,6 +151,11 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, his
 				return pack.Plan{}, ErrArchivedObjectLost
 			}
 			f.Path = asset.MD5Ext
+			// A later publication can point a legacy asset at a SHA-256 Storage object.
+			// ZIP validation still checks the MD5 recorded in the source file.
+			if f.HashAlgorithm == "sha256" && scratch.ValidMD5Ext(f.Path) {
+				f.HashAlgorithm, f.ContentHash = "md5", f.Path[:32]
+			}
 			plan.Files = append(plan.Files, f)
 		case "missing", "bad_hash", "lost":
 			plan.Manifest.MissingAssets = append(plan.Manifest.MissingAssets, api.MissingAssetResponse{MD5Ext: asset.MD5Ext, Reason: asset.Status})
@@ -146,6 +164,9 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, his
 		}
 	}
 	if data.MissingAssetCount != len(plan.Manifest.MissingAssets) || data.Complete != (len(plan.Manifest.MissingAssets) == 0) {
+		if v != nil {
+			return pack.Plan{}, ErrHistorySnapshotUnavailable
+		}
 		return pack.Plan{}, ErrStorageUnavailable
 	}
 	return plan, nil

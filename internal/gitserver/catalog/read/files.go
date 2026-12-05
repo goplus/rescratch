@@ -26,7 +26,12 @@ func (s *Reader) GetVersionSource(ctx context.Context, id int64, prefix string, 
 		return SourceReference{}, err
 	}
 	if v != nil {
-		ref, err := v.file(scratch.SourcePath(v.Format))
+		var ref FileReference
+		if v.Commit != "" {
+			ref, err = v.file(scratch.SourcePath(v.Format))
+		} else {
+			ref, err = s.blob(ctx, v.SourceBlobID)
+		}
 		return SourceReference{VersionID: v.Version, Format: v.Format, ByteSize: v.Size, File: &ref}, err
 	}
 	var exists bool
@@ -62,7 +67,13 @@ func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, md5ext s
 		return FileReference{}, err
 	}
 	if v != nil {
-		return v.file(md5ext)
+		if v.Commit != "" {
+			return v.file(md5ext)
+		}
+		if v.legacyMissing == nil {
+			return FileReference{}, ErrHistorySnapshotUnavailable
+		}
+		prefix = v.Version
 	}
 	var exists bool
 	var count int64
@@ -77,7 +88,7 @@ func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, md5ext s
 	if status == nil {
 		return FileReference{}, ErrAssetNotFound
 	}
-	switch *status {
+	switch v.legacyAssetStatus(md5ext, *status) {
 	case "missing", "bad_hash", "lost":
 		return FileReference{}, ErrAssetNotFound
 	case "ok":

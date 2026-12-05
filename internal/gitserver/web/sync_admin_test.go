@@ -94,7 +94,7 @@ func TestAdminReportsThroughSync(t *testing.T) {
 	}
 	checkReportSamples(t, syncHandler, h, readToken, publicToken)
 	var first, second api.ListCollectionRunsResponse
-	decode("?limit=1", &first)
+	decode("?limit=01", &first)
 	if len(first.Items) != 1 || first.Items[0].RunID != recent || first.Items[0].ConfigSHA256 != nil || first.Limit != 1 || first.NextMarker == "" {
 		t.Fatalf("first run page: %+v", first)
 	}
@@ -109,7 +109,7 @@ func TestAdminReportsThroughSync(t *testing.T) {
 		t.Fatalf("run detail: %+v", detail)
 	}
 	var firstResults, nextResults api.ListCollectionRunResultsResponse
-	resultPath := path + "/results?status=complete&limit=1"
+	resultPath := path + "/results?status=complete&limit=01"
 	decode(resultPath, &firstResults)
 	if len(firstResults.Items) != 1 || firstResults.NextMarker == "" {
 		t.Fatalf("first result page: %+v", firstResults)

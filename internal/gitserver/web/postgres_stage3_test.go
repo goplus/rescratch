@@ -388,3 +388,72 @@ func TestPostgreSQLExportPlanBoundaries(t *testing.T) {
 		t.Fatal("unavailable original source must never be exported as a complete object")
 	}
 }
+
+func TestPostgreSQLLegacyHistoryFiles(t *testing.T) {
+	reader, tx, f := stage3Database(t)
+	const observationID, historyID = 10005, 10006
+	metadata := []byte(`{"id":1000,"title":"return observation"}`)
+	f.data[1005] = metadata
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO mirror.blobs(blob_id,byte_size,verification_status,blob_kind,hash_algorithm,content_hash)
+ VALUES(1005,$1,'verified','raw_metadata','sha256',$2)`, len(metadata), fmt.Sprintf("%x", sha256.Sum256(metadata)))
+	exec(`INSERT INTO mirror.observations(observation_id,project_id,version_id,result,observed_at,files_complete,missing_assets)
+ VALUES($1,1000,$2,'ok','2026-12-03T03:00:00Z',false,jsonb_build_array(jsonb_build_object('md5ext',$3::text,'reason','bad_hash')))`, observationID, f.hash, f.asset2)
+	exec(`INSERT INTO mirror.version_history(history_id,project_id,version_id,observed_at,reason,observation_id)
+ VALUES($1,1000,$2,'2026-12-03T03:00:00Z','content_reverted',$3)`, historyID, f.hash, observationID)
+	exec(`INSERT INTO mirror.raw_metadata_snapshots VALUES(1000,'2026-12-03T03:00:00Z',1005,$1)`, observationID)
+	repairStage3(t, tx, f)
+	exec(`UPDATE mirror.blobs SET blob_kind='repository',hash_algorithm='sha256',content_hash=$1 WHERE blob_id=1002`, fmt.Sprintf("%x", sha256.Sum256(f.data[1002])))
+
+	h, err := NewHandler(reader, false, WithBlobReader(blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
+		body, ok := f.data[id]
+		if !ok {
+			return nil, ErrArchivedObjectLost
+		}
+		return io.NopCloser(bytes.NewReader(body)), nil
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w
+	}
+	base := "/api/v1/projects/1000/versions/" + f.hash
+	query := fmt.Sprintf("?historyId=%d", historyID)
+	detail := get(base + query)
+	var version api.ProjectVersionDetailResponse
+	if detail.Code != 200 || json.Unmarshal(detail.Body.Bytes(), &version) != nil ||
+		version.Version.Complete || version.Version.MissingAssetCount != 1 ||
+		len(version.MissingAssets) != 1 || version.MissingAssets[0].MD5Ext != f.asset2 || version.MissingAssets[0].Reason != "bad_hash" {
+		t.Fatalf("version detail does not preserve the observation: %d %s", detail.Code, detail.Body)
+	}
+	assertError(t, get(base+"/assets/"+f.asset2+query), 404, "ASSET_NOT_FOUND")
+	if w := get(base + "/assets/" + f.asset2); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), f.data[1003]) {
+		t.Fatalf("current version lost its repaired asset: %d %s", w.Code, w.Body)
+	}
+	assertError(t, get(base+"/export"+query), 409, "VERSION_INCOMPLETE")
+	archive := get(base + "/export" + query + "&allowIncomplete=true")
+	if archive.Code != 200 {
+		t.Fatalf("historical zip: %d %s", archive.Code, archive.Body)
+	}
+	files := readZIP(t, archive.Body.Bytes())
+	if _, ok := files[f.asset2]; ok || !bytes.Equal(files["source/project.json"], metadata) ||
+		!bytes.Equal(files[f.asset1], f.data[1002]) || !bytes.Equal(files["project.json"], f.data[1001]) {
+		t.Fatal("historical zip does not match the observation")
+	}
+
+	exec(`UPDATE mirror.observations SET missing_assets=NULL WHERE observation_id=$1`, observationID)
+	for _, path := range []string{base, base + "/assets/" + f.asset1, base + "/export"} {
+		assertError(t, get(path+query), 409, "HISTORY_SNAPSHOT_UNAVAILABLE")
+	}
+	if w := get(base + "/raw" + query); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), f.data[1001]) {
+		t.Fatalf("historical source: %d %s", w.Code, w.Body)
+	}
+}

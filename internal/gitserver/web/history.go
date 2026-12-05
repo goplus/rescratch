@@ -244,10 +244,13 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		{ErrProjectNotFound, "PROJECT_NOT_FOUND", "project not found", 404},
 		{ErrVersionNotFound, "VERSION_NOT_FOUND", "version not found", 404},
 		{ErrHistoryNotFound, "HISTORY_NOT_FOUND", "history event not found", 404},
+		{read.ErrHistorySnapshotUnavailable, "HISTORY_SNAPSHOT_UNAVAILABLE", "historical asset availability is unavailable", 409},
 		{ErrAssetNotFound, "ASSET_NOT_FOUND", "asset not found", 404},
 		{ErrThumbnailNotFound, "THUMBNAIL_NOT_FOUND", "thumbnail not found", 404},
 		{ErrAmbiguousVersion, "AMBIGUOUS_VERSION_PREFIX", "version prefix matches multiple versions", 409},
 		{ErrCollectionRunNotFound, "COLLECTION_RUN_NOT_FOUND", "collection run not found", 404},
+		{errInvalidReportQuery, "INVALID_ARGUMENT", "invalid report query", 400},
+		{errInvalidReportMarker, "INVALID_MARKER", "invalid report marker", 400},
 	} {
 		if errors.Is(err, item.err) {
 			writeError(w, r, item.status, item.code, item.message)

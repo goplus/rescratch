@@ -35,7 +35,7 @@ A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 
 
 新发布记录从当次观察读取属性和指标。旧记录的属性、指标区间使用 `[validFrom, validTo)`。没有历史值时省略，不用当前值补齐。指标 `observedAt` 是选中指标的来源观察时间，可早于内容切换时间；未知计数省略，真实 0 返回 0。历史缩略图路径携带该事件的 historyId。
 
-版本详情、原件、素材和 ZIP 均支持可选的正整数 `historyId`。传入时固定该观察关联的仓库和提交，作品、版本和事件必须匹配。省略时使用该版本当前可用的快照。仓库快照引入前的记录继续按留存的对象引用读取。
+版本详情、原件、素材和 ZIP 均支持可选的正整数 `historyId`。传入时固定该观察关联的仓库和提交，作品、版本和事件必须匹配。省略时使用该版本当前可用的快照。仓库快照引入前，源码按留存的对象引用读取，素材按当次观察保存的缺件状态读取。旧记录缺少可确定素材状态的数据时，版本详情、素材和导出返回 `409 HISTORY_SNAPSHOT_UNAVAILABLE`，原始源码仍可按版本读取。
 
 ### ProjectVersionDetailResponse
 
@@ -161,9 +161,10 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb'
 | 400 | INVALID_ARGUMENT / INVALID_MARKER / INVALID_REVISION | 详见各接口参数规则 |
 | 404 | PROJECT_NOT_FOUND / VERSION_NOT_FOUND / HISTORY_NOT_FOUND | 项目、版本或事件不存在 |
 | 409 | AMBIGUOUS_VERSION_PREFIX | 多个不同源码匹配该前缀 |
+| 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 旧观察的素材状态无法确定 |
 | 405 | METHOD_NOT_ALLOWED | GET 以外的方法 |
 | 503 | SERVICE_UNAVAILABLE | 查询适配未装配、数据库故障、超时或记录解码失败 |
 
 ## 当前边界
 
-历史详情读取 Catalog 中该次观察保存的属性、指标和缺件。带 `historyId` 的文件请求使用该观察记录的仓库和提交，后续补件后仍可查看当时的状态。旧观察有固定提交但缺少采集结果时，版本文件详情会用该提交的实际文件清单核对素材引用。没有采集轮次的直接导入同样可以查历史，其 `runId` 为空。
+历史详情读取 Catalog 中该次观察保存的属性、指标和缺件。带 `historyId` 的文件请求优先使用该观察记录的仓库和提交。早于固定提交的观察使用当次记录的缺件状态和留存的对象引用，后续补件保留当时的状态。旧观察有固定提交但缺少采集结果时，版本文件详情会用该提交的实际文件清单核对素材引用。没有采集轮次的直接导入同样可以查历史，其 `runId` 为空。

@@ -18,15 +18,16 @@ type versionSnapshot struct {
 	Repo, Commit, Version, Format string
 	Observed                      time.Time
 	Modified                      *time.Time
-	Size                          int64
+	Size, SourceBlobID            int64
 	Missing                       []api.MissingAssetResponse
 	AssetPaths                    []string
 	MetadataID                    *int64
 	Files                         map[string]model.RepositoryFile
+	legacyMissing                 map[string]string
 }
 
-// The version URL selects the best archived snapshot at request time. A history ID
-// instead selects the immutable commit and missing-file facts of that observation.
+// The version URL selects the best archive at request time. A history ID
+// selects the facts of one observation, including those recorded before commits.
 func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history int64) (*versionSnapshot, error) {
 	if history == 0 {
 		// Legacy file lookups need neither an observation nor the asset manifest.
@@ -39,23 +40,26 @@ func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history 
 		}
 	}
 	const query = fileVersionCTE + ` , event AS (
- SELECT o.project_id,o.repo_id,o.commit_id,o.missing_assets,o.metadata_blob_id,o.upstream_modified_at FROM mirror.version_history h JOIN mirror.observations o USING(observation_id,project_id)
+ SELECT o.project_id,o.observation_id,o.repo_id,o.commit_id,o.missing_assets,o.files_complete,o.metadata_blob_id,o.upstream_modified_at
+ FROM mirror.version_history h JOIN mirror.observations o USING(observation_id,project_id)
  JOIN selected v ON v.project_id=h.project_id AND v.version_id=h.version_id WHERE h.history_id=$3
  )
  SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),(SELECT count(*) FROM matches),
  $3=0 OR EXISTS(SELECT 1 FROM event),
  (SELECT jsonb_build_object('repo',CASE WHEN $3=0 THEN v.repo_id ELSE e.repo_id END,
  'commit',CASE WHEN $3=0 THEN v.commit_id ELSE e.commit_id END,
- 'version',v.version_id,'format',v.format,'size',v.byte_size,'observed',v.first_seen_at,
+ 'version',v.version_id,'format',v.format,'size',v.byte_size,'observed',v.first_seen_at,'sourceBlobId',v.project_blob_id,
  'modified',CASE WHEN $3<>0 THEN e.upstream_modified_at ELSE (SELECT o.upstream_modified_at FROM mirror.observations o WHERE o.project_id=v.project_id AND o.version_id=v.version_id AND o.result='ok' ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1) END,
- 'missing',CASE WHEN $3<>0 THEN e.missing_assets ELSE
+ 'missing',CASE WHEN $3<>0 THEN coalesce(e.missing_assets,CASE
+ WHEN e.commit_id IS NULL AND (e.files_complete OR v.asset_count=0) THEN '[]'::jsonb END) ELSE
  (SELECT coalesce(jsonb_agg(jsonb_build_object('md5ext',va.md5ext,'reason',va.status) ORDER BY va.md5ext),'[]')
  FROM mirror.project_version_assets va WHERE va.project_id=v.project_id AND va.version_id=v.version_id AND va.status<>'ok') END,
- 'assetPaths',CASE WHEN $3<>0 AND e.missing_assets IS NULL THEN
+ 'assetPaths',CASE WHEN e.commit_id IS NOT NULL AND e.missing_assets IS NULL THEN
  (SELECT jsonb_agg(va.md5ext ORDER BY va.md5ext) FROM mirror.project_version_assets va
  WHERE va.project_id=v.project_id AND va.version_id=v.version_id) END,
- 'metadataId',CASE WHEN $3<>0 THEN e.metadata_blob_id ELSE (` + versionFirstMetadata + `) END)
- FROM selected v LEFT JOIN event e ON true WHERE (CASE WHEN $3=0 THEN v.commit_id ELSE e.commit_id END) IS NOT NULL)`
+ 'metadataId',CASE WHEN $3<>0 THEN coalesce(e.metadata_blob_id,(SELECT rm.blob_id FROM mirror.raw_metadata_snapshots rm
+ WHERE rm.project_id=e.project_id AND rm.source_observation_id=e.observation_id)) ELSE (` + versionFirstMetadata + `) END)
+ FROM selected v LEFT JOIN event e ON true WHERE $3<>0 OR v.commit_id IS NOT NULL)`
 	var exists, event bool
 	var count int64
 	var raw []byte
@@ -68,13 +72,23 @@ func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history 
 	if !event {
 		return nil, ErrHistoryNotFound
 	}
-	// Versions from before repository snapshots use their original object references.
+	// A version URL without a commit uses the legacy readers directly.
 	if raw == nil {
 		return nil, nil
 	}
 	var v versionSnapshot
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, err
+	}
+	if v.Commit == "" {
+		// nil means the observation did not record which assets were available.
+		if v.Missing != nil {
+			v.legacyMissing = make(map[string]string, len(v.Missing))
+			for _, asset := range v.Missing {
+				v.legacyMissing[asset.MD5Ext] = asset.Reason
+			}
+		}
+		return &v, nil
 	}
 	if s.storage == nil {
 		return nil, ErrStorageUnavailable
@@ -101,6 +115,16 @@ func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history 
 		}
 	}
 	return &v, nil
+}
+
+func (v *versionSnapshot) legacyAssetStatus(name, current string) string {
+	if v == nil {
+		return current
+	}
+	if reason, missing := v.legacyMissing[name]; missing {
+		return reason
+	}
+	return "ok"
 }
 
 func (v *versionSnapshot) file(name string) (FileReference, error) {

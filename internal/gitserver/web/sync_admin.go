@@ -49,16 +49,23 @@ func (s *SyncReports) get(ctx context.Context, suffix string, q url.Values, resu
 		return ErrStorageUnavailable
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound && suffix != "" {
+	if resp.StatusCode == http.StatusOK {
+		return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(result)
+	}
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound && suffix != "" {
 		var body syncapi.ErrorResponse
-		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil && body.Code == "COLLECTION_RUN_NOT_FOUND" {
-			return ErrCollectionRunNotFound
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil {
+			switch {
+			case resp.StatusCode == http.StatusBadRequest && body.Code == "INVALID_ARGUMENT":
+				return errInvalidReportQuery
+			case resp.StatusCode == http.StatusBadRequest && body.Code == "INVALID_MARKER":
+				return errInvalidReportMarker
+			case resp.StatusCode == http.StatusNotFound && body.Code == "COLLECTION_RUN_NOT_FOUND":
+				return ErrCollectionRunNotFound
+			}
 		}
 	}
-	if resp.StatusCode != http.StatusOK {
-		return ErrStorageUnavailable
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(result)
+	return ErrStorageUnavailable
 }
 
 func (s *SyncReports) ListCollectionRuns(ctx context.Context, q url.Values) (r api.ListCollectionRunsResponse, err error) {

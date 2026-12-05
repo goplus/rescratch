@@ -60,10 +60,10 @@ X-Content-Type-Options: nosniff
 | project.sb | scratch1_binary 原件，替代 project.json |
 | project.bin | unknown 原件，替代 project.json |
 | `<md5ext>` | 可用外部素材，根目录以原上游文件名保存 |
-| source/project.json | 首次观察该源码时有效的脱敏非 stats 元数据快照；没有快照时省略 |
+| source/project.json | 脱敏作品元数据。默认取首次观察时有效的记录，指定 `historyId` 时取对应观察的记录。缺少记录时省略 |
 | source/version.json | 本服务生成的版本说明，始终存在 |
 
-元数据取 `raw_metadata_snapshots.observed_at <= project_versions.first_seen_at` 的最近记录，同一时刻按来源观察编号排序，截止到该版本首次出现的那条观察。显式指定 `historyId` 时取该次观察保存的元数据。上游 token 必须已由写入方移除；Web 只消费已归档并校验的对象，不接受客户端指定原始元数据或 Kodo key。source/project.json 限制 8 MiB，在写 ZIP 条目前核对大小、摘要并解析为单个 JSON 对象；拒绝任意层级的 project_token 键（含 Unicode 转义），不重新序列化安全的原始字节。这是写入侧脱敏之外的防线，源码和素材仍流式传输，不适用该元数据大小限制。
+元数据取 `raw_metadata_snapshots.observed_at <= project_versions.first_seen_at` 的最近记录，同一时刻按来源观察编号排序，截止到该版本首次出现的那条观察。显式指定 `historyId` 时，按该次观察取元数据并保留当时的缺件。该次观察未保存元数据时省略 `source/project.json`。上游 token 必须已由写入方移除；Web 只消费已归档并校验的对象，不接受客户端指定原始元数据或 Kodo key。source/project.json 限制 8 MiB，在写 ZIP 条目前核对大小、摘要并解析为单个 JSON 对象；拒绝任意层级的 project_token 键（含 Unicode 转义），不重新序列化安全的原始字节。这是写入侧脱敏之外的防线，源码和素材仍流式传输，不适用该元数据大小限制。
 
 source/version.json：
 
@@ -91,8 +91,10 @@ assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost
 | --- | --- | --- |
 | 400 | INVALID_ARGUMENT | 非法 ID/hash、format、allowIncomplete 或查询参数 |
 | 404 | PROJECT_NOT_FOUND / VERSION_NOT_FOUND | 项目或源码版本不存在 |
+| 404 | HISTORY_NOT_FOUND | 指定的历史事件不存在或与作品、源码版本不匹配 |
 | 409 | AMBIGUOUS_VERSION_PREFIX | 前缀不唯一 |
 | 409 | VERSION_INCOMPLETE | 默认不允许缺件导出 |
+| 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 指定的旧观察无法确定素材状态 |
 | 503 | SERVICE_UNAVAILABLE | 查询/文件读取器未装配，查询失败，引用不一致，未验证对象 |
 | 503 | SERVICE_UNAVAILABLE + `details.reason=ARCHIVED_OBJECT_LOST` | 已登记可读对象在 Storage 中丢失 |
 
