@@ -372,3 +372,65 @@ func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 		t.Fatalf("publication with legacy digest: %+v, %v", receipt, err)
 	}
 }
+
+func TestLatePartialObservationUpdatesVersionFirstSeen(t *testing.T) {
+	ctx := t.Context()
+	db := testpostgres.New(t, "../../../migrations")
+	snapshots := storage.NewSnapshots(db)
+	objects, err := storage.OpenLocalObjects(snapshots, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer objects.Close()
+	service := New(db, objects)
+
+	p := sourcePublication()
+	p.ObservedAt = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	if _, err := snapshots.CreateRepository(ctx, p.RepoID); err != nil {
+		t.Fatal(err)
+	}
+	upload := func(data, md5Digest string) *catalog.Object {
+		t.Helper()
+		ref := &catalog.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(data))), Size: int64(len(data))}
+		if _, err := objects.Upload(ctx, p.RepoID, ref.SHA256, md5Digest, ref.Size, strings.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	p.Source.SHA256 = upload("{}", "").SHA256
+	const assetData = "<svg/>"
+	md := fmt.Sprintf("%x", md5.Sum([]byte(assetData)))
+	asset := catalog.Asset{MD5Ext: md + ".svg", Status: "ok", Object: upload(assetData, md)}
+	p.Assets = []catalog.Asset{asset}
+	p.Snapshot.Files = []model.RepositoryFile{p.Source.RepositoryFile, {Path: asset.MD5Ext, SHA256: asset.SHA256, Size: asset.Size}}
+	full, _, err := service.Publish(ctx, "sync", "complete", sampleProject, p)
+	if err != nil || full.CommitID == nil {
+		t.Fatalf("complete publication: %+v, %v", full, err)
+	}
+
+	p.ObservedAt = p.ObservedAt.AddDate(0, 0, -1)
+	p.Status = "partial"
+	p.Assets = []catalog.Asset{{MD5Ext: asset.MD5Ext, Status: "missing"}}
+	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: full.CommitID, Files: []model.RepositoryFile{p.Source.RepositoryFile}}
+	partial, _, err := service.Publish(ctx, "sync", "earlier", sampleProject, p)
+	if err != nil || partial.HistoryID == nil || partial.FilesComplete == nil || *partial.FilesComplete {
+		t.Fatalf("earlier partial publication: %+v, %v", partial, err)
+	}
+	var firstSeen, historyAt time.Time
+	var commit string
+	var complete bool
+	var missing int
+	err = db.QueryRowContext(ctx, `SELECT v.first_seen_at, h.observed_at, v.commit_id, v.complete, v.missing_asset_count
+FROM mirror.project_versions v JOIN mirror.version_history h USING (project_id, version_id)
+WHERE v.project_id=$1 AND v.version_id=$2 AND h.history_id=$3`, sampleProject, p.Source.SHA256, *partial.HistoryID).
+		Scan(&firstSeen, &historyAt, &commit, &complete, &missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !firstSeen.Equal(p.ObservedAt) || !historyAt.Equal(firstSeen) {
+		t.Errorf("version first seen %v, history %v, want %v", firstSeen, historyAt, p.ObservedAt)
+	}
+	if commit != *full.CommitID || !complete || missing != 0 {
+		t.Errorf("version snapshot %s, complete=%t, missing=%d; want complete snapshot %s", commit, complete, missing, *full.CommitID)
+	}
+}

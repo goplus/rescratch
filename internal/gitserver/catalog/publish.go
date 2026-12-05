@@ -163,9 +163,26 @@ func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, pu
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE mirror.projects SET status_since=CASE WHEN $2>=last_observed_at AND status<>$3 THEN $2 ELSE status_since END,
- status=CASE WHEN $2>=last_observed_at THEN $3 ELSE status END, first_seen_at=least(first_seen_at,$2),last_observed_at=greatest(last_observed_at,$2),updated_at_db=now()
- WHERE project_id=$1`, id, p.ObservedAt, status)
+	// At equal timestamps the new observation sorts last by observation_id.
+	_, err = tx.ExecContext(ctx, `UPDATE mirror.projects p SET status_since=CASE
+   WHEN $2 >= last_observed_at THEN CASE WHEN status <> $3 THEN $2 ELSE status_since END
+   -- A late different status splits the current interval at the next observation.
+   WHEN status <> $3 AND $2 >= status_since THEN coalesce((
+     SELECT min(observed_at) FROM mirror.observations WHERE project_id=$1 AND observed_at > $2
+   ), last_observed_at)
+   -- An earlier matching status extends the interval only if no other status intervenes.
+   WHEN status = $3 AND $2 < status_since AND NOT EXISTS (
+     SELECT 1 FROM mirror.observations o
+     WHERE o.project_id=$1 AND o.observed_at > $2 AND o.observed_at <= p.status_since
+       AND (CASE WHEN o.result='gone' THEN 'gone'
+                 WHEN o.result='error' AND o.attributes IS NULL AND o.metadata_blob_id IS NULL THEN 'error'
+                 ELSE 'active' END) <> p.status
+   ) THEN $2
+   ELSE status_since END,
+ status=CASE WHEN $2>=last_observed_at THEN $3 ELSE status END,
+ first_seen_at=CASE WHEN $4 THEN least(first_seen_at,$2) ELSE first_seen_at END,
+ last_observed_at=greatest(last_observed_at,$2),updated_at_db=now()
+ WHERE p.project_id=$1`, id, p.ObservedAt, status, p.Metadata != nil)
 	if err != nil {
 		return err
 	}
@@ -218,10 +235,15 @@ func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.
 			missing = append(missing, model.MissingAsset{MD5Ext: a.MD5Ext, Reason: model.MissingAssetReason(a.Status)})
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO mirror.project_versions(project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete,repo_id,commit_id)
+	if improves {
+		_, err = tx.ExecContext(ctx, `INSERT INTO mirror.project_versions(project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete,repo_id,commit_id)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8=0,$9,$10) ON CONFLICT(project_id,version_id) DO UPDATE SET first_seen_at=least(project_versions.first_seen_at,excluded.first_seen_at),
- repo_id=excluded.repo_id,commit_id=excluded.commit_id,asset_count=excluded.asset_count,missing_asset_count=excluded.missing_asset_count,complete=excluded.complete WHERE $11`,
-		id, version, p.Source.Format, p.Source.Size, source, p.ObservedAt, len(p.Assets), len(missing), p.RepoID, commit, improves)
+ repo_id=excluded.repo_id,commit_id=excluded.commit_id,asset_count=excluded.asset_count,missing_asset_count=excluded.missing_asset_count,complete=excluded.complete`,
+			id, version, p.Source.Format, p.Source.Size, source, p.ObservedAt, len(p.Assets), len(missing), p.RepoID, commit)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE mirror.project_versions SET first_seen_at=$3
+ WHERE project_id=$1 AND version_id=$2 AND first_seen_at>$3`, id, version, p.ObservedAt)
+	}
 	if err != nil {
 		return nil, err
 	}
