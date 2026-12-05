@@ -1,6 +1,7 @@
 package webserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -47,7 +48,7 @@ func TestAdminReportsThroughSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO sync.collection_run_results(run_id,project_id,status,phase,finished_at,receipt_json)
- VALUES($1,20,'complete','publishing','2026-01-03 04:05:06.000123+00','{"publicationId":"publish-20","projectId":20,"commitId":"fixed","filesComplete":true}'),
+ VALUES($1,20,'complete','publishing','2026-01-03 04:05:06.000123+00','{"publicationId":"publish-20","projectId":20,"commitId":"fixed","filesComplete":true,"serverExtension":{"roundTrip":true}}'),
  ($1,40,'complete','publishing','2026-01-03 04:05:06.000123+00',NULL),($1,60,'pending',NULL,NULL,NULL)`, recent); err != nil {
 		t.Fatal(err)
 	}
@@ -115,8 +116,21 @@ func TestAdminReportsThroughSync(t *testing.T) {
 		t.Fatalf("first result page: %+v", firstResults)
 	}
 	item := firstResults.Items[0]
-	if item.ProjectID != 20 || item.Phase == nil || *item.Phase != "publishing" || item.Receipt == nil || item.Receipt.CommitID == nil || *item.Receipt.CommitID != "fixed" {
+	if item.ProjectID != 20 || item.Phase == nil || *item.Phase != "publishing" {
 		t.Fatalf("result fields: %+v", item)
+	}
+	privateRequest := httptest.NewRequest("GET", syncapi.RunsPath+path+"/results?status=complete&limit=1", nil)
+	privateRequest.Header.Set("Authorization", "Bearer "+readToken)
+	privateResult := httptest.NewRecorder()
+	syncHandler.ServeHTTP(privateResult, privateRequest)
+	var privatePage api.ListCollectionRunResultsResponse
+	if privateResult.Code != 200 || json.Unmarshal(privateResult.Body.Bytes(), &privatePage) != nil || len(privatePage.Items) != 1 {
+		t.Fatalf("private first page: %d %s", privateResult.Code, privateResult.Body)
+	}
+	if !bytes.Equal(item.Receipt, privatePage.Items[0].Receipt) ||
+		!bytes.Contains(item.Receipt, []byte(`"serverExtension":{"roundTrip":true}`)) ||
+		bytes.Contains(item.Receipt, []byte("0001-01-01")) {
+		t.Fatalf("receipt changed through proxy: got %s, want %s", item.Receipt, privatePage.Items[0].Receipt)
 	}
 	decode(resultPath+"&marker="+url.QueryEscape(firstResults.NextMarker), &nextResults)
 	if len(nextResults.Items) != 1 || nextResults.Items[0].ProjectID != 40 || nextResults.Items[0].Receipt != nil || nextResults.NextMarker != "" {
@@ -147,8 +161,7 @@ func TestAdminReportsThroughSync(t *testing.T) {
 	}
 }
 
-// The private service emits the stored receipt and timestamp. The public Web
-// surface projects that same report onto its existing receipt and time types.
+// Both endpoints preserve stored receipts. The Web response normalizes report timestamps.
 func checkReportSamples(t *testing.T, private, public http.Handler, readToken, adminToken string) {
 	t.Helper()
 	var samples []struct {

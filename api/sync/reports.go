@@ -1,9 +1,8 @@
 package syncapi
 
 import (
+	"encoding/json"
 	"time"
-
-	"github.com/goplus/rescratch/api/catalog"
 )
 
 // CollectionControlEventResponse 将内部控制事件转换为消费侧命名。
@@ -42,17 +41,17 @@ type MissingAsset struct {
 
 // CollectionRunItemResponse 供读取方解析当轮的结果。服务端直接返回已保存的回执 JSON。
 type CollectionRunItemResponse struct {
-	ProjectID         int64            `json:"projectId"`
-	Status            string           `json:"status"`
-	VersionID         string           `json:"versionId,omitempty"`
-	MissingAssetCount int32            `json:"missingAssetCount"`
-	MissingAssets     []MissingAsset   `json:"missingAssets"`
-	Phase             *string          `json:"phase"`
-	Receipt           *catalog.Receipt `json:"receipt,omitempty"`
-	AttemptCount      int32            `json:"attemptCount"`
-	ErrorCode         string           `json:"errorCode,omitempty"`
-	StartedAt         *time.Time       `json:"startedAt,omitempty"`
-	FinishedAt        *time.Time       `json:"finishedAt,omitempty"`
+	ProjectID         int64           `json:"projectId"`
+	Status            string          `json:"status"`
+	VersionID         string          `json:"versionId,omitempty"`
+	MissingAssetCount int32           `json:"missingAssetCount"`
+	MissingAssets     []MissingAsset  `json:"missingAssets"`
+	Phase             *string         `json:"phase"`
+	Receipt           json.RawMessage `json:"receipt,omitempty"`
+	AttemptCount      int32           `json:"attemptCount"`
+	ErrorCode         string          `json:"errorCode,omitempty"`
+	StartedAt         *time.Time      `json:"startedAt,omitempty"`
+	FinishedAt        *time.Time      `json:"finishedAt,omitempty"`
 }
 
 // RunRequestStatsItemResponse 的未知分位数显式返回 null，真实零保留。

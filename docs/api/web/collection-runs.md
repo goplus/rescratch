@@ -44,6 +44,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" 'http://127.0.0.1:8080/
 | completeCount / partialCount | integer(int64) | 完整/确认缺件的数量 |
 | inaccessibleCount / failedCount | integer(int64) | 不可访问/处理失败的数量 |
 | throttleCount / pauseCount | integer(int64) | 本轮记录的降速/暂停次数 |
+| phaseCounts | object，可省略 | 按 checking、downloading、uploading 和 publishing 统计最近执行阶段的项目数 |
 | controlEvents | object[] | 按存储顺序返回控制事件，没有为 [] |
 
 六种状态计数从 collection_run_results 聚合，正常初始化后合计为 configuredProjectCount；不按成功率倒推数量。控制事件字段为 at、action、reason、previousRps、newRps，action 为 throttle / pause / resume。未记录的 at、previousRps、newRps 省略；真实速率 0 保留，不补造零时间或零速率。响应不返回配置路径、内部 notes、对象位置或 token。
@@ -62,7 +63,7 @@ GET /api/v1/admin/collection-runs/{runId}/results
 
 按 projectId 升序，返回 items、limit 及有下一页才出现的 nextMarker。项目可以尚未出现在公开项目列表，例如首次返回 404 的样本仍可在本轮结果中找到。
 
-每项带上最近执行阶段 phase（未开始为 null），取得发布回执时附 receipt。其余字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
+每项带上最近执行阶段 phase（未开始为 null），取得发布回执时附 `receipt`，保留保存时的字段和值。尚未取得回执时省略该字段。其余字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
 
 结果取当轮事实，后续补件不改写历史 missingAssets，不用当前版本完整性覆盖旧轮次。
 
