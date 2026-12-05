@@ -1,0 +1,165 @@
+package webserver
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	syncapi "github.com/goplus/rescratch/api/sync"
+	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/syncserver"
+	"github.com/goplus/rescratch/internal/testpostgres"
+)
+
+// Exercise both sides of the reports contract, including cursors emitted by Sync.
+func TestAdminReportsThroughSync(t *testing.T) {
+	const publicToken = "web-admin-test-token"
+	const readToken = "sync-read-test-token"
+	db := testpostgres.New(t, "../../../migrations")
+	syncHandler, err := syncserver.NewHandler(syncserver.Service{DB: db, MaxProjects: 3, Workers: 1, RPS: 1}, "scheduler-test-token", readToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+readToken {
+			t.Errorf("proxy forwarded wrong credentials")
+			w.WriteHeader(401)
+			return
+		}
+		syncHandler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	const older = "00000000-0000-0000-0000-000000000011"
+	const recent = "00000000-0000-0000-0000-000000000012"
+	if _, err := db.Exec(`INSERT INTO sync.collection_runs(run_id,config_path,config_sha256,configured_project_count,status,started_at,requested_rps,worker_count)
+ VALUES('00000000-0000-0000-0000-000000000011','private-list',repeat('a',64),1,'succeeded','2026-01-01',1,1),
+ ('00000000-0000-0000-0000-000000000012','private-list',NULL,3,'running','2026-01-02',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sync.collection_run_results(run_id,project_id,status,phase,finished_at,receipt_json)
+ VALUES($1,20,'complete','publishing',now(),'{"publicationId":"publish-20","projectId":20,"commitId":"fixed","filesComplete":true}'),
+ ($1,40,'complete','publishing',now(),NULL),($1,60,'pending',NULL,NULL,NULL)`, recent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sync.request_attempts(run_id,project_id,endpoint_kind,target_identifier,requested_at,duration_ms,http_status,retry_number,succeeded)
+ VALUES ($1,20,'metadata','private-source',now(),0,429,1,false)`, recent); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := NewSyncReports(upstream.URL, readToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, _ := historyFixture(t)
+	auth := authorizerFunc(func(_ context.Context, token string) (bool, error) {
+		switch token {
+		case publicToken:
+			return true, nil
+		case "authenticated-viewer":
+			return false, nil
+		default:
+			return false, ErrUnauthenticated
+		}
+	})
+	h, err := NewHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "/api/v1/admin/collection-runs"
+	get := func(path, token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", base+path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	decode := func(path string, out any) {
+		t.Helper()
+		w := get(path, publicToken)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), out) != nil {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body)
+		}
+		if strings.Contains(w.Body.String(), "private-") {
+			t.Fatalf("private field in public report: %s", w.Body)
+		}
+	}
+	var first, second api.ListCollectionRunsResponse
+	decode("?limit=1", &first)
+	if len(first.Items) != 1 || first.Items[0].RunID != recent || first.Items[0].ConfigSHA256 != nil || first.Limit != 1 || first.NextMarker == "" {
+		t.Fatalf("first run page: %+v", first)
+	}
+	decode("?limit=1&marker="+url.QueryEscape(first.NextMarker), &second)
+	if len(second.Items) != 1 || second.Items[0].RunID != older || second.Items[0].ConfigSHA256 == nil || *second.Items[0].ConfigSHA256 != strings.Repeat("a", 64) || second.NextMarker != "" {
+		t.Fatalf("second run page: %+v", second)
+	}
+	var detail api.CollectionRunSummaryResponse
+	path := "/" + recent
+	decode(path, &detail)
+	if detail.RunID != recent || detail.PendingCount != 1 || detail.CompleteCount != 2 || detail.PhaseCounts["publishing"] != 2 {
+		t.Fatalf("run detail: %+v", detail)
+	}
+	var firstResults, nextResults api.ListCollectionRunResultsResponse
+	resultPath := path + "/results?status=complete&limit=1"
+	decode(resultPath, &firstResults)
+	if len(firstResults.Items) != 1 || firstResults.NextMarker == "" {
+		t.Fatalf("first result page: %+v", firstResults)
+	}
+	item := firstResults.Items[0]
+	if item.ProjectID != 20 || item.Phase == nil || *item.Phase != "publishing" || item.Receipt == nil || item.Receipt.CommitID == nil || *item.Receipt.CommitID != "fixed" {
+		t.Fatalf("result fields: %+v", item)
+	}
+	decode(resultPath+"&marker="+url.QueryEscape(firstResults.NextMarker), &nextResults)
+	if len(nextResults.Items) != 1 || nextResults.Items[0].ProjectID != 40 || nextResults.Items[0].Receipt != nil || nextResults.NextMarker != "" {
+		t.Fatalf("second result page: %+v", nextResults)
+	}
+	assertError(t, get(path+"/results?status=failed&marker="+url.QueryEscape(firstResults.NextMarker), publicToken), 400, "INVALID_MARKER")
+	var stats api.GetRunRequestStatsResponse
+	decode(path+"/request-stats", &stats)
+	if stats.RunID != recent || len(stats.Items) != 1 || stats.Items[0].Status429Count != 1 || stats.Items[0].FirstByteP50Ms != nil || stats.Items[0].DurationP95Ms == nil || *stats.Items[0].DurationP95Ms != 0 {
+		t.Fatalf("stats: %+v", stats)
+	}
+	// A live public administrator cannot turn Web's private read token into a scheduler credential.
+	submit := httptest.NewRequest("POST", syncapi.RunsPath, nil)
+	submit.Header.Set("Authorization", "Bearer "+readToken)
+	w := httptest.NewRecorder()
+	syncHandler.ServeHTTP(w, submit)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("Sync accepted read token for submission: %d", w.Code)
+	}
+	for _, suffix := range []string{"", "/results", "/request-stats"} {
+		assertError(t, get("/"+run1+suffix, publicToken), 404, "COLLECTION_RUN_NOT_FOUND")
+	}
+	upstream.Close()
+	for _, resource := range []string{"", path, path + "/results", path + "/request-stats"} {
+		assertError(t, get(resource, readToken), 401, "UNAUTHENTICATED")
+		assertError(t, get(resource, "authenticated-viewer"), 403, "PERMISSION_DENIED")
+		assertError(t, get(resource, publicToken), 503, "SERVICE_UNAVAILABLE")
+	}
+}
+
+func TestSyncReportCredentialsAndRedirect(t *testing.T) {
+	const token = "sync-read-test-token"
+	for _, tc := range []struct{ url, token string }{
+		{"http://sync.example.test", token}, {"https://sync.example.test/path", token}, {"https://sync.example.test", "short"},
+	} {
+		if _, err := NewSyncReports(tc.url, tc.token); err == nil {
+			t.Fatalf("invalid private endpoint or credential accepted for %s", tc.url)
+		}
+	}
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("followed a redirect from the configured Sync service")
+	}))
+	defer destination.Close()
+	upstream := httptest.NewServer(http.RedirectHandler(destination.URL, 307))
+	defer upstream.Close()
+	reports, err := NewSyncReports(upstream.URL, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reports.ListCollectionRuns(t.Context(), nil); err != ErrStorageUnavailable {
+		t.Fatalf("redirect reported as %v", err)
+	}
+}

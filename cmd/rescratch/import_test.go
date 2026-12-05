@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/goplus/rescratch/api/catalog"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/gitserver"
@@ -98,6 +99,50 @@ func TestImportWithoutSync(t *testing.T) {
 		return out.Bytes()
 	}
 	args := []string{"import", idText, "--publication", manifest, "--publication-id", "from-disk", "--objects", dir}
+	reject := func(args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(t.Context(), args, &out); err == nil || out.Len() != 0 {
+			t.Fatalf("published invalid input: %v -> %q (%v)", args, out.Bytes(), err)
+		}
+	}
+	// Reject a foreign repository, a fabricated run and bad object content before issuing a receipt.
+	for _, change := range []func(*catalog.Publication){
+		func(q *catalog.Publication) { q.RepoID = "wrong-repo" },
+		func(q *catalog.Publication) { runID := uuid.New(); q.Provenance = &catalog.Provenance{RunID: &runID} },
+		func(q *catalog.Publication) { copy := *q.Source; copy.SHA256 = "../escape"; q.Source = &copy },
+		func(q *catalog.Publication) { copy := *q.Source; copy.Size++; q.Source = &copy },
+	} {
+		bad := p
+		change(&bad)
+		content, err := json.Marshal(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(manifest, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		reject(args...)
+	}
+	if err := os.WriteFile(manifest, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	assetPath := filepath.Join(dir, asset.SHA256)
+	if err := os.WriteFile(assetPath, bytes.Repeat([]byte{'x'}, len(assetData)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reject(args...)
+	if err := os.Remove(assetPath); err != nil {
+		t.Fatal(err)
+	}
+	reject(args...)
+	var publications int
+	if err := db.QueryRow("SELECT count(*) FROM mirror.catalog_publication_operations").Scan(&publications); err != nil || publications != 0 {
+		t.Fatalf("published after failed upload: %d %v", publications, err)
+	}
+	if err := os.WriteFile(assetPath, []byte(assetData), 0600); err != nil {
+		t.Fatal(err)
+	}
 	first, replay := call(args...), call(args...)
 	if !bytes.Equal(first, replay) {
 		t.Fatalf("different receipts: %s vs %s", first, replay)

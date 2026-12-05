@@ -27,9 +27,18 @@ func (a RepositoryClient) Head(ctx context.Context, repo string) (*string, error
 	if err != nil {
 		return nil, err
 	}
-	var head struct{ CommitID *string }
-	err = decodeSnapshotResponse(resp, &head)
-	return head.CommitID, err
+	var head struct{ CommitID json.RawMessage }
+	if err := decodeSnapshotResponse(resp, &head); err != nil {
+		return nil, err
+	}
+	if string(head.CommitID) == "null" {
+		return nil, nil
+	}
+	var id string
+	if json.Unmarshal(head.CommitID, &id) != nil || !repositoryID.MatchString(id) {
+		return nil, errors.New("missing or invalid main commit ID")
+	}
+	return &id, nil
 }
 
 func (a RepositoryClient) Files(ctx context.Context, repo, commit string) ([]model.RepositoryFile, error) {

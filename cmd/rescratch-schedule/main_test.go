@@ -3,12 +3,14 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -58,5 +60,72 @@ func TestFixedFileSubmissionAndDigest(t *testing.T) {
 		if _, err := parseIDs([]byte(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+func TestCommandSubmitsBundledList(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-file-token")
+	id := uuid.New()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req api.SubmitRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.ProjectIDs) != 1000 || req.ClientRequestID != "fixed-run" || len(req.ConfigSHA256) != 64 {
+			t.Errorf("unexpected fixed list: count=%d request=%q error=%v", len(req.ProjectIDs), req.ClientRequestID, err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(api.Run{RunID: id, Status: "running", ProjectCount: 1000, ResultsPath: api.RunsPath + "/" + id.String() + "/results"})
+	}))
+	defer s.Close()
+	output, err := os.CreateTemp(t.TempDir(), "schedule-output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	savedFlags, savedArgs, savedOutput := flag.CommandLine, os.Args, os.Stdout
+	defer func() { flag.CommandLine, os.Args, os.Stdout = savedFlags, savedArgs, savedOutput }()
+	flag.CommandLine = flag.NewFlagSet("rescratch-schedule", flag.ContinueOnError)
+	os.Args = []string{"rescratch-schedule", "-sync-url", s.URL, "-request-id", "fixed-run"}
+	os.Stdout = output
+	main()
+	if _, err = output.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	var result api.Run
+	if err = json.NewDecoder(output).Decode(&result); err != nil || result.RunID != id || result.ProjectCount != 1000 {
+		t.Fatalf("scheduler output: %+v, %v", result, err)
+	}
+}
+
+func TestScheduleRejectsInvalidListBeforeSubmit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("config", 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("invalid submission reached Sync")
+	}))
+	defer s.Close()
+	if err := schedule(s.URL, defaultIDs, "", ""); err == nil || !strings.Contains(err.Error(), "request-id") {
+		t.Fatalf("missing request ID: %v", err)
+	}
+	if err := schedule(s.URL, defaultIDs, "", "fixed"); !os.IsNotExist(err) {
+		t.Fatalf("missing ID list: %v", err)
+	}
+	var ids strings.Builder
+	for id := 1; id <= 1001; id++ {
+		fmt.Fprintln(&ids, id)
+	}
+	list := []byte(ids.String())
+	if err := os.WriteFile(defaultIDs, list, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := schedule(s.URL, defaultIDs, "", "fixed"); !os.IsNotExist(err) {
+		t.Fatalf("missing checksum: %v", err)
+	}
+	if err := os.WriteFile("config/m1-project-ids.sha256", []byte(fmt.Sprintf("%x", sha256.Sum256(list))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := schedule(s.URL, defaultIDs, "", "fixed"); err == nil || !strings.Contains(err.Error(), "1000 IDs") {
+		t.Fatalf("accepted oversized bundled list: %v", err)
 	}
 }

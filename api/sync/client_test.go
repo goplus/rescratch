@@ -70,3 +70,25 @@ func TestSubmitRejectsRedirect(t *testing.T) {
 		t.Fatalf("expected redirect to be rejected: %v", err)
 	}
 }
+
+func TestSubmitDoesNotAcknowledgeFailedResponses(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusAccepted, `{"runId":`},
+		{http.StatusServiceUnavailable, `{"runId":"` + uuid.NewString() + `","status":"running"}`},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer s.Close()
+			got, err := Submit(t.Context(), s.Client(), s.URL, "scheduler", SubmitRequest{ClientRequestID: "same-on-retry", Source: "fixed", ProjectIDs: []int64{1}})
+			if err == nil || got.RunID != uuid.Nil {
+				t.Fatalf("unexpected acknowledgement %+v, error %v", got, err)
+			}
+		})
+	}
+}

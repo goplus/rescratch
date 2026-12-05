@@ -3,14 +3,22 @@ package webserver
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	"github.com/goplus/rescratch/internal/gitserver/storage"
+	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
 func TestRawConditionalRequestRequiresBlobReader(t *testing.T) {
@@ -131,5 +139,93 @@ func TestFileTerminalReadValidation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCorruptedLegacyDownloads(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	// Both objects keep their declared length. Only digest verification can detect the damage.
+	dir := t.TempDir()
+	source := []byte(`{"targets":[]}`)
+	asset := bytes.Repeat([]byte("abcdefgh"), 32<<10)
+	version := fmt.Sprintf("%x", sha256.Sum256(source))
+	md5sum := fmt.Sprintf("%x", md5.Sum(asset))
+	name := md5sum + ".svg"
+	addObject := func(key, kind, algo, digest string, raw []byte) int64 {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, key), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var id int64
+		if err := db.QueryRow(`INSERT INTO mirror.blobs(object_key,blob_kind,hash_algorithm,content_hash,byte_size,first_seen_at,last_seen_at)
+   VALUES($1,$2,$3,$4,$5,now(),now()) RETURNING blob_id`, key, kind, algo, digest, len(raw)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	srcID := addObject("source", "project", "sha256", version, source)
+	assetID := addObject("asset", "asset", "md5", md5sum, asset)
+	if _, err := db.Exec(`INSERT INTO mirror.projects(project_id,status_since,first_seen_at,last_observed_at) VALUES(42,now(),now(),now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mirror.project_versions(project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,complete)
+ VALUES(42,$1,'scratch3_json',$2,$3,now(),1,true)`, version, len(source), srcID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mirror.assets(md5ext,asset_id,data_format,blob_id,first_seen_at,last_seen_at) VALUES($1,$2,'svg',$3,now(),now())`, name, md5sum, assetID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mirror.project_version_assets(project_id,version_id,md5ext,status,first_seen_at) VALUES(42,$1,$2,'ok',now())`, version, name); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	reader, err := read.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHandler(reader, false, WithBlobReader(objects))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	for _, tc := range []struct {
+		key, route string
+		raw        []byte
+	}{{"source", "raw", source}, {"asset", "assets/" + name, asset}} {
+		t.Run(tc.key, func(t *testing.T) {
+			url := server.URL + "/api/v1/projects/42/versions/" + version + "/" + tc.route
+			get := func() (int, []byte, error) {
+				t.Helper()
+				response, err := server.Client().Get(url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer response.Body.Close()
+				data, err := io.ReadAll(response.Body)
+				return response.StatusCode, data, err
+			}
+			status, good, err := get()
+			if status != 200 || err != nil || !bytes.Equal(good, tc.raw) {
+				t.Fatalf("valid legacy file: status=%d bytes=%d err=%v", status, len(good), err)
+			}
+			damaged := bytes.Clone(tc.raw)
+			damaged[len(damaged)-1] ^= 1
+			if err := os.WriteFile(filepath.Join(dir, tc.key), damaged, 0600); err != nil {
+				t.Fatal(err)
+			}
+			status, data, err := get()
+			if tc.key == "source" {
+				if status != 503 || err != nil || !bytes.Contains(data, []byte("SERVICE_UNAVAILABLE")) {
+					t.Fatalf("pre-header failure: %d %q %v", status, data, err)
+				}
+			} else if status != 200 || !errors.Is(err, io.ErrUnexpectedEOF) || len(data) == 0 || len(data) >= len(tc.raw) {
+				t.Fatalf("stream not interrupted: status=%d bytes=%d err=%v", status, len(data), err)
+			}
+		})
 	}
 }

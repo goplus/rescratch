@@ -189,6 +189,94 @@ func TestReportsAndFixedReceipt(t *testing.T) {
 	expect(t, h, "GET", api.RunsPath+"/"+uuid.NewString()+"/results", testReader, nil, 404)
 }
 
+func TestRejectMalformedTaskWithoutWritingRun(t *testing.T) {
+	s, handler := setup(t)
+	const valid = `{"clientRequestId":"batch","source":"fixed","projectIds":[1]}`
+	for _, tc := range []struct{ name, query, media, body, code string }{
+		{"query on submit", "?limit=1", "application/json", valid, "INVALID_ARGUMENT"},
+		{"wrong media", "", "text/plain", valid, "UNSUPPORTED_MEDIA_TYPE"},
+		{"malformed JSON", "", "application/json", "{", "INVALID_ARGUMENT"},
+		{"second JSON value", "", "application/json", valid + "{}", "INVALID_ARGUMENT"},
+		{"unknown field", "", "application/json", strings.Replace(valid, "}", `,"runId":"ignored"}`, 1), "INVALID_ARGUMENT"},
+		{"body exceeds limit", "", "application/json", valid + strings.Repeat(" ", 4096), "INVALID_ARGUMENT"},
+		{"malformed checksum", "", "application/json", strings.Replace(valid, "}", `,"configSha256":"zz"}`, 1), "INVALID_ARGUMENT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", api.RunsPath+tc.query, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+testScheduler)
+			req.Header.Set("Content-Type", tc.media)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			var problem struct{ Code, RequestID string }
+			status := http.StatusBadRequest
+			if tc.code == "UNSUPPORTED_MEDIA_TYPE" {
+				status = http.StatusUnsupportedMediaType
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &problem); err != nil || rr.Code != status || problem.Code != tc.code || problem.RequestID == "" || problem.RequestID != rr.Header().Get("X-Request-ID") {
+				t.Fatalf("%d %s", rr.Code, rr.Body)
+			}
+		})
+	}
+	var runs int
+	if err := s.DB.QueryRow("SELECT count(*) FROM sync.collection_runs").Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("invalid submissions created %d runs: %v", runs, err)
+	}
+}
+
+func TestReportsRejectInvalidRoutesAndCursors(t *testing.T) {
+	_, handler := setup(t)
+	id := uuid.NewString()
+	run := api.RunsPath + "/" + id
+	badRunsMarker := encodeCursor(cursor{Version: 1, Resource: "runs", BeforeID: id})
+	badResultsMarker := encodeCursor(cursor{Version: 1, Resource: "results", RunID: id, AfterID: -1})
+	for _, tc := range []struct {
+		method, path string
+		status       int
+		code         string
+	}{
+		{"PUT", run, 405, "METHOD_NOT_ALLOWED"},
+		{"GET", "/unrelated", 404, "ROUTE_NOT_FOUND"},
+		{"GET", run + "/unknown", 404, "ROUTE_NOT_FOUND"},
+		{"GET", api.RunsPath + "/bad-run", 400, "INVALID_ARGUMENT"},
+		{"GET", api.RunsPath + "?limit=%zz", 400, "INVALID_ARGUMENT"},
+		{"GET", api.RunsPath + "?limit=1&limit=2", 400, "INVALID_ARGUMENT"},
+		{"GET", api.RunsPath + "?limit=201", 400, "INVALID_ARGUMENT"},
+		{"GET", api.RunsPath + "?marker=" + badRunsMarker, 400, "INVALID_MARKER"},
+		{"GET", run + "/results?marker=" + badResultsMarker, 400, "INVALID_MARKER"},
+		{"GET", run + "/results?status=typo", 400, "INVALID_ARGUMENT"},
+		{"GET", run + "/request-stats?limit=1", 400, "INVALID_ARGUMENT"},
+		{"GET", run, 404, "COLLECTION_RUN_NOT_FOUND"},
+		{"GET", run + "/results?status=failed", 404, "COLLECTION_RUN_NOT_FOUND"},
+		{"GET", run + "/request-stats", 404, "COLLECTION_RUN_NOT_FOUND"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			data := expect(t, handler, tc.method, tc.path, testReader, nil, tc.status)
+			var problem struct{ Code string }
+			if err := json.Unmarshal(data, &problem); err != nil || problem.Code != tc.code {
+				t.Fatalf("got %s, want %s", data, tc.code)
+			}
+		})
+	}
+}
+
+func TestSubmitResultInsertFailureRollsBack(t *testing.T) {
+	s, handler := setup(t)
+	if _, err := s.DB.Exec("ALTER TABLE sync.collection_run_results ADD CHECK (project_id <> 2)"); err != nil {
+		t.Fatal(err)
+	}
+	req := api.SubmitRequest{Source: "fixed", ClientRequestID: "safe-retry", ProjectIDs: []int64{1, 2}}
+	body := expect(t, handler, "POST", api.RunsPath, testScheduler, req, 503)
+	if !strings.Contains(string(body), "SYNC_UNAVAILABLE") || strings.Contains(string(body), "constraint") {
+		t.Fatal(string(body))
+	}
+	var runs, results int
+	if err := s.DB.QueryRow("SELECT (SELECT count(*) FROM sync.collection_runs), (SELECT count(*) FROM sync.collection_run_results)").Scan(&runs, &results); err != nil || runs != 0 || results != 0 {
+		t.Fatalf("failed submit left runs=%d results=%d: %v", runs, results, err)
+	}
+	req.ProjectIDs = []int64{1}
+	expect(t, handler, "POST", api.RunsPath, testScheduler, req, 202)
+}
+
 type runFunc func(context.Context, uuid.UUID, int, int) error
 
 func (f runFunc) Run(ctx context.Context, id uuid.UUID, c, w int) error { return f(ctx, id, c, w) }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,8 +26,12 @@ func TestStandaloneRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var loseReceipt atomic.Bool
+	var loseReceipt, corruptDownload atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Query().Get("path") == "hello #.txt" && corruptDownload.Swap(false) {
+			_, _ = w.Write([]byte("broken"))
+			return
+		}
 		if r.Method == "PUT" && strings.Contains(r.URL.Path, "/operations/") && loseReceipt.Swap(false) {
 			committed := httptest.NewRecorder()
 			handler.ServeHTTP(committed, r)
@@ -57,10 +63,30 @@ func TestStandaloneRepository(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	remove := func(path string) {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func(args ...string) {
+		t.Helper()
+		if err := run(t.Context(), args, &bytes.Buffer{}); err == nil {
+			t.Fatalf("%v unexpectedly succeeded", args)
+		}
+	}
 	firstDir, secondDir := t.TempDir(), t.TempDir()
 	t.Chdir(firstDir)
+	reject("status")
 	call("repo", "create", "demo")
 	call("init", "--repo", "demo")
+	call("pull")
+	if got := call("ls"); got != "" {
+		t.Fatalf("empty repo: %q", got)
+	}
+	reject("init", "--repo", "demo")
+	reject("repo", "cat", "absent")
+	reject("push", "-m", " ")
 	put("hello #.txt", "first")
 	if status := call("status"); status != "A hello #.txt\n" {
 		t.Fatalf("status %q", status)
@@ -101,9 +127,63 @@ func TestStandaloneRepository(t *testing.T) {
 		t.Fatalf("local edit = %q, %v", data, err)
 	}
 	put("hello #.txt", "first")
+	corruptDownload.Store(true)
+	reject("pull")
+	// The new "empty" file was staged first. Neither file changes until the entire snapshot verifies.
+	if _, err := os.Stat("empty"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("partly installed snapshot: %v", err)
+	}
+	if data, err := os.ReadFile("hello #.txt"); err != nil || string(data) != "first" {
+		t.Fatalf("corrupt read replaced working file: %q %v", data, err)
+	}
 	call("pull")
 	if got := call("status"); got != "" {
 		t.Fatalf("dirty after pull: %s", got)
+	}
+	// The remote replaces a tracked file with a directory and later reverses it.
+	// A local edit or an untracked child must survive either transition.
+	t.Chdir(firstDir)
+	remove("empty")
+	if err := os.Mkdir("empty", 0755); err != nil {
+		t.Fatal(err)
+	}
+	put("empty/child", "nested")
+	if got := call("status"); !strings.Contains(got, "D empty\n") {
+		t.Fatalf("status %q", got)
+	}
+	call("push", "-m", "nest file")
+	t.Chdir(secondDir)
+	put("empty", "local change")
+	reject("pull")
+	put("empty", "")
+	call("pull")
+	put("empty/notes", "personal")
+	t.Chdir(firstDir)
+	remove("empty/child")
+	remove("empty")
+	put("empty", "flattened")
+	final := call("push", "-m", "flatten directory")
+	if replay := call("push", "-m", "no changes"); replay != final {
+		t.Fatalf("no-change push %q vs %q", replay, final)
+	}
+	t.Chdir(secondDir)
+	reject("pull")
+	data, err = os.ReadFile("empty/notes")
+	if err != nil || string(data) != "personal" {
+		t.Fatalf("untracked data %q: %v", data, err)
+	}
+	remove("empty/notes")
+	call("pull")
+	if got := call("repo", "cat", "empty"); got != "flattened" {
+		t.Fatalf("file %q", got)
+	}
+	t.Chdir(firstDir)
+	remove("empty")
+	call("push", "-m", "delete tracked file")
+	t.Chdir(secondDir)
+	call("pull")
+	if _, err := os.Stat("empty"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("tracked file survived remote delete: %v", err)
 	}
 	var runs int
 	if err := db.QueryRow("SELECT count(*) FROM sync.collection_runs").Scan(&runs); err != nil || runs != 0 {
