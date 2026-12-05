@@ -1,0 +1,274 @@
+package gitserver
+
+import (
+	"bytes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/goplus/rescratch/api/catalog"
+	service "github.com/goplus/rescratch/internal/gitserver/catalog"
+	"github.com/goplus/rescratch/internal/gitserver/storage"
+	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/model"
+)
+
+func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
+	repos := []string{"scratch-1"}
+	for _, tokens := range [][2]string{{"same", "same"}, {"sync", "invalid token"}, {"", "import"}} {
+		if _, err := NewHandler(nil, nil, tokens[0], tokens[1], repos); err == nil {
+			t.Errorf("accepted invalid credentials %q", tokens)
+		}
+	}
+	h, err := NewHandler(nil, nil, "sync", "import", repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path, token, code string
+		want                      int
+	}{
+		{"GET", CatalogPrefix + "invalid/sync-state", "", "UNAUTHENTICATED", 401},
+		{"GET", CatalogPrefix + "01/sync-state", "sync", "INVALID_ARGUMENT", 400},
+		{"GET", CatalogPrefix + "2/sync-state", "import", "PERMISSION_DENIED", 403},
+		{"GET", CatalogPrefix + "1/publications/bad.id", "import", "INVALID_ARGUMENT", 400},
+		{"PUT", CatalogPrefix + "1/publications/first", "sync", "INVALID_ARGUMENT", 400},
+		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "import", "PERMISSION_DENIED", 403},
+		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "sync", "INVALID_ARGUMENT", 400},
+	} {
+		t.Run(tc.path+"/"+tc.token, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			var response struct {
+				Code      string
+				RequestID string
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != tc.want || response.Code != tc.code || response.RequestID == "" || response.RequestID != w.Header().Get("X-Request-ID") {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestCatalogPublicationHTTP(t *testing.T) {
+	db := testpostgres.New(t, "../../migrations")
+	db.SetMaxOpenConns(1)
+	role := "archive_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA mirror TO " + role + "; GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON mirror.collection_run_results,mirror.collection_runs,mirror.request_attempts,mirror.crawl_state,mirror.pending_source_retries,mirror.sync_commit_plans FROM " + role + "; SET ROLE " + role); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("RESET ROLE; DROP OWNED BY " + role + "; DROP ROLE " + role); err != nil {
+			t.Error(err)
+		}
+	})
+	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer objects.Close()
+	raw, err := os.ReadFile("../../testdata/project-ids.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := strings.Fields(string(raw))
+	repos := make([]string, len(ids))
+	for i, id := range ids {
+		repos[i] = "scratch-" + id
+	}
+	handler, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(method, path, token string, data []byte, content string, want int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", content)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s %s: %d, want %d: %s", method, path, w.Code, want, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	for _, id := range ids {
+		raw := send("GET", CatalogPrefix+id+"/sync-state", "sync-token", nil, "", 200)
+		// Check wire names and explicit nulls independently of the Go response types.
+		assertJSONFields(t, raw, map[string]string{
+			"projectId": id, "repoId": strconv.Quote("scratch-" + id), "exists": "false",
+			"headCommitId": "null", "currentVersion": "null",
+		})
+	}
+	id, _ := strconv.ParseInt(ids[0], 10, 64)
+	repo := repos[0]
+	base := CatalogPrefix + ids[0]
+	url := base + "/publications/first"
+	source := []byte(`{"targets":[]}`)
+	file := model.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(source)), Size: int64(len(source))}
+	meta := catalog.Metadata{ID: id, Public: new(true), Title: new("initial")}
+	p := catalog.Publication{ObservedAt: time.Now().UTC().Truncate(time.Microsecond), Result: "ok", Status: "complete", RepoID: repo, Metadata: &meta, Metrics: &catalog.Metrics{Views: new(int64(12))}, Source: &catalog.Source{RepositoryFile: file, Format: "scratch3_json"}, Snapshot: &catalog.Snapshot{Kind: "replace", Files: []model.RepositoryFile{file}}}
+	body, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send("PUT", storage.InternalPrefix+repo, "import-token", nil, "", 201)
+	denied := send("PUT", storage.InternalPrefix+repo+"/operations/direct", "import-token", []byte(`{"mode":"main","expectedHead":null,"files":[]}`), "application/json", 403)
+	if !bytes.Contains(denied, []byte("PERMISSION_DENIED")) {
+		t.Fatalf("import commit: %s", denied)
+	}
+	send("PUT", url, "sync-token", body, "application/json", 409)
+	send("GET", url, "sync-token", nil, "", 404)
+	send("PUT", storage.InternalPrefix+repo+"/objects/"+file.SHA256, "import-token", source, "application/octet-stream", 201)
+	// Fail after the commit and observation have been written, before publishing the receipt.
+	if _, err = db.Exec("RESET ROLE; ALTER TABLE mirror.catalog_publication_operations ADD CHECK (publication_id <> 'first'); SET ROLE " + role); err != nil {
+		t.Fatal(err)
+	}
+	send("PUT", url, "sync-token", body, "application/json", 503)
+	var count int
+	if err = db.QueryRow("SELECT (SELECT count(*) FROM mirror.projects)+(SELECT count(*) FROM mirror.repository_commits)+(SELECT count(*) FROM mirror.observations)+(SELECT count(*) FROM mirror.repositories WHERE main_commit_id IS NOT NULL)").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial publication: %d %v", count, err)
+	}
+	if _, err = db.Exec("RESET ROLE; ALTER TABLE mirror.catalog_publication_operations DROP CONSTRAINT catalog_publication_operations_publication_id_check; SET ROLE " + role); err != nil {
+		t.Fatal(err)
+	}
+	send("HEAD", url, "sync-token", nil, "", 404)
+	first := send("PUT", url, "sync-token", body, "application/json", 201)
+	assertJSONFields(t, first, map[string]string{
+		"publicationId": `"first"`, "collectionStatus": `"complete"`, "filesComplete": "true", "missingAssets": "[]",
+	})
+	send("HEAD", url, "sync-token", nil, "", 200)
+	for _, replay := range [][]byte{send("PUT", url, "sync-token", body, "application/json", 200), send("GET", url, "sync-token", nil, "", 200)} {
+		if !bytes.Equal(first, replay) {
+			t.Fatalf("receipt changed: %s / %s", first, replay)
+		}
+	}
+	send("GET", url, "import-token", nil, "", 404)
+	var state catalog.State
+	if err = json.Unmarshal(send("GET", base+"/sync-state", "sync-token", nil, "", 200), &state); err != nil || !state.Exists || state.Current == nil || state.Head == nil || state.Current.CommitID != *state.Head || state.Current.Source.RepositoryFile != file {
+		t.Fatalf("published state: %+v %v", state, err)
+	}
+	p.ObservedAt = p.ObservedAt.Add(time.Second)
+	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *state.Head}
+	body, err = json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send("PUT", url, "sync-token", body, "application/json", 409)
+	send("PUT", url, "import-token", body, "application/json", 201)
+	var commits, obs, receipts int
+	if err = db.QueryRow("SELECT (SELECT count(*) FROM mirror.repository_commits),(SELECT count(*) FROM mirror.observations),(SELECT count(*) FROM mirror.catalog_publication_operations)").Scan(&commits, &obs, &receipts); err != nil || commits != 1 || obs != 2 || receipts != 2 {
+		t.Fatalf("commits=%d observations=%d receipts=%d: %v", commits, obs, receipts, err)
+	}
+
+	// A new source, followed by a return to the first one, is two switches.
+	original := p.Source
+	next := []byte(`{"targets":[{}]}`)
+	nextFile := model.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(next)), Size: int64(len(next))}
+	send("PUT", storage.InternalPrefix+repo+"/objects/"+nextFile.SHA256, "sync-token", next, "application/octet-stream", 201)
+	publish := func(key string, want int) catalog.Receipt {
+		t.Helper()
+		data, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := send("PUT", base+"/publications/"+key, "sync-token", data, "application/json", want)
+		var receipt catalog.Receipt
+		if want == 201 {
+			if err = json.Unmarshal(response, &receipt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return receipt
+	}
+	p.Source = &catalog.Source{RepositoryFile: nextFile, Format: original.Format}
+	p.ObservedAt = p.ObservedAt.Add(time.Second)
+	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []model.RepositoryFile{nextFile}}
+	second := publish("second", 201)
+	p.ObservedAt = p.ObservedAt.Add(time.Second)
+	p.Source = original
+	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []model.RepositoryFile{file}}
+	publish("stale-head", 409)
+	p.Snapshot.ExpectedHead = second.CommitID
+	reverted := publish("revert", 201)
+	var reason string
+	if err = db.QueryRow("SELECT reason FROM mirror.version_history WHERE history_id=$1", reverted.HistoryID).Scan(&reason); err != nil || reason != "content_reverted" {
+		t.Fatalf("revert: %q %v", reason, err)
+	}
+	if !bytes.Equal(first, send("GET", url, "sync-token", nil, "", 200)) {
+		t.Fatal("original receipt changed after head moved")
+	}
+	p.ObservedAt = p.ObservedAt.Add(-4 * time.Second)
+	p.Source = &catalog.Source{RepositoryFile: nextFile, Format: original.Format}
+	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *second.CommitID}
+	publish("late", 201)
+	if err = json.Unmarshal(send("GET", base+"/sync-state", "sync-token", nil, "", 200), &state); err != nil || state.Head == nil || *state.Head != *reverted.CommitID || state.Current == nil || state.Current.VersionID != file.SHA256 {
+		t.Fatalf("late publication moved current version: %+v %v", state, err)
+	}
+
+	// The missing asset is attached later; the earlier receipt must still describe the partial tree.
+	assetBytes := []byte("asset")
+	md := fmt.Sprintf("%x", md5.Sum(assetBytes))
+	sha := fmt.Sprintf("%x", sha256.Sum256(assetBytes))
+	assetFile := model.RepositoryFile{Path: md + ".svg", SHA256: sha, Size: int64(len(assetBytes))}
+	p.ObservedAt = p.ObservedAt.Add(6 * time.Second)
+	p.Source = original
+	p.Status = "partial"
+	p.Assets = []catalog.Asset{{MD5Ext: assetFile.Path, Status: "missing"}}
+	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *state.Head}
+	partial := publish("partial", 201)
+	assertJSONFields(t, send("GET", base+"/publications/partial", "sync-token", nil, "", 200), map[string]string{
+		"publicationId": `"partial"`, "collectionStatus": `"partial"`, "filesComplete": "false",
+	})
+	if partial.FilesComplete == nil || *partial.FilesComplete || len(partial.MissingAssets) != 1 {
+		t.Fatalf("partial receipt: %+v", partial)
+	}
+	// A missing reference still belongs to this source version on later publications.
+	p.Status = "complete"
+	p.Assets = nil
+	publish("repair", 400)
+	send("GET", base+"/publications/repair", "sync-token", nil, "", 404)
+	if err = json.Unmarshal(send("GET", base+"/sync-state", "sync-token", nil, "", 200), &state); err != nil || state.Current == nil || state.Current.Complete || len(state.Current.Assets) != 1 || state.Current.Assets[0].MD5Ext != assetFile.Path || state.Current.Assets[0].Status != "missing" {
+		t.Fatalf("omitted asset changed published state: %+v, %v", state.Current, err)
+	}
+	if _, err = objects.Upload(t.Context(), repo, sha, md, assetFile.Size, bytes.NewReader(assetBytes)); err != nil {
+		t.Fatal(err)
+	}
+	p.Status = "complete"
+	p.ObservedAt = p.ObservedAt.Add(time.Second)
+	p.Assets = []catalog.Asset{{MD5Ext: assetFile.Path, Status: "ok", Object: &catalog.Object{SHA256: sha, Size: assetFile.Size}}}
+	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []model.RepositoryFile{file, assetFile}}
+	repaired := publish("repair", 201)
+	if repaired.FilesComplete == nil || !*repaired.FilesComplete || *repaired.VersionID != *partial.VersionID || *repaired.CommitID == *partial.CommitID || repaired.HistoryID != nil {
+		t.Fatalf("repair receipt: %+v", repaired)
+	}
+	if err = json.Unmarshal(send("GET", base+"/publications/partial", "sync-token", nil, "", 200), &partial); err != nil || *partial.FilesComplete || len(partial.MissingAssets) != 1 {
+		t.Fatalf("partial receipt after repair: %+v, %v", partial, err)
+	}
+}
+
+func assertJSONFields(t *testing.T, raw []byte, want map[string]string) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range want {
+		if string(fields[key]) != value {
+			t.Errorf("field %s = %s, want %s", key, fields[key], value)
+		}
+	}
+}

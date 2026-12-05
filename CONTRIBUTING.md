@@ -67,8 +67,8 @@
 
 | 交接双方 | 提供给对方什么 |
 | --- | --- |
-| Sync 与 Storage | Sync 提交校验后的文件树和稳定操作 ID。Storage 返回已发布的 commit，Sync 把作品、业务历史与该快照的对应关系写入业务库。 |
-| Sync、Storage → Web API | Sync 提供可查询的业务记录及版本映射。Storage 提供按指定 commit 列文件、读原始字节的接口。 |
+| Sync → Git Server | Sync 使用 Catalog 返回的仓库 ID，通过 Storage 上传对象，再用固定发布编号向 Catalog 提交作品成果。Git Server 一次提交快照、作品记录和回执，Sync 凭回执结算采集任务。 |
+| Git Server、Sync → Web API | Catalog 提供作品、历史和对应的固定提交。Storage 按该提交读文件。采集运行和请求统计由 Sync 提供。接入进度见 [#53](https://github.com/goplus/rescratch/issues/53)。 |
 | Web API → Web 前端、CLI | API 负责人给出请求、响应和典型错误样例，注明哪些接口已可联调。客户端负责人用同一份样例验证页面或命令，再用同一操作接真实服务。 |
 
 变更字段含义、错误码或导出格式时，提出方在设计 Issue 中贴一组变更前后的输入和结果，请受影响的调用方确认。实现时由接口提供方在同一个 PR 更新面向使用者的调用说明和脱敏样例。

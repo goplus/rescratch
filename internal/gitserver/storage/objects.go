@@ -115,7 +115,8 @@ FROM (
     WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
       AND (object.repo_id = $3 OR object.repo_id = ANY($4::text[]))
       AND (($1 = 'sha256' AND object.sha256 = $2)
-        OR ($1 = 'md5' AND blob.blob_kind = 'asset' AND blob.hash_algorithm = 'md5' AND blob.content_hash = $2))
+        OR ($1 = 'md5' AND ((blob.blob_kind='asset' AND blob.hash_algorithm='md5' AND blob.content_hash=$2)
+             OR EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$2))))
     ORDER BY blob.blob_id, (object.repo_id = $3) DESC, object.repo_id, object.sha256
 ) AS candidates
 ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos))
@@ -140,6 +141,13 @@ ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if query.Algorithm == model.HashAlgorithmMD5 {
+		for _, candidate := range candidates {
+			if candidate.SHA256 != candidates[0].SHA256 {
+				return nil, nil
+			}
+		}
 	}
 	for _, candidate := range candidates {
 		available, err := s.checkIndexedObject(ctx, candidate.indexedObject)
@@ -263,7 +271,7 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 }
 
 func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp string, size int64) (bool, error) {
-	blobID, key, alreadyVerified, err := s.reserveBlob(ctx, repoID, digest, md5Digest, size)
+	blobID, key, alreadyVerified, err := s.reserveBlob(ctx, repoID, digest, size)
 	if err != nil {
 		return false, err
 	}
@@ -277,7 +285,10 @@ SELECT verification_status = 'verified' FROM mirror.blobs WHERE blob_id = $1`, b
 				return false, err
 			}
 			if verified {
-				return false, nil
+				if md5Digest != "" {
+					_, err = s.snapshots.db.ExecContext(ctx, `INSERT INTO mirror.blob_digests (blob_id,algorithm,digest,verified_at) VALUES ($1,'md5',$2,now()) ON CONFLICT DO NOTHING`, blobID, md5Digest)
+				}
+				return false, err
 			}
 		case errors.Is(err, fs.ErrNotExist), errors.Is(err, errObjectSize), errors.Is(err, errObjectDigest):
 			// 已确认原对象不可用，按原键覆盖。
@@ -289,7 +300,7 @@ SELECT verification_status = 'verified' FROM mirror.blobs WHERE blob_id = $1`, b
 	if err := s.backend.put(ctx, key, temp); err != nil {
 		return false, err
 	}
-	return s.publishBlob(ctx, repoID, digest, blobID)
+	return s.publishBlob(ctx, repoID, digest, blobID, md5Digest)
 }
 
 func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, size int64) error {
@@ -321,11 +332,9 @@ func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, si
 	}
 }
 
-func (s *Objects) reserveBlob(ctx context.Context, repoID, digest, md5Digest string, size int64) (int64, string, bool, error) {
+func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size int64) (int64, string, bool, error) {
 	kind, algorithm, hash := model.BlobKindRepository, model.HashAlgorithmSHA256, digest
-	if md5Digest != "" {
-		kind, algorithm, hash = model.BlobKindAsset, model.HashAlgorithmMD5, md5Digest
-	}
+
 	key := path.Join(string(kind), hash[:2], hash)
 	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -335,14 +344,13 @@ func (s *Objects) reserveBlob(ctx context.Context, repoID, digest, md5Digest str
 	var blobID int64
 	var encoding string
 	var indexedSize int64
-	var matchesAsset, alreadyVerified bool
+	var alreadyVerified bool
 	err = tx.QueryRowContext(ctx, `
 SELECT blob.blob_id, blob.object_key, blob.storage_encoding, blob.byte_size,
-       blob.blob_kind = 'asset' AND blob.hash_algorithm = 'md5' AND blob.content_hash = $3,
        blob.verification_status = 'verified'
 FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
-WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest, md5Digest).
-		Scan(&blobID, &key, &encoding, &indexedSize, &matchesAsset, &alreadyVerified)
+WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest).
+		Scan(&blobID, &key, &encoding, &indexedSize, &alreadyVerified)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		blobID, key, err = indexBlob(ctx, tx, kind, algorithm, hash, key, digest, size)
@@ -351,8 +359,6 @@ WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest, md5Digest).
 		}
 	case err != nil:
 		return 0, "", false, err
-	case md5Digest != "" && !matchesAsset:
-		return 0, "", false, ErrHashMismatch
 	case encoding != "identity":
 		return 0, "", false, ErrUnavailable
 	case indexedSize != size:
@@ -361,7 +367,7 @@ WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest, md5Digest).
 	return blobID, key, alreadyVerified, tx.Commit()
 }
 
-func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID int64) (bool, error) {
+func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID int64, md5Digest string) (bool, error) {
 	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
@@ -397,6 +403,11 @@ SELECT blob_id FROM mirror.repository_objects WHERE repo_id = $1 AND sha256 = $2
 			return false, ErrUnavailable
 		}
 	}
+	if md5Digest != "" {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO mirror.blob_digests (blob_id,algorithm,digest,verified_at) VALUES ($1,'md5',$2,now()) ON CONFLICT DO NOTHING`, blobID, md5Digest); err != nil {
+			return false, err
+		}
+	}
 	return count == 1, tx.Commit()
 }
 
@@ -423,27 +434,10 @@ WHERE blob_kind = $1 AND hash_algorithm = $2 AND content_hash = $3 FOR UPDATE`,
 		if indexedSize != size {
 			return 0, "", ErrHashMismatch
 		}
-		if algorithm == model.HashAlgorithmMD5 {
-			// 已登记的 MD5 物理键只能用同一 SHA-256 的字节修复。
-			var known, mismatch bool
-			err = tx.QueryRowContext(ctx, `
-SELECT $3::text IS NOT NULL OR count(*) > 0,
-       COALESCE($3::text <> $2, false) OR COALESCE(bool_or(sha256 <> $2), false)
-FROM (
-    SELECT sha256 FROM mirror.repository_objects WHERE blob_id = $1
-    UNION ALL
-    SELECT content_sha256::text FROM mirror.assets WHERE blob_id = $1 AND content_sha256 IS NOT NULL
-) AS digests`, blobID, digest, reservedDigest).Scan(&known, &mismatch)
-			if err != nil {
-				return 0, "", err
-			}
-			if mismatch {
-				return 0, "", ErrHashMismatch
-			}
-			if !known {
-				return 0, "", ErrUnavailable
-			}
+		if reservedDigest.Valid && reservedDigest.String != digest {
+			return 0, "", ErrHashMismatch
 		}
+
 	} else if err != nil {
 		return 0, "", err
 	}

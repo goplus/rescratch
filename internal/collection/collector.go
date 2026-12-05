@@ -22,11 +22,6 @@ import (
 	"github.com/goplus/rescratch/model"
 )
 
-type Object struct {
-	SHA256 string
-	Size   int64
-}
-
 type Archive interface {
 	EnsureRepo(context.Context, string) error
 	Check(context.Context, string, string, string) (Object, bool, error)
@@ -446,7 +441,7 @@ func (c Collector) asset(ctx context.Context, key requestKey, repo, name string)
 }
 
 func objectOf(data []byte) Object {
-	return Object{fmt.Sprintf("%x", sha256.Sum256(data)), int64(len(data))}
+	return Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
 }
 
 func sourceLayout(data []byte) (string, []string, error) {

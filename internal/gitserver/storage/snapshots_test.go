@@ -5,17 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
-	"github.com/google/uuid"
-	_ "github.com/lib/pq"
-
+	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/model"
 )
 
@@ -150,7 +146,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 
 func registerSnapshotFixture(t *testing.T, db *sql.DB, repo, path string) model.RepositoryFile {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("../../testdata/m1/storage", path))
+	raw, err := os.ReadFile(filepath.Join("../../../testdata/m1/storage", path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,49 +166,5 @@ SELECT $3, $1, blob_id FROM inserted`, digest, len(raw), repo)
 
 func newSnapshotTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("set TEST_DATABASE_URL to a disposable PostgreSQL cluster with CREATEDB permission")
-	}
-	base, err := url.Parse(dsn)
-	if err != nil || (base.Scheme != "postgres" && base.Scheme != "postgresql") {
-		t.Fatal("TEST_DATABASE_URL must be a PostgreSQL URL")
-	}
-	admin, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal("invalid test database configuration")
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	name := "rescratch_storage_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := admin.ExecContext(t.Context(), "CREATE DATABASE "+name); err != nil {
-		t.Fatal("could not create isolated storage test database")
-	}
-	t.Cleanup(func() {
-		if _, err := admin.Exec("DROP DATABASE " + name); err != nil {
-			t.Errorf("drop storage test database: %v", err)
-		}
-	})
-	base.Path = "/" + name
-	params := base.Query()
-	params.Del("dbname")
-	base.RawQuery = params.Encode()
-	db, err := sql.Open("postgres", base.String())
-	if err != nil {
-		t.Fatal("invalid isolated database configuration")
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	migrations, err := filepath.Glob("../../migrations/*.sql")
-	if err != nil || len(migrations) == 0 {
-		t.Fatalf("find PostgreSQL migrations: %v", err)
-	}
-	for _, path := range migrations {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.ExecContext(t.Context(), string(raw)); err != nil {
-			t.Fatalf("apply %s: %v", path, err)
-		}
-	}
-	return db
+	return testpostgres.New(t, "../../../migrations")
 }

@@ -101,7 +101,7 @@ func TestSharedObjectCheckDoesNotOverwriteConcurrentRepair(t *testing.T) {
 	if result, err := objects.Check(ctx, "other", queries, []string{"source"}); err != nil || len(result.Available) != 1 {
 		t.Fatalf("reuse in second source: %+v, %v", result, err)
 	}
-	key := filepath.Join(dir, "asset", md5Digest[:2], md5Digest)
+	key := filepath.Join(dir, "repository", digest[:2], digest)
 	if err := os.Remove(key); err != nil {
 		t.Fatal(err)
 	}
@@ -267,8 +267,9 @@ func TestUploadReservesMD5WithoutHoldingDatabaseConnection(t *testing.T) {
 	if _, _, err := objects.OpenObject(ctx, "first", digest); !errors.Is(err, ErrObjectNotFound) {
 		t.Fatalf("pending object was exposed: %v", err)
 	}
-	if _, err := objects.install(ctx, "second", strings.Repeat("c", 64), md5Digest, "unused", 1); !errors.Is(err, ErrHashMismatch) {
-		t.Fatalf("competing SHA-256 reached the backend or returned the wrong error: %v", err)
+	// MD5 is auxiliary: a different SHA may reserve a separate physical key.
+	if _, _, _, err := objects.reserveBlob(ctx, "second", strings.Repeat("c", 64), 1); err != nil {
+		t.Fatal(err)
 	}
 }
 
