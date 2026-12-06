@@ -25,21 +25,36 @@ type settlement struct {
 	AuthenticationFailures int                  `json:"authenticationFailures,omitempty"`
 }
 
-// checkReceipt 确认回执描述的是本次发布。源码已发布时，版本、观察和提交都必须给出；
-// 缺件按集合比较，服务端推导的结果应与本地结算记录一致。
-func checkReceipt(receipt catalog.Receipt, saved settlement) error {
-	if saved.Source == "" {
-		return nil
-	}
+// 回执校验只读取原请求的状态，以及是否发布了源码或元数据。
+type receiptRequestFields struct {
+	Status   model.CollectionResultStatus `json:"collectionStatus"`
+	Source   *struct{}                    `json:"source"`
+	Metadata *struct{}                    `json:"metadata"`
+}
+
+// 未收录的作品在请求无元数据时只生成回执。只有发布了源码才核对版本、提交和缺件。
+func checkReceipt(receipt catalog.Receipt, saved settlement, request receiptRequestFields) error {
 	mismatch := func(reason string) error {
 		return &archiveerr.Error{Kind: archiveerr.Conflict, Code: "PUBLICATION_RECEIPT_MISMATCH",
 			Cause: fmt.Errorf("publication receipt does not match the request: %s", reason)}
 	}
+	if receipt.ObservationID == nil && (request.Metadata != nil || request.Source != nil) {
+		return mismatch("observation is missing")
+	}
+	if receipt.ObservationID != nil && *receipt.ObservationID <= 0 {
+		return mismatch("observation ID must be positive")
+	}
+	if request.Source == nil {
+		if receipt.VersionID != nil || receipt.CommitID != nil {
+			return mismatch("request published no source but the receipt names a version or commit")
+		}
+		if len(receipt.MissingAssets) != 0 {
+			return mismatch("request published no source but the receipt lists missing assets")
+		}
+		return nil
+	}
 	if receipt.VersionID == nil || *receipt.VersionID != saved.Source {
 		return mismatch("version does not match the published source")
-	}
-	if receipt.ObservationID == nil || *receipt.ObservationID <= 0 {
-		return mismatch("observation is missing")
 	}
 	if receipt.CommitID == nil || *receipt.CommitID == "" {
 		return mismatch("commit is missing")
@@ -109,18 +124,14 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	if err = json.Unmarshal(local, &saved); err != nil {
 		return err
 	}
-	var original struct {
-		Status model.CollectionResultStatus `json:"collectionStatus"`
-	}
+	var original receiptRequestFields
 	if err = json.Unmarshal(body, &original); err != nil {
 		return err
 	}
 	if receipt.ProjectID != id || receipt.PublicationID != key || receipt.RepoID != repo || receipt.Status != original.Status {
 		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: fmt.Errorf("publication receipt does not match project %d", id)}
 	}
-	// 回执必须能对上本次发布：版本、观察、提交和缺件都要与本地结算事实一致，
-	// 否则不把过期或别的发布回执写进结算结果。
-	if err := checkReceipt(receipt, saved); err != nil {
+	if err := checkReceipt(receipt, saved, original); err != nil {
 		return err
 	}
 	if receipt.MissingAssets != nil && len(receipt.MissingAssets) > 0 {
