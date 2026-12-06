@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	syncapi "github.com/goplus/rescratch/api/sync"
@@ -238,6 +239,12 @@ func (s *server) runResults(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, response)
 }
+
+// WithStatsCacheTTL 调整请求统计的缓存时长；非正值表示不缓存。
+func WithStatsCacheTTL(ttl time.Duration) HandlerOption {
+	return func(s *server) { s.statsTTL = ttl }
+}
+
 func (s *server) runStats(w http.ResponseWriter, r *http.Request) {
 	id, _, ok := s.runRequest(w, r)
 	if !ok {
@@ -247,9 +254,19 @@ func (s *server) runStats(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	result, err := s.statsCache.load(r.Context(), id, 128, 0, func(ctx context.Context) (api.GetRunRequestStatsResponse, error) {
+	fetch := func(ctx context.Context) (api.GetRunRequestStatsResponse, error) {
 		return s.admin.GetRunRequestStats(ctx, id)
-	})
+	}
+	if s.statsTTL <= 0 {
+		result, err := fetch(r.Context())
+		if err != nil {
+			s.readError(w, r, err)
+			return
+		}
+		writeJSON(w, 200, result)
+		return
+	}
+	result, err := s.statsCache.load(r.Context(), id, 128, s.statsTTL, fetch)
 	if err != nil {
 		s.readError(w, r, err)
 		return

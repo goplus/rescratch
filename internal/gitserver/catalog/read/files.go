@@ -32,7 +32,10 @@ func (s *Reader) GetVersionSource(ctx context.Context, id int64, prefix string, 
 		} else {
 			ref, err = s.blob(ctx, v.SourceBlobID)
 		}
-		return SourceReference{VersionID: v.Version, Format: v.Format, ByteSize: v.Size, File: &ref}, err
+		if err != nil {
+			return SourceReference{}, err
+		}
+		return SourceReference{VersionID: v.Version, Format: v.Format, ByteSize: v.Size, File: &ref}, nil
 	}
 	var exists bool
 	var count int64

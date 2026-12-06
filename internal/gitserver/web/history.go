@@ -188,7 +188,9 @@ func (s *server) historyDetail(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	result, err := s.history.GetHistoryEvent(r.Context(), id, historyID)
+	ctx, cancel := context.WithTimeoutCause(r.Context(), s.queryTimeout, errServerQueryTimeout)
+	defer cancel()
+	result, err := s.history.GetHistoryEvent(ctx, id, historyID)
 	if err != nil {
 		s.readError(w, r, err)
 		return
@@ -227,7 +229,9 @@ func (s *server) versionDetail(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	detail, err := s.history.GetVersion(r.Context(), id, prefix, historyID)
+	ctx, cancel := context.WithTimeoutCause(r.Context(), s.queryTimeout, errServerQueryTimeout)
+	defer cancel()
+	detail, err := s.history.GetVersion(ctx, id, prefix, historyID)
 	if err != nil {
 		s.readError(w, r, err)
 		return

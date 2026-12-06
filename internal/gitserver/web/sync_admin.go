@@ -53,7 +53,7 @@ func (s *SyncReports) get(ctx context.Context, suffix string, q url.Values, resu
 	if resp.StatusCode == http.StatusOK {
 		return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(result)
 	}
-	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound && suffix != "" {
+	if (resp.StatusCode == http.StatusBadRequest) || (resp.StatusCode == http.StatusNotFound && suffix != "") {
 		var body syncapi.ErrorResponse
 		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil {
 			switch {

@@ -1,4 +1,4 @@
-// Package webserver 实现 rescratch-server 内的只读 Web API 模块。
+// Package web 实现 rescratch-server 内的只读 Web API 模块。
 package web
 
 import (
@@ -51,6 +51,7 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 		preview:           preview,
 		queryTimeout:      10 * time.Second,
 		streamIdleTimeout: 30 * time.Second,
+		statsTTL:          5 * time.Second,
 	}
 	s.history, _ = reader.(HistoryReader)
 	s.exports, _ = reader.(ExportReader)
@@ -109,6 +110,7 @@ type server struct {
 	streamIdleTimeout time.Duration
 	readyCache        queryCache[struct{}]
 	statsCache        queryCache[api.GetRunRequestStatsResponse]
+	statsTTL          time.Duration
 }
 
 // query 只约束业务查询；文件 handler 为定位查询单独创建短上下文。
