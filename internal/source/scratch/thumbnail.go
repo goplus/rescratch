@@ -35,28 +35,41 @@ func CheckThumbnail(data []byte) (Thumbnail, error) {
 		if err != nil {
 			return Thumbnail{}, ErrInvalidThumbnail
 		}
+		// 先按声明的画布尺寸拒绝，再完整解码：否则超尺寸的图片会在解码时占满内存。
+		thumbnail, err := thumbnailOf("png", config.Width, config.Height)
+		if err != nil {
+			return Thumbnail{}, err
+		}
 		if _, err := png.Decode(bytes.NewReader(data)); err != nil {
 			return Thumbnail{}, ErrInvalidThumbnail
 		}
-		return thumbnailOf("png", config.Width, config.Height)
+		return thumbnail, nil
 	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
 		config, err := jpeg.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
 			return Thumbnail{}, ErrInvalidThumbnail
 		}
+		thumbnail, err := thumbnailOf("jpeg", config.Width, config.Height)
+		if err != nil {
+			return Thumbnail{}, err
+		}
 		if _, err := jpeg.Decode(bytes.NewReader(data)); err != nil {
 			return Thumbnail{}, ErrInvalidThumbnail
 		}
-		return thumbnailOf("jpeg", config.Width, config.Height)
+		return thumbnail, nil
 	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
 		config, err := gif.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
 			return Thumbnail{}, ErrInvalidThumbnail
 		}
+		thumbnail, err := thumbnailOf("gif", config.Width, config.Height)
+		if err != nil {
+			return Thumbnail{}, err
+		}
 		if _, err := gif.Decode(bytes.NewReader(data)); err != nil {
 			return Thumbnail{}, ErrInvalidThumbnail
 		}
-		return thumbnailOf("gif", config.Width, config.Height)
+		return thumbnail, nil
 	case isWebP(data):
 		width, height, err := webPDimensions(data)
 		if err != nil {
