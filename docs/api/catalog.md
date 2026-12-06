@@ -18,13 +18,13 @@ go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml 
 | PUT `/publications/{publicationId}` | 首次接受返回 201。相同发布方以原编号重放返回 200 和原回执；同键异参返回 409 `PUBLICATION_MISMATCH`。 |
 | GET `/publications/{publicationId}` | 返回该发布方的固定回执。未找到返回 404 `PUBLICATION_NOT_FOUND`。 |
 
-例如，首次确认作品无法访问时，可提交以下 JSON。未收录的作品只生成回执。
+例如，首次确认作品无法访问时，可提交以下 JSON。作品尚未收录且请求未带元数据时，Catalog 只生成回执，`observationId` 为 `null`。首次采集无法确认公开状态、以 `failed/PUBLIC_STATUS_UNCONFIRMED` 发布时也遵循这条规则。
 
 ```json
 {"observedAt":"2026-12-04T02:00:00Z","repoId":"scratch-382035329","result":"gone","collectionStatus":"inaccessible"}
 ```
 
-源码已保存但素材未能确认时，请求只记录错误观察，不带 `source`。回执随之为空版本、空提交：
+已收录作品的源码已保存但素材未能确认时，请求只记录错误观察。下面这次发布没有 `source`，回执中的版本和提交均为 `null`。
 
 ```json
 {"observedAt":"2026-12-06T12:09:37Z","repoId":"scratch-638739531","result":"error","collectionStatus":"failed","errorCode":"ASSET_UNCONFIRMED"}
@@ -33,7 +33,7 @@ go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml 
 ```json
 {"projectId":638739531,"publicationId":"895d0f73-dc1e-4f62-b9d5-20b478222a83","repoId":"scratch-638739531",
  "observationId":1559,"versionId":null,"commitId":null,"historyId":null,"collectionStatus":"failed",
- "filesComplete":null,"missingAssets":[],"publishedAt":"2026-12-06T12:10:04Z"}
+ "filesComplete":null,"missingAssets":[],"sourceObservedAt":null,"sourceModifiedAt":null,"publishedAt":"2026-12-06T12:10:04Z"}
 ```
 
 回执的 `versionId` 与 `commitId` 跟着请求走：请求含 `source` 时两者必填，请求不含 `source` 时两者为 `null`。Sync 按请求本身是否含 `source` 选择校验规则。

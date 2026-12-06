@@ -147,6 +147,54 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 	}
 }
 
+func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
+	db, run, scratch, archive, remote := workerWithPorts(t)
+	remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+		var p catalog.Publication
+		if err := json.Unmarshal(body, &p); err != nil {
+			return catalog.Receipt{}, err
+		}
+		if p.Source != nil || len(p.Assets) != 0 || p.Result != "error" {
+			t.Fatalf("unexpected error observation request: %s", body)
+		}
+		return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
+			ObservationID: new(int64(7)), PublishedAt: p.ObservedAt, MissingAssets: []model.MissingAsset{}}, nil
+	}
+	source := remote.state.Current.Source
+	missing := model.MissingAsset{MD5Ext: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg", Reason: model.MissingAssetReasonMissing}
+	result := Result{
+		RepoID:            remote.state.RepoID,
+		Status:            model.CollectionResultFailed,
+		ErrorCode:         "ASSET_UNCONFIRMED",
+		ObservedAt:        time.Now().UTC(),
+		Modified:          remote.state.Current.Modified,
+		Source:            File{Path: source.Path, Object: Object{SHA256: source.SHA256, Size: source.Size}},
+		Missing:           []model.MissingAsset{missing},
+		KeepPendingSource: true,
+	}
+	worker := NewWorker(db, scratch, archive, remote, time.Hour)
+	if err := worker.publish(t.Context(), run, workerProject, result); err != nil {
+		t.Fatal(err)
+	}
+	var status, code, localMissing, pendingSource string
+	var receiptMissingCount int
+	var hasPlan bool
+	err := db.QueryRowContext(t.Context(), `SELECT r.status, r.error_code, r.missing_assets->0->>'md5ext',
+		jsonb_array_length(r.receipt_json->'missingAssets'), p.source_sha256,
+		EXISTS(SELECT 1 FROM sync.sync_commit_plans WHERE run_id=r.run_id AND project_id=r.project_id)
+		FROM sync.collection_run_results r JOIN sync.pending_source_retries p USING (project_id)
+		WHERE r.run_id=$1 AND r.project_id=$2`, run, workerProject).
+		Scan(&status, &code, &localMissing, &receiptMissingCount, &pendingSource, &hasPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || code != result.ErrorCode || localMissing != missing.MD5Ext ||
+		receiptMissingCount != 0 || pendingSource != source.SHA256 || hasPlan {
+		t.Fatalf("status=%s code=%s local missing=%s receipt missing=%d pending source=%s has plan=%v",
+			status, code, localMissing, receiptMissingCount, pendingSource, hasPlan)
+	}
+}
+
 func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

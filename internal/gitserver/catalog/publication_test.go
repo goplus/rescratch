@@ -249,9 +249,14 @@ func TestNonSourcePublicationRetries(t *testing.T) {
 	if err != nil || state.Exists {
 		t.Fatalf("unexpected project: %+v %v", state, err)
 	}
-	p.Metadata = &catalog.Metadata{ID: sampleProject, Public: new(true)}
 	p.Result = "error"
 	p.Status = "failed"
+	p.ErrorCode = "PUBLIC_STATUS_UNCONFIRMED"
+	receipt, created, err = service.Publish(ctx, "sync", "unknown-error", sampleProject, p)
+	if err != nil || !created || receipt.ObservationID != nil || receipt.Status != p.Status {
+		t.Fatalf("unknown project without metadata: %+v %v", receipt, err)
+	}
+	p.Metadata = &catalog.Metadata{ID: sampleProject, Public: new(true)}
 	p.ErrorCode = "PROJECT_FILE_UNAVAILABLE"
 	type result struct {
 		receipt catalog.Receipt
