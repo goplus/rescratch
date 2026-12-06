@@ -25,24 +25,26 @@ type settlement struct {
 	AuthenticationFailures int                  `json:"authenticationFailures,omitempty"`
 }
 
-// checkReceipt 确认回执描述的是本次发布。源码已发布时，版本、观察和提交都必须给出；
-// 缺件按集合比较，服务端推导的结果应与本地结算记录一致。
-func checkReceipt(receipt catalog.Receipt, saved settlement) error {
-	if saved.Source == "" {
-		return nil
-	}
+// checkReceipt 确认回执描述的是本次发布。请求带源码时，版本、观察和提交都必须给出；
+// 只记录错误观察的请求不含源码，此时核对观察与缺件，并要求回执没有凭空给出提交。
+func checkReceipt(receipt catalog.Receipt, saved settlement, requestHasSource bool) error {
 	mismatch := func(reason string) error {
 		return &archiveerr.Error{Kind: archiveerr.Conflict, Code: "PUBLICATION_RECEIPT_MISMATCH",
 			Cause: fmt.Errorf("publication receipt does not match the request: %s", reason)}
 	}
-	if receipt.VersionID == nil || *receipt.VersionID != saved.Source {
-		return mismatch("version does not match the published source")
+	if requestHasSource {
+		if receipt.VersionID == nil || *receipt.VersionID != saved.Source {
+			return mismatch("version does not match the published source")
+		}
+		if receipt.CommitID == nil || *receipt.CommitID == "" {
+			return mismatch("commit is missing")
+		}
+	} else if receipt.VersionID != nil || receipt.CommitID != nil {
+		return mismatch("request published no source but the receipt names a version")
 	}
-	if receipt.ObservationID == nil || *receipt.ObservationID <= 0 {
+	if receipt.Status != model.CollectionResultInaccessible &&
+		(receipt.ObservationID == nil || *receipt.ObservationID <= 0) {
 		return mismatch("observation is missing")
-	}
-	if receipt.CommitID == nil || *receipt.CommitID == "" {
-		return mismatch("commit is missing")
 	}
 	want := make(map[string]string, len(saved.Missing))
 	for _, asset := range saved.Missing {
@@ -61,6 +63,18 @@ func checkReceipt(receipt catalog.Receipt, saved settlement) error {
 		}
 	}
 	return nil
+}
+
+// publicationHasSource 报告发布请求本身是否带了源码引用。本地结算记录会保存源码摘要
+// 供补件使用，因此不能拿它判断请求里有没有源码。
+func publicationHasSource(body []byte) (bool, error) {
+	var request struct {
+		Source json.RawMessage `json:"source"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return false, err
+	}
+	return len(request.Source) > 0 && string(request.Source) != "null", nil
 }
 
 func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
@@ -120,7 +134,11 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	}
 	// 回执必须能对上本次发布：版本、观察、提交和缺件都要与本地结算事实一致，
 	// 否则不把过期或别的发布回执写进结算结果。
-	if err := checkReceipt(receipt, saved); err != nil {
+	requestHasSource, err := publicationHasSource(body)
+	if err != nil {
+		return err
+	}
+	if err := checkReceipt(receipt, saved, requestHasSource); err != nil {
 		return err
 	}
 	if receipt.MissingAssets != nil && len(receipt.MissingAssets) > 0 {
