@@ -44,7 +44,8 @@ func storageStatus(operation string, status int) error {
 	err := responseError{operation: operation, status: status}
 	switch status {
 	case http.StatusUnauthorized:
-		return &archiveerr.Error{Kind: archiveerr.Permission, Code: "UNAUTHENTICATED", Cause: err}
+		// 与 Catalog 客户端一致：401 是凭据问题，按可就地重试的认证失败处理。
+		return &archiveerr.Error{Kind: archiveerr.Authentication, Code: "UNAUTHENTICATED", Cause: err}
 	case http.StatusForbidden:
 		return &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED", Cause: err}
 	default:
