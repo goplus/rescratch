@@ -24,7 +24,7 @@ type Worker struct {
 }
 
 func NewWorker(db *sql.DB, scratch Scratch, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
-	w := &Worker{pg: Postgres{DB: db}, archive: archive, catalog: publications}
+	w := &Worker{pg: Postgres{DB: db, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
 	scratch.Audit = w.pg.Audit
 	scratch.RecordThrottle = w.pg.RecordThrottle
 	w.collector = Collector{Scratch: scratch, Archive: archive, State: w.state, Publish: w.publish, MetadataTTL: metadataTTL, SetPhase: w.setPhase}
@@ -67,27 +67,48 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	var replayErr error
 	for _, id := range pending {
-		if err := w.replay(ctx, run, id); err != nil {
-			var pause *RetryAfterError
-			if errors.As(err, &pause) {
-				return errors.Join(err, w.pg.recordPause(ctx, run, pause.ResumeAt))
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if replayErr == nil {
-				replayErr = err
-			}
+		err := w.replay(ctx, run, id)
+		if err == nil {
+			continue
+		}
+		var pause *RetryAfterError
+		if errors.As(err, &pause) {
+			return errors.Join(err, w.pg.recordPause(ctx, run, pause.ResumeAt))
+		}
+		// 重放没有领取步骤，单独累计尝试次数，保证预算用尽后能结算。
+		if _, countErr := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results
+ SET attempt_count=attempt_count+1 WHERE run_id=$1 AND project_id=$2`, run, id); countErr != nil {
+			return countErr
+		}
+		if settleErr := w.pg.settleTaskFailure(ctx, run, id, err); settleErr != nil {
+			return settleErr
 		}
 	}
-	// An interrupted task without a fixed publication can be collected again.
-	_, err = w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r SET status='pending',phase=NULL
- WHERE run_id=$1 AND status='collecting' AND NOT EXISTS (
- SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)`, run)
-	if err != nil {
+	// 有发布计划的任务按原计划重放；没有计划的在途任务按无进展时间回收。
+	if err = w.recoverOrphans(ctx, run); err != nil {
 		return err
 	}
-	return errors.Join(replayErr, w.collector.RunRound(ctx, w.pg, run, capacity, workers))
+	return w.collector.RunRound(ctx, w.pg, run, capacity, workers)
+}
+
+// recoverOrphans 回收没有进展的在途任务：领取次数用尽的结算为 NO_PROGRESS，
+// 其余退回收 pending 等待重领。有发布计划的任务只能按原计划重放，不在这里处理。
+func (w *Worker) recoverOrphans(ctx context.Context, run uuid.UUID) error {
+	if _, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r
+ SET status='failed',phase=NULL,finished_at=now(),error_code='NO_PROGRESS'
+ WHERE r.run_id=$1 AND r.status='collecting' AND r.attempt_count >= $2
+  AND NOT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)
+  AND coalesce((SELECT max(a.requested_at) FROM sync.request_attempts a
+   WHERE a.run_id=r.run_id AND a.project_id=r.project_id), r.started_at) < now() - $3::interval`,
+		run, maxNoProgressAttempts, noProgressWindow); err != nil {
+		return err
+	}
+	_, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r SET status='pending',phase=NULL
+ WHERE r.run_id=$1 AND r.status='collecting'
+  AND NOT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)
+  AND coalesce((SELECT max(a.requested_at) FROM sync.request_attempts a
+   WHERE a.run_id=r.run_id AND a.project_id=r.project_id), r.started_at) < now() - $2::interval`,
+		run, noProgressWindow)
+	return err
 }

@@ -13,9 +13,78 @@ import (
 	"github.com/lib/pq"
 )
 
-type Postgres struct{ DB *sql.DB }
+type Postgres struct {
+	DB *sql.DB
+	// RetryBackoff 是任务级失败后的重试间隔，按尝试次数成倍累加。零表示立即重试。
+	RetryBackoff time.Duration
+}
 
-const maxAuthenticationAttempts = 3
+const (
+	maxAuthenticationAttempts = 3
+	maxTaskAttempts           = 3
+	maxNoProgressAttempts     = 3
+	noProgressWindow          = "10 minutes 45 seconds"
+	// retryBackoff 是任务级失败的起步重试间隔，按尝试次数成倍累加。
+	retryBackoff = 5 * time.Second
+)
+
+// settleTaskFailure 把单个作品的失败结算到该作品，轮次继续处理其他作品。
+// 可重试的失败在预算内退回 pending；明确拒绝和预算耗尽结算为终态。
+// 上下文取消和其他未知错误原样返回，由调用方中止整轮。
+func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64, err error) error {
+	switch {
+	case errors.Is(err, archiveerr.Authentication), errors.Is(err, archiveerr.Permission):
+		return p.settleAccessError(ctx, run, id, err)
+	case errors.Is(err, archiveerr.Transient):
+		return p.retryTask(ctx, run, id, taskCode(err, "TRANSIENT_FAILURE"))
+	case errors.Is(err, archiveerr.Conflict):
+		return p.failTask(ctx, run, id, taskCode(err, "TASK_REJECTED"))
+	}
+	return err
+}
+
+func taskCode(err error, fallback string) string {
+	if code := archiveerr.Code(err); code != "" {
+		return code
+	}
+	return fallback
+}
+
+// retryTask 按领取次数决定退回 pending 还是结算失败。已有发布计划的任务保留原编号
+// 继续重放，不因重试次数结算失败；退回收 pending 时按尝试次数延后重领。
+func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code string) error {
+	if _, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r SET status='pending',
+ retry_after=now() + ($3::int * r.attempt_count) * interval '1 second'
+ WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting')
+  AND EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)`,
+		run, id, p.backoffSeconds()); err != nil {
+		return err
+	}
+	_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r
+ SET status=CASE WHEN r.attempt_count < $4 THEN 'pending' ELSE 'failed' END,
+     retry_after=CASE WHEN r.attempt_count < $4
+       THEN now() + ($5::int * r.attempt_count) * interval '1 second' ELSE NULL END,
+     finished_at=CASE WHEN r.attempt_count < $4 THEN NULL ELSE now() END,
+     error_code=CASE WHEN r.attempt_count < $4 THEN NULL ELSE $3 END
+ WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting')
+  AND NOT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)`,
+		run, id, code, maxTaskAttempts, p.backoffSeconds())
+	return err
+}
+
+func (p Postgres) backoffSeconds() int {
+	seconds := int(p.RetryBackoff / time.Second)
+	if seconds < 0 {
+		return 0
+	}
+	return seconds
+}
+
+func (p Postgres) failTask(ctx context.Context, run uuid.UUID, id int64, code string) error {
+	_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),error_code=$3
+ WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code)
+	return err
+}
 
 // Before a publication plan exists, the task's claim count bounds authentication retries.
 func (p Postgres) settleAccessError(ctx context.Context, run uuid.UUID, id int64, err error) error {
@@ -35,10 +104,14 @@ func (p Postgres) settleAccessError(ctx context.Context, run uuid.UUID, id int64
 	if updateErr != nil {
 		return updateErr
 	}
-	if updated == 0 {
-		return err
+	if updated > 0 {
+		return nil
 	}
-	return nil
+	// 认证失败预算未用尽时退回 pending，按尝试次数延后重领。
+	_, updateErr = p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='pending',phase=NULL,
+ retry_after=now() + ($3::int * attempt_count) * interval '1 second'
+ WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, p.backoffSeconds())
+	return updateErr
 }
 
 func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]ProjectTask, error) {
@@ -49,6 +122,7 @@ func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]Projec
 			SELECT r.run_id,r.project_id FROM sync.collection_run_results r
 			JOIN sync.collection_runs c USING (run_id)
 			WHERE r.run_id=$1 AND r.status='pending' AND c.status='running'
+			    AND (r.retry_after IS NULL OR r.retry_after <= now())
 			    AND NOT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)
 			ORDER BY r.project_id LIMIT $2 FOR UPDATE OF r SKIP LOCKED
 		)

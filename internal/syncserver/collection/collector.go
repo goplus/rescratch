@@ -111,14 +111,14 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			for _, task := range tasks {
 				result, metadata, state, err := c.inspect(ctx, run, task)
 				if err != nil {
-					if err = pg.settleAccessError(ctx, run, task.ProjectID, err); err != nil {
+					if err = pg.settleTaskFailure(ctx, run, task.ProjectID, err); err != nil {
 						return nil, err
 					}
 					continue
 				}
 				if metadata == nil {
 					if err = c.Publish(ctx, run, task.ProjectID, result); err != nil {
-						if err = pg.settleAccessError(ctx, run, task.ProjectID, err); err != nil {
+						if err = pg.settleTaskFailure(ctx, run, task.ProjectID, err); err != nil {
 							return nil, err
 						}
 					}
@@ -133,7 +133,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			}
 		}
 	}, func(ctx context.Context, run uuid.UUID, task ProjectTask) error {
-		return pg.settleAccessError(ctx, run, task.ProjectID, c.Process(ctx, run, task))
+		return pg.settleTaskFailure(ctx, run, task.ProjectID, c.Process(ctx, run, task))
 	})
 	if err != nil {
 		var pause *RetryAfterError

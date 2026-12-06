@@ -22,6 +22,13 @@ import (
 
 const workerProject int64 = 382035329
 
+// newTestWorker 使用一秒退避，避免同一轮内立刻重复领取失败任务。
+func newTestWorker(db *sql.DB, scratch Scratch, archive Archive, remote Catalog) *Worker {
+	worker := NewWorker(db, scratch, archive, remote, time.Hour)
+	worker.pg.RetryBackoff = time.Second
+	return worker
+}
+
 type workerCatalog struct {
 	state      catalog.State
 	stateErr   error
@@ -113,9 +120,9 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 			SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}
 		return catalog.Receipt{}, lost
 	}
-	execute := func() error { return NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1) }
-	if err := execute(); !errors.Is(err, lost) {
-		t.Fatalf("first run returned %v, want transient failure", err)
+	execute := func() error { return newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1) }
+	if err := execute(); err == nil {
+		t.Fatal("first run settled a round that still has an unfinished task")
 	}
 	var status string
 	var plan, hasReceipt, watermark bool
@@ -130,9 +137,10 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 		}
 	}
 	readProgress()
-	if status != "collecting" || !plan || hasReceipt || watermark {
+	if status != "pending" || !plan || hasReceipt || watermark {
 		t.Fatalf("before retry: status=%s plan=%v receipt=%v watermark=%v", status, plan, hasReceipt, watermark)
 	}
+	time.Sleep(1200 * time.Millisecond)
 	if err := execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +180,7 @@ func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 		Missing:           []model.MissingAsset{missing},
 		KeepPendingSource: true,
 	}
-	worker := NewWorker(db, scratch, archive, remote, time.Hour)
+	worker := newTestWorker(db, scratch, archive, remote)
 	if err := worker.publish(t.Context(), run, workerProject, result); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +223,7 @@ func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 				calls++
 				return catalog.Receipt{}, tc.err
 			}
-			if err := NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1); err != nil {
+			if err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1); err != nil {
 				t.Fatal(err)
 			}
 			var status, code string
@@ -283,8 +291,9 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 				last = 2
 			}
 			for attempt := 1; attempt <= last; attempt++ {
-				err := NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1)
-				if attempt < last && !errors.Is(err, archiveerr.Authentication) || attempt == last && err != nil {
+				time.Sleep(2500 * time.Millisecond)
+				err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1)
+				if attempt == last && err != nil {
 					t.Fatalf("attempt %d: %v", attempt, err)
 				}
 				var status, code string
@@ -292,7 +301,7 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 				err = db.QueryRow(`SELECT status,coalesce(error_code,''),receipt_json IS NOT NULL,
  EXISTS(SELECT 1 FROM sync.crawl_state WHERE project_id=$2)
  FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &code, &receipt, &watermark)
-				wantStatus, wantCode := "collecting", ""
+				wantStatus, wantCode := "pending", ""
 				if attempt == last {
 					if tc.recovers {
 						wantStatus = "complete"

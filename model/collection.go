@@ -79,6 +79,7 @@ type CollectionRunResult struct {
 	PublicationID     *string                `db:"publication_id"` // Git Server 的外部发布引用。
 	ReceiptJSON       *json.RawMessage       `db:"receipt_json"`   // 任务结算时保存的发布回执，旧记录或未取得回执时为空。
 	Phase             *string                `db:"phase"`          // 采集阶段，旧结果为空。
+	RetryAfter        *time.Time             `db:"retry_after"`    // 任务级失败后的到期重领时间，为空表示可以立即领取。
 	RepoID            *string                `db:"repo_id"`
 	CommitID          *string                `db:"commit_id"`
 	RunID             uuid.UUID              `db:"run_id"`              // 所属运行。
