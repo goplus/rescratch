@@ -149,11 +149,12 @@ const versionDetailSQL = `WITH matches AS (
  WHERE project_id=v.project_id AND version_id=v.version_id AND result='ok'
  ORDER BY observed_at DESC,observation_id DESC LIMIT 1),
  'assetCount',v.asset_count,'missingAssetCount',v.missing_asset_count,'complete',v.complete),
- 'assets',COALESCE(a.items,'[]'::jsonb)))
+ 'assets',COALESCE(a.items,'[]'::jsonb),'blobIds',COALESCE(a.ids,'[]'::jsonb)))
  FROM selected v
  LEFT JOIN LATERAL (
  SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('md5ext',va.md5ext,'status',va.status,
- 'blobId',asset.blob_id)) ORDER BY va.md5ext) AS items
+ 'blobId',asset.blob_id)) ORDER BY va.md5ext) AS items,
+ jsonb_agg(coalesce(asset.blob_id,0) ORDER BY va.md5ext) AS ids
  FROM mirror.project_version_assets va
  LEFT JOIN mirror.assets asset ON asset.md5ext=va.md5ext
  WHERE va.project_id=v.project_id AND va.version_id=v.version_id
@@ -189,23 +190,27 @@ func (s *Reader) GetVersion(ctx context.Context, id int64, prefix string, histor
 	if count == 0 {
 		return api.ProjectVersionDetailResponse{}, ErrVersionNotFound
 	}
-	var detail api.ProjectVersionDetailResponse
-	if err := json.Unmarshal(raw, &detail); err != nil {
-		return detail, err
+	// blobIds 与 assets 同序，一次解码即可拿到引用，不必再解一遍 JSON。
+	var payload struct {
+		api.ProjectVersionDetailResponse
+		BlobIDs []int64 `json:"blobIds"`
 	}
-	var refs struct{ Assets []struct{ BlobID int64 } }
-	if err := json.Unmarshal(raw, &refs); err != nil {
-		return detail, err
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return payload.ProjectVersionDetailResponse, err
 	}
-	ids := make([]int64, 0, len(refs.Assets))
-	for _, ref := range refs.Assets {
-		if ref.BlobID != 0 {
-			ids = append(ids, ref.BlobID)
+	detail := payload.ProjectVersionDetailResponse
+	ids := make([]int64, 0, len(payload.BlobIDs))
+	for _, blobID := range payload.BlobIDs {
+		if blobID != 0 {
+			ids = append(ids, blobID)
 		}
 	}
-	sizes, err := s.storage.Sizes(ctx, ids)
-	if err != nil {
-		return detail, err
+	var sizes map[int64]int64
+	if len(ids) > 0 {
+		sizes, err = s.storage.Sizes(ctx, ids)
+		if err != nil {
+			return detail, err
+		}
 	}
 	if v != nil {
 		detail.Version.SourceModifiedAt = v.Modified
@@ -216,7 +221,11 @@ func (s *Reader) GetVersion(ctx context.Context, id int64, prefix string, histor
 	for i := range detail.Assets {
 		asset := &detail.Assets[i]
 		asset.Status = v.legacyAssetStatus(asset.MD5Ext, asset.Status)
-		if size, ok := sizes[refs.Assets[i].BlobID]; ok && (v == nil || asset.Status == "ok") {
+		blobID := int64(0)
+		if i < len(payload.BlobIDs) {
+			blobID = payload.BlobIDs[i]
+		}
+		if size, ok := sizes[blobID]; ok && blobID != 0 && (v == nil || asset.Status == "ok") {
 			asset.ByteSize = new(size)
 		}
 		if !scratch.ValidMD5Ext(asset.MD5Ext) {

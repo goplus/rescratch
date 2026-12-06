@@ -30,7 +30,8 @@ type versionSnapshot struct {
 // selects the facts of one observation, including those recorded before commits.
 func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history int64) (*versionSnapshot, error) {
 	if history == 0 {
-		// Legacy file lookups need neither an observation nor the asset manifest.
+		// Legacy file lookups need neither an observation nor the asset manifest:
+		// the main query also reads raw_metadata_snapshots, which older schemas lack.
 		var mapped bool
 		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror.project_versions WHERE project_id=$1 AND left(version_id,length($2))=$2 AND commit_id IS NOT NULL)`, id, prefix).Scan(&mapped); err != nil {
 			return nil, err

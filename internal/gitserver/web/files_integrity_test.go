@@ -318,6 +318,18 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 		}
 	}
 	checkStatus("bad_hash")
+	// 已知损坏时条件请求也不能返回 304，否则客户端会继续复用坏缓存。
+	conditional := func() int {
+		t.Helper()
+		req := httptest.NewRequest("GET", public.URL+"/api/v1/projects/100/versions/"+digest+"/raw", nil)
+		req.Header.Set("If-None-Match", `"`+digest+`"`)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if status := conditional(); status != 503 {
+		t.Fatalf("conditional request on a damaged object returned %d", status)
+	}
 	upload()
 	if err := stale.(interface{ MarkCorrupt(context.Context) error }).MarkCorrupt(ctx); err != nil {
 		t.Fatal(err)
@@ -325,5 +337,8 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	checkStatus("verified")
 	if status, data, err := download(); status != 200 || err != nil || !bytes.Equal(data, raw) {
 		t.Fatalf("repaired download: status=%d bytes=%d err=%v", status, len(data), err)
+	}
+	if status := conditional(); status != 304 {
+		t.Fatalf("conditional request after repair returned %d", status)
 	}
 }

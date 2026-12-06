@@ -64,6 +64,20 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if matchesETag(r.Header.Values("If-None-Match"), etag) {
+		// 304 不能只看清单里的摘要：对象可能已被标记损坏，此时按不可用处理。
+		if source.File.CommitID != "" {
+			if status, ok := s.archive.(interface {
+				FileStatus(context.Context, string, string, string) (string, error)
+			}); ok {
+				checkCtx, checkCancel := context.WithTimeout(r.Context(), s.queryTimeout)
+				state, checkErr := status.FileStatus(checkCtx, source.File.RepoID, source.File.CommitID, source.File.Path)
+				checkCancel()
+				if checkErr != nil || state != "verified" {
+					s.readError(w, r, ErrStorageUnavailable)
+					return
+				}
+			}
+		}
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -141,6 +155,22 @@ func checkFile(ref FileReference) error {
 func (s *server) openFile(ctx context.Context, ref FileReference) (io.ReadCloser, error) {
 	if ref.CommitID == "" {
 		return s.archive.OpenBlob(ctx, ref.BlobID)
+	}
+	// 清单已给出内容摘要时按摘要打开，避免为定位路径再读一次提交清单。
+	if ref.HashAlgorithm == "sha256" && ref.ContentHash != "" {
+		if repository, ok := s.archive.(interface {
+			OpenObject(context.Context, string, string) (io.ReadCloser, int64, error)
+		}); ok {
+			body, size, err := repository.OpenObject(ctx, ref.RepoID, ref.ContentHash)
+			if err != nil {
+				return nil, err
+			}
+			if size != ref.ByteSize {
+				body.Close()
+				return nil, ErrStorageUnavailable
+			}
+			return body, nil
+		}
 	}
 	repository, ok := s.archive.(interface {
 		OpenFile(context.Context, string, string, string) (io.ReadCloser, int64, error)
