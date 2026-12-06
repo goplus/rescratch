@@ -96,10 +96,10 @@ func validatePublication(id int64, p *api.Publication) error {
 			return storage.ErrInvalidArgument
 		}
 	}
-	if p.Status == "failed" && p.ErrorCode == "THUMBNAIL_UNAVAILABLE" {
-		return nil
-	}
-	if (missing == 0 && p.Status != "complete") || (missing > 0 && p.Status != "partial") {
+	// 缩略图失败仍允许发布已归档的源码与素材：只跳过下面的完整性组合校验，
+	// 前面的源码、快照、对象与素材状态校验照常执行。
+	thumbnailOnlyFailure := p.Status == "failed" && p.ErrorCode == "THUMBNAIL_UNAVAILABLE"
+	if !thumbnailOnlyFailure && ((missing == 0 && p.Status != "complete") || (missing > 0 && p.Status != "partial")) {
 		return storage.ErrInvalidArgument
 	}
 	return nil

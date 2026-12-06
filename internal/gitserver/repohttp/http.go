@@ -68,9 +68,10 @@ func (a *Access) Authenticate(w http.ResponseWriter, r *http.Request) string {
 }
 
 // WithNumberedRepositories 为指定身份增加一组以规范正整数结尾的仓库。
-func (a Access) WithNumberedRepositories(caller, prefix string) *Access {
+// 指针接收者：调用方必须使用返回值，避免在副本上设置而不生效。
+func (a *Access) WithNumberedRepositories(caller, prefix string) *Access {
 	a.numberedCaller, a.numberedPrefix = caller, prefix
-	return &a
+	return a
 }
 
 // NumberedPrefix 同时限定接口访问和跨仓库素材复用的来源。
