@@ -106,8 +106,11 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 			return catalog.Receipt{}, fmt.Errorf("unexpected publication for project %d: %s", id, body)
 		}
 		request = bytes.Clone(body)
+		version := p.Source.SHA256
+		observation := int64(1)
 		accepted = catalog.Receipt{ProjectID: id, PublicationID: key, PublishedAt: p.ObservedAt, Status: p.Status,
-			RepoID: p.RepoID, CommitID: &p.Snapshot.CommitID, SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}
+			RepoID: p.RepoID, CommitID: &p.Snapshot.CommitID, VersionID: &version, ObservationID: &observation,
+			SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}
 		return catalog.Receipt{}, lost
 	}
 	execute := func() error { return NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1) }
@@ -220,8 +223,11 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 				if err := json.Unmarshal(body, &p); err != nil {
 					return catalog.Receipt{}, err
 				}
+				version := p.Source.SHA256
+				observation := int64(1)
 				return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status, PublishedAt: p.ObservedAt,
-					CommitID: &p.Snapshot.CommitID, SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}, nil
+					CommitID: &p.Snapshot.CommitID, VersionID: &version, ObservationID: &observation,
+					SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}, nil
 			}
 
 			last := maxAuthenticationAttempts
