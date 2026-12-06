@@ -148,7 +148,7 @@ func respond(w http.ResponseWriter, body any, err error) {
 	case errors.Is(err, sql.ErrNoRows):
 		failure(w, 404, "COLLECTION_RUN_NOT_FOUND", "collection run not found")
 	default:
-		slog.Error("Sync database request failed", "requestId", w.Header().Get("X-Request-ID"))
+		slog.Error("Sync database request failed", "requestId", w.Header().Get("X-Request-ID"), "error", err)
 		failure(w, 503, "SYNC_UNAVAILABLE", "Sync database unavailable")
 	}
 }

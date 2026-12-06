@@ -13,13 +13,15 @@ import (
 	"github.com/goplus/rescratch/model"
 )
 
+// settlement 是发布计划里保存的本地结算事实，与发给 Git Server 的请求分开保存。
 type settlement struct {
-	Missing    []model.MissingAsset
-	KeepSource bool
-	Source     string
-	Modified   *time.Time
-	ObservedAt time.Time
-	ErrorCode  string
+	Missing                []model.MissingAsset `json:"missing"`
+	KeepSource             bool                 `json:"keepSource"`
+	Source                 string               `json:"source"`
+	Modified               *time.Time           `json:"modified"`
+	ObservedAt             time.Time            `json:"observedAt"`
+	ErrorCode              string               `json:"errorCode"`
+	AuthenticationFailures int                  `json:"authenticationFailures,omitempty"`
 }
 
 func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
@@ -76,6 +78,10 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	}
 	if receipt.ProjectID != id || receipt.PublicationID != key || receipt.RepoID != repo || receipt.Status != original.Status {
 		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: fmt.Errorf("publication receipt does not match project %d", id)}
+	}
+	// 回执里带版本时必须与本地结算事实一致，避免把别的发布当作本次结果。
+	if saved.Source != "" && receipt.VersionID != nil && *receipt.VersionID != saved.Source {
+		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: fmt.Errorf("publication receipt does not match the published source of project %d", id)}
 	}
 	if receipt.MissingAssets != nil && len(receipt.MissingAssets) > 0 {
 		saved.Missing = receipt.MissingAssets
