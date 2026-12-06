@@ -100,6 +100,15 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 				return err
 			}
 		}
+		// 已初始化的目录拒绝重复 init；上次中断留下的半成品清理后重建。
+		if info, statErr := os.Lstat(".rescratch"); statErr == nil && info.IsDir() {
+			if _, readErr := os.ReadFile(workingState); readErr == nil {
+				return invalid("当前目录已初始化，请删除 .rescratch 后重新运行")
+			}
+			if removeErr := os.RemoveAll(".rescratch"); removeErr != nil {
+				return fmt.Errorf("清理未完成的工作区: %w", removeErr)
+			}
+		}
 		if err := os.Mkdir(".rescratch", 0700); err != nil {
 			return fmt.Errorf("创建工作区: %w", err)
 		}
@@ -109,7 +118,8 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 			err = installRepositorySnapshot(ctx, client, &tree, *head, files)
 		}
 		if err != nil {
-			_ = os.Remove(".rescratch")
+			// 目录里可能已经写入暂存文件，必须整目录删除，否则下次 init 会 EEXIST。
+			_ = os.RemoveAll(".rescratch")
 		}
 		return err
 	}
@@ -127,6 +137,9 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer lock.Unlock()
 	raw, err := os.ReadFile(workingState)
+	if errors.Is(err, fs.ErrNotExist) {
+		return invalid("工作区不完整，请重新运行 rescratch init --repo <repoId>")
+	}
 	if err != nil {
 		return err
 	}
