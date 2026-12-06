@@ -77,14 +77,14 @@ func (s *Objects) checkScoped(ctx context.Context, repoID string, queries []Obje
 	if _, err := s.snapshots.MainHead(ctx, repoID); err != nil {
 		return ObjectCheck{}, err
 	}
-	// PostgreSQL substring 返回匹配的编号，未开启范围或仓库名不匹配时返回 NULL。
-	var numberPattern *string
+	// PostgreSQL substring 返回匹配的编号，未开启范围时用布尔开关显式关闭。
+	var numberedRegex string
 	if numericRepoPrefix != "" {
-		pattern := "^" + regexp.QuoteMeta(numericRepoPrefix) + "([1-9][0-9]{0,18})$"
-		numberPattern = &pattern
+		numberedRegex = "^" + regexp.QuoteMeta(numericRepoPrefix) + "([1-9][0-9]{0,18})$"
 	}
+	numberedEnabled := numberedRegex != ""
 	for _, query := range queries {
-		candidate, err := s.reuse(ctx, repoID, query, readableRepos, numberPattern)
+		candidate, err := s.reuse(ctx, repoID, query, readableRepos, numberedEnabled, numberedRegex)
 		if err != nil {
 			return ObjectCheck{}, err
 		}
@@ -104,7 +104,7 @@ type indexedObject struct {
 	verifiedAt sql.NullTime
 }
 
-func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string, numberPattern *string) (*AvailableObject, error) {
+func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string, numberedEnabled bool, numberedRegex string) (*AvailableObject, error) {
 	db := s.snapshots.db
 	rows, err := db.QueryContext(ctx, `
 SELECT repo_id, sha256, blob_id, object_key, byte_size, last_verified_at
@@ -115,13 +115,13 @@ FROM (
     JOIN mirror.blobs AS blob USING (blob_id)
     WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
       AND (object.repo_id = $3 OR object.repo_id = ANY($4::text[])
-           OR substring(object.repo_id FROM $5::text)::numeric <= 9223372036854775807)
+           OR ($5::boolean AND (substring(object.repo_id FROM $6::text))::numeric <= 9223372036854775807))
       AND (($1 = 'sha256' AND object.sha256 = $2)
         OR ($1 = 'md5' AND ((blob.blob_kind='asset' AND blob.hash_algorithm='md5' AND blob.content_hash=$2)
              OR EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$2))))
     ORDER BY blob.blob_id, (object.repo_id = $3) DESC, object.repo_id, object.sha256
 ) AS candidates
-ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos), numberPattern)
+ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos), numberedEnabled, numberedRegex)
 	if err != nil {
 		return nil, err
 	}
@@ -508,4 +508,32 @@ func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename strin
 		return nil, 0, ErrFileNotFound
 	}
 	return s.OpenObject(ctx, repoID, files[index].SHA256)
+}
+
+// FileStatus 只读取固定提交中某路径对应对象的校验状态，不打开正文。
+// 条件请求用它确认对象仍可复用后再返回 304。
+func (s *Objects) FileStatus(ctx context.Context, repoID, commitID, filename string) (string, error) {
+	if !validPath(filename) {
+		return "", ErrInvalidArgument
+	}
+	var status string
+	err := s.snapshots.db.QueryRowContext(ctx, `
+SELECT coalesce(blob.verification_status,'')
+FROM mirror.repository_commits AS commit
+CROSS JOIN LATERAL jsonb_array_elements(commit.files) AS file
+LEFT JOIN mirror.repository_objects AS object
+  ON object.repo_id = commit.repo_id AND object.sha256 = file->>'sha256'
+LEFT JOIN mirror.blobs AS blob ON blob.blob_id = object.blob_id
+WHERE commit.repo_id = $1 AND commit.commit_id = $2 AND file->>'path' = $3`,
+		repoID, commitID, filename).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrFileNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if status == "" {
+		return "", ErrObjectUnverified
+	}
+	return status, nil
 }

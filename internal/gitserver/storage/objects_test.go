@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,75 @@ func (b *failOnceUploadBackend) put(ctx context.Context, key, stagedFile string)
 		return ErrUnavailable
 	}
 	return b.objectBackend.put(ctx, key, stagedFile)
+}
+
+func TestConcurrentObjectReuseKeepsConsistentMapping(t *testing.T) {
+	ctx := t.Context()
+	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	const target = "concurrent-target"
+	if _, err := snapshots.CreateRepository(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := OpenLocalObjects(snapshots, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	data := []byte("shared asset bytes")
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	md5Digest := fmt.Sprintf("%x", md5.Sum(data))
+	origins := []string{"concurrent-1", "concurrent-2", "concurrent-3"}
+	for _, origin := range origins {
+		if _, err := snapshots.CreateRepository(ctx, origin); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := objects.Upload(ctx, origin, digest, md5Digest, int64(len(data)), bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 多来源并发复用同一对象，同时有一个同字节补传，结束后映射必须仍指向可用对象。
+	var wg sync.WaitGroup
+	errs := make(chan error, len(origins)+1)
+	for _, origin := range origins {
+		origin := origin
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, err := objects.checkScoped(ctx, target, []ObjectQuery{{Algorithm: model.HashAlgorithmMD5, Digest: md5Digest}}, []string{origin}, "concurrent-")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(result.Available) != 1 || result.Available[0].SHA256 != digest {
+				errs <- fmt.Errorf("reuse from %s returned %+v", origin, result)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := objects.Upload(ctx, target, digest, md5Digest, int64(len(data)), bytes.NewReader(data)); err != nil {
+			errs <- err
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	body, size, err := objects.OpenObject(ctx, target, digest)
+	if err != nil || size != int64(len(data)) {
+		t.Fatalf("target reference after concurrent reuse: size=%d err=%v", size, err)
+	}
+	defer body.Close()
+	got, err := io.ReadAll(body)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("target bytes: %d bytes, %v", len(got), err)
+	}
+	var mappings int
+	if err := snapshots.db.QueryRowContext(ctx, `SELECT count(*) FROM mirror.repository_objects WHERE repo_id=$1 AND sha256=$2`, target, digest).Scan(&mappings); err != nil || mappings != 1 {
+		t.Fatalf("target mappings=%d err=%v", mappings, err)
+	}
 }
 
 func TestFailedAssetUploadCanBeRetried(t *testing.T) {
