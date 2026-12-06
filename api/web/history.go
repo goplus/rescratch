@@ -1,6 +1,10 @@
 package web
 
-import "time"
+import (
+	"time"
+
+	syncapi "github.com/goplus/rescratch/api/sync"
+)
 
 // VersionHistoryItemResponse 表示一次内容切换，回到旧内容仍保留独立事件。
 type VersionHistoryItemResponse struct {
@@ -10,7 +14,7 @@ type VersionHistoryItemResponse struct {
 	ObservedAt        time.Time  `json:"observedAt"`
 	SourceModifiedAt  *time.Time `json:"sourceModifiedAt,omitempty"`
 	Reason            string     `json:"reason"`
-	ObservedComplete  bool       `json:"observedComplete"`
+	ObservedComplete  *bool      `json:"observedComplete"`
 }
 
 // ListProjectVersionsResponse 按观察时间、触发观察 ID 倒序分页，HistoryID 仅标识事件。
@@ -37,16 +41,13 @@ type HistoricalAttributesResponse struct {
 }
 
 // MissingAssetResponse 记录缺件身份和 missing、bad_hash、lost 原因。
-type MissingAssetResponse struct {
-	MD5Ext string `json:"md5ext"`
-	Reason string `json:"reason"`
-}
+type MissingAssetResponse = syncapi.MissingAsset
 
 // ProjectHistoryDetailResponse 保留事件所属轮次的缺件，不随后续补件变化。
 type ProjectHistoryDetailResponse struct {
 	ProjectID     int64                         `json:"projectId"`
 	Event         VersionHistoryItemResponse    `json:"event"`
-	RunID         string                        `json:"runId"`
+	RunID         *string                       `json:"runId"`
 	Attributes    *HistoricalAttributesResponse `json:"attributes,omitempty"`
 	Metrics       *ProjectMetricsResponse       `json:"metrics,omitempty"`
 	MissingAssets []MissingAssetResponse        `json:"missingAssets"`

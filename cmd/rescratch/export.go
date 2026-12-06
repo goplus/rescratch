@@ -13,10 +13,10 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/export"
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
@@ -34,9 +34,14 @@ func exportVersion(ctx context.Context, project *url.URL, id int64, rev, dir, ou
 		output = filepath.Join(dir, fmt.Sprintf("%d-%s.zip", id, version.VersionID[:12]))
 	}
 	endpoint := project.JoinPath("versions", version.VersionID, "export")
-	if allowIncomplete {
-		endpoint.RawQuery = "allowIncomplete=true"
+	query := url.Values{}
+	if rev != "" {
+		query.Set("historyId", strconv.FormatInt(version.HistoryID, 10))
 	}
+	if allowIncomplete {
+		query.Set("allowIncomplete", "true")
+	}
+	endpoint.RawQuery = query.Encode()
 	tmp, err := stageOutput(output)
 	if err != nil {
 		return err
@@ -132,10 +137,10 @@ func verifyExport(ctx context.Context, file io.ReaderAt, size int64, version api
 		}
 		delete(available, m.MD5Ext)
 	}
-	if !export.SupportsFormat(manifest.Format) {
+	if !scratch.SupportsExportFormat(manifest.Format) {
 		return manifest, fmt.Errorf("未知的源码格式 %q", manifest.Format)
 	}
-	source := export.SourcePath(manifest.Format)
+	source := scratch.SourcePath(manifest.Format)
 	if files[source] == nil {
 		return manifest, fmt.Errorf("缺少源码 %q", source)
 	}

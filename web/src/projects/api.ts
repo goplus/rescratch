@@ -152,7 +152,7 @@ const historyEvent = v.object({
   previousVersionId: optionalText,
   sourceModifiedAt: optionalText,
   reason: v.picklist(["first_seen", "content_changed", "content_reverted"]),
-  observedComplete: v.boolean(),
+  observedComplete: v.nullable(v.boolean()),
 });
 const historyPage = v.object({ ...page.entries, items: v.array(historyEvent) });
 const historyDetail = v.object({
@@ -160,7 +160,7 @@ const historyDetail = v.object({
   event: historyEvent,
   attributes: v.optional(v.object({ thumbnailPath: optionalText, title: optionalText, description: optionalText, instructions: optionalText })),
   metrics: v.optional(metrics),
-  missingAssets: v.array(v.object({ md5ext: v.string(), reason: v.string() })),
+  missingAssets: v.nullable(v.array(v.object({ md5ext: v.string(), reason: v.string() }))),
 });
 
 export function listHistory(projectId: string, marker?: string, signal?: AbortSignal) {
@@ -183,13 +183,20 @@ const versionAssets = v.object({
   })),
 });
 
-export function getVersionAssets(projectId: string, versionId: string, signal?: AbortSignal) {
-  return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}`, versionAssets, signal);
+export function versionHistoryQuery(historyId?: string) {
+  return historyId ? `?historyId=${encodeURIComponent(historyId)}` : "";
 }
 
-export async function getVersionExport(projectId: string, versionId: string, allowIncomplete: boolean, signal: AbortSignal) {
+export function getVersionAssets(projectId: string, versionId: string, signal?: AbortSignal, historyId?: string) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}${versionHistoryQuery(historyId)}`, versionAssets, signal);
+}
+
+export async function getVersionExport(projectId: string, versionId: string, allowIncomplete: boolean, signal: AbortSignal, historyId?: string) {
   const path = `${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}/export`;
-  const response = await fetchResponse(allowIncomplete ? `${path}?allowIncomplete=true` : path, "application/zip", signal);
+  const params = new URLSearchParams();
+  if (allowIncomplete) params.set("allowIncomplete", "true");
+  if (historyId) params.set("historyId", historyId);
+  const response = await fetchResponse(params.size ? `${path}?${params}` : path, "application/zip", signal);
   if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/zip") {
     throw new Error("导出接口未返回 ZIP 文件。");
   }

@@ -21,7 +21,7 @@ func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 		flags                           []string
 	}{
 		{"missing token", "", "demo", "RESCRATCH_STORAGE_TOKEN must be set", nil},
-		{"missing repositories", "test-token", "", "-storage-repos must list at least one repository ID", nil},
+		{"no repository list", "test-token", "", "configuration could not be loaded", nil},
 		{"invalid repository", "test-token", "demo, bad/id", `invalid repository ID "bad/id"`, nil},
 		{"empty item", "test-token", "demo, ", `invalid repository ID ""`, nil},
 		{"spaces trimmed", "test-token", "demo, import-demo", "configuration could not be loaded", nil},
@@ -29,16 +29,22 @@ func TestStorageConfigValidatedBeforeDatabase(t *testing.T) {
 		{"region without bucket", "test-token", "demo", "Kodo region and prefix require -storage-kodo-bucket", []string{"-storage-kodo-region", "na0"}},
 		{"public listener", "test-token", "demo", "Storage requires PostgreSQL mode and a loopback listen address", []string{"-listen", "0.0.0.0:8080"}},
 		{"fixture mode", "test-token", "demo", "Storage requires PostgreSQL mode and a loopback listen address", []string{"-fixture", "projects.json"}},
+		{"archive-only requires storage", "test-token", "", "archive-only requires a storage backend", []string{"-archive-only", "-storage-dir="}},
+		{"archive-only with Sync reports", "test-token", "", "-archive-only cannot be combined with -sync-url", []string{"-archive-only", "-sync-url", "http://127.0.0.1:8091"}},
+		{"Sync read token required", "test-token", "", "invalid Sync read token configuration: RESCRATCH_SYNC_READ_TOKEN", []string{"-sync-url", "http://127.0.0.1:8091"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			originalFlags, originalArgs := flag.CommandLine, os.Args
 			t.Cleanup(func() { flag.CommandLine, os.Args = originalFlags, originalArgs })
 			flag.CommandLine = flag.NewFlagSet("rescratch-server", flag.ContinueOnError)
 			flag.CommandLine.SetOutput(io.Discard)
-			os.Args = []string{"rescratch-server", "-config", filepath.Join(t.TempDir(), "missing.yaml"),
-				"-storage-dir", t.TempDir(), "-storage-repos", tc.repositories}
+			os.Args = []string{"rescratch-server", "-config", filepath.Join(t.TempDir(), "missing.yaml"), "-storage-dir", t.TempDir()}
+			if tc.repositories != "" {
+				os.Args = append(os.Args, "-storage-repos", tc.repositories)
+			}
 			os.Args = append(os.Args, tc.flags...)
 			t.Setenv("RESCRATCH_STORAGE_TOKEN", tc.token)
+			t.Setenv("RESCRATCH_SYNC_READ_TOKEN", "")
 			if err := run(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected startup error %q, got %v", tc.want, err)
 			}

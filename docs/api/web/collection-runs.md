@@ -1,6 +1,6 @@
 # 管理端采集运行 API
 
-用于运行列表、采集报告、失败/缺件排查和请求成本统计。查询真实业务表，不触发 Scratch 请求或手动重采。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/webserver/admin.go)、[PostgreSQL 只读查询](../../../internal/webserver/postgres_admin.go)。
+用于运行列表、采集报告、失败/缺件排查和请求成本统计。Web 验证管理员身份后，携带只读令牌向 Sync 查询。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/gitserver/web/admin.go)、[Web 代理](../../../internal/gitserver/web/sync_admin.go)、[Sync 查询](../../../internal/syncserver/reports.go)。
 
 ## 管理认证
 
@@ -28,14 +28,14 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" 'http://127.0.0.1:8080/
 | GET /api/v1/admin/collection-runs | 管理端运行列表，查看每轮规模、进度和结果 |
 | GET /api/v1/admin/collection-runs/{runId} | 查看单轮的状态计数和限速/暂停事件 |
 
-运行列表参数：limit 默认 50，1～200；marker 首页省略或为空，后续原样回传 nextMarker，最多 4096 字符。按 `(startedAt DESC, runId DESC)` 排序，游标包含两项排序键。运行详情不接受查询参数。
+运行列表的 `limit` 默认 50，取值 1～200，允许前导零。`marker` 首页省略或为空，后续原样回传 `nextMarker`，最多 4096 字符。按 `(startedAt DESC, runId DESC)` 排序，游标包含两项排序键。运行详情不接受查询参数。
 
 运行列表返回 `{"items": [...], "limit": 50, "nextMarker": "..."}`，无结果为 []，末页省略 nextMarker；详情直接返回下面的运行对象。
 
 | 字段 | JSON 类型 | 数据来源/含义 |
 | --- | --- | --- |
 | runId | string(uuid) | 运行身份 |
-| configSha256 | string | 本轮固定样本配置摘要 |
+| configSha256 | string 或 null | 固定清单的原始文件摘要，其他来源可为空 |
 | configuredProjectCount | integer(int64) | 配置样本数量 |
 | status | string | running / succeeded / failed / cancelled |
 | startedAt | string(date-time) | 运行开始时间 |
@@ -44,6 +44,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" 'http://127.0.0.1:8080/
 | completeCount / partialCount | integer(int64) | 完整/确认缺件的数量 |
 | inaccessibleCount / failedCount | integer(int64) | 不可访问/处理失败的数量 |
 | throttleCount / pauseCount | integer(int64) | 本轮记录的降速/暂停次数 |
+| phaseCounts | object，可省略 | 按 checking、downloading、uploading 和 publishing 统计最近执行阶段的项目数 |
 | controlEvents | object[] | 按存储顺序返回控制事件，没有为 [] |
 
 六种状态计数从 collection_run_results 聚合，正常初始化后合计为 configuredProjectCount；不按成功率倒推数量。控制事件字段为 at、action、reason、previousRps、newRps，action 为 throttle / pause / resume。未记录的 at、previousRps、newRps 省略；真实速率 0 保留，不补造零时间或零速率。响应不返回配置路径、内部 notes、对象位置或 token。
@@ -57,12 +58,12 @@ GET /api/v1/admin/collection-runs/{runId}/results
 | 查询参数 | 类型/默认值 | 含义 |
 | --- | --- | --- |
 | status | string，可选 | pending / collecting / complete / partial / inaccessible / failed；空串等同省略 |
-| limit | integer，默认 50 | 1～200，显式空值无效 |
+| limit | integer，默认 50 | 1～200，允许前导零，显式空值无效 |
 | marker | string，可选 | 绑定 runId 与 status，不能跨轮次、筛选条件或与运行列表混用 |
 
 按 projectId 升序，返回 items、limit 及有下一页才出现的 nextMarker。项目可以尚未出现在公开项目列表，例如首次返回 404 的样本仍可在本轮结果中找到。
 
-每项字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
+每项带上最近执行阶段 phase（未开始为 null），取得发布回执时附 `receipt`，保留保存时的字段和值。尚未取得回执时省略该字段。其余字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
 
 结果取当轮事实，后续补件不改写历史 missingAssets，不用当前版本完整性覆盖旧轮次。
 
@@ -86,7 +87,7 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 
 分位数使用 PostgreSQL percentile_disc，排除 NULL/无效负值；四个分位数字段始终返回，无样本为 null，实测 0 毫秒为 0。首字节与总耗时分别计算，不用一个字段推断另一个。响应不返回审计目标、上游 URL、token 或原始错误文本。
 
-为避免刷新重复排序，同一服务内按 runId 缓存成功统计 5 秒、查询错误（包括服务端 10 秒超时）1 秒，最多保存 128 个键，同键并发查询共用一次计算。客户端取消或客户端期限不进入缓存。新写入的审计可在缓存到期后出现，因此本接口允许最多约 5 秒延迟；运行列表与项目结果不使用统计缓存。缓存首次/到期计算仍扫描该轮全部审计，不截断样本或伪造分位数，后续大规模运行可再由采集工作线预计算。
+管理代理每次向 Sync 获取最新统计。查询失败短暂缓存一秒，客户端取消不缓存。
 
 ## 错误与对接
 
@@ -100,4 +101,4 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 | 405 | METHOD_NOT_ALLOWED | GET 之外方法，认证通过后判断 |
 | 503 | SERVICE_UNAVAILABLE | 查询适配未装配、数据库/认证依赖故障或超时 |
 
-生产模式已装配 PostgreSQL 查询；实际数据需由 Sync 写入，服务启动不创建业务表。fixture 模式无 AdminReader：未配置 token 时 401，配置合法 token 后合法查询返回 503。启动与 readiness 会检查已装配的管理和导出 schema，但不表示生产 Storage 或下游转换可用。
+Git Server 通过 `-sync-url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询四个运行接口。浏览器使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，已认证的管理查询返回 503，公开归档正常服务。

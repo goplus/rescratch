@@ -17,13 +17,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lib/pq"
-
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/gitserver"
 	"github.com/goplus/rescratch/internal/gitserver/catalog"
+	read "github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
-	"github.com/goplus/rescratch/internal/webserver"
+	"github.com/goplus/rescratch/internal/gitserver/web"
+	"github.com/lib/pq"
 )
 
 func main() {
@@ -39,15 +39,19 @@ func run() error {
 	fixture := flag.String("fixture", "", "explicit offline JSON fixture; bypass database")
 	archiveOnly := flag.Bool("archive-only", false, "serve only private Catalog and Storage endpoints")
 	storageDir := flag.String("storage-dir", "", "enable local Storage with this object directory")
-	storageRepos := flag.String("storage-repos", "", "comma-separated repository IDs allowed by the Storage token")
+	storageRepos := flag.String("storage-repos", "", "comma-separated repository IDs for general repository operations and optional imports")
 	kodoBucket := flag.String("storage-kodo-bucket", "", "enable Storage using this Kodo bucket")
 	kodoRegion := flag.String("storage-kodo-region", "", "Kodo region ID")
 	kodoPrefix := flag.String("storage-kodo-prefix", "", "Kodo object prefix reserved for this database")
+	syncURL := flag.String("sync-url", "", "private Sync service URL for collection administration")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return errors.New("unexpected command arguments")
 	}
 	storageEnabled := *storageDir != "" || *kodoBucket != ""
+	if *archiveOnly && *syncURL != "" {
+		return errors.New("-archive-only cannot be combined with -sync-url")
+	}
 	if *archiveOnly && !storageEnabled {
 		return errors.New("archive-only requires a storage backend")
 	}
@@ -75,24 +79,19 @@ func run() error {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
 	}
+	var syncAdmin web.AdminReader
+	if *syncURL != "" {
+		reports, err := web.NewSyncReports(*syncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
+		if err != nil {
+			return err
+		}
+		syncAdmin = reports
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var handler http.Handler = http.NotFoundHandler()
-	if !*archiveOnly {
-		reader, closeReader, err := openReader(ctx, *configPath, *fixture)
-		if err != nil {
-			return err
-		}
-		defer closeReader()
-		adminAuth, err := administratorAuthorizer()
-		if err != nil {
-			return err
-		}
-		handler, err = webserver.NewHandler(reader, *fixture != "", webserver.WithAdminAuthorizer(adminAuth))
-		if err != nil {
-			return err
-		}
-	}
+	var objects *storage.Objects
+	var internal http.Handler
 
 	if storageEnabled {
 		db, _, err := openDatabase(*configPath, false)
@@ -101,7 +100,6 @@ func run() error {
 		}
 		defer db.Close()
 		snapshots := storage.NewSnapshots(db)
-		var objects *storage.Objects
 		if *kodoBucket != "" {
 			objects, err = storage.OpenKodoObjects(snapshots, storage.KodoConfig{
 				Bucket: *kodoBucket, Region: *kodoRegion, Prefix: *kodoPrefix,
@@ -113,10 +111,32 @@ func run() error {
 			return fmt.Errorf("open Storage: %w", err)
 		}
 		defer objects.Close()
-		internal, err := gitserver.NewHandler(catalog.New(db, objects), objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories)
+		internal, err = gitserver.NewHandler(catalog.New(db, objects), objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories)
 		if err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
+	}
+	if !*archiveOnly {
+		reader, closeReader, err := openReader(ctx, *configPath, *fixture)
+		if err != nil {
+			return err
+		}
+		defer closeReader()
+		adminAuth, err := administratorAuthorizer()
+		if err != nil {
+			return err
+		}
+		opts := []web.HandlerOption{web.WithAdminAuthorizer(adminAuth), web.WithSyncReports(syncAdmin)}
+		if objects != nil {
+			opts = append(opts, web.WithBlobReader(objects))
+		}
+		handler, err = web.NewHandler(reader, *fixture != "", opts...)
+		if err != nil {
+			return err
+		}
+	}
+
+	if internal != nil {
 		mux := http.NewServeMux()
 		mux.Handle(storage.InternalPrefix, internal)
 		mux.Handle(gitserver.CatalogPrefix, internal)
@@ -157,9 +177,9 @@ func run() error {
 	}
 }
 
-func openReader(ctx context.Context, path, fixture string) (webserver.ProjectReader, func(), error) {
+func openReader(ctx context.Context, path, fixture string) (web.ProjectReader, func(), error) {
 	if fixture != "" {
-		reader, err := webserver.LoadFixture(fixture)
+		reader, err := web.LoadFixture(fixture)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -170,7 +190,7 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 	if err != nil {
 		return nil, nil, err
 	}
-	reader, err := webserver.NewPostgreSQLReader(db)
+	reader, err := read.New(db)
 	if err == nil {
 		check, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -181,9 +201,6 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 		if err == nil {
 			err = reader.CheckExport(check)
 		}
-		if err == nil {
-			err = reader.CheckAdmin(check)
-		}
 	}
 	if err != nil {
 		_ = db.Close()
@@ -193,12 +210,12 @@ func openReader(ctx context.Context, path, fixture string) (webserver.ProjectRea
 }
 
 // 管理 token 仅从部署环境读取；未配置时管理请求拒绝认证。
-func administratorAuthorizer() (webserver.AdminAuthorizer, error) {
+func administratorAuthorizer() (web.AdminAuthorizer, error) {
 	token, ok := os.LookupEnv("RESCRATCH_ADMIN_TOKEN")
 	if !ok {
 		return nil, nil
 	}
-	return webserver.NewTokenAuthorizer(token)
+	return web.NewTokenAuthorizer(token)
 }
 
 func openDatabase(path string, readOnly bool) (*sql.DB, time.Duration, error) {

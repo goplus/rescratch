@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 
 	api "github.com/goplus/rescratch/api/web"
@@ -41,6 +42,9 @@ func cat(ctx context.Context, project *url.URL, id int64, rev, output string, as
 		return err
 	}
 	endpoint := project.JoinPath("versions", version.VersionID, "raw")
+	if rev != "" {
+		endpoint.RawQuery = url.Values{"historyId": {strconv.FormatInt(version.HistoryID, 10)}}.Encode()
+	}
 	tmp, err := stageOutput(output)
 	if err != nil {
 		return err

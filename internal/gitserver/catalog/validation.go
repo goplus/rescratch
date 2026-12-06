@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image/png"
 	"io"
 	"regexp"
 	"slices"
@@ -59,8 +58,7 @@ func validatePublication(id int64, p *api.Publication) error {
 	default:
 		return storage.ErrInvalidArgument
 	}
-	filename, _ := scratch.SourceFile(string(p.Source.Format))
-	if filename != p.Source.Path {
+	if scratch.SourcePath(string(p.Source.Format)) != p.Source.Path {
 		return storage.ErrInvalidArgument
 	}
 	if p.Snapshot.Kind == "reuse" {
@@ -98,10 +96,10 @@ func validatePublication(id int64, p *api.Publication) error {
 			return storage.ErrInvalidArgument
 		}
 	}
-	if p.Status == "failed" && p.ErrorCode == "THUMBNAIL_UNAVAILABLE" {
-		return nil
-	}
-	if (missing == 0 && p.Status != "complete") || (missing > 0 && p.Status != "partial") {
+	// 缩略图失败仍允许发布已归档的源码与素材：只跳过下面的完整性组合校验，
+	// 前面的源码、快照、对象与素材状态校验照常执行。
+	thumbnailOnlyFailure := p.Status == "failed" && p.ErrorCode == "THUMBNAIL_UNAVAILABLE"
+	if !thumbnailOnlyFailure && ((missing == 0 && p.Status != "complete") || (missing > 0 && p.Status != "partial")) {
 		return storage.ErrInvalidArgument
 	}
 	return nil
@@ -145,7 +143,7 @@ func (s *Service) validateAttachments(ctx context.Context, p api.Publication, id
 			return storage.ErrInvalidArgument
 		}
 		body, size, err := s.repository.OpenObject(ctx, p.RepoID, ref.SHA256)
-		if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrRepoNotFound) {
+		if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrRepoNotFound) || errors.Is(err, storage.ErrObjectUnverified) {
 			return storage.ErrObjectRequired
 		}
 		if err != nil {
@@ -164,11 +162,7 @@ func (s *Service) validateAttachments(ctx context.Context, p api.Publication, id
 			return storage.ErrHashMismatch
 		}
 		if i == 0 {
-			cfg, err := png.DecodeConfig(bytes.NewReader(data))
-			if err != nil || cfg.Width > 480 || cfg.Height > 360 {
-				return storage.ErrInvalidArgument
-			}
-			if _, err = png.Decode(bytes.NewReader(data)); err != nil {
+			if _, err = scratch.CheckThumbnail(data); err != nil {
 				return storage.ErrInvalidArgument
 			}
 		} else {

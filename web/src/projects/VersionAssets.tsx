@@ -8,7 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { ListSelect } from "./ListSelect";
 import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ApiError, getProject, getVersionAssets } from "./api";
+import { ApiError, getProject, getVersionAssets, versionHistoryQuery } from "./api";
 import { ArchiveImage } from "./ArchiveImage";
 import { contentUrl } from "./contentUrl";
 import { ExportVersion } from "./ExportVersion";
@@ -28,10 +28,10 @@ function AssetAudio({ src, name }: { src: string; name: string }) {
   </Dialog>;
 }
 
-export function VersionAssets({ projectId, versionId, missing }: { projectId: string; versionId: string; missing?: { md5ext: string }[] }) {
+export function VersionAssets({ projectId, versionId, historyId, missing }: { projectId: string; versionId: string; historyId?: string; missing?: { md5ext: string }[] }) {
   const query = useQuery({
-    queryKey: ["project-version-assets", projectId, versionId],
-    queryFn: ({ signal }) => getVersionAssets(projectId, versionId, signal),
+    queryKey: ["project-version-assets", projectId, versionId, historyId],
+    queryFn: ({ signal }) => getVersionAssets(projectId, versionId, signal, historyId),
   });
   const project = useQuery({ queryKey:["project",projectId], queryFn:({signal}) => getProject(projectId,signal), enabled: missing === undefined });
   const [search,setSearch] = useState("");
@@ -67,8 +67,8 @@ export function VersionAssets({ projectId, versionId, missing }: { projectId: st
       <ListSelect label="全部状态" options={{ "": "全部状态", ...statusLabels }} value={status} onChange={value => {setStatus(value); setPage(0);}} />
     </>}
       <div className="file-actions">
-      <Button asChild variant="outline" size="sm"><a href={`/api/v1/projects/${projectId}/versions/${version.versionId}/raw`} aria-label="下载原始源码" download><Download />下载源码</a></Button>
-      <ExportVersion key={`${projectId}/${version.versionId}`} projectId={projectId} version={version} current={missing === undefined && version.versionId === project.data?.data.currentVersion?.versionId} />
+      <Button asChild variant="outline" size="sm"><a href={`/api/v1/projects/${projectId}/versions/${version.versionId}/raw${versionHistoryQuery(historyId)}`} aria-label="下载原始源码" download><Download />下载源码</a></Button>
+      <ExportVersion key={`${projectId}/${version.versionId}`} projectId={projectId} version={version} historyId={historyId} current={missing === undefined && version.versionId === project.data?.data.currentVersion?.versionId} />
       </div>
     </div>
     {project.isError && !missing && <RequestFailure error={project.error} retry={() => void project.refetch()} />}
@@ -77,7 +77,7 @@ export function VersionAssets({ projectId, versionId, missing }: { projectId: st
       <TableHeader><TableRow><TableHead scope="col">文件名</TableHead><TableHead scope="col">类型</TableHead><TableHead scope="col">大小</TableHead><TableHead scope="col">现在归档状态</TableHead>{missing && <TableHead scope="col">当时</TableHead>}</TableRow></TableHeader>
       <TableBody>{visible.map(asset => {
         const path = asset.status === "ok" && asset.downloadPath ===
-          `/api/v1/projects/${projectId}/versions/${version.versionId}/assets/${asset.md5ext}` ? asset.downloadPath : undefined;
+          `/api/v1/projects/${projectId}/versions/${version.versionId}/assets/${asset.md5ext}${versionHistoryQuery(historyId)}` ? asset.downloadPath : undefined;
         const audio = asset.contentType?.startsWith("audio/") ? contentUrl(path) : undefined;
         return (
         <TableRow key={asset.md5ext}>

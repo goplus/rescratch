@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"io/fs"
@@ -18,17 +19,19 @@ import (
 
 	"github.com/lib/pq"
 
+	"github.com/goplus/rescratch/api/repository"
 	"github.com/goplus/rescratch/model"
 )
 
 var (
-	ErrObjectNotFound = errors.New("object not found")
-	ErrFileNotFound   = errors.New("file not found")
-	ErrHashMismatch   = errors.New("object length or digest mismatch")
-	ErrUnavailable    = errors.New("archived object unavailable")
-	errObjectSize     = errors.New("archived object size mismatch")
-	errObjectDigest   = errors.New("archived object digest mismatch")
-	md5Pattern        = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	ErrObjectNotFound   = errors.New("object not found")
+	ErrFileNotFound     = errors.New("file not found")
+	ErrHashMismatch     = errors.New("object length or digest mismatch")
+	ErrUnavailable      = errors.New("archived object unavailable")
+	ErrObjectUnverified = fmt.Errorf("archived object needs upload: %w", ErrUnavailable)
+	errObjectSize       = errors.New("archived object size mismatch")
+	errObjectDigest     = errors.New("archived object digest mismatch")
+	md5Pattern          = regexp.MustCompile(`^[a-f0-9]{32}$`)
 )
 
 type Objects struct {
@@ -46,44 +49,42 @@ type objectBackend interface {
 
 func (s *Objects) Close() error { return s.backend.close() }
 
-type ObjectQuery struct {
-	Algorithm model.HashAlgorithm `json:"algorithm"`
-	Digest    string              `json:"digest"`
-}
-
-type AvailableObject struct {
-	ObjectQuery
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-}
-
-type ObjectCheck struct {
-	Available []AvailableObject `json:"available"`
-	Missing   []ObjectQuery     `json:"missing"`
-}
+type ObjectQuery = repository.ObjectQuery
+type AvailableObject = repository.AvailableObject
+type ObjectCheck = repository.ObjectCheckResponse
 
 const maxCheckObjects = 256
 
-func (q ObjectQuery) valid() bool {
+func validObjectQuery(q ObjectQuery) bool {
 	return (q.Algorithm == model.HashAlgorithmMD5 && md5Pattern.MatchString(q.Digest)) ||
 		(q.Algorithm == model.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
 }
 
 func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string) (ObjectCheck, error) {
+	return s.checkScoped(ctx, repoID, queries, readableRepos, "")
+}
+
+func (s *Objects) checkScoped(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string, numericRepoPrefix string) (ObjectCheck, error) {
 	result := ObjectCheck{Available: []AvailableObject{}, Missing: []ObjectQuery{}}
 	if queries == nil || len(queries) > maxCheckObjects {
 		return ObjectCheck{}, ErrInvalidArgument
 	}
 	for _, query := range queries {
-		if !query.valid() {
+		if !validObjectQuery(query) {
 			return ObjectCheck{}, ErrInvalidArgument
 		}
 	}
 	if _, err := s.snapshots.MainHead(ctx, repoID); err != nil {
 		return ObjectCheck{}, err
 	}
+	// PostgreSQL substring 返回匹配的编号，未开启范围时用布尔开关显式关闭。
+	var numberedRegex string
+	if numericRepoPrefix != "" {
+		numberedRegex = "^" + regexp.QuoteMeta(numericRepoPrefix) + "([1-9][0-9]{0,18})$"
+	}
+	numberedEnabled := numberedRegex != ""
 	for _, query := range queries {
-		candidate, err := s.reuse(ctx, repoID, query, readableRepos)
+		candidate, err := s.reuse(ctx, repoID, query, readableRepos, numberedEnabled, numberedRegex)
 		if err != nil {
 			return ObjectCheck{}, err
 		}
@@ -103,7 +104,7 @@ type indexedObject struct {
 	verifiedAt sql.NullTime
 }
 
-func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string) (*AvailableObject, error) {
+func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string, numberedEnabled bool, numberedRegex string) (*AvailableObject, error) {
 	db := s.snapshots.db
 	rows, err := db.QueryContext(ctx, `
 SELECT repo_id, sha256, blob_id, object_key, byte_size, last_verified_at
@@ -113,13 +114,14 @@ FROM (
     FROM mirror.repository_objects AS object
     JOIN mirror.blobs AS blob USING (blob_id)
     WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
-      AND (object.repo_id = $3 OR object.repo_id = ANY($4::text[]))
+      AND (object.repo_id = $3 OR object.repo_id = ANY($4::text[])
+           OR ($5::boolean AND (substring(object.repo_id FROM $6::text))::numeric <= 9223372036854775807))
       AND (($1 = 'sha256' AND object.sha256 = $2)
         OR ($1 = 'md5' AND ((blob.blob_kind='asset' AND blob.hash_algorithm='md5' AND blob.content_hash=$2)
              OR EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$2))))
     ORDER BY blob.blob_id, (object.repo_id = $3) DESC, object.repo_id, object.sha256
 ) AS candidates
-ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos))
+ORDER BY (repo_id = $3) DESC, repo_id, sha256, blob_id`, query.Algorithm, query.Digest, repoID, pq.Array(readableRepos), numberedEnabled, numberedRegex)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +216,7 @@ func (s *Objects) recordObjectFailure(ctx context.Context, object indexedObject,
 	switch {
 	case errors.Is(cause, fs.ErrNotExist):
 		status = "missing"
-	case errors.Is(cause, errObjectSize):
+	case errors.Is(cause, errObjectSize), errors.Is(cause, errObjectDigest):
 		status = "bad_hash"
 	default:
 		return cause
@@ -468,15 +470,21 @@ WHERE repo.repo_id = $1`, repoID, digest).Scan(&id, &key, &size, &encoding, &sta
 	if key == nil {
 		return nil, 0, ErrObjectNotFound
 	}
-	if *encoding != "identity" || *status != "verified" {
+	if *encoding != "identity" {
 		return nil, 0, ErrUnavailable
 	}
-	file, err := s.backend.open(ctx, *key, *size)
-	if err != nil {
-		object := indexedObject{id: *id, key: *key, size: *size, verifiedAt: verifiedAt}
-		return nil, 0, errors.Join(ErrUnavailable, s.recordObjectFailure(ctx, object, err))
+	if *status != "verified" {
+		return nil, 0, ErrObjectUnverified
 	}
-	return file, *size, nil
+	object := indexedObject{id: *id, key: *key, size: *size, verifiedAt: verifiedAt}
+	file, err := s.backend.open(ctx, object.key, object.size)
+	if err != nil {
+		if failure := s.recordObjectFailure(ctx, object, err); failure != nil {
+			return nil, 0, errors.Join(ErrUnavailable, failure)
+		}
+		return nil, 0, ErrObjectUnverified
+	}
+	return &objectRead{ReadCloser: file, objects: s, object: object}, object.size, nil
 }
 
 func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename string) (io.ReadCloser, int64, error) {
@@ -500,4 +508,32 @@ func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename strin
 		return nil, 0, ErrFileNotFound
 	}
 	return s.OpenObject(ctx, repoID, files[index].SHA256)
+}
+
+// FileStatus 只读取固定提交中某路径对应对象的校验状态，不打开正文。
+// 条件请求用它确认对象仍可复用后再返回 304。
+func (s *Objects) FileStatus(ctx context.Context, repoID, commitID, filename string) (string, error) {
+	if !validPath(filename) {
+		return "", ErrInvalidArgument
+	}
+	var status string
+	err := s.snapshots.db.QueryRowContext(ctx, `
+SELECT coalesce(blob.verification_status,'')
+FROM mirror.repository_commits AS commit
+CROSS JOIN LATERAL jsonb_array_elements(commit.files) AS file
+LEFT JOIN mirror.repository_objects AS object
+  ON object.repo_id = commit.repo_id AND object.sha256 = file->>'sha256'
+LEFT JOIN mirror.blobs AS blob ON blob.blob_id = object.blob_id
+WHERE commit.repo_id = $1 AND commit.commit_id = $2 AND file->>'path' = $3`,
+		repoID, commitID, filename).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrFileNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if status == "" {
+		return "", ErrObjectUnverified
+	}
+	return status, nil
 }

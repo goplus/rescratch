@@ -1,6 +1,6 @@
 # 版本历史与源码版本 API
 
-供历史页面与 CLI 选择版本。实现依据：[DTO](../../../api/web/history.go)、[HTTP 参数处理](../../../internal/webserver/history.go)、[PostgreSQL 查询](../../../internal/webserver/postgres_history.go)。通用响应头及错误格式见[API 入口](../README.md)。
+供历史页面与 CLI 选择版本。实现依据：[DTO](../../../api/web/history.go)、[HTTP 参数处理](../../../internal/gitserver/web/history.go)、[PostgreSQL 查询](../../../internal/gitserver/catalog/read/history.go)。通用响应头及错误格式见[API 入口](../README.md)。
 
 `projectId`、`historyId` 是正 int64 十进制数。`versionId` 是原始源码字节的小写 SHA-256，可传完整 64 位或至少 8 位的唯一前缀。非法路径参数返回 `400 INVALID_ARGUMENT`，匹配多个不同源码版本返回 `409 AMBIGUOUS_VERSION_PREFIX`。所有接口仅支持 GET，无请求正文，未知或重复查询参数返回 400。
 
@@ -18,7 +18,7 @@
 | `observedAt` | string(date-time) | 切换观察时间，排序第一关键字 |
 | `sourceModifiedAt` | string(date-time)，可省略 | 本次切换观察的上游 modified |
 | `reason` | string | `first_seen` / `content_changed` / `content_reverted` |
-| `observedComplete` | boolean | 触发该事件的采集结果是否为 complete，后续补件不改变 |
+| `observedComplete` | boolean 或 null | 当次观察的文件是否完整，旧记录未保存时为 null |
 
 A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 `versionId`。事件按 `(observedAt DESC, observationId DESC)` 排序，第二项取触发切换的观察 ID，不用历史事件的插入 ID 判断观察先后。observationId 仅用于内部排序与不透明游标，不作为事件 DTO 字段返回。
 
@@ -28,12 +28,14 @@ A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 
 | --- | --- | --- |
 | `projectId` | integer(int64) | 作品 ID |
 | `event` | VersionHistoryItemResponse | 选中的历史事件 |
-| `runId` | string(uuid) | 触发事件的运行 |
+| `runId` | string(uuid) 或 null | 触发事件的运行，直接导入时为 null |
 | `attributes` | object，可省略 | 事件时间点的 title、description、instructions、thumbnailPath |
 | `metrics` | object，可省略 | [ProjectMetricsResponse](projects.md#projectmetricsresponse)，事件时间点有效的指标 |
-| `missingAssets` | object[] | 当轮缺件快照，元素为 md5ext、reason；无缺件为 [] |
+| `missingAssets` | object[] 或 null | 当次观察的缺件。确认无缺件为 []，旧记录未保存时为 null |
 
-属性、指标的区间使用 `[validFrom, validTo)`。没有历史值时省略，不用当前值补齐。指标 `observedAt` 是选中指标的来源观察时间，可早于内容切换时间；未知计数省略，真实 0 返回 0。历史缩略图路径携带该事件的 historyId。
+新发布记录从当次观察读取属性和指标。旧记录的属性、指标区间使用 `[validFrom, validTo)`。没有历史值时省略，不用当前值补齐。指标 `observedAt` 是选中指标的来源观察时间，可早于内容切换时间；未知计数省略，真实 0 返回 0。历史缩略图路径携带该事件的 historyId。
+
+版本详情、原件、素材和 ZIP 均支持可选的正整数 `historyId`。传入时固定该观察关联的仓库和提交，作品、版本和事件必须匹配。省略时使用该版本当前可用的快照。仓库快照引入前，源码按留存的对象引用读取，素材按当次观察保存的缺件状态读取。旧记录缺少可确定素材状态的数据时，版本详情、素材和导出返回 `409 HISTORY_SNAPSHOT_UNAVAILABLE`，原始源码仍可按版本读取。
 
 ### ProjectVersionDetailResponse
 
@@ -136,7 +138,7 @@ GET /api/v1/projects/{projectId}/history/{historyId}
 curl 'http://127.0.0.1:8080/api/v1/projects/100/history/300'
 ```
 
-返回的 missingAssets 来自该事件所属运行。即使源码 A 的素材随后补齐，第一次 A 的 observedComplete 和 missingAssets 仍保留当时值。
+返回的 missingAssets 来自触发事件的观察，已确认的旧采集结果由迁移写回。即使源码 A 的素材随后补齐，第一次 A 的 observedComplete 和 missingAssets 仍保留当时值。
 
 ## 获取源码版本详情
 
@@ -144,7 +146,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/history/300'
 GET /api/v1/projects/{projectId}/versions/{versionId}
 ```
 
-不接受查询参数。成功 `200 ProjectVersionDetailResponse`。hash 前缀先唯一解析，再读取同一视图下的源码摘要与素材清单；404 表示没有该版本，409 表示前缀不唯一。
+可用 `historyId` 指定历史事件。成功 `200 ProjectVersionDetailResponse`。hash 前缀先唯一解析，再读取同一视图下的源码摘要与素材清单；404 表示没有该版本，409 表示前缀不唯一。
 
 详情查询只读取页面需要的版本摘要与 assets 清单，不生成或解码各素材的对象引用映射，也不查询源码对象引用。文件下载通过独立的原件/单素材查询定位对象，HTTP 响应字段保持上述定义。
 
@@ -159,9 +161,10 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb'
 | 400 | INVALID_ARGUMENT / INVALID_MARKER / INVALID_REVISION | 详见各接口参数规则 |
 | 404 | PROJECT_NOT_FOUND / VERSION_NOT_FOUND / HISTORY_NOT_FOUND | 项目、版本或事件不存在 |
 | 409 | AMBIGUOUS_VERSION_PREFIX | 多个不同源码匹配该前缀 |
+| 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 旧观察的素材状态无法确定 |
 | 405 | METHOD_NOT_ALLOWED | GET 以外的方法 |
 | 503 | SERVICE_UNAVAILABLE | 查询适配未装配、数据库故障、超时或记录解码失败 |
 
 ## 当前边界
 
-PostgreSQL 查询基于已合并的 M1 模型，不创建表或迁移。业务查询和 HTTP 行为已用临时 PostgreSQL、测试中的对象读取器验证；Sync/Storage 的 repo/commit 映射仍待其实现合并后对接，真实历史页面与 CLI 联调另行验收。实现不从旧事件推测 Git commit，不自行读取未确定的 refs。
+历史详情读取 Catalog 中该次观察保存的属性、指标和缺件。带 `historyId` 的文件请求优先使用该观察记录的仓库和提交。早于固定提交的观察使用当次记录的缺件状态和留存的对象引用，后续补件保留当时的状态。旧观察有固定提交但缺少采集结果时，版本文件详情会用该提交的实际文件清单核对素材引用。没有采集轮次的直接导入同样可以查历史，其 `runId` 为空。

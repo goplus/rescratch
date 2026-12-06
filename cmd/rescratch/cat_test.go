@@ -30,6 +30,9 @@ func TestCatPinnedSource(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"projectId":100,"historyId":42,"versionId":%q}`, hash)
 		case "/api/v1/projects/100/versions/" + hash + "/raw":
+			if r.URL.Query().Get("historyId") != "42" {
+				t.Errorf("unexpected history selection: %s", r.URL.RawQuery)
+			}
 			if corrupt.Load() {
 				fmt.Fprint(w, "incomplete")
 				return

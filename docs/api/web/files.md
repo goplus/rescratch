@@ -1,8 +1,8 @@
 # 文件下载与内容预览 API
 
-供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/webserver/files.go)、[业务对象定位](../../../internal/webserver/postgres_history.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
+供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/gitserver/web/files.go)、[业务对象定位](../../../internal/gitserver/catalog/read/history.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
 
-文件正文通过 Storage 注入的 BlobReader 读取不可变对象。当前 `rescratch-server` 命令入口尚未装配生产读取器：历史和版本元数据可查询，文件下载会返回 `503 SERVICE_UNAVAILABLE`。自动化测试注入内存对象验证真实 HTTP 行为，不宣称已经完成 Kodo 或 Sync/Storage 联调。
+Git Server 配置本地或 Kodo Storage 后，按 Catalog 返回的仓库、固定提交和相对路径读取文件。旧版本和独立附件使用已登记的不可变对象引用。
 
 ## 原始项目文件
 
@@ -10,7 +10,7 @@
 GET /api/v1/projects/{projectId}/versions/{versionId}/raw
 ```
 
-projectId 为正 int64；versionId 是完整小写 SHA-256 或至少 8 位唯一前缀。不接受查询参数，不要求请求正文。成功 `200` 返回归档时的原始字节，不重新序列化 JSON。外部素材缺失不影响读取原件。
+projectId 为正 int64；versionId 是完整小写 SHA-256 或至少 8 位唯一前缀。可用查询参数 `historyId` 固定事件，不要求请求正文。成功 `200` 返回归档时的原始字节，不重新序列化 JSON。外部素材缺失不影响读取原件。
 
 | 格式 | Content-Type | 下载文件名后缀 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb/raw' --output 
 GET /api/v1/projects/{projectId}/versions/{versionId}/assets/{md5ext}
 ```
 
-不接受查询参数。URL 解码一次后，md5ext 必须完整匹配：
+可用查询参数 `historyId` 固定事件。URL 解码一次后，md5ext 必须完整匹配：
 
 ```text
 ^[a-f0-9]{32}[.][a-z0-9]{1,16}$
@@ -90,12 +90,13 @@ SVG 校验额外拒绝同一元素上的重复属性（按命名空间与属性�
 | 404 | ASSET_NOT_FOUND | 所选版本不引用该素材或该素材已登记不可用 |
 | 404 | HISTORY_NOT_FOUND / THUMBNAIL_NOT_FOUND | 没有历史事件或没有归档缩略图 |
 | 409 | AMBIGUOUS_VERSION_PREFIX | 源码前缀不唯一 |
+| 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 素材请求指定了无法确定素材状态的旧观察 |
 | 405 | METHOD_NOT_ALLOWED | GET 以外的方法，含 HEAD |
 | 503 | SERVICE_UNAVAILABLE | 读取器未装配、数据库/Storage 不可用、未校验对象或首次读取失败 |
 
 已登记可读对象在 Storage 中丢失时返回 503，可附 `details.reason=ARCHIVED_OBJECT_LOST`。HTTP 开始输出后发生读取失败或截断，会中断下载，不追加 JSON 错误；客户端应按 Content-Length 判断是否完整，不把部分数据作为成功文件发布。
 
-Storage Read 同时返回数据和校验错误时，该段数据不发送给客户端。达到登记长度后仍会确认 EOF，只有长度匹配且读取校验成功才发送最后一段；多余字节、短读、最后一次 Read 的校验错误或紧随足量数据后的错误都属于失败。错误在响应前发现时返回 503，已输出时中断并保持响应长度不完整；客户端须检查读取错误及 Content-Length。空文件同样验证 EOF，不因长度为 0 跳过校验。
+Storage Read 同时返回数据和校验错误时，该段数据不发送给客户端。达到登记长度后仍会确认 EOF，只有长度匹配且读取校验成功才发送最后一段；多余字节、短读、最后一次 Read 的校验错误或紧随足量数据后的错误都属于失败。错误在响应前发现时返回 503，已输出时中断并保持响应长度不完整；客户端须检查读取错误及 Content-Length。空文件同样验证 EOF，不因长度为 0 跳过校验。确认摘要不符时，服务记录该次读取所对应的验证状态为 `bad_hash`。已完成的补传保留其新验证状态。
 
 一次请求先固定对象引用再读取，下载期间不重新解析当前版本或素材映射。响应不暴露 blobId、Kodo key、凭据或预签名 URL。ZIP 及弱 ETag 见[单版本导出](export.md)，管理查询见[采集运行](collection-runs.md)。
 

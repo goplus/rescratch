@@ -63,6 +63,83 @@ func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 	}
 }
 
+func TestArchiveScopeOnlyGrantsCollectionOperations(t *testing.T) {
+	h, err := NewHandler(nil, nil, "sync", "import", []string{"scratch-1", "demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An invalid request body yields 400 only after the route grants access.
+	for _, tc := range []struct {
+		method, path, token string
+		want                int
+	}{
+		{"PUT", CatalogPrefix + "2/publications/first", "sync", 400},
+		{"PUT", CatalogPrefix + "2/publications/first", "import", 403},
+		{"POST", storage.InternalPrefix + "scratch-2/objects/check", "sync", 400},
+		{"POST", storage.InternalPrefix + "scratch-2/objects/check", "import", 403},
+		{"PUT", storage.InternalPrefix + "scratch-2/operations/direct", "sync", 403},
+		{"GET", storage.InternalPrefix + "scratch-2/refs/heads/main", "sync", 403},
+		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "sync", 400},
+		{"PUT", storage.InternalPrefix + "demo/operations/direct", "sync", 400},
+		{"PUT", storage.InternalPrefix + "demo/operations/direct", "import", 403},
+		{"POST", storage.InternalPrefix + "other/objects/check", "sync", 403},
+		{"POST", storage.InternalPrefix + "scratch-02/objects/check", "sync", 403},
+		{"POST", storage.InternalPrefix + "scratch-0/objects/check", "sync", 403},
+		{"POST", storage.InternalPrefix + "scratch-draft/objects/check", "sync", 403},
+		{"POST", storage.InternalPrefix + "scratch-9223372036854775807/objects/check", "sync", 400},
+		{"POST", storage.InternalPrefix + "scratch-9223372036854775808/objects/check", "sync", 403},
+	} {
+		t.Run(tc.path+"/"+tc.token, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("expected %d, got %d: %s", tc.want, w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestCatalogReplaysReceiptsFrom2491f18(t *testing.T) {
+	db := testpostgres.New(t, "../../migrations")
+	h, err := NewHandler(service.New(db, nil), nil, "sync-token", "", []string{"scratch-7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed the digests from the old Git Server. Generating them with the
+	// current server would also pass if both sides of the test drifted together.
+	for _, tc := range []struct{ name, digest string }{
+		{"first-publication", "e6a99e98097b4a65eee41b56a1ea3a0d1931a648464287ab011d498e7ec08c8b"},
+		{"reuse-publication", "a220196c37a96e21f14f1c0bc3e73440fa5f5de374de6acd27cf3d552e80e6fd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := db.ExecContext(t.Context(), `INSERT INTO mirror.catalog_publication_operations
+				(publisher_id,publication_id,project_id,request_sha256,receipt_json)
+				VALUES ('sync',$1,7,$2,jsonb_build_object('publicationId',$1::text,'projectId',7,
+					'repoId','scratch-7','collectionStatus','complete','commitId','c7','historyId',42))`, tc.name, tc.digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile("../../api/catalog/testdata/" + tc.name + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("PUT", CatalogPrefix+"7/publications/"+tc.name, bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer sync-token")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != 200 {
+				t.Fatalf("replay returned %d: %s", w.Code, w.Body)
+			}
+			assertJSONFields(t, w.Body.Bytes(), map[string]string{
+				"publicationId": strconv.Quote(tc.name), "commitId": `"c7"`, "historyId": "42",
+			})
+		})
+	}
+}
+
 func TestCatalogPublicationHTTP(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
 	db.SetMaxOpenConns(1)
@@ -269,6 +346,57 @@ func assertJSONFields(t *testing.T, raw []byte, want map[string]string) {
 	for key, value := range want {
 		if string(fields[key]) != value {
 			t.Errorf("field %s = %s, want %s", key, fields[key], value)
+		}
+	}
+}
+
+func TestNumberedRepositoryArchiveAccess(t *testing.T) {
+	db := testpostgres.New(t, "../../migrations")
+	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	h, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", []string{"scratch-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("synthetic archive object")
+	objectPath := "/objects/" + fmt.Sprintf("%x", sha256.Sum256(payload))
+	request := func(method, repo, path, token string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, storage.InternalPrefix+repo+path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/octet-stream")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	steps := []struct {
+		method, path string
+		body         []byte
+		want         int
+	}{
+		{"PUT", "", nil, 201},
+		{"PUT", objectPath, payload, 201},
+		{"GET", objectPath, nil, 200},
+	}
+	for _, step := range steps {
+		allowed := request(step.method, "scratch-2", step.path, "sync-token", step.body)
+		if allowed.Code != step.want || step.method == "GET" && !bytes.Equal(allowed.Body.Bytes(), payload) {
+			t.Fatalf("Sync %s %s: %d %s", step.method, step.path, allowed.Code, allowed.Body)
+		}
+		denied := request(step.method, "scratch-2", step.path, "import-token", step.body)
+		if denied.Code != 403 {
+			t.Fatalf("import %s %s: %d %s", step.method, step.path, denied.Code, denied.Body)
+		}
+		assertJSONFields(t, denied.Body.Bytes(), map[string]string{"code": `"PERMISSION_DENIED"`})
+		for _, invalid := range []string{"scratch-01", "scratch-0", "scratch-9223372036854775808"} {
+			w := request(step.method, invalid, step.path, "sync-token", step.body)
+			if w.Code != 403 {
+				t.Fatalf("Sync %s %s%s: %d %s", step.method, invalid, step.path, w.Code, w.Body)
+			}
 		}
 	}
 }

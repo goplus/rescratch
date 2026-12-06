@@ -74,7 +74,7 @@ export function VersionSelector({
               return <Select.Item key={event.historyId} className="list-select-item" value={isCurrentEntry ? "current" : event.historyId}>
                 <Select.ItemText>
                   {isCurrentEntry && "当前版本 · "}{historyTime.format(new Date(event.observedAt))}{" "}
-                  <small className="version-reason">{reasons[event.reason]} · {event.versionId.slice(0, 12)}{!event.observedComplete && " · 当时不完整"}</small>
+                  <small className="version-reason">{reasons[event.reason]} · {event.versionId.slice(0, 12)}{event.observedComplete === null ? " · 完整性未知" : !event.observedComplete && " · 当时不完整"}</small>
                 </Select.ItemText>
                 <Select.ItemIndicator>✓</Select.ItemIndicator>
               </Select.Item>;
@@ -102,7 +102,7 @@ export function HistoryFacts({ snapshot }: { snapshot: Snapshot }) {
   return <>
       <dl>
         {event.previousVersionId && <div><dt>切换前版本</dt><dd><code title={event.previousVersionId}>{event.previousVersionId.slice(0, 12)}</code></dd></div>}
-        <div><dt>当轮缺件</dt><dd>{missingAssets.length ? <ul>{missingAssets.map(asset =>
+        <div><dt>当轮缺件</dt><dd>{missingAssets === null ? "未记录" : missingAssets.length ? <ul>{missingAssets.map(asset =>
           <li key={asset.md5ext}><code>{asset.md5ext}</code> · {missingReasons[asset.reason] ?? asset.reason}</li>
         )}</ul> : "无缺件"}</dd></div>
       </dl>

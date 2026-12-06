@@ -2,6 +2,7 @@
 package catalog
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -79,6 +80,24 @@ type Publication struct {
 	RequestSummary *RequestSummary              `json:"requestSummary,omitempty"`
 	ErrorCode      string                       `json:"errorCode,omitempty"`
 }
+
+// MarshalPublication encodes the HTTP request saved by Sync for replay. A replace
+// always carries expectedHead, including null for the first commit. Git Server
+// uses the ordinary Publication encoding for its persisted idempotency digest.
+func MarshalPublication(p Publication) ([]byte, error) {
+	if p.Snapshot == nil || p.Snapshot.Kind != "replace" {
+		return json.Marshal(p)
+	}
+	snapshot := struct {
+		*Snapshot
+		ExpectedHead *string `json:"expectedHead"`
+	}{p.Snapshot, p.Snapshot.ExpectedHead}
+	return json.Marshal(struct {
+		*Publication
+		Snapshot any `json:"snapshot"`
+	}{&p, snapshot})
+}
+
 type Receipt struct {
 	PublishedAt      time.Time                    `json:"publishedAt"`
 	FilesComplete    *bool                        `json:"filesComplete"`

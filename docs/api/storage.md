@@ -6,11 +6,20 @@
 
 回环入口使用 HTTP，下例只启动归档接口。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
 
-用 `-storage-dir` 指定与数据库配套的本地对象目录，用 `-storage-repos` 列出允许服务令牌读写的仓库 ID。仓库 ID 用逗号分隔，两侧空格会被忽略。令牌从 `RESCRATCH_STORAGE_TOKEN` 环境变量读取。
+用 `-storage-dir` 指定与数据库配套的本地对象目录。Git Server 使用 `RESCRATCH_STORAGE_TOKEN` 校验 Sync 和普通仓库命令的请求。需要通用仓库操作或本地作品导入时，用 `-storage-repos` 列出仓库 ID，以逗号分隔。
 
 ```powershell
 go run ./cmd/rescratch-server -archive-only -config config/rescratch.local.yaml -storage-dir "<本地对象目录>" -storage-repos "demo,import-demo"
 ```
+
+只运行作品归档时，可以省略 `-storage-repos`。升级后，即使原名单只列了 `demo`，持有服务令牌的程序也能归档新发现的作品。通用仓库操作仍按原名单授权。
+
+| 使用服务令牌访问的仓库 | 允许的操作 |
+| --- | --- |
+| `-storage-repos` 中明确列出的仓库 | 沿用原权限，包括通用快照提交 |
+| 名单外形如 `scratch-12345` 的作品仓库 | 查询作品状态、建仓、检查和读写对象，通过 Catalog 发布和查询回执 |
+
+作品编号采用正的 64 位整数的标准十进制写法，例如 `scratch-01` 不属于这个范围。向名单外的作品仓库直接提交通用快照会返回 `403 PERMISSION_DENIED`。可选导入令牌仍按显式名单授权。对象查重只从当前令牌可读取的仓库复用已验证的文件。
 
 ## Kodo 存储
 
@@ -56,6 +65,24 @@ JSON 请求使用 `Content-Type: application/json`。首次创建空快照时，
 `main` 模式必须传 `expectedHead`，可显式传 `null` 表示期望空引用，禁止传 `parentCommitId`。`detached` 模式必须传 `parentCommitId`，可显式传 `null` 创建无父提交，禁止传 `expectedHead`。每个 `files` 条目都必须传 `size`。
 
 提交回执包含 `operationId`、`commitId`、`treeDigest`、`ref` 和 `previousCommitId`。可在 `main` 前移后继续按旧 `commitId` 读取。
+
+请求可携带 `message` 字符串记录提交说明。用同一操作编号重试时，说明和文件清单都须与原请求一致。
+
+## 在终端操作普通仓库
+
+安装 `go install ./cmd/rescratch`，设置 `RESCRATCH_GIT_URL` 为 Git Server 的私有 HTTPS 地址，并在环境中设置 `RESCRATCH_STORAGE_TOKEN`。以下示例假定 `demo` 已加入服务的仓库白名单。在空工作目录执行：
+
+```sh
+rescratch repo create demo
+rescratch init --repo demo
+echo hello > hello.txt
+rescratch status
+rescratch push -m "first revision"
+rescratch ls
+rescratch repo cat hello.txt
+```
+
+`push` 输出提交编号。换一个空目录，执行 `rescratch init --repo demo` 即可取回已有文件并记录当前提交。工作区里的同名文件内容不同时，初始化会报告冲突。后续用 `rescratch pull` 同步远端更新。用 `rescratch repo cat hello.txt --commit <提交编号>` 读取当时的内容。这些命令只访问 Storage 的仓库接口。
 
 | HTTP | 稳定错误码 |
 | --- | --- |

@@ -11,6 +11,9 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/goplus/rescratch/api/archiveerr"
+	"github.com/goplus/rescratch/model"
 )
 
 type RepositoryClient struct {
@@ -22,13 +25,32 @@ type RepositoryClient struct {
 
 var repositoryID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 var objectDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var ErrUnavailable = errors.New("Storage temporarily unavailable")
+var ErrUnavailable error = &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("Storage temporarily unavailable")}
+
+type responseError struct {
+	operation string
+	status    int
+}
+
+func (e responseError) HTTPStatus() int { return e.status }
+func (e responseError) Error() string {
+	return fmt.Sprintf("Storage %s returned HTTP %d", e.operation, e.status)
+}
 
 func storageStatus(operation string, status int) error {
 	if status == http.StatusTooManyRequests || status >= 500 {
 		return fmt.Errorf("%w: %s returned HTTP %d", ErrUnavailable, operation, status)
 	}
-	return fmt.Errorf("Storage %s returned HTTP %d", operation, status)
+	err := responseError{operation: operation, status: status}
+	switch status {
+	case http.StatusUnauthorized:
+		// 与 Catalog 客户端一致：401 是凭据问题，按可就地重试的认证失败处理。
+		return &archiveerr.Error{Kind: archiveerr.Authentication, Code: "UNAUTHENTICATED", Cause: err}
+	case http.StatusForbidden:
+		return &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED", Cause: err}
+	default:
+		return err
+	}
 }
 
 func closeSmallResponse(body io.ReadCloser) {
@@ -37,8 +59,20 @@ func closeSmallResponse(body io.ReadCloser) {
 }
 
 func (a RepositoryClient) request(ctx context.Context, method, repo, path, contentType, md5 string, body []byte) (*http.Response, error) {
-	if a.Client == nil || a.Token == "" || !repositoryID.MatchString(repo) {
+	if !repositoryID.MatchString(repo) {
 		return nil, errors.New("invalid Storage request configuration")
+	}
+	return a.ServiceRequest(ctx, method, "/internal/v1/repos/"+repo+path, contentType, md5, body)
+}
+
+// ServiceRequest sends an authenticated request to a private endpoint of the configured Git Server.
+func (a RepositoryClient) ServiceRequest(ctx context.Context, method, path, contentType, md5 string, body []byte) (*http.Response, error) {
+	return a.send(ctx, method, path, contentType, md5, bytes.NewReader(body), int64(len(body)))
+}
+
+func (a RepositoryClient) send(ctx context.Context, method, path, contentType, md5 string, body io.Reader, size int64) (*http.Response, error) {
+	if a.Client == nil || a.Token == "" || !strings.HasPrefix(path, "/internal/v1/") {
+		return nil, errors.New("invalid Git Server request configuration")
 	}
 	base, err := url.Parse(a.BaseURL)
 	if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
@@ -47,12 +81,16 @@ func (a RepositoryClient) request(ctx context.Context, method, repo, path, conte
 	if base.Scheme != "https" {
 		return nil, errors.New("Storage requires HTTPS")
 	}
-	endpoint := strings.TrimRight(base.String(), "/") + "/internal/v1/repos/" + repo + path
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
+	endpoint := strings.TrimRight(base.String(), "/") + path
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return nil, errors.New("invalid Storage endpoint")
 	}
 	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.ContentLength = size
+	if size == 0 {
+		req.Body = http.NoBody
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -84,13 +122,8 @@ func (a RepositoryClient) EnsureRepo(ctx context.Context, repo string) error {
 }
 
 func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
-	type query struct {
-		Algorithm string `json:"algorithm"`
-		Digest    string `json:"digest"`
-	}
-	body, err := json.Marshal(struct {
-		Objects []query `json:"objects"`
-	}{[]query{{algorithm, digest}}})
+	want := ObjectQuery{Algorithm: model.HashAlgorithm(algorithm), Digest: digest}
+	body, err := json.Marshal(ObjectCheckRequest{Objects: []ObjectQuery{want}})
 	if err != nil {
 		return Object{}, false, err
 	}
@@ -114,20 +147,13 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 	if len(data) > maxCheckResponseBytes {
 		return Object{}, false, errors.New("Storage object check response exceeds read limit")
 	}
-	var result struct {
-		Available []struct {
-			query
-			Object
-		} `json:"available"`
-		Missing []query `json:"missing"`
-	}
+	var result ObjectCheckResponse
 	if err := json.Unmarshal(data, &result); err != nil {
 		return Object{}, false, errors.New("invalid Storage object check response")
 	}
-	want := query{algorithm, digest}
 	if len(result.Available) == 1 && len(result.Missing) == 0 {
 		item := result.Available[0]
-		if item.query == want && objectDigest.MatchString(item.SHA256) && item.Size >= 0 &&
+		if item.ObjectQuery == want && objectDigest.MatchString(item.SHA256) && item.Size >= 0 &&
 			(algorithm != "sha256" || item.SHA256 == digest) {
 			return item.Object, true, nil
 		}
@@ -168,10 +194,18 @@ func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte
 }
 
 func (a RepositoryClient) Put(ctx context.Context, repo string, object Object, md5 string, data []byte) error {
-	if !objectDigest.MatchString(object.SHA256) || object.Size != int64(len(data)) {
+	if object.Size != int64(len(data)) {
 		return errors.New("invalid Storage upload object")
 	}
-	resp, err := a.request(ctx, http.MethodPut, repo, "/objects/"+object.SHA256, "application/octet-stream", md5, data)
+	return a.Upload(ctx, repo, object, md5, bytes.NewReader(data))
+}
+
+// Upload streams a known-length file. Storage verifies its digests before registration.
+func (a RepositoryClient) Upload(ctx context.Context, repo string, object Object, md5 string, r io.Reader) error {
+	if !repositoryID.MatchString(repo) || !objectDigest.MatchString(object.SHA256) || object.Size < 0 || r == nil {
+		return errors.New("invalid Storage upload object")
+	}
+	resp, err := a.send(ctx, http.MethodPut, "/internal/v1/repos/"+repo+"/objects/"+object.SHA256, "application/octet-stream", md5, io.LimitReader(r, object.Size), object.Size)
 	if err != nil {
 		return err
 	}
@@ -180,9 +214,4 @@ func (a RepositoryClient) Put(ctx context.Context, repo string, object Object, m
 		return nil
 	}
 	return storageStatus("object upload", resp.StatusCode)
-}
-
-type Object struct {
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
 }

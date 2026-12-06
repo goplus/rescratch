@@ -37,7 +37,7 @@ func NewHandler(service *catalog.Service, objects *storage.Objects, token, impor
 			return "use a catalog publication to commit imported projects"
 		}
 		return ""
-	})
+	}).WithNumberedRepositories("sync", catalog.RepoPrefix)
 	h := catalogHTTP{service: service, access: access}
 	mux := http.NewServeMux()
 	mux.Handle(storage.InternalPrefix, storage.NewRepositoryHandler(objects, access))
@@ -65,7 +65,7 @@ func (h catalogHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, in
 			repohttp.Error(w, 400, "INVALID_ARGUMENT", "invalid project ID", nil)
 			return
 		}
-		if !h.access.Allow(w, r, catalog.RepoID(id), caller) {
+		if !h.access.Allow(w, r, catalog.RepoID(id), caller, repohttp.ArchiveOperation) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)

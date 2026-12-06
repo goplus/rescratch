@@ -20,6 +20,7 @@ const (
 )
 
 type RepositoryCommit struct {
+	Message        *string          `db:"message"` // 命令行提交说明，自动快照可为空。
 	RepoID         string           `db:"repo_id"`
 	CommitID       string           `db:"commit_id"`
 	OperationID    string           `db:"operation_id"`

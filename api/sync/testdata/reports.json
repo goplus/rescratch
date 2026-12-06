@@ -1,0 +1,196 @@
+[
+  {
+    "name": "nullable manifest and unfinished run",
+    "path": "/00000000-0000-0000-0000-000000000012",
+    "status": 200,
+    "body": {
+      "runId": "00000000-0000-0000-0000-000000000012",
+      "configSha256": null,
+      "configuredProjectCount": 3,
+      "status": "running",
+      "startedAt": "2026-01-02T00:00:00+00:00",
+      "pendingCount": 1,
+      "collectingCount": 0,
+      "completeCount": 2,
+      "partialCount": 0,
+      "inaccessibleCount": 0,
+      "failedCount": 0,
+      "throttleCount": 0,
+      "pauseCount": 0,
+      "phaseCounts": {
+        "checking": 0,
+        "downloading": 0,
+        "uploading": 0,
+        "publishing": 2
+      },
+      "controlEvents": []
+    },
+    "webBody": {
+      "runId": "00000000-0000-0000-0000-000000000012",
+      "configSha256": null,
+      "configuredProjectCount": 3,
+      "status": "running",
+      "startedAt": "2026-01-02T00:00:00Z",
+      "pendingCount": 1,
+      "collectingCount": 0,
+      "completeCount": 2,
+      "partialCount": 0,
+      "inaccessibleCount": 0,
+      "failedCount": 0,
+      "throttleCount": 0,
+      "pauseCount": 0,
+      "phaseCounts": {
+        "checking": 0,
+        "downloading": 0,
+        "uploading": 0,
+        "publishing": 2
+      },
+      "controlEvents": []
+    }
+  },
+  {
+    "name": "saved receipt and next marker",
+    "path": "/00000000-0000-0000-0000-000000000012/results?status=complete&limit=1",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "projectId": 20,
+          "status": "complete",
+          "phase": "publishing",
+          "missingAssetCount": 0,
+          "missingAssets": [],
+          "attemptCount": 0,
+          "finishedAt": "2026-01-03T04:05:06.000123+00:00",
+          "receipt": {
+            "publicationId": "publish-20",
+            "projectId": 20,
+            "commitId": "fixed",
+            "filesComplete": true,
+            "serverExtension": {"roundTrip": true}
+          }
+        }
+      ],
+      "limit": 1,
+      "nextMarker": "eyJ2IjoxLCJyZXNvdXJjZSI6InJlc3VsdHMiLCJydW5JZCI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAxMiIsInN0YXR1cyI6ImNvbXBsZXRlIiwiYWZ0ZXJJZCI6MjB9"
+    },
+    "webBody": {
+      "items": [
+        {
+          "projectId": 20,
+          "status": "complete",
+          "phase": "publishing",
+          "missingAssetCount": 0,
+          "missingAssets": [],
+          "attemptCount": 0,
+          "finishedAt": "2026-01-03T04:05:06.000123Z",
+          "receipt": {
+            "publicationId": "publish-20",
+            "projectId": 20,
+            "commitId": "fixed",
+            "filesComplete": true,
+            "serverExtension": {"roundTrip": true}
+          }
+        }
+      ],
+      "limit": 1,
+      "nextMarker": "eyJ2IjoxLCJyZXNvdXJjZSI6InJlc3VsdHMiLCJydW5JZCI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAxMiIsInN0YXR1cyI6ImNvbXBsZXRlIiwiYWZ0ZXJJZCI6MjB9"
+    }
+  },
+  {
+    "name": "last page with fixed marker",
+    "path": "/00000000-0000-0000-0000-000000000012/results?status=complete&limit=1&marker=eyJ2IjoxLCJyZXNvdXJjZSI6InJlc3VsdHMiLCJydW5JZCI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAxMiIsInN0YXR1cyI6ImNvbXBsZXRlIiwiYWZ0ZXJJZCI6MjB9",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "projectId": 40,
+          "status": "complete",
+          "phase": "publishing",
+          "missingAssetCount": 0,
+          "missingAssets": [],
+          "attemptCount": 0,
+          "finishedAt": "2026-01-03T04:05:06.000123+00:00"
+        }
+      ],
+      "limit": 1
+    },
+    "webBody": {
+      "items": [
+        {
+          "projectId": 40,
+          "status": "complete",
+          "phase": "publishing",
+          "missingAssetCount": 0,
+          "missingAssets": [],
+          "attemptCount": 0,
+          "finishedAt": "2026-01-03T04:05:06.000123Z"
+        }
+      ],
+      "limit": 1
+    }
+  },
+  {
+    "name": "pending result",
+    "path": "/00000000-0000-0000-0000-000000000012/results?status=pending&limit=1",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "projectId": 60,
+          "status": "pending",
+          "phase": null,
+          "missingAssetCount": 0,
+          "missingAssets": [],
+          "attemptCount": 0
+        }
+      ],
+      "limit": 1
+    }
+  },
+  {
+    "name": "empty page",
+    "path": "/00000000-0000-0000-0000-000000000012/results?status=failed&limit=1",
+    "status": 200,
+    "body": {
+      "items": [],
+      "limit": 1
+    }
+  },
+  {
+    "name": "request percentiles",
+    "path": "/00000000-0000-0000-0000-000000000012/request-stats",
+    "status": 200,
+    "body": {
+      "runId": "00000000-0000-0000-0000-000000000012",
+      "items": [
+        {
+          "endpointKind": "metadata",
+          "requestCount": 1,
+          "status2xxCount": 0,
+          "status404Count": 0,
+          "status429Count": 1,
+          "status5xxCount": 0,
+          "firstByteP50Ms": null,
+          "firstByteP95Ms": null,
+          "durationP50Ms": 0,
+          "durationP95Ms": 0,
+          "responseBytes": 0,
+          "retryCount": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "wrong status in cursor",
+    "path": "/00000000-0000-0000-0000-000000000012/results?status=pending&marker=eyJ2IjoxLCJyZXNvdXJjZSI6InJlc3VsdHMiLCJydW5JZCI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAxMiIsInN0YXR1cyI6ImNvbXBsZXRlIiwiYWZ0ZXJJZCI6MjB9",
+    "status": 400,
+    "code": "INVALID_MARKER"
+  },
+  {
+    "name": "missing run",
+    "path": "/00000000-0000-0000-0000-000000000099/results",
+    "status": 404,
+    "code": "COLLECTION_RUN_NOT_FOUND"
+  }
+]
