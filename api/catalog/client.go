@@ -68,7 +68,7 @@ func (c Client) call(ctx context.Context, method string, project int64, path str
 		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: err}
 	}
 	if len(raw) > limit {
-		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("Catalog response exceeds size limit")}
+		return &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Catalog response exceeds size limit")}
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		var message struct {
@@ -78,7 +78,7 @@ func (c Client) call(ctx context.Context, method string, project int64, path str
 		return (&ResponseError{Status: resp.StatusCode, Code: message.Code}).classified()
 	}
 	if err := json.Unmarshal(raw, result); err != nil {
-		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: err}
+		return &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: err}
 	}
 	return nil
 }
@@ -87,7 +87,7 @@ func (c Client) State(ctx context.Context, project int64) (State, error) {
 	var state State
 	err := c.call(ctx, http.MethodGet, project, "/sync-state", nil, &state)
 	if err == nil && (state.ProjectID != project || state.RepoID == "") {
-		err = &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("Catalog state does not identify the requested project and repository")}
+		err = &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Catalog state does not identify the requested project and repository")}
 	}
 	return state, err
 }

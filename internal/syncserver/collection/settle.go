@@ -91,24 +91,32 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	}
 	// Pre-HTTP plans have no publication ID and cannot be replayed safely.
 	reject := func(code string) error {
-		_, err := s.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),error_code=$3,publication_id=$4,repo_id=$5
+		_, err := s.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3,publication_id=$4,repo_id=$5
  WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code, publicationID, repo)
 		return err
 	}
 	if !publicationID.Valid {
 		return reject("LEGACY_PUBLICATION_PLAN")
 	}
+	var saved settlement
+	var original receiptRequestFields
+	if err := json.Unmarshal(local, &saved); err != nil {
+		return reject("INVALID_PUBLICATION_PLAN")
+	}
+	if err := json.Unmarshal(body, &original); err != nil {
+		return reject("INVALID_PUBLICATION_PLAN")
+	}
 	key := publicationID.String
 	receipt, err := s.catalog.Publish(ctx, id, key, body)
 	if archiveerr.NeedsObjects(err) {
 		repaired, repairErr := s.repairObjects(ctx, requestKey{run, id}, body)
 		if repairErr != nil {
-			return s.pg.settleAccessError(ctx, run, id, repairErr)
-		}
-		if !repaired {
+			err = repairErr
+		} else if !repaired {
 			return reject(archiveerr.Code(err))
+		} else {
+			receipt, err = s.catalog.Publish(ctx, id, key, body)
 		}
-		receipt, err = s.catalog.Publish(ctx, id, key, body)
 	}
 	if err != nil {
 		if errors.Is(err, archiveerr.Authentication) {
@@ -116,23 +124,15 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 		}
 		if errors.Is(err, archiveerr.Permission) || errors.Is(err, archiveerr.Conflict) {
 			// A definitive rejection never advances the source watermark. Retain the request for diagnosis.
-			return reject(archiveerr.Code(err))
+			return reject(taskCode(err, "TASK_REJECTED"))
 		}
 		return err
 	}
-	var saved settlement
-	if err = json.Unmarshal(local, &saved); err != nil {
-		return err
-	}
-	var original receiptRequestFields
-	if err = json.Unmarshal(body, &original); err != nil {
-		return err
-	}
 	if receipt.ProjectID != id || receipt.PublicationID != key || receipt.RepoID != repo || receipt.Status != original.Status {
-		return &archiveerr.Error{Kind: archiveerr.Transient, Cause: fmt.Errorf("publication receipt does not match project %d", id)}
+		return reject("PUBLICATION_RECEIPT_MISMATCH")
 	}
 	if err := checkReceipt(receipt, saved, original); err != nil {
-		return err
+		return reject(archiveerr.Code(err))
 	}
 	if receipt.MissingAssets != nil && len(receipt.MissingAssets) > 0 {
 		saved.Missing = receipt.MissingAssets
@@ -194,24 +194,20 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 // The existing local settlement JSON keeps the authentication count across restarts.
 // Counting the failure and settling the last attempt are atomic.
 func (s *Worker) recordPublicationAuthenticationFailure(ctx context.Context, run uuid.UUID, id int64, key string, cause error) error {
-	result, err := s.pg.DB.ExecContext(ctx, `WITH counted AS (
+	_, err := s.pg.DB.ExecContext(ctx, `WITH counted AS (
  UPDATE sync.sync_commit_plans SET publication=jsonb_set(publication, '{authenticationFailures}',
  to_jsonb(coalesce((publication->>'authenticationFailures')::integer,0)+1))
  WHERE run_id=$1 AND project_id=$2 AND publication_id=$3
  RETURNING repo_id,(publication->>'authenticationFailures')::integer AS failures
  )
- UPDATE sync.collection_run_results r SET status='failed',finished_at=now(),error_code=$4,publication_id=$3,repo_id=counted.repo_id
- FROM counted WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting') AND counted.failures >= $5`,
-		run, id, key, archiveerr.Code(cause), maxAuthenticationAttempts)
-	if err != nil {
-		return err
-	}
-	updated, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if updated == 0 {
-		return cause
-	}
-	return nil
+ UPDATE sync.collection_run_results r
+ SET status=CASE WHEN counted.failures >= $5 THEN 'failed' ELSE 'pending' END,
+     finished_at=CASE WHEN counted.failures >= $5 THEN now() END,
+     error_code=CASE WHEN counted.failures >= $5 THEN $4 END,
+     phase=CASE WHEN counted.failures >= $5 THEN r.phase END,
+     retry_after=CASE WHEN counted.failures < $5 THEN now() + $6::double precision * r.attempt_count * interval '1 second' END,
+     publication_id=$3,repo_id=counted.repo_id
+ FROM counted WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting')`,
+		run, id, key, taskCode(cause, "UNAUTHENTICATED"), maxAuthenticationAttempts, s.pg.RetryBackoff.Seconds())
+	return err
 }

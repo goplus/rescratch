@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,17 @@ import (
 )
 
 const workerProject int64 = 382035329
+
+func newTestWorker(db *sql.DB, scratch Scratch, archive Archive, remote Catalog) *Worker {
+	return NewWorker(db, scratch, archive, remote, time.Hour)
+}
+
+func expireTaskRetry(t *testing.T, db *sql.DB, run uuid.UUID) {
+	t.Helper()
+	if _, err := db.Exec("UPDATE sync.collection_run_results SET retry_after=now() WHERE run_id=$1 AND retry_after IS NOT NULL", run); err != nil {
+		t.Fatal(err)
+	}
+}
 
 type workerCatalog struct {
 	state      catalog.State
@@ -113,9 +125,9 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 			SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}
 		return catalog.Receipt{}, lost
 	}
-	execute := func() error { return NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1) }
-	if err := execute(); !errors.Is(err, lost) {
-		t.Fatalf("first run returned %v, want transient failure", err)
+	execute := func() error { return newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1) }
+	if err := execute(); err == nil {
+		t.Fatal("first run settled a round that still has an unfinished task")
 	}
 	var status string
 	var plan, hasReceipt, watermark bool
@@ -130,9 +142,16 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 		}
 	}
 	readProgress()
-	if status != "collecting" || !plan || hasReceipt || watermark {
+	if status != "pending" || !plan || hasReceipt || watermark {
 		t.Fatalf("before retry: status=%s plan=%v receipt=%v watermark=%v", status, plan, hasReceipt, watermark)
 	}
+	if _, err := db.Exec("UPDATE sync.collection_run_results SET retry_after=now()+interval '1 hour' WHERE run_id=$1", run); err != nil {
+		t.Fatal(err)
+	}
+	if err := execute(); err == nil || calls != 1 {
+		t.Fatalf("premature replay: calls=%d err=%v", calls, err)
+	}
+	expireTaskRetry(t, db, run)
 	if err := execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +191,7 @@ func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 		Missing:           []model.MissingAsset{missing},
 		KeepPendingSource: true,
 	}
-	worker := NewWorker(db, scratch, archive, remote, time.Hour)
+	worker := newTestWorker(db, scratch, archive, remote)
 	if err := worker.publish(t.Context(), run, workerProject, result); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +234,7 @@ func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 				calls++
 				return catalog.Receipt{}, tc.err
 			}
-			if err := NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1); err != nil {
+			if err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1); err != nil {
 				t.Fatal(err)
 			}
 			var status, code string
@@ -283,8 +302,11 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 				last = 2
 			}
 			for attempt := 1; attempt <= last; attempt++ {
-				err := NewWorker(db, scratch, archive, remote, time.Hour).Run(t.Context(), run, 1, 1)
-				if attempt < last && !errors.Is(err, archiveerr.Authentication) || attempt == last && err != nil {
+				if attempt > 1 {
+					expireTaskRetry(t, db, run)
+				}
+				err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1)
+				if (attempt == last) != (err == nil) {
 					t.Fatalf("attempt %d: %v", attempt, err)
 				}
 				var status, code string
@@ -292,7 +314,7 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 				err = db.QueryRow(`SELECT status,coalesce(error_code,''),receipt_json IS NOT NULL,
  EXISTS(SELECT 1 FROM sync.crawl_state WHERE project_id=$2)
  FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &code, &receipt, &watermark)
-				wantStatus, wantCode := "collecting", ""
+				wantStatus, wantCode := "pending", ""
 				if attempt == last {
 					if tc.recovers {
 						wantStatus = "complete"
@@ -307,6 +329,104 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 			}
 			if tc.atState && calls != 0 || !tc.atState && calls != last {
 				t.Fatalf("publish calls = %d for %d attempts", calls, last)
+			}
+		})
+	}
+}
+
+type repairArchive struct {
+	Archive
+	storage HTTPArchive
+}
+
+func (a repairArchive) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
+	if repo == "scratch-1" {
+		return a.storage.Check(ctx, repo, algorithm, digest)
+	}
+	return a.Archive.Check(ctx, repo, algorithm, digest)
+}
+
+func (a repairArchive) Put(ctx context.Context, repo string, obj Object, md5 string, data []byte) error {
+	if repo == "scratch-1" {
+		return a.storage.Put(ctx, repo, obj, md5, data)
+	}
+	return a.Archive.Put(ctx, repo, obj, md5, data)
+}
+
+func TestWorkerIsolatesRejectedPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode string
+		attempts int
+	}{
+		{"unprocessable publication", &catalog.ResponseError{Status: http.StatusUnprocessableEntity}, "ARCHIVE_HTTP_422", 1},
+		{"receipt for another project", nil, "PUBLICATION_RECEIPT_MISMATCH", 1},
+		{"repair authentication", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "UNAUTHENTICATED", 3},
+		{"repair upload rejected", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "OBJECT_HASH_MISMATCH", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, run, scratch, archive, remote := workerWithPorts(t)
+			raw, err := json.Marshal(metadataSnapshot{Metadata: catalog.Metadata{ID: 1, Public: new(true)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			obj := objectOf(raw)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case tc.wantCode == "UNAUTHENTICATED":
+					w.WriteHeader(http.StatusUnauthorized)
+				case r.Method == http.MethodPost:
+					fmt.Fprintf(w, `{"missing":[{"algorithm":"sha256","digest":%q}]}`, obj.SHA256)
+				case r.Method == http.MethodPut:
+					w.WriteHeader(http.StatusBadRequest)
+					io.WriteString(w, `{"code":"OBJECT_HASH_MISMATCH"}`)
+				default:
+					t.Errorf("unexpected repair request %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			storage := repairArchive{archive, HTTPArchive{Client: server.Client(), BaseURL: server.URL, Token: "test"}}
+			if _, err := db.Exec(`INSERT INTO sync.collection_run_results(run_id,project_id,status)
+ VALUES($1,1,'collecting')`, run); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO sync.sync_commit_plans(run_id,project_id,repo_id,operation_id,publication_id,request,publication)
+ VALUES($1,1,'scratch-1','fixed','fixed',$2,'{}')`, run, fmt.Sprintf(`{"repoId":"scratch-1","observedAt":"2026-01-01T00:00:00Z","result":"error","collectionStatus":"failed","metadata":{"id":1,"public":true},"metrics":{},"rawMetadata":{"sha256":%q,"size":%d}}`, obj.SHA256, obj.Size)); err != nil {
+				t.Fatal(err)
+			}
+			remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+				if id == 1 {
+					return catalog.Receipt{ProjectID: workerProject, PublicationID: key, RepoID: "scratch-1", Status: "failed"}, tc.err
+				}
+				var p catalog.Publication
+				if err := json.Unmarshal(body, &p); err != nil {
+					return catalog.Receipt{}, err
+				}
+				return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
+					ObservationID: new(int64(7)), VersionID: &p.Source.SHA256, CommitID: &p.Snapshot.CommitID}, nil
+			}
+			for attempt := 1; attempt <= tc.attempts; attempt++ {
+				err := newTestWorker(db, scratch, storage, remote).Run(t.Context(), run, 1, 1)
+				if (err == nil) != (attempt == tc.attempts) {
+					t.Fatalf("attempt %d: %v", attempt, err)
+				}
+				var otherStatus string
+				if err := db.QueryRow("SELECT status FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2", run, workerProject).Scan(&otherStatus); err != nil || otherStatus != "complete" {
+					t.Fatalf("other project: status=%s err=%v", otherStatus, err)
+				}
+				expireTaskRetry(t, db, run)
+			}
+			var status, code string
+			var attempts int
+			if err := db.QueryRow(`SELECT status,error_code,attempt_count FROM sync.collection_run_results WHERE run_id=$1 AND project_id=1`, run).Scan(&status, &code, &attempts); err != nil {
+				t.Fatal(err)
+			}
+			if status != "failed" || code != tc.wantCode || attempts != tc.attempts {
+				t.Fatalf("rejected plan: status=%s code=%s attempts=%d", status, code, attempts)
+			}
+			if err := db.QueryRow("SELECT status FROM sync.collection_runs WHERE run_id=$1", run).Scan(&status); err != nil || status != "succeeded" {
+				t.Fatalf("round status=%s err=%v", status, err)
 			}
 		})
 	}

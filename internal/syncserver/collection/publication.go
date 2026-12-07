@@ -132,7 +132,7 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE sync.collection_run_results SET phase='publishing' WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id)
+	_, err = tx.ExecContext(ctx, `UPDATE sync.collection_run_results SET phase='publishing',phase_updated_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id)
 	if err != nil {
 		return err
 	}

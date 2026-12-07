@@ -334,7 +334,7 @@ func TestWorkerDatabaseFailureKeepsRunRecoverable(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The interrupted task must return to pending before another HTTP attempt.
-	if _, err := s.DB.Exec(`UPDATE sync.collection_run_results SET status='collecting';
+	if _, err := s.DB.Exec(`UPDATE sync.collection_run_results SET status='collecting',started_at=now()-interval '1 hour';
 ALTER TABLE sync.collection_run_results ADD CONSTRAINT test_reset_fails CHECK (status<>'pending') NOT VALID`); err != nil {
 		t.Fatal(err)
 	}

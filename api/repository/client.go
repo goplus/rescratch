@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -30,27 +31,42 @@ var ErrUnavailable error = &archiveerr.Error{Kind: archiveerr.Transient, Cause: 
 type responseError struct {
 	operation string
 	status    int
+	code      string
 }
 
 func (e responseError) HTTPStatus() int { return e.status }
 func (e responseError) Error() string {
-	return fmt.Sprintf("Storage %s returned HTTP %d", e.operation, e.status)
+	message := fmt.Sprintf("Storage %s returned HTTP %d", e.operation, e.status)
+	if e.code != "" {
+		return message + ": " + e.code
+	}
+	return message
 }
 
-func storageStatus(operation string, status int) error {
+func storageStatus(operation string, resp *http.Response) error {
+	status := resp.StatusCode
+	var problem struct{ Code string }
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem)
+	err := responseError{operation: operation, status: status, code: problem.Code}
 	if status == http.StatusTooManyRequests || status >= 500 {
-		return fmt.Errorf("%w: %s returned HTTP %d", ErrUnavailable, operation, status)
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	err := responseError{operation: operation, status: status}
 	switch status {
+	case http.StatusBadRequest:
+		if problem.Code == "OBJECT_HASH_MISMATCH" || problem.Code == "INVALID_ARGUMENT" {
+			return &archiveerr.Error{Kind: archiveerr.Conflict, Code: problem.Code, Cause: err}
+		}
+	case http.StatusConflict:
+		if problem.Code == "REF_CONFLICT" || problem.Code == "OPERATION_MISMATCH" {
+			return &archiveerr.Error{Kind: archiveerr.Conflict, Code: problem.Code, Cause: err}
+		}
 	case http.StatusUnauthorized:
 		// 与 Catalog 客户端一致：401 是凭据问题，按可就地重试的认证失败处理。
 		return &archiveerr.Error{Kind: archiveerr.Authentication, Code: "UNAUTHENTICATED", Cause: err}
 	case http.StatusForbidden:
 		return &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED", Cause: err}
-	default:
-		return err
 	}
+	return err
 }
 
 func closeSmallResponse(body io.ReadCloser) {
@@ -60,7 +76,7 @@ func closeSmallResponse(body io.ReadCloser) {
 
 func (a RepositoryClient) request(ctx context.Context, method, repo, path, contentType, md5 string, body []byte) (*http.Response, error) {
 	if !repositoryID.MatchString(repo) {
-		return nil, errors.New("invalid Storage request configuration")
+		return nil, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "INVALID_ARGUMENT", Cause: errors.New("invalid Storage repository ID")}
 	}
 	return a.ServiceRequest(ctx, method, "/internal/v1/repos/"+repo+path, contentType, md5, body)
 }
@@ -104,7 +120,12 @@ func (a RepositoryClient) send(ctx context.Context, method, path, contentType, m
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, ErrUnavailable
+		code := "CONNECTION_ERROR"
+		var network net.Error
+		if errors.As(err, &network) && network.Timeout() {
+			code = "TIMEOUT"
+		}
+		return nil, &archiveerr.Error{Kind: archiveerr.Transient, Code: code, Cause: ErrUnavailable}
 	}
 	return resp, nil
 }
@@ -118,7 +139,7 @@ func (a RepositoryClient) EnsureRepo(ctx context.Context, repo string) error {
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
 		return nil
 	}
-	return storageStatus("create repository", resp.StatusCode)
+	return storageStatus("create repository", resp)
 }
 
 func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
@@ -133,7 +154,7 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer closeSmallResponse(resp.Body)
-		return Object{}, false, storageStatus("object check", resp.StatusCode)
+		return Object{}, false, storageStatus("object check", resp)
 	}
 	defer resp.Body.Close()
 	const maxCheckResponseBytes = 64 << 10
@@ -145,11 +166,11 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 		return Object{}, false, fmt.Errorf("%w: read object check response: %w", ErrUnavailable, err)
 	}
 	if len(data) > maxCheckResponseBytes {
-		return Object{}, false, errors.New("Storage object check response exceeds read limit")
+		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Storage object check response exceeds read limit")}
 	}
 	var result ObjectCheckResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return Object{}, false, errors.New("invalid Storage object check response")
+		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("invalid Storage object check response")}
 	}
 	if len(result.Available) == 1 && len(result.Missing) == 0 {
 		item := result.Available[0]
@@ -161,7 +182,7 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 	if len(result.Available) == 0 && len(result.Missing) == 1 && result.Missing[0] == want {
 		return Object{}, false, nil
 	}
-	return Object{}, false, errors.New("unexpected Storage object check result")
+	return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected Storage object check result")}
 }
 
 func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte, bool, error) {
@@ -177,7 +198,7 @@ func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte
 		if resp.StatusCode == http.StatusNotFound {
 			return nil, false, nil
 		}
-		return nil, false, storageStatus("object read", resp.StatusCode)
+		return nil, false, storageStatus("object read", resp)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, a.MaxObjectBytes+1))
@@ -188,7 +209,7 @@ func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte
 		return nil, false, fmt.Errorf("%w: read object response: %w", ErrUnavailable, err)
 	}
 	if int64(len(data)) > a.MaxObjectBytes {
-		return nil, false, errors.New("Storage object exceeds read limit")
+		return nil, false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_TOO_LARGE", Cause: errors.New("Storage object exceeds read limit")}
 	}
 	return data, true, nil
 }
@@ -213,5 +234,5 @@ func (a RepositoryClient) Upload(ctx context.Context, repo string, object Object
 	if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	return storageStatus("object upload", resp.StatusCode)
+	return storageStatus("object upload", resp)
 }

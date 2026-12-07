@@ -81,9 +81,9 @@ func (q *Queue) SubmitBatch(ctx context.Context, runID uuid.UUID, tasks []Projec
 | 记录 | 错误码 |
 | --- | --- |
 | 单次上游请求 `request_attempts.error_code` | `UPSTREAM_HTTP_<状态码>`、`UPSTREAM_NETWORK_ERROR`、`UPSTREAM_RESPONSE_TOO_LARGE`、`INVALID_METADATA`、`EMPTY_PROJECT_FILE`、`ASSET_HASH_MISMATCH`、`INVALID_THUMBNAIL`。 |
-| 项目结算 `collection_run_results.error_code` | `PUBLIC_STATUS_UNCONFIRMED`、`PROJECT_FILE_FORBIDDEN`、`PROJECT_FILE_UNAVAILABLE`、`INVALID_PROJECT_FILE`、`INVALID_ASSET_REFERENCE`、`ARCHIVE_UNAVAILABLE`、`ASSET_UNCONFIRMED`、`THUMBNAIL_UNAVAILABLE`。 |
+| 项目结算 `collection_run_results.error_code` | 采集结果包括 `PUBLIC_STATUS_UNCONFIRMED`、`PROJECT_FILE_FORBIDDEN`、`PROJECT_FILE_UNAVAILABLE`、`INVALID_PROJECT_FILE`、`INVALID_ASSET_REFERENCE`、`ARCHIVE_UNAVAILABLE`、`ASSET_UNCONFIRMED`、`THUMBNAIL_UNAVAILABLE`。任务恢复可能返回 `NO_PROGRESS`、`INVALID_PUBLICATION_PLAN` 或 `PUBLICATION_RECEIPT_MISMATCH`。归档拒绝时记录服务错误码，未约定的 HTTP 响应使用 `ARCHIVE_HTTP_<状态码>`。 |
 
-归档预检无法确认对象，或确认源码可用前遇到 Storage 暂态故障时，当前项目记 `failed/ARCHIVE_UNAVAILABLE`。源码已确认可用后，素材查询、下载或归档遇到暂态故障，且素材状态无法确认时记 `failed/ASSET_UNCONFIRMED`，按第 4 节交接可复用源码。Storage 协议错误、持久化错误和上下文取消可中止轮次。
+归档预检、读取或写入遇到暂态故障时，按第 4 节重试。没有发布计划的作品在第三次领取仍遇到归档暂态故障时结算为 `failed/ARCHIVE_UNAVAILABLE`，`last_failure_reason` 保存最后一次 HTTP 状态或故障类别。源码已保存、上游素材仍无法确认时记 `failed/ASSET_UNCONFIRMED`，按第 4 节保留待补源码。
 
 采集进程共用限速入口。同一波 429 只降速一次，降速写入轮次控制事件，调节后的请求间隔最多为 10 秒，低于该速率的初始配置继续使用自身间隔。仅处理 429 和 503 的 `Retry-After`，接受 24 小时以内的等待值。无效或超出上限的头部按普通上游失败处理。有效等待超过 10 分钟时中止本轮执行，保留未终态任务，递增 `pause_count` 并在 `pause` 控制事件中记录 `resume_at`。若多个在途响应均要求停轮，记录其中最晚的恢复时间。恢复入口须等待至该时间。
 
@@ -229,6 +229,18 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 2. **保存计划。** Sync 按 `(run_id, project_id)` 保存完整发布请求和稳定的 `publicationId`。替换文件树时固定观察到的仓库头，复用文件树时固定对应的 `commitId`。计划包括脱敏观察、素材与缺件、对象引用和适用的文件清单。
 3. **统一发布。** Sync 向 Catalog 提交计划。Catalog 和 Storage 在 Git Server 内共用同一数据库事务，提交适用的快照和主线更新、作品记录、观察、历史及回执。任一步失败则全部回滚；已上传的对象可供重试。HTTP 超时后用原发布编号查询回执或原样重放。明确的 `REF_CONFLICT` 结束这份计划。
 4. **结算任务。** Sync 收到回执后，在自己的事务中写回归档结果、适用的源码水位和任务终态，并清除计划。本地结算失败时，恢复后复用原回执。请求带元数据或源码时，回执必须给出正整数观察编号。未收录的作品在请求不带元数据时只生成回执，`failed` 和 `inaccessible` 的观察编号均可为 `null`。请求含 `source` 时，Sync 核对版本、提交和缺件。请求不含 `source` 时，回执的 `versionId`、`commitId` 为 `null`，`missingAssets` 为空列表。因素材未确认而失败的任务仍在本地记录已确认的缺件，并保留待补源码。
+
+### 失败分类与恢复
+
+| 类别 | 判定依据 | 处理 |
+| --- | --- | --- |
+| 系统级 | 数据库不可写、执行锁丢失、进程退出、上游要求全局暂停 | 中止本轮并保留进度，按原 `runId` 续跑 |
+| 任务级 | 单个作品的 4xx/5xx、归档 5xx、连接断开、调用超时 | 按尝试次数延后重领，其余作品继续 |
+| 明确拒绝 | `403`、`REF_CONFLICT`、无效作品 ID | 直接结算终态，不重试 |
+
+任务等待重试时退回 `pending`，清空执行阶段，间隔为 5 秒乘以已尝试次数。无计划的任务在第三次领取仍失败时结算为 `failed`。已保存计划且发布结果未知时，保留原编号和请求，到 `retry_after` 再次重放。明确拒绝或回执不匹配时只结算当前作品。发布和补传对象的认证失败共用三次预算。
+
+恢复时，Sync 取首次领取时间、最近阶段更新时间、最近一次请求完成时间三者的最晚值。无发布计划且超过 10 分 45 秒没有进展时，领取次数未用尽的任务退回 `pending`，用尽的结算为 `failed/NO_PROGRESS`。旧任务缺少阶段更新时间时使用另外两项。
 
 ### 素材暂态失败
 

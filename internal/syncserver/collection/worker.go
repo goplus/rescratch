@@ -24,7 +24,7 @@ type Worker struct {
 }
 
 func NewWorker(db *sql.DB, scratch Scratch, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
-	w := &Worker{pg: Postgres{DB: db}, archive: archive, catalog: publications}
+	w := &Worker{pg: Postgres{DB: db, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
 	scratch.Audit = w.pg.Audit
 	scratch.RecordThrottle = w.pg.RecordThrottle
 	w.collector = Collector{Scratch: scratch, Archive: archive, State: w.state, Publish: w.publish, MetadataTTL: metadataTTL, SetPhase: w.setPhase}
@@ -32,7 +32,7 @@ func NewWorker(db *sql.DB, scratch Scratch, archive Archive, publications Catalo
 }
 
 func (w *Worker) setPhase(ctx context.Context, run uuid.UUID, project int64, phase string) error {
-	_, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET phase=$3 WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, project, phase)
+	_, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET phase=$3,phase_updated_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, project, phase)
 	return err
 }
 
@@ -50,7 +50,8 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 	}
 
 	rows, err := w.pg.DB.QueryContext(ctx, `SELECT p.project_id FROM sync.sync_commit_plans p JOIN sync.collection_run_results r USING(run_id,project_id)
- WHERE p.run_id=$1 AND r.status IN ('pending','collecting') ORDER BY p.project_id`, run)
+ WHERE p.run_id=$1 AND r.status IN ('pending','collecting')
+ AND (r.retry_after IS NULL OR r.retry_after <= now()) ORDER BY p.project_id`, run)
 	if err != nil {
 		return err
 	}
@@ -67,27 +68,43 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	var replayErr error
 	for _, id := range pending {
-		if err := w.replay(ctx, run, id); err != nil {
-			var pause *RetryAfterError
-			if errors.As(err, &pause) {
-				return errors.Join(err, w.pg.recordPause(ctx, run, pause.ResumeAt))
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if replayErr == nil {
-				replayErr = err
-			}
+		if _, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results
+ SET status='collecting',phase='publishing',phase_updated_at=now(),retry_after=NULL,attempt_count=attempt_count+1
+ WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id); err != nil {
+			return err
+		}
+		err := w.replay(ctx, run, id)
+		if err == nil {
+			continue
+		}
+		var pause *RetryAfterError
+		if errors.As(err, &pause) {
+			return errors.Join(err, w.pg.recordPause(ctx, run, pause.ResumeAt))
+		}
+		if settleErr := w.pg.settleTaskFailure(ctx, run, id, err); settleErr != nil {
+			return settleErr
 		}
 	}
-	// An interrupted task without a fixed publication can be collected again.
-	_, err = w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r SET status='pending',phase=NULL
- WHERE run_id=$1 AND status='collecting' AND NOT EXISTS (
- SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)`, run)
-	if err != nil {
+	// 有发布计划的任务按原计划重放；没有计划的在途任务按无进展时间回收。
+	if err = w.recoverOrphans(ctx, run); err != nil {
 		return err
 	}
-	return errors.Join(replayErr, w.collector.RunRound(ctx, w.pg, run, capacity, workers))
+	return w.collector.RunRound(ctx, w.pg, run, capacity, workers)
+}
+
+// 旧任务可能没有阶段时间，仍可用领取和请求完成时间判断进展。
+func (w *Worker) recoverOrphans(ctx context.Context, run uuid.UUID) error {
+	_, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r
+ SET status=CASE WHEN r.attempt_count >= $2 THEN 'failed' ELSE 'pending' END,
+     phase=CASE WHEN r.attempt_count >= $2 THEN r.phase END,retry_after=NULL,
+     finished_at=CASE WHEN r.attempt_count >= $2 THEN now() END,
+     error_code=CASE WHEN r.attempt_count >= $2 THEN 'NO_PROGRESS' END
+ WHERE r.run_id=$1 AND r.status='collecting'
+  AND NOT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)
+  AND greatest(r.started_at, r.phase_updated_at, (
+    SELECT max(a.requested_at + a.duration_ms * interval '1 millisecond') FROM sync.request_attempts a
+    WHERE a.run_id=r.run_id AND a.project_id=r.project_id)) < now() - $3::interval`,
+		run, maxNoProgressAttempts, noProgressWindow)
+	return err
 }

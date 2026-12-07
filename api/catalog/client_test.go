@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -34,16 +35,20 @@ func TestPublishClassifiesFailures(t *testing.T) {
 		{"not found with missing object code", 404, strings.NewReader(`{"code":"OBJECT_REQUIRED"}`), archiveerr.Conflict, "OBJECT_REQUIRED"},
 		{"throttled", 429, strings.NewReader("{}"), archiveerr.Transient, ""},
 		{"unavailable", 503, strings.NewReader("{}"), archiveerr.Transient, ""},
-		{"connection lost", 0, nil, archiveerr.Transient, ""},
+		{"connection lost", 0, nil, archiveerr.Transient, "CONNECTION_ERROR"},
+		{"transport timeout", 0, nil, archiveerr.Transient, "TIMEOUT"},
 		{"incomplete body", 200, iotest.ErrReader(io.ErrUnexpectedEOF), archiveerr.Transient, ""},
-		{"malformed receipt", 201, strings.NewReader("{"), archiveerr.Transient, ""},
-		{"oversized receipt", 201, strings.NewReader(strings.Repeat(" ", (16<<20)+1)), archiveerr.Transient, ""},
+		{"malformed receipt", 201, strings.NewReader("{"), archiveerr.Transient, "INVALID_RESPONSE"},
+		{"oversized receipt", 201, strings.NewReader(strings.Repeat(" ", (16<<20)+1)), archiveerr.Transient, "INVALID_RESPONSE"},
 		{"unknown status", 422, strings.NewReader(`{"code":"REF_CONFLICT"}`), "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := Client{Repository: repository.RepositoryClient{
 				BaseURL: "https://git.example", Token: "test",
 				Client: &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+					if tc.name == "transport timeout" {
+						return nil, context.DeadlineExceeded
+					}
 					if tc.status == 0 {
 						return nil, io.ErrUnexpectedEOF
 					}

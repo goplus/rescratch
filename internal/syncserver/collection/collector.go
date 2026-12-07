@@ -111,14 +111,14 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			for _, task := range tasks {
 				result, metadata, state, err := c.inspect(ctx, run, task)
 				if err != nil {
-					if err = pg.settleAccessError(ctx, run, task.ProjectID, err); err != nil {
+					if err = pg.settleTaskFailure(ctx, run, task.ProjectID, err); err != nil {
 						return nil, err
 					}
 					continue
 				}
 				if metadata == nil {
 					if err = c.Publish(ctx, run, task.ProjectID, result); err != nil {
-						if err = pg.settleAccessError(ctx, run, task.ProjectID, err); err != nil {
+						if err = pg.settleTaskFailure(ctx, run, task.ProjectID, err); err != nil {
 							return nil, err
 						}
 					}
@@ -133,7 +133,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			}
 		}
 	}, func(ctx context.Context, run uuid.UUID, task ProjectTask) error {
-		return pg.settleAccessError(ctx, run, task.ProjectID, c.Process(ctx, run, task))
+		return pg.settleTaskFailure(ctx, run, task.ProjectID, c.Process(ctx, run, task))
 	})
 	if err != nil {
 		var pause *RetryAfterError
@@ -165,7 +165,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 		return Result{}, nil, state, err
 	}
 	if state.RepoID == "" {
-		return Result{}, nil, state, errors.New("catalog returned an empty repository ID")
+		return Result{}, nil, state, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("catalog returned an empty repository ID")}
 	}
 	result := Result{RepoID: state.RepoID, Head: state.Head, CommitID: state.CommitID, Format: state.Format, ObservedAt: time.Now().UTC()}
 	metadata := task.Metadata
@@ -191,13 +191,6 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 	}
 	for _, file := range state.Files {
 		object, ok, err := c.Archive.Check(ctx, state.RepoID, "sha256", file.SHA256)
-		if errors.Is(err, archiveerr.Transient) {
-			object, ok, err = c.Archive.Check(ctx, state.RepoID, "sha256", file.SHA256)
-		}
-		if errors.Is(err, archiveerr.Transient) {
-			result.Status, result.ErrorCode = model.CollectionResultFailed, "ARCHIVE_UNAVAILABLE"
-			return result, nil, state, nil
-		}
 		ok = ok && object == file.Object
 		if err != nil || !ok {
 			return result, metadata, state, err
@@ -247,10 +240,7 @@ func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if !errors.Is(err, archiveerr.Transient) {
-				return err
-			}
-			result.Status, result.ErrorCode = model.CollectionResultFailed, "ARCHIVE_UNAVAILABLE"
+			return err
 		}
 	}
 	return c.Publish(ctx, run, task.ProjectID, result)
@@ -323,13 +313,13 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 	r.Assets = assets
 	for _, name := range assets {
 		object, missing, err := c.asset(ctx, key, r.RepoID, name, nil)
-		if err != nil && !errors.Is(err, archiveerr.Transient) {
+		if err != nil {
 			return err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil && object.SHA256 != "" {
+		if object.SHA256 != "" {
 			r.Files = append(r.Files, File{Path: name, Object: object})
 			continue
 		}
@@ -366,8 +356,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			r.Status, r.ErrorCode = model.CollectionResultFailed, "THUMBNAIL_UNAVAILABLE"
-			return nil
+			return err
 		}
 		r.Thumbnail = object
 	}

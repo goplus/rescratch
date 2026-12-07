@@ -11,6 +11,8 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"testing"
+
+	"github.com/goplus/rescratch/api/archiveerr"
 )
 
 func TestHTTPArchiveContract(t *testing.T) {
@@ -114,12 +116,16 @@ func TestHTTPArchiveDistinguishesMissingFromUnavailable(t *testing.T) {
 	}
 	if _, ok, err := a.Check(ctx, "unavailable", "sha256", digest); ok || !errors.Is(err, errArchiveUnavailable) {
 		t.Fatalf("unavailable object check = %t, %v", ok, err)
+	} else if got := archiveFailureReason(err); got != "HTTP_503" {
+		t.Fatalf("unavailable reason = %s", got)
 	}
 	if _, ok, err := a.Read(ctx, "unavailable", digest); ok || !errors.Is(err, errArchiveUnavailable) {
 		t.Fatalf("unavailable object read = %t, %v", ok, err)
 	}
 	if _, ok, err := a.Check(ctx, "malformed", "sha256", digest); ok || err == nil || errors.Is(err, errArchiveUnavailable) {
 		t.Fatalf("malformed object check = %t, %v", ok, err)
+	} else if archiveerr.Code(err) != "INVALID_RESPONSE" {
+		t.Fatalf("malformed response reason = %v", err)
 	}
 	if _, ok, err := a.Check(ctx, "oversized", "sha256", digest); ok || err == nil || errors.Is(err, errArchiveUnavailable) {
 		t.Fatalf("oversized object check = %t, %v", ok, err)

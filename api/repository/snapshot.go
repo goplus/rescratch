@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,9 +14,7 @@ import (
 func decodeSnapshotResponse(resp *http.Response, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		var problem struct{ Code string }
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem)
-		return fmt.Errorf("%w: %s", storageStatus("snapshot", resp.StatusCode), problem.Code)
+		return storageStatus("snapshot", resp)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out)
 }
@@ -68,8 +65,8 @@ func (a RepositoryClient) OpenFile(ctx context.Context, repo, commit, path strin
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		closeSmallResponse(resp.Body)
-		return nil, storageStatus("file", resp.StatusCode)
+		defer closeSmallResponse(resp.Body)
+		return nil, storageStatus("file", resp)
 	}
 	return resp.Body, nil
 }
