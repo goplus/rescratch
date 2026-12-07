@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lib/pq"
+
 	"github.com/goplus/rescratch/model"
 )
 
@@ -418,3 +420,171 @@ func TestCheckRejectsOversizedBatchBeforeDatabaseAccess(t *testing.T) {
 		t.Fatalf("oversized batch error: %v", err)
 	}
 }
+
+func TestObjectReuseReturnsSameBlobOnRepeatedCheck(t *testing.T) {
+	ctx := t.Context()
+	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	for _, repo := range []string{"origin", "target"} {
+		if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objects, err := OpenLocalObjects(snapshots, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	raw := []byte("stable asset bytes")
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	md5Digest := fmt.Sprintf("%x", md5.Sum(raw))
+	if _, err := objects.Upload(ctx, "origin", digest, md5Digest, int64(len(raw)), bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	queries := []ObjectQuery{{Algorithm: model.HashAlgorithmMD5, Digest: md5Digest}}
+	for attempt := range 2 {
+		result, err := objects.Check(ctx, "target", queries, []string{"origin"})
+		if err != nil {
+			t.Fatalf("check %d: %v", attempt, err)
+		}
+		if len(result.Available) != 1 || result.Available[0].SHA256 != digest || result.Available[0].Size != int64(len(raw)) {
+			t.Fatalf("check %d reused %+v, want sha256 %s", attempt, result.Available, digest)
+		}
+	}
+	// 第二次 check 命中已有目标引用，不应新增映射。
+	var mappings int
+	if err := snapshots.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM mirror.repository_objects WHERE repo_id = 'target' AND sha256 = $1`, digest).Scan(&mappings); err != nil || mappings != 1 {
+		t.Fatalf("target mappings=%d err=%v", mappings, err)
+	}
+}
+
+func TestObjectReuseRejectsAmbiguousMD5(t *testing.T) {
+	ctx := t.Context()
+	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	for _, repo := range []string{"origin-a", "origin-b", "target"} {
+		if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objects, err := OpenLocalObjects(snapshots, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+	first := []byte("asset bytes A")
+	second := []byte("asset bytes B")
+	shaA := fmt.Sprintf("%x", sha256.Sum256(first))
+	shaB := fmt.Sprintf("%x", sha256.Sum256(second))
+	md5A := fmt.Sprintf("%x", md5.Sum(first))
+	for repo, data := range map[string][]byte{"origin-a": first, "origin-b": second} {
+		digest := fmt.Sprintf("%x", sha256.Sum256(data))
+		if _, err := objects.Upload(ctx, repo, digest, fmt.Sprintf("%x", md5.Sum(data)), int64(len(data)), bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 同一个 md5 指向两份内容不同的物理对象：无法判断该复用哪一个，按缺件处理。
+	if _, err := snapshots.db.ExecContext(ctx, `
+UPDATE mirror.blob_digests AS d SET digest = $1
+FROM mirror.repository_objects AS o
+WHERE o.repo_id = 'origin-b' AND o.sha256 = $2 AND d.blob_id = o.blob_id`, md5A, shaB); err != nil {
+		t.Fatal(err)
+	}
+	result, err := objects.Check(ctx, "target", []ObjectQuery{{Algorithm: model.HashAlgorithmMD5, Digest: md5A}}, []string{"origin-a", "origin-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Available) != 0 || len(result.Missing) != 1 {
+		t.Fatalf("ambiguous md5 resolved to a physical object: %+v", result)
+	}
+	var mappings int
+	if err := snapshots.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM mirror.repository_objects WHERE repo_id = 'target' AND sha256 = ANY($1::text[])`,
+		pq.Array([]string{shaA, shaB})).Scan(&mappings); err != nil || mappings != 0 {
+		t.Fatalf("ambiguous md5 created mappings=%d err=%v", mappings, err)
+	}
+}
+
+// TestObjectReuseCostDoesNotGrowWithArchiveSize 守住 #75：复用查询必须先用摘要
+// 索引收敛候选，不能因为仓库范围条件退化成全表有序扫描。
+func TestObjectReuseCostDoesNotGrowWithArchiveSize(t *testing.T) {
+	ctx := t.Context()
+	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	db := snapshots.db
+	dir := t.TempDir()
+	objects, err := OpenLocalObjects(snapshots, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = objects.Close() })
+
+	// 1,000 个编号仓库、50,000 个已归档对象，规模与千项轮次同量级或更大。
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO mirror.repositories (repo_id)
+SELECT 'work-' || g FROM generate_series(1, 1000) AS g`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO mirror.blobs (blob_kind, hash_algorithm, content_hash, object_key, byte_size, first_seen_at, last_seen_at)
+SELECT 'repository', 'sha256', seed.sha, 'repository/' || substr(seed.sha, 1, 2) || '/' || seed.sha, 8, now(), now()
+FROM (SELECT encode(sha256(('archive-' || g)::bytea), 'hex') AS sha FROM generate_series(1, 50000) AS g) AS seed`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO mirror.repository_objects (repo_id, sha256, blob_id)
+SELECT 'work-' || (blob.g % 1000 + 1), blob.content_hash, blob.blob_id
+FROM (SELECT row_number() OVER () AS g, blob_id, content_hash FROM mirror.blobs) AS blob`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 给 work-1 的一份对象挂上 md5 摘要，模拟素材复用命中。
+	md5Digest := fmt.Sprintf("%x", md5.Sum([]byte("archive-1")))
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO mirror.blob_digests (blob_id, algorithm, digest, verified_at)
+SELECT o.blob_id, 'md5', $1, now()
+FROM mirror.repository_objects AS o
+WHERE o.repo_id = 'work-1'
+ORDER BY o.sha256
+LIMIT 1`, md5Digest); err != nil {
+		t.Fatal(err)
+	}
+	var targetSHA string
+	var targetSize int64
+	if err := db.QueryRowContext(ctx, `
+SELECT o.sha256, b.byte_size
+FROM mirror.blob_digests AS d
+JOIN mirror.repository_objects AS o USING (blob_id)
+JOIN mirror.blobs AS b USING (blob_id)
+WHERE d.digest = $1 AND o.repo_id = 'work-1'`, md5Digest).Scan(&targetSHA, &targetSize); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "repository", targetSHA[:2], targetSHA)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, make([]byte, targetSize), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	queries := []ObjectQuery{
+		{Algorithm: model.HashAlgorithmMD5, Digest: md5Digest},
+		{Algorithm: model.HashAlgorithmMD5, Digest: strings.Repeat("0", 32)},
+	}
+	const rounds = 6
+	started := time.Now()
+	for range rounds {
+		result, err := objects.checkScoped(ctx, "work-1", queries, nil, "work-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Available) != 1 || len(result.Missing) != 1 {
+			t.Fatalf("reuse over 50k objects returned %+v", result)
+		}
+	}
+	elapsed := time.Since(started)
+	t.Logf("%d rounds over %d repository objects took %s", rounds, 50000, elapsed)
+	// 全表扫描时单次 50,000 行约 2.5 秒，12 次查询要 30 秒以上。
+	if elapsed > 2*time.Second {
+		t.Fatalf("%d rounds of reuse took %s, digest lookup no longer narrows the candidate set", rounds, elapsed)
+	}
+}
+
