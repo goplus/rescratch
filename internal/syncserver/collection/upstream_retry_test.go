@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/model"
 )
 
 // 只有连接断开、超时和 5xx 属于上游临时故障；明确的客户端结论不重试。
@@ -80,5 +81,41 @@ func TestSettleUpstreamTransientFailureRetriesTask(t *testing.T) {
 	if status != "failed" || code == nil || *code != "UPSTREAM_NETWORK_ERROR" ||
 		reason == nil || *reason != "NETWORK_ERROR" || !finished {
 		t.Fatalf("exhausted upstream failure: status=%s code=%v reason=%v finished=%t", status, code, reason, finished)
+	}
+}
+
+func TestSavePendingSourceOnlyReplacesOlderObservation(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	ctx := t.Context()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	observed := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	original := objectOf([]byte("original source")).SHA256
+	replacement := objectOf([]byte("replacement source")).SHA256
+	for _, step := range []struct {
+		at           time.Time
+		source, want string
+	}{
+		{observed, original, original},
+		{observed.Add(-time.Second), replacement, original},
+		{observed, replacement, original},
+		{observed.Add(time.Second), replacement, replacement},
+	} {
+		if err := savePendingSource(ctx, tx, model.PendingSourceRetry{
+			ProjectID: 7, RepoID: "repo", ObservedAt: step.at, SourceSHA256: step.source,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := tx.QueryRowContext(ctx, `SELECT source_sha256 FROM sync.pending_source_retries WHERE project_id=7`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != step.want {
+			t.Fatalf("observation at %v: source = %s, want %s", step.at, got, step.want)
+		}
 	}
 }

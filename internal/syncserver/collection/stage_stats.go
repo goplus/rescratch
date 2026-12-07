@@ -167,12 +167,12 @@ func (p Postgres) settleUpdate(ctx context.Context, run uuid.UUID, id int64, sta
 	if n == 0 {
 		return tx.Commit()
 	}
+	elapsed := time.Since(start)
 	if pending != nil {
 		if err := savePendingSource(ctx, tx, *pending); err != nil {
 			return err
 		}
 	}
-	elapsed := time.Since(start)
 	return commitStats(ctx, tx, run, id, &elapsed)
 }
 

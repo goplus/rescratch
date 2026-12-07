@@ -487,6 +487,12 @@ func TestCollectorOffline(t *testing.T) {
 				if result.Status != model.CollectionResultComplete || endpoints["project"] != 1 {
 					t.Fatalf("source not reused: %+v, %v", result, endpoints)
 				}
+				olderModified := modified.Add(-time.Second)
+				state.Pending.Modified = &olderModified
+				process(1001)
+				if result.Status != model.CollectionResultComplete || endpoints["project"] != 2 {
+					t.Fatalf("source not refreshed after modified changed: %+v, %v", result, endpoints)
+				}
 			case "missing", "bad-hash":
 				digest := fmt.Sprintf("%x", md5.Sum(asset))
 				_, stored := archive.md5[digest]

@@ -249,9 +249,9 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 ### 素材暂态失败
 
-原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中按项目写入 `pending_source_retries`。已有记录时，仅当本次 `observed_at` 严格晚于已有记录才原子替换。同一时间和更早的观察均保留已有记录。该表以 `project_id` 为主键，保存 `observed_at`、`modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
+原件已校验并存入 Storage 后，若主、备用素材源均未能提供可用素材，且遇到上游暂态故障，Sync 在任务退回 `pending` 或重试耗尽结算为 `failed` 的同一事务中写入 `pending_source_retries`。素材缺失仍无法确认并以 `ASSET_UNCONFIRMED` 结算时，也在同一事务中写入待补引用。已有记录时，仅当本次 `observed_at` 严格晚于已有记录才原子替换。同一时间和更早的观察均保留已有记录。该表以 `project_id` 为主键，保存 `observed_at`、`modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
 
-下一轮先重新确认公开性。若当前 `modified` 非空、与该记录一致且对象可用，复用原件并只请求缺少的素材。若 `modified` 变化、为空或对象不可用，则重新获取原件。Discover 发现待补件记录时将公开项目交给 Sync 处理。Sync 收到回执后，在采集任务结算事务内，仅当待补记录的 `project_id`、`repo_id`、`modified` 和 `source_sha256` 均与本次成功发布的源码匹配时删除。`modified` 使用 PostgreSQL `IS NOT DISTINCT FROM` 比较。该记录仅供 Sync 恢复，其引用的对象纳入保留范围。
+同轮重新领取或下一轮采集时，先重新确认公开性。若当前 `modified` 非空、与待补记录一致，且归档原件可读并通过 SHA-256 校验，则复用原件并只请求缺少的素材。若 `modified` 变化、为空或对象无法复用，则重新获取原件。Discover 发现待补件记录时将公开项目交给 Sync 处理。Sync 收到回执后，在采集任务结算事务内，仅当待补记录的 `project_id`、`repo_id`、`modified` 和 `source_sha256` 均与本次成功发布的源码匹配时删除。`modified` 使用 PostgreSQL `IS NOT DISTINCT FROM` 比较。该记录仅供 Sync 恢复，其引用的对象纳入保留范围。
 
 ### 进程重启
 
@@ -304,7 +304,7 @@ Storage 管理以下表。仓库内的提交和对象引用均使用带 `repo_id
 | 表 | 字段与约束 | 读写规则 |
 | --- | --- | --- |
 | `sync_commit_plans` | 每个 `(run_id, project_id)` 保存发布编号、请求摘要、阶段及完整发布请求。 | 按 §4 保存固定观察、对象清单及仓库头或复用的提交。首次发布与重试使用同一份计划。Sync 在本地任务结算的事务中清除已完成计划。 |
-| `pending_source_retries` | `project_id bigint` 为主键，`repo_id text`、`source_sha256` 和 `observed_at timestamptz` 非空，`modified timestamptz` 可空。源码摘要为 64 位小写十六进制。`project_id` 独立于 `projects`，对象引用通过 Storage API 解析。 | 素材暂态失败时随任务终态写入，仅按 §4 的观察时间条件替换。下轮确认公开性和非空 modified 匹配后，按仓库和摘要取回源码。Sync 的任务结算事务按 §4 的源码匹配条件清除对应记录。 |
+| `pending_source_retries` | `project_id bigint` 为主键，`repo_id text`、`source_sha256` 和 `observed_at timestamptz` 非空，`modified timestamptz` 可空。源码摘要为 64 位小写十六进制。`project_id` 独立于 `projects`，对象引用通过 Storage API 解析。 | 素材暂态失败时随任务退回 `pending` 或结算为 `failed` 写入，仅按 §4 的观察时间条件替换。同轮重领或下一轮确认公开性和非空 `modified` 匹配后，按仓库和摘要取回并校验源码。Sync 的任务结算事务按 §4 的源码匹配条件清除对应记录。 |
 
 `sync_commit_plans` 和 `pending_source_retries` 的 Storage 标识由 Sync 通过 HTTP 使用。Go 行模型和 PostgreSQL 迁移按以上字段与约束实现。
 
@@ -343,7 +343,7 @@ M1 验收 Storage 私有 HTTP 的对象读写、提交和固定快照读取。Gi
 | 固定清单两轮 | 单机跑同一份 1,000 个 ID，两轮的四种终态分别合计 1,000。完整未变作品只发一次元数据请求。按 #4 统计取得率与完整导出率，离线重放使用原任务标识。 |
 | PG 暂态故障 | 在写终态的业务事务注入一次 PG 失败，恢复后在原 `runId` 完成结算。该任务只有一个终态，本轮正常收尾。 |
 | 发布回包丢失 | Git Server 提交后断开 HTTP 响应。用原 `publicationId` 重放完整请求，返回 `200` 和原回执，观察、历史和快照数量保持不变。 |
-| 同 modified 补件 | 用尚无 `projects` 行的作品首采，保存原件后模拟素材暂态失败。任务结算为 `failed`，已发布版本和水位保持原值。下一轮仍公开且 modified 相同、对象可用时，原件下载请求数为 0，补件后发布版本。 |
+| 同 modified 补件 | 用尚无 `projects` 行的作品首采，模拟主、备用素材源持续返回 503。首次退回 `pending` 时即保存待补引用。作品持续公开、`modified` 非空且相同、归档原件可读并通过摘要校验时，同轮三次领取只请求一次 Scratch 原件。第三次结算为 `failed/UPSTREAM_HTTP_503`，保留待补引用，已发布版本和水位保持原值。素材恢复且下一轮仍满足复用条件时，直接补件并发布版本。单独验证 `modified` 变化后会重新获取原件。 |
 | 同一时刻的源码切换 | 依次入库 A(t0)、A(t1)、B(t1)，再补录 t0 与 t1 之间的 C。重算后 A(t1) 新建历史事件，其 `historyId` 大于 B(t1) 的历史 ID。历史列表和 `~0` 仍以 B(t1) 为最新切换，`currentVersion` 为 B。 |
 | 旧版本与待补记录 | B 等待补件时，先补录观察时间更早的 A 并模拟素材暂态失败。A 结算为 `failed`，B 的待补记录保留。A 后续成功归档时仍保留 B 的记录。发布与该记录匹配的 B 后，记录在同一业务事务内删除。 |
 | 迟到观察归并历史 | 先入库 X，再入库 B 并记录 B 的 `historyId`。补录观察时间在两者之间、源码也为 B 的观察。原历史事件详情返回 `404 HISTORY_NOT_FOUND`，B 仍可按 `versionId` 读取。 |

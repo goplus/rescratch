@@ -209,7 +209,7 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 func savePendingSource(ctx context.Context, tx *sql.Tx, pending model.PendingSourceRetry) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO sync.pending_source_retries(project_id,repo_id,source_sha256,observed_at,modified) VALUES($1,$2,$3,$4,$5)
  ON CONFLICT(project_id) DO UPDATE SET repo_id=excluded.repo_id,source_sha256=excluded.source_sha256,observed_at=excluded.observed_at,modified=excluded.modified
- WHERE excluded.observed_at>=pending_source_retries.observed_at`, pending.ProjectID, pending.RepoID, pending.SourceSHA256, pending.ObservedAt, pending.Modified)
+ WHERE excluded.observed_at>pending_source_retries.observed_at`, pending.ProjectID, pending.RepoID, pending.SourceSHA256, pending.ObservedAt, pending.Modified)
 	return err
 }
 

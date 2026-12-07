@@ -170,6 +170,34 @@ func TestClaimAccountsForRetryOnce(t *testing.T) {
 	}
 }
 
+func TestSettleTimingExcludesPendingSourceWrite(t *testing.T) {
+	db, run, _, _, _ := workerWithPorts(t)
+	if _, err := db.Exec(`CREATE FUNCTION delay_pending_source() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN NEW.observed_at := clock_timestamp(); PERFORM pg_sleep(0.5); RETURN NEW; END $$;
+ CREATE TRIGGER delay_pending_source BEFORE INSERT ON sync.pending_source_retries
+ FOR EACH ROW EXECUTE FUNCTION delay_pending_source()`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), statsKey{}, new(stageStats))
+	pg := Postgres{DB: db}
+	start := time.Now()
+	pending := &model.PendingSourceRetry{
+		ProjectID: workerProject, RepoID: "repo", ObservedAt: start, SourceSHA256: objectOf([]byte("source")).SHA256,
+	}
+	if err := pg.settleUpdate(ctx, run, workerProject, start, pending, `UPDATE sync.collection_run_results
+ SET retry_since=now() WHERE run_id=$1 AND project_id=$2`, run, workerProject); err != nil {
+		t.Fatal(err)
+	}
+	var writeStarted time.Time
+	if err := db.QueryRow(`SELECT observed_at FROM sync.pending_source_retries WHERE project_id=$1`, workerProject).Scan(&writeStarted); err != nil {
+		t.Fatal(err)
+	}
+	sample := readStages(t, db, run, workerProject).delta["settle"]
+	if sample.Samples != 1 || sample.TotalMs > (writeStarted.Sub(start)+10*time.Millisecond).Milliseconds() {
+		t.Fatalf("settle sample = %+v, pending source write started after %v", sample, writeStarted.Sub(start))
+	}
+}
+
 // Reject the final COMMIT after the business update and the statistics update both succeeded.
 func TestStageCheckpointRollback(t *testing.T) {
 	db, run, scratch, archive, remote := workerWithPorts(t)
