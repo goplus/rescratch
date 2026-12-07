@@ -165,7 +165,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 		return Result{}, nil, state, err
 	}
 	if state.RepoID == "" {
-		return Result{}, nil, state, &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("catalog returned an empty repository ID")}
+		return Result{}, nil, state, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("catalog returned an empty repository ID")}
 	}
 	result := Result{RepoID: state.RepoID, Head: state.Head, CommitID: state.CommitID, Format: state.Format, ObservedAt: time.Now().UTC()}
 	metadata := task.Metadata

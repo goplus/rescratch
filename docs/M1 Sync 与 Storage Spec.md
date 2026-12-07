@@ -83,7 +83,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, runID uuid.UUID, tasks []Projec
 | 单次上游请求 `request_attempts.error_code` | `UPSTREAM_HTTP_<状态码>`、`UPSTREAM_NETWORK_ERROR`、`UPSTREAM_RESPONSE_TOO_LARGE`、`INVALID_METADATA`、`EMPTY_PROJECT_FILE`、`ASSET_HASH_MISMATCH`、`INVALID_THUMBNAIL`。 |
 | 项目结算 `collection_run_results.error_code` | 采集结果包括 `PUBLIC_STATUS_UNCONFIRMED`、`PROJECT_FILE_FORBIDDEN`、`PROJECT_FILE_UNAVAILABLE`、`INVALID_PROJECT_FILE`、`INVALID_ASSET_REFERENCE`、`ARCHIVE_UNAVAILABLE`、`ASSET_UNCONFIRMED`、`THUMBNAIL_UNAVAILABLE`。任务恢复可能返回 `NO_PROGRESS`、`INVALID_PUBLICATION_PLAN` 或 `PUBLICATION_RECEIPT_MISMATCH`。归档拒绝时记录服务错误码，未约定的 HTTP 响应使用 `ARCHIVE_HTTP_<状态码>`。 |
 
-归档预检、读取或写入遇到暂态故障时，按第 4 节重试。没有发布计划的作品在第三次领取仍遇到归档暂态故障时结算为 `failed/ARCHIVE_UNAVAILABLE`。源码已保存、上游素材仍无法确认时记 `failed/ASSET_UNCONFIRMED`，按第 4 节保留待补源码。
+归档预检、读取或写入遇到暂态故障时，按第 4 节重试。没有发布计划的作品在第三次领取仍遇到归档暂态故障时结算为 `failed/ARCHIVE_UNAVAILABLE`，`last_failure_reason` 保存最后一次 HTTP 状态或故障类别。源码已保存、上游素材仍无法确认时记 `failed/ASSET_UNCONFIRMED`，按第 4 节保留待补源码。
 
 采集进程共用限速入口。同一波 429 只降速一次，降速写入轮次控制事件，调节后的请求间隔最多为 10 秒，低于该速率的初始配置继续使用自身间隔。仅处理 429 和 503 的 `Retry-After`，接受 24 小时以内的等待值。无效或超出上限的头部按普通上游失败处理。有效等待超过 10 分钟时中止本轮执行，保留未终态任务，递增 `pause_count` 并在 `pause` 控制事件中记录 `resume_at`。若多个在途响应均要求停轮，记录其中最晚的恢复时间。恢复入口须等待至该时间。
 

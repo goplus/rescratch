@@ -83,6 +83,28 @@ func TestStartAndStop(t *testing.T) {
 	query.Del("dbname")
 	dsn.RawQuery = query.Encode()
 	setEnvironment(t, dsn.String())
+	if _, err := db.Exec("ALTER TABLE sync.collection_run_results DROP COLUMN retry_after, DROP COLUMN phase_updated_at, DROP COLUMN last_failure_reason"); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range []string{"010_task_retry_after", "011_task_phase_updated_at", "012_task_failure_reason"} {
+		t.Run("missing "+migration, func(t *testing.T) {
+			listen := func(string, string) (net.Listener, error) {
+				t.Fatal("listening before all task migrations were applied")
+				return nil, nil
+			}
+			err := run(t.Context(), flag.NewFlagSet("sync", flag.ContinueOnError), []string{"-git-url", "https://localhost"}, listen)
+			if err == nil || !strings.Contains(err.Error(), "Sync database schema") {
+				t.Fatalf("incomplete database: %v", err)
+			}
+		})
+		raw, err := os.ReadFile("../../migrations/" + migration + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
 	address := make(chan string, 1)

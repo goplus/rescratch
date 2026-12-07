@@ -97,7 +97,7 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 func (w *Worker) recoverOrphans(ctx context.Context, run uuid.UUID) error {
 	_, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r
  SET status=CASE WHEN r.attempt_count >= $2 THEN 'failed' ELSE 'pending' END,
-     phase=NULL,retry_after=NULL,
+     phase=CASE WHEN r.attempt_count >= $2 THEN r.phase END,retry_after=NULL,
      finished_at=CASE WHEN r.attempt_count >= $2 THEN now() END,
      error_code=CASE WHEN r.attempt_count >= $2 THEN 'NO_PROGRESS' END
  WHERE r.run_id=$1 AND r.status='collecting'

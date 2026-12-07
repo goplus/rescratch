@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -333,13 +334,23 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 	}
 }
 
-type repairAuthArchive struct{ Archive }
+type repairArchive struct {
+	Archive
+	storage HTTPArchive
+}
 
-func (a repairAuthArchive) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
+func (a repairArchive) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
 	if repo == "scratch-1" {
-		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Authentication, Code: "UNAUTHENTICATED"}
+		return a.storage.Check(ctx, repo, algorithm, digest)
 	}
 	return a.Archive.Check(ctx, repo, algorithm, digest)
+}
+
+func (a repairArchive) Put(ctx context.Context, repo string, obj Object, md5 string, data []byte) error {
+	if repo == "scratch-1" {
+		return a.storage.Put(ctx, repo, obj, md5, data)
+	}
+	return a.Archive.Put(ctx, repo, obj, md5, data)
 }
 
 func TestWorkerIsolatesRejectedPlan(t *testing.T) {
@@ -352,15 +363,36 @@ func TestWorkerIsolatesRejectedPlan(t *testing.T) {
 		{"unprocessable publication", &catalog.ResponseError{Status: http.StatusUnprocessableEntity}, "ARCHIVE_HTTP_422", 1},
 		{"receipt for another project", nil, "PUBLICATION_RECEIPT_MISMATCH", 1},
 		{"repair authentication", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "UNAUTHENTICATED", 3},
+		{"repair upload rejected", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "OBJECT_HASH_MISMATCH", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, run, scratch, archive, remote := workerWithPorts(t)
+			raw, err := json.Marshal(metadataSnapshot{Metadata: catalog.Metadata{ID: 1, Public: new(true)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			obj := objectOf(raw)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case tc.wantCode == "UNAUTHENTICATED":
+					w.WriteHeader(http.StatusUnauthorized)
+				case r.Method == http.MethodPost:
+					fmt.Fprintf(w, `{"missing":[{"algorithm":"sha256","digest":%q}]}`, obj.SHA256)
+				case r.Method == http.MethodPut:
+					w.WriteHeader(http.StatusBadRequest)
+					io.WriteString(w, `{"code":"OBJECT_HASH_MISMATCH"}`)
+				default:
+					t.Errorf("unexpected repair request %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			storage := repairArchive{archive, HTTPArchive{Client: server.Client(), BaseURL: server.URL, Token: "test"}}
 			if _, err := db.Exec(`INSERT INTO sync.collection_run_results(run_id,project_id,status)
  VALUES($1,1,'collecting')`, run); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := db.Exec(`INSERT INTO sync.sync_commit_plans(run_id,project_id,repo_id,operation_id,publication_id,request,publication)
- VALUES($1,1,'scratch-1','fixed','fixed',$2,'{}')`, run, `{"repoId":"scratch-1","observedAt":"2026-01-01T00:00:00Z","result":"error","collectionStatus":"failed","metadata":{"id":1,"public":true},"metrics":{},"rawMetadata":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":4}}`); err != nil {
+ VALUES($1,1,'scratch-1','fixed','fixed',$2,'{}')`, run, fmt.Sprintf(`{"repoId":"scratch-1","observedAt":"2026-01-01T00:00:00Z","result":"error","collectionStatus":"failed","metadata":{"id":1,"public":true},"metrics":{},"rawMetadata":{"sha256":%q,"size":%d}}`, obj.SHA256, obj.Size)); err != nil {
 				t.Fatal(err)
 			}
 			remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
@@ -375,7 +407,7 @@ func TestWorkerIsolatesRejectedPlan(t *testing.T) {
 					ObservationID: new(int64(7)), VersionID: &p.Source.SHA256, CommitID: &p.Snapshot.CommitID}, nil
 			}
 			for attempt := 1; attempt <= tc.attempts; attempt++ {
-				err := newTestWorker(db, scratch, repairAuthArchive{archive}, remote).Run(t.Context(), run, 1, 1)
+				err := newTestWorker(db, scratch, storage, remote).Run(t.Context(), run, 1, 1)
 				if (err == nil) != (attempt == tc.attempts) {
 					t.Fatalf("attempt %d: %v", attempt, err)
 				}
@@ -392,6 +424,9 @@ func TestWorkerIsolatesRejectedPlan(t *testing.T) {
 			}
 			if status != "failed" || code != tc.wantCode || attempts != tc.attempts {
 				t.Fatalf("rejected plan: status=%s code=%s attempts=%d", status, code, attempts)
+			}
+			if err := db.QueryRow("SELECT status FROM sync.collection_runs WHERE run_id=$1", run).Scan(&status); err != nil || status != "succeeded" {
+				t.Fatalf("round status=%s err=%v", status, err)
 			}
 		})
 	}

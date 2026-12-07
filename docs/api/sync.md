@@ -40,7 +40,7 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 
 Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号和请求内容，累计三次 401 后将该项目标记为 `failed` 并记录原因码。尚未生成发布计划时，认证重试以该项目第三次处理为上限。Catalog 返回 403 时直接记录拒绝结果。
 
-单个作品的失败只影响该作品。归档暂时不可用时，无计划的任务延后重领，等待期间 `phase` 为 `null`，第三次仍失败时结算为 `failed/ARCHIVE_UNAVAILABLE`。已保存计划且发布结果未知时，到期使用原编号重放。回执与请求不符时记 `PUBLICATION_RECEIPT_MISMATCH`。补传对象返回 401 也计入发布计划的认证失败次数。没有发布计划且连续 10 分 45 秒没有进展的任务，领取次数未用尽时退回 `pending`，用尽时结算为 `failed/NO_PROGRESS`。
+单个作品的失败只影响该作品。归档暂时不可用时，无计划的任务延后重领，等待期间 `phase` 为 `null`，第三次仍失败时结算为 `failed/ARCHIVE_UNAVAILABLE`。已保存计划且发布结果未知时，到期使用原编号重放。回执与请求不符时记 `PUBLICATION_RECEIPT_MISMATCH`。补传对象返回 401 也计入发布计划的认证失败次数。没有发布计划且连续 10 分 45 秒没有进展的任务，领取次数未用尽时退回 `pending`，用尽时结算为 `failed/NO_PROGRESS` 并保留最近执行阶段。补传收到 `400 OBJECT_HASH_MISMATCH` 时仅终止当前作品。归档重试耗尽后，可按 `run_id` 和 `project_id` 查询 `sync.collection_run_results.last_failure_reason`，例如 `HTTP_503`、`TIMEOUT` 或 `INVALID_RESPONSE`。
 
 ## 错误码
 

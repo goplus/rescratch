@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,11 +172,20 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			return nil
 		},
 	}
+	var previousClaims atomic.Int32
 	if scenario == "truncated Storage response" {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost || r.URL.Path != "/internal/v1/repos/scratch-1/objects/check" {
 				t.Errorf("unexpected Storage request %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch previousClaims.Load() {
+			case 0:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			case 1:
+				fmt.Fprint(w, "invalid JSON")
 				return
 			}
 			w.Header().Set("Content-Length", "100")
@@ -212,11 +222,12 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 				t.Fatalf("after claim %d: waiting=%v other complete=%v", claim, waiting, otherComplete)
 			}
 			expireTaskRetry(t, p.DB, run)
+			previousClaims.Add(1)
 			err = collector.RunRound(ctx, p, run, capacity, 1)
 		}
-		var code string
-		if readErr := p.DB.QueryRowContext(ctx, "SELECT error_code FROM sync.collection_run_results WHERE run_id=$1 AND project_id=1", run).Scan(&code); readErr != nil || code != "ARCHIVE_UNAVAILABLE" {
-			t.Fatalf("exhausted storage retries: code=%s err=%v", code, readErr)
+		var code, reason string
+		if readErr := p.DB.QueryRowContext(ctx, "SELECT error_code,last_failure_reason FROM sync.collection_run_results WHERE run_id=$1 AND project_id=1", run).Scan(&code, &reason); readErr != nil || code != "ARCHIVE_UNAVAILABLE" || reason != "INCOMPLETE_RESPONSE" {
+			t.Fatalf("exhausted storage retries: code=%s reason=%s err=%v", code, reason, readErr)
 		}
 	}
 	wantRun, wantTask := model.CollectionRunStatusSucceeded, model.CollectionResultComplete

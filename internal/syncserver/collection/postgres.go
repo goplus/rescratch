@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -40,13 +42,13 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 	var response interface{ HTTPStatus() int }
 	switch {
 	case errors.Is(err, archiveerr.Authentication):
-		return p.retryTask(ctx, run, id, taskCode(err, "UNAUTHENTICATED"))
+		return p.retryTask(ctx, run, id, taskCode(err, "UNAUTHENTICATED"), "")
 	case errors.Is(err, archiveerr.Permission):
 		return p.failTask(ctx, run, id, taskCode(err, "PERMISSION_DENIED"))
 	case errors.Is(err, archiveerr.Conflict):
 		return p.failTask(ctx, run, id, taskCode(err, "TASK_REJECTED"))
 	case errors.Is(err, archiveerr.Transient):
-		return p.retryTask(ctx, run, id, "ARCHIVE_UNAVAILABLE")
+		return p.retryTask(ctx, run, id, "ARCHIVE_UNAVAILABLE", archiveFailureReason(err))
 	case errors.As(err, &response):
 		code := fmt.Sprintf("ARCHIVE_HTTP_%d", response.HTTPStatus())
 		switch response.HTTPStatus() {
@@ -54,7 +56,7 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 			return p.failTask(ctx, run, id, code)
 		}
 		// 未约定的 HTTP 响应只影响当前作品，发布结果未知时保留固定计划。
-		return p.retryTask(ctx, run, id, code)
+		return p.retryTask(ctx, run, id, code, "")
 	}
 	return err
 }
@@ -66,8 +68,26 @@ func taskCode(err error, fallback string) string {
 	return fallback
 }
 
+// 任务结果保存故障类别，传输错误可能含有请求地址或响应正文。
+func archiveFailureReason(err error) string {
+	var response interface{ HTTPStatus() int }
+	var network net.Error
+	switch {
+	case errors.As(err, &response):
+		return fmt.Sprintf("HTTP_%d", response.HTTPStatus())
+	case errors.As(err, &network):
+		if network.Timeout() {
+			return "TIMEOUT"
+		}
+		return "CONNECTION_ERROR"
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return "INCOMPLETE_RESPONSE"
+	}
+	return taskCode(err, "ARCHIVE_ERROR")
+}
+
 // 发布结果未知时保留固定计划，其他任务按领取次数决定重试或结算。
-func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code string) error {
+func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code, reason string) error {
 	_, err := p.DB.ExecContext(ctx, `WITH decision AS (
  SELECT attempt_count < $4 OR EXISTS (
    SELECT 1 FROM sync.sync_commit_plans WHERE run_id=$1 AND project_id=$2) AS retry
@@ -77,9 +97,10 @@ func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code s
      phase=CASE WHEN retry THEN NULL ELSE phase END,
      retry_after=CASE WHEN retry THEN now() + $5::double precision * r.attempt_count * interval '1 second' END,
      finished_at=CASE WHEN NOT retry THEN now() END,
-     error_code=CASE WHEN NOT retry THEN $3 END
+     error_code=CASE WHEN NOT retry THEN $3 END,
+     last_failure_reason=CASE WHEN NOT retry THEN nullif($6,'') END
  FROM decision WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting')`,
-		run, id, code, maxTaskAttempts, p.RetryBackoff.Seconds())
+		run, id, code, maxTaskAttempts, p.RetryBackoff.Seconds(), reason)
 	return err
 }
 
