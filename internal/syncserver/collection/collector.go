@@ -79,8 +79,7 @@ type Collector struct {
 	SetPhase    func(context.Context, uuid.UUID, int64, string) error
 	Publish     func(context.Context, uuid.UUID, int64, Result) error
 	MetadataTTL time.Duration
-	// ProjectBudget 是单个作品从领取到结算的时间上限，零值表示不限制。
-	// 排队等待计入预算，避免慢队列把单作品无限拉长。
+	// ProjectBudget 从首次检查开始，覆盖后续排队、采集和发布。零值表示不限制。
 	ProjectBudget time.Duration
 	// Checkers 是并发检查元数据的数量；AssetWorkers 是共享素材池的并发数。
 	// 两者都只影响本机调度，所有上游请求仍逐个经过共享 RateGate。
@@ -128,24 +127,24 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	c.assetJobs = assetJobs
 	var assetPool sync.WaitGroup
 	for range c.assetWorkerCount() {
-		assetPool.Go(func() { c.assetWorker(roundCtx, assetJobs) })
+		assetPool.Go(func() { c.assetWorker(assetJobs) })
 	}
 
 	// 检查队列：领取后逐条并发检查，结果立即交接，不等待整批返回。
-	claimed := make(chan ProjectTask, c.checkerCount())
-	ready := make(chan ProjectTask, capacity)
+	claimed := make(chan ProjectTask)
+	ready := make(chan ProjectTask)
 	var checkers sync.WaitGroup
 	for range c.checkerCount() {
 		checkers.Go(func() {
 			for task := range claimed {
 				if err := c.check(roundCtx, pg, run, task, ready); err != nil {
 					cancelRound(err)
+					return
 				}
 			}
 		})
 	}
 	var claiming sync.WaitGroup
-	var claimedMu sync.Mutex
 	var claimedIDs []int64
 	claiming.Go(func() {
 		defer close(claimed)
@@ -160,14 +159,13 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			if len(tasks) == 0 {
 				return
 			}
-			for i := range tasks {
-				// 预算从领取后的实际检查开始计时。
-				tasks[i].deadline = c.projectDeadline()
-				claimedMu.Lock()
-				claimedIDs = append(claimedIDs, tasks[i].ProjectID)
-				claimedMu.Unlock()
+			// Claim 已将整批置为检查中，即使投递中途取消也需要回收。
+			for _, task := range tasks {
+				claimedIDs = append(claimedIDs, task.ProjectID)
+			}
+			for _, task := range tasks {
 				select {
-				case claimed <- tasks[i]:
+				case claimed <- task:
 				case <-roundCtx.Done():
 					return
 				}
@@ -184,17 +182,21 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	err := queue.Run(roundCtx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
 		return c.nextTasks(ctx, ready, n)
 	}, func(ctx context.Context, run uuid.UUID, task ProjectTask) error {
-		return pg.settleTaskFailure(ctx, run, task.ProjectID, c.Process(ctx, run, task))
+		err := pg.settleTaskFailure(ctx, run, task.ProjectID, c.Process(ctx, run, task))
+		if err != nil {
+			cancelRound(err)
+		}
+		return err
 	})
+	cancelRound(err)
+	claiming.Wait()
+	checkers.Wait()
 	close(assetJobs)
 	assetPool.Wait()
 	if err != nil {
 		// 中止时仍在检查阶段的作品退回可重领状态；已进入采集的作品沿用恢复流程。
-		claimedMu.Lock()
-		ids := slices.Clone(claimedIDs)
-		claimedMu.Unlock()
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		if releaseErr := pg.releaseChecking(cleanup, run, ids); releaseErr != nil {
+		if releaseErr := pg.releaseChecking(cleanup, run, claimedIDs); releaseErr != nil {
 			err = errors.Join(err, fmt.Errorf("release checked tasks: %w", releaseErr))
 		}
 		cancel()
@@ -264,23 +266,24 @@ func (c Collector) nextTasks(ctx context.Context, ready <-chan ProjectTask, n in
 
 // check 检查一个已领取的作品：能直接结算的当场结算，其余交给作品队列继续采集。
 func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task ProjectTask, ready chan<- ProjectTask) error {
-	result, metadata, state, err := c.inspectTask(ctx, run, task)
+	task.deadline = c.projectDeadline()
+	taskCtx, cancel := withBudget(ctx, task.deadline)
+	defer cancel()
+	result, metadata, state, err := c.inspect(taskCtx, run, task)
 	if err == nil {
 		if metadata == nil {
-			if err = c.Publish(ctx, run, task.ProjectID, result); err == nil {
+			err = c.Publish(taskCtx, run, task.ProjectID, result)
+		} else {
+			task.Metadata, task.checkedState = metadata, &state
+			select {
+			case ready <- task:
 				return nil
+			case <-taskCtx.Done():
+				err = taskCtx.Err()
 			}
-			return pg.settleTaskFailure(ctx, run, task.ProjectID, err)
-		}
-		task.Metadata, task.checkedState = metadata, &state
-		select {
-		case ready <- task:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
 		}
 	}
-	return pg.settleTaskFailure(ctx, run, task.ProjectID, err)
+	return pg.settleTaskFailure(ctx, run, task.ProjectID, budgetError(taskCtx, err))
 }
 
 // projectDeadline 返回本次领取的任务的时间预算截止时间，零值表示不限制。
@@ -301,18 +304,10 @@ func withBudget(ctx context.Context, deadline time.Time) (context.Context, conte
 
 // budgetError 把预算超时换成可识别的错误，其他取消原因保持原样。
 func budgetError(ctx context.Context, err error) error {
-	if errors.Is(context.Cause(ctx), errProjectBudgetExceeded) {
+	if err != nil && errors.Is(context.Cause(ctx), errProjectBudgetExceeded) {
 		return errProjectBudgetExceeded
 	}
 	return err
-}
-
-// inspectTask 在任务预算内做领取后的首次检查。
-func (c Collector) inspectTask(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *CheckedScratchMetadata, ProjectState, error) {
-	taskCtx, cancel := withBudget(ctx, task.deadline)
-	defer cancel()
-	result, metadata, state, err := c.inspect(taskCtx, run, task)
-	return result, metadata, state, budgetError(taskCtx, err)
 }
 
 func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *CheckedScratchMetadata, ProjectState, error) {
@@ -613,6 +608,7 @@ type assetOutcome struct {
 
 // assetJob 是共享素材池的一个任务，group 汇总同一作品的全部素材。
 type assetJob struct {
+	ctx   context.Context
 	key   requestKey
 	repo  string
 	index int
@@ -627,11 +623,14 @@ type assetGroup struct {
 }
 
 // assetWorker 从共享素材池取任务，结果按下标写回所属作品。
-func (c Collector) assetWorker(ctx context.Context, jobs <-chan assetJob) {
+func (c Collector) assetWorker(jobs <-chan assetJob) {
 	for job := range jobs {
 		name := job.group.names[job.index]
-		object, missing, err := c.asset(ctx, job.key, job.repo, name, nil)
-		job.group.outcomes[job.index] = assetOutcome{name: name, object: object, missing: missing, err: err}
+		out := assetOutcome{name: name, err: job.ctx.Err()}
+		if out.err == nil {
+			out.object, out.missing, out.err = c.asset(job.ctx, job.key, job.repo, name, nil)
+		}
+		job.group.outcomes[job.index] = out
 		if job.group.pending.Add(-1) == 0 {
 			close(job.group.done)
 		}
@@ -642,31 +641,30 @@ func (c Collector) assetWorker(ctx context.Context, jobs <-chan assetJob) {
 // 单轮内素材进全轮共享池；直接调用 Process 时退回作品内固定并发。
 func (c Collector) assets(ctx context.Context, key requestKey, repo string, names []string) ([]assetOutcome, error) {
 	if c.assetJobs != nil {
-		return c.sharedAssets(ctx, key, repo, names), nil
+		return c.sharedAssets(ctx, key, repo, names)
 	}
 	return c.inlineAssets(ctx, key, repo, names), nil
 }
 
 // sharedAssets 把素材投进共享池并等待同一作品的结果，不中断其他作品的素材。
-func (c Collector) sharedAssets(ctx context.Context, key requestKey, repo string, names []string) []assetOutcome {
+func (c Collector) sharedAssets(ctx context.Context, key requestKey, repo string, names []string) ([]assetOutcome, error) {
 	group := &assetGroup{names: names, outcomes: make([]assetOutcome, len(names)), done: make(chan struct{})}
 	group.pending.Store(int32(len(names)))
 	if len(names) == 0 {
-		close(group.done)
-		return group.outcomes
+		return group.outcomes, ctx.Err()
 	}
 	for i := range names {
 		select {
-		case c.assetJobs <- assetJob{key: key, repo: repo, index: i, group: group}:
+		case c.assetJobs <- assetJob{ctx: ctx, key: key, repo: repo, index: i, group: group}:
 		case <-ctx.Done():
-			return nil
+			return nil, ctx.Err()
 		}
 	}
 	select {
 	case <-group.done:
-		return group.outcomes
+		return group.outcomes, ctx.Err()
 	case <-ctx.Done():
-		return nil
+		return nil, ctx.Err()
 	}
 }
 

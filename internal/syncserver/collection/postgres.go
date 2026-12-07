@@ -154,7 +154,13 @@ func (p Postgres) releaseChecking(ctx context.Context, run uuid.UUID, ids []int6
 }
 
 func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]ProjectTask, error) {
-	rows, err := p.DB.QueryContext(ctx, `
+	// 读完整批编号后再提交，避免取消查询时留下无法回收的已领取作品。
+	tx, err := p.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `
 		UPDATE sync.collection_run_results
 		SET status='collecting', phase='checking', phase_updated_at=now(), retry_after=NULL,
 		    attempt_count=attempt_count+1, started_at=coalesce(started_at,NOW())
@@ -179,7 +185,13 @@ func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]Projec
 		}
 		tasks = append(tasks, task)
 	}
-	return tasks, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return tasks, nil
 }
 
 func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64) (map[int64]model.CollectionResultStatus, error) {

@@ -56,7 +56,7 @@ Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号�
 
 上游连接断开、调用超时和 5xx 属于任务级临时故障：元数据、源码、缩略图和素材主备源任一处遇到时，该作品在重试预算内退回 `pending`，只有预算用尽才结算为 `failed`。此时 `error_code` 保留上游码（`UPSTREAM_NETWORK_ERROR` 或 `UPSTREAM_HTTP_<状态码>`），`last_failure_reason` 记去掉前缀的短码（`NETWORK_ERROR`、`HTTP_503`）。明确的结论仍按原规则结算：元数据 404 或非公开记 `inaccessible`，源码 403 记 `PROJECT_FILE_FORBIDDEN`，素材主源与备用源都确认缺件才记缺件。
 
-单作品超出 `-project-time-budget` 时结算为 `failed/COLLECTION_BUDGET_EXCEEDED`，`last_failure_reason` 记 `PROJECT_BUDGET_EXCEEDED`；已有发布计划的作品不丢计划，退回 `pending` 等原编号重放。队列等待计入该预算。
+单作品超出 `-project-time-budget` 时结算为 `failed/COLLECTION_BUDGET_EXCEEDED`，`last_failure_reason` 记 `PROJECT_BUDGET_EXCEEDED`；已有发布计划的作品不丢计划，退回 `pending` 等原编号重放。预算从首次元数据检查开始，包含此后的排队和发布时间。
 
 本轮因 429 暂停、数据库故障或回执校验失败中止时，已领取但仍在检查阶段的作品退回 `pending` 并按领取次数延后重领；已进入采集的作品沿用上面的恢复流程。暂停到达前已经结算的作品保持原结果，不回退。
 

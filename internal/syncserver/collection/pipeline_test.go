@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -60,6 +61,42 @@ func pipelineCollector(t *testing.T, db *sql.DB, upstream *httptest.Server, arch
  SET status=$3,finished_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, result.Status)
 			return err
 		},
+	}
+}
+
+func TestAbortReleasesWholeClaimedBatch(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	run := seedPipelineRound(t, db, 6)
+	upstream := httptest.NewTLSServer(http.NotFoundHandler())
+	defer upstream.Close()
+	c := pipelineCollector(t, db, upstream, &archiveFixture{})
+	c.Checkers = 2
+	c.State = func(ctx context.Context, _ int64) (ProjectState, error) {
+		<-ctx.Done()
+		return ProjectState{}, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.RunRound(ctx, Postgres{DB: db}, run, 1, 1) }()
+	// 两个检查都在等待，下一批已领取但还不能交接。
+	for {
+		var claimed int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sync.collection_run_results WHERE run_id=$1 AND status='collecting'", run).Scan(&claimed); err != nil {
+			t.Fatal(err)
+		}
+		if claimed == 4 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("round error = %v", err)
+	}
+	var pending int
+	if err := db.QueryRow("SELECT count(*) FROM sync.collection_run_results WHERE run_id=$1 AND status='pending'", run).Scan(&pending); err != nil || pending != 6 {
+		t.Fatalf("pending = %d, error = %v", pending, err)
 	}
 }
 
