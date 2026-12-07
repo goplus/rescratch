@@ -397,3 +397,31 @@ FROM sync.collection_runs r JOIN sync.collection_run_results t USING(run_id) WHE
 		t.Fatalf("unexpected submission after failure: %v", err)
 	}
 }
+
+func TestStageStatsRoute(t *testing.T) {
+	s, h := setup(t)
+	var run api.Run
+	if err := json.Unmarshal(expect(t, h, "POST", api.RunsPath, testScheduler, api.SubmitRequest{Source: "fixed-list", ClientRequestID: "stages", ProjectIDs: []int64{1, 2, 3}}, 202), &run); err != nil {
+		t.Fatal(err)
+	}
+	path := api.RunsPath + "/" + run.RunID.String() + "/stage-stats"
+	expect(t, h, "GET", path, "", nil, 401)
+	expect(t, h, "GET", api.RunsPath+"/"+uuid.NewString()+"/stage-stats", testReader, nil, 404)
+	if got := strings.TrimSpace(string(expect(t, h, "GET", path, testReader, nil, 200))); got != "{}" {
+		t.Fatalf("old rows: %s", got)
+	}
+	_, err := s.DB.Exec(`UPDATE sync.collection_run_results SET stage_stats=CASE project_id
+ WHEN 1 THEN '{"assets":{"samples":2,"totalMs":400,"maxMs":300},"waitGate":{"samples":1,"totalMs":0,"maxMs":0}}'::jsonb
+ WHEN 2 THEN '{"assets":{"samples":1,"totalMs":200,"maxMs":200}}'::jsonb END WHERE run_id=$1`, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]map[string]int
+	if err := json.Unmarshal(expect(t, h, "GET", path, testReader, nil, 200), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string]int{"assets": {"samples": 3, "totalMs": 600, "maxMs": 300}, "waitGate": {"samples": 1, "totalMs": 0, "maxMs": 0}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("aggregate=%v", got)
+	}
+}

@@ -97,7 +97,10 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		if s.UserAgent != "" {
 			req.Header.Set("User-Agent", s.UserAgent)
 		}
-		if err = s.Gate.Wait(ctx); err != nil {
+		_, endGate := measure(ctx, "waitGate")
+		err = s.Gate.Wait(ctx)
+		endGate()
+		if err != nil {
 			return upstreamResponse{}, err
 		}
 		start := time.Now()
@@ -169,12 +172,15 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 			(out.status == http.StatusNotFound && endpoint == model.EndpointMetadata) {
 			return out, nil
 		}
+		_, endRetry := measure(ctx, "waitRetry")
 		timer := time.NewTimer(s.Backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			endRetry()
 			return upstreamResponse{}, ctx.Err()
 		case <-timer.C:
+			endRetry()
 		}
 	}
 	panic("Scratch retry budget was validated")

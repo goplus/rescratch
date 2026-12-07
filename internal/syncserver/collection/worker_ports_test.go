@@ -151,13 +151,24 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 	if err := execute(); err == nil || calls != 1 {
 		t.Fatalf("premature replay: calls=%d err=%v", calls, err)
 	}
-	expireTaskRetry(t, db, run)
+	before := readStages(t, db, run, workerProject)
+	if before.delta["checking"].Samples != 1 || before.delta["uploading"].Samples != 0 || before.delta["publishing"].Samples != 1 || before.delta["settle"].Samples != 1 {
+		t.Fatalf("before replay: %v", before.delta)
+	}
+	if _, err := db.Exec("UPDATE sync.collection_run_results SET retry_since=now()-interval '8 seconds',retry_after=now()-interval '3 seconds' WHERE run_id=$1", run); err != nil {
+		t.Fatal(err)
+	}
 	if err := execute(); err != nil {
 		t.Fatal(err)
 	}
 	readProgress()
 	if status != "complete" || plan || !hasReceipt || !watermark || remote.stateCalls != 1 || calls != 2 {
 		t.Fatalf("after retry: status=%s plan=%v receipt=%v watermark=%v state calls=%d publish calls=%d", status, plan, hasReceipt, watermark, remote.stateCalls, calls)
+	}
+	after := readStages(t, db, run, workerProject)
+	testSample(t, after, "waitRetry", 1, 5000, 5000)
+	if after.delta["publishing"].Samples != 2 || after.delta["settle"].Samples != 2 || after.delta["checking"] != before.delta["checking"] || after.delta["uploading"] != before.delta["uploading"] {
+		t.Fatalf("after replay: %v", after.delta)
 	}
 	var key, commit string
 	err := db.QueryRowContext(t.Context(), `SELECT receipt_json->>'publicationId',commit_id FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&key, &commit)

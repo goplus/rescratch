@@ -98,7 +98,7 @@ func NewHandler(s Service, scheduleToken, readToken string) (http.Handler, error
 		var id, resource string
 		if rest != "" {
 			path := strings.Split(rest[1:], "/")
-			if len(path) > 2 || len(path) == 2 && path[1] != "results" && path[1] != "request-stats" {
+			if len(path) > 2 || len(path) == 2 && path[1] != "results" && path[1] != "request-stats" && path[1] != "stage-stats" {
 				failure(w, 404, "ROUTE_NOT_FOUND", "route not found")
 				return
 			}
@@ -127,6 +127,8 @@ func NewHandler(s Service, scheduleToken, readToken string) (http.Handler, error
 			out, err = s.detail(r.Context(), id)
 		case "results":
 			out, err = s.results(r.Context(), q, id)
+		case "stage-stats":
+			out, err = s.stageStats(r.Context(), id)
 		case "request-stats":
 			out, err = s.stats(r.Context(), id)
 		}

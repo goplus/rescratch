@@ -33,6 +33,9 @@ func NewWorker(db *sql.DB, scratch Scratch, archive Archive, publications Catalo
 	scratch.Audit = w.pg.Audit
 	scratch.RecordThrottle = w.pg.RecordThrottle
 	w.collector = Collector{Scratch: scratch, Archive: archive, State: w.state, Publish: w.publish, MetadataTTL: metadataTTL, SetPhase: w.setPhase}
+	if archive != nil {
+		w.collector.Archive = measuredArchive{archive}
+	}
 	return w
 }
 
@@ -78,11 +81,12 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 	}
 	for _, id := range pending {
 		if _, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results
- SET status='collecting',phase='publishing',phase_updated_at=now(),retry_after=NULL,attempt_count=attempt_count+1
+ SET status='collecting',phase='publishing',phase_updated_at=now(),`+claimRetryStats+`,attempt_count=attempt_count+1
  WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id); err != nil {
 			return err
 		}
-		err := w.replay(ctx, run, id)
+		taskCtx := context.WithValue(ctx, statsKey{}, new(stageStats))
+		err := w.replay(taskCtx, run, id)
 		if err == nil {
 			continue
 		}
@@ -90,7 +94,7 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 		if errors.As(err, &pause) {
 			return errors.Join(err, w.pg.recordPause(ctx, run, pause.ResumeAt))
 		}
-		if settleErr := w.pg.settleTaskFailure(ctx, run, id, err); settleErr != nil {
+		if settleErr := w.pg.settleTaskFailure(taskCtx, run, id, err); settleErr != nil {
 			return settleErr
 		}
 	}

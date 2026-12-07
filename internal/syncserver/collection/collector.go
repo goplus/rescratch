@@ -110,7 +110,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	if c.Scratch.RecordThrottle == nil {
 		c.Scratch.RecordThrottle = pg.RecordThrottle
 	}
-	roundCtx, cancelRound := context.WithCancelCause(ctx)
+	roundCtx, cancelRound := withStageCancellation(ctx)
 	defer cancelRound(nil)
 	var pauseMu sync.Mutex
 	var resumeAt time.Time
@@ -147,7 +147,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 		})
 	}
 	var claiming sync.WaitGroup
-	var claimedIDs []int64
+	claimedStats := make(map[int64]*stageStats)
 	claiming.Go(func() {
 		defer close(claimed)
 		for roundCtx.Err() == nil {
@@ -162,8 +162,10 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 				return
 			}
 			// Claim 已将整批置为检查中，即使投递中途取消也需要回收。
-			for _, task := range tasks {
-				claimedIDs = append(claimedIDs, task.ProjectID)
+			claimedAt := time.Now()
+			for i := range tasks {
+				tasks[i].stats = &stageStats{queued: claimedAt}
+				claimedStats[tasks[i].ProjectID] = tasks[i].stats
 			}
 			for _, task := range tasks {
 				select {
@@ -184,6 +186,8 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	err := queue.Run(roundCtx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
 		return c.nextTasks(ctx, ready, n)
 	}, func(ctx context.Context, run uuid.UUID, task ProjectTask) error {
+		ctx = context.WithValue(ctx, statsKey{}, task.stats)
+		task.stats.finishQueue(stageEnd(ctx))
 		err := pg.settleTaskFailure(ctx, run, task.ProjectID, c.Process(ctx, run, task))
 		if err != nil {
 			cancelRound(err)
@@ -205,7 +209,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	if err != nil {
 		// 中止时仍在检查阶段的作品退回可重领状态；已进入采集的作品沿用恢复流程。
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		if releaseErr := pg.releaseChecking(cleanup, run, claimedIDs); releaseErr != nil {
+		if releaseErr := pg.releaseChecking(cleanup, run, claimedStats, stageEnd(roundCtx)); releaseErr != nil {
 			err = errors.Join(err, fmt.Errorf("release checked tasks: %w", releaseErr))
 		}
 		cancel()
@@ -268,6 +272,8 @@ func (c Collector) nextTasks(ctx context.Context, ready <-chan ProjectTask, n in
 
 // check 检查一个已领取的作品：能直接结算的当场结算，其余交给作品队列继续采集。
 func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task ProjectTask, ready chan<- ProjectTask) error {
+	ctx = context.WithValue(ctx, statsKey{}, task.stats)
+	task.stats.finishQueue(stageEnd(ctx))
 	task.deadline = c.projectDeadline()
 	taskCtx, cancel := withBudget(ctx, task.deadline)
 	defer cancel()
@@ -277,10 +283,13 @@ func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task P
 			err = c.Publish(taskCtx, run, task.ProjectID, result)
 		} else {
 			task.Metadata, task.checkedState = metadata, &state
+			task.stats.queued = time.Now()
+			task.stats.queueDeadline = task.deadline
 			select {
 			case ready <- task:
 				return nil
 			case <-taskCtx.Done():
+				task.stats.finishQueue(stageEnd(ctx))
 				err = taskCtx.Err()
 			}
 		}
@@ -313,6 +322,8 @@ func budgetError(ctx context.Context, err error) error {
 }
 
 func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *CheckedScratchMetadata, ProjectState, error) {
+	ctx, end := measure(ctx, "checking")
+	defer end()
 	state, err := c.State(ctx, task.ProjectID)
 	if err != nil {
 		return Result{}, nil, state, err
@@ -415,7 +426,9 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 			return err
 		}
 	}
-	data, source, assets, err := c.source(ctx, key, metadata, state, r)
+	downloadCtx, endDownload := measure(ctx, "downloading")
+	defer endDownload()
+	data, source, assets, err := c.source(downloadCtx, key, metadata, state, r)
 	if err != nil || r.Status != "" {
 		return err
 	}
@@ -452,6 +465,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 			return nil
 		}
 	}
+	endDownload()
 	if c.SetPhase != nil {
 		if err := c.SetPhase(ctx, key.run, key.project, "uploading"); err != nil {
 			return err
@@ -499,7 +513,8 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 	if r.Thumbnail.SHA256 == "" || !sameModified(state.ThumbnailModified, r.Modified) {
 		r.Thumbnail = Object{}
 		id := strconv.FormatInt(key.project, 10)
-		out, err := c.Scratch.get(ctx, key, model.EndpointThumbnail, "project:"+id,
+		thumbCtx, endThumb := measure(ctx, "downloading")
+		out, err := c.Scratch.get(thumbCtx, key, model.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(c.Scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", func(data []byte) string {
 				// 上游按内容而不是扩展名返回，PNG 与 WebP 都要接受。
 				if _, err := scratch.CheckThumbnail(data); err != nil {
@@ -507,6 +522,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 				}
 				return ""
 			})
+		endThumb()
 		if err != nil {
 			return err
 		}
@@ -620,22 +636,25 @@ type assetJob struct {
 type assetGroup struct {
 	names    []string
 	outcomes []assetOutcome
-	pending  atomic.Int32
-	done     chan struct{}
+	pending  sync.WaitGroup
+	queued   time.Time
+	taken    []atomic.Bool
 }
 
 // assetWorker 从共享素材池取任务，结果按下标写回所属作品。
 func (c Collector) assetWorker(jobs <-chan assetJob) {
 	for job := range jobs {
+		if !job.group.taken[job.index].CompareAndSwap(false, true) {
+			continue
+		}
+		statsFrom(job.ctx).add("waitQueue", elapsedWithinBudget(job.ctx, job.group.queued, stageEnd(job.ctx)))
 		name := job.group.names[job.index]
 		out := assetOutcome{name: name, err: job.ctx.Err()}
 		if out.err == nil {
 			out.object, out.missing, out.err = c.asset(job.ctx, job.key, job.repo, name, nil)
 		}
 		job.group.outcomes[job.index] = out
-		if job.group.pending.Add(-1) == 0 {
-			close(job.group.done)
-		}
+		job.group.pending.Done()
 	}
 }
 
@@ -650,24 +669,32 @@ func (c Collector) assets(ctx context.Context, key requestKey, repo string, name
 
 // sharedAssets 把素材投进共享池并等待同一作品的结果，不中断其他作品的素材。
 func (c Collector) sharedAssets(ctx context.Context, key requestKey, repo string, names []string) ([]assetOutcome, error) {
-	group := &assetGroup{names: names, outcomes: make([]assetOutcome, len(names)), done: make(chan struct{})}
-	group.pending.Store(int32(len(names)))
-	if len(names) == 0 {
-		return group.outcomes, ctx.Err()
-	}
+	group := &assetGroup{names: names, outcomes: make([]assetOutcome, len(names)), taken: make([]atomic.Bool, len(names)), queued: time.Now()}
+	group.pending.Add(len(names))
+	// 取消时结清尚未开始的素材；已被线程领取的素材自行结束并交回计时结果。
+	stop := context.AfterFunc(ctx, func() {
+		elapsed := elapsedWithinBudget(ctx, group.queued, stageEnd(ctx))
+		for i := range names {
+			if group.taken[i].CompareAndSwap(false, true) {
+				statsFrom(ctx).add("waitQueue", elapsed)
+				group.pending.Done()
+			}
+		}
+	})
+	defer stop()
+send:
 	for i := range names {
 		select {
 		case c.assetJobs <- assetJob{ctx: ctx, key: key, repo: repo, index: i, group: group}:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			break send
 		}
 	}
-	select {
-	case <-group.done:
-		return group.outcomes, ctx.Err()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	group.pending.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	return group.outcomes, nil
 }
 
 // inlineAssets 在作品内以固定并发处理素材，供不经过 RunRound 的直接调用使用。
@@ -696,6 +723,12 @@ func (c Collector) inlineAssets(ctx context.Context, key requestKey, repo string
 }
 
 func (c Collector) asset(ctx context.Context, key requestKey, repo, name string, expected *Object) (Object, model.MissingAssetReason, error) {
+	// 按已保存摘要补传时，此次检查与获取属于发布重放；实际写入仍单独计时。
+	if expected == nil {
+		var end func()
+		ctx, end = measure(ctx, "assets")
+		defer end()
+	}
 	digest := name[:32]
 	object, ok, err := c.Archive.Check(ctx, repo, "md5", digest)
 	if err != nil || ok && (expected == nil || object == *expected) {
