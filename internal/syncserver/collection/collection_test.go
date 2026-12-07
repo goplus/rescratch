@@ -325,7 +325,12 @@ func TestCollectorOffline(t *testing.T) {
 						task.Metadata.observedAt = time.Now().Add(-2 * collector.MetadataTTL)
 					}
 				}
-				if err := collector.Process(t.Context(), run, task); err != nil {
+				err := collector.Process(t.Context(), run, task)
+				if scenario == "archive-unavailable" || scenario == "asset-upload-unavailable" {
+					if !errors.Is(err, errArchiveUnavailable) {
+						t.Fatalf("expected retryable storage error, got %v", err)
+					}
+				} else if err != nil {
 					t.Fatal(err)
 				}
 				requestsMu.Lock()
@@ -360,8 +365,7 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("existing project without source returned 404: %+v, %v", result, endpoints)
 				}
 			case "asset-upload-unavailable":
-				if result.Status != model.CollectionResultFailed || result.ErrorCode != "ASSET_UNCONFIRMED" || !result.KeepPendingSource ||
-					len(result.Missing) != 0 || len(result.Files) != 1 || !bytes.Equal(archive.sha[result.Source.SHA256], raw) ||
+				if result.Status != "" || !bytes.Equal(archive.sha[objectOf(raw).SHA256], raw) ||
 					endpoints["asset"] != 1 || endpoints["backup"] != 0 {
 					t.Fatalf("unavailable asset upload: %+v, requests = %v", result, endpoints)
 				}
@@ -395,8 +399,7 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("thumbnail-only repair: %+v, %v", result, endpoints)
 				}
 			case "archive-unavailable":
-				if result.Status != model.CollectionResultFailed || result.ErrorCode != "ARCHIVE_UNAVAILABLE" ||
-					collector.Archive.(*unavailableArchive).checks != 2 || len(audit) != 1 {
+				if result.Status != "" || collector.Archive.(*unavailableArchive).checks != 1 || len(audit) != 1 {
 					t.Fatalf("archive pre-inspection failure: %+v, requests = %v", result, endpoints)
 				}
 			case "sb2-json":

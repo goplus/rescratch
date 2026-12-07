@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/model"
 )
@@ -15,7 +16,7 @@ import (
 func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte) (bool, error) {
 	var p catalog.Publication
 	if err := json.Unmarshal(body, &p); err != nil {
-		return false, err
+		return false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "INVALID_PUBLICATION_PLAN", Cause: err}
 	}
 	restore := func(want *catalog.Object, load func() ([]byte, error)) (bool, error) {
 		got, ok, err := w.archive.Check(ctx, p.RepoID, "sha256", want.SHA256)

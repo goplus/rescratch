@@ -81,9 +81,9 @@ func (q *Queue) SubmitBatch(ctx context.Context, runID uuid.UUID, tasks []Projec
 | 记录 | 错误码 |
 | --- | --- |
 | 单次上游请求 `request_attempts.error_code` | `UPSTREAM_HTTP_<状态码>`、`UPSTREAM_NETWORK_ERROR`、`UPSTREAM_RESPONSE_TOO_LARGE`、`INVALID_METADATA`、`EMPTY_PROJECT_FILE`、`ASSET_HASH_MISMATCH`、`INVALID_THUMBNAIL`。 |
-| 项目结算 `collection_run_results.error_code` | `PUBLIC_STATUS_UNCONFIRMED`、`PROJECT_FILE_FORBIDDEN`、`PROJECT_FILE_UNAVAILABLE`、`INVALID_PROJECT_FILE`、`INVALID_ASSET_REFERENCE`、`ARCHIVE_UNAVAILABLE`、`ASSET_UNCONFIRMED`、`THUMBNAIL_UNAVAILABLE`。 |
+| 项目结算 `collection_run_results.error_code` | 采集结果包括 `PUBLIC_STATUS_UNCONFIRMED`、`PROJECT_FILE_FORBIDDEN`、`PROJECT_FILE_UNAVAILABLE`、`INVALID_PROJECT_FILE`、`INVALID_ASSET_REFERENCE`、`ARCHIVE_UNAVAILABLE`、`ASSET_UNCONFIRMED`、`THUMBNAIL_UNAVAILABLE`。任务恢复可能返回 `NO_PROGRESS`、`INVALID_PUBLICATION_PLAN` 或 `PUBLICATION_RECEIPT_MISMATCH`。归档拒绝时记录服务错误码，未约定的 HTTP 响应使用 `ARCHIVE_HTTP_<状态码>`。 |
 
-归档预检无法确认对象，或确认源码可用前遇到 Storage 暂态故障时，当前项目记 `failed/ARCHIVE_UNAVAILABLE`。源码已确认可用后，素材查询、下载或归档遇到暂态故障，且素材状态无法确认时记 `failed/ASSET_UNCONFIRMED`，按第 4 节交接可复用源码。Storage 协议错误、持久化错误和上下文取消可中止轮次。
+归档预检、读取或写入遇到暂态故障时，按第 4 节重试。没有发布计划的作品在第三次领取仍遇到归档暂态故障时结算为 `failed/ARCHIVE_UNAVAILABLE`。源码已保存、上游素材仍无法确认时记 `failed/ASSET_UNCONFIRMED`，按第 4 节保留待补源码。
 
 采集进程共用限速入口。同一波 429 只降速一次，降速写入轮次控制事件，调节后的请求间隔最多为 10 秒，低于该速率的初始配置继续使用自身间隔。仅处理 429 和 503 的 `Retry-After`，接受 24 小时以内的等待值。无效或超出上限的头部按普通上游失败处理。有效等待超过 10 分钟时中止本轮执行，保留未终态任务，递增 `pause_count` 并在 `pause` 控制事件中记录 `resume_at`。若多个在途响应均要求停轮，记录其中最晚的恢复时间。恢复入口须等待至该时间。
 
@@ -238,9 +238,9 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 | 任务级 | 单个作品的 4xx/5xx、归档 5xx、连接断开、调用超时 | 按尝试次数延后重领，其余作品继续 |
 | 明确拒绝 | `403`、`REF_CONFLICT`、无效作品 ID | 直接结算终态，不重试 |
 
-任务级失败退回收 `pending` 时写入 `retry_after`，间隔为 5 秒乘以已尝试次数。领取次数达到 3 次后结算为 `failed`，原因码取最后一次失败的类别。已保存发布计划的作品不结算失败，保留原编号持续重放。
+任务等待重试时退回 `pending`，清空执行阶段，间隔为 5 秒乘以已尝试次数。无计划的任务在第三次领取仍失败时结算为 `failed`。已保存计划且发布结果未知时，保留原编号和请求，到 `retry_after` 再次重放。明确拒绝或回执不匹配时只结算当前作品。发布和补传对象的认证失败共用三次预算。
 
-没有进展的在途作品按 `started_at` 与最近一次请求时间判定，10 分 45 秒后回收：领取次数未用尽的退回 `pending`，用尽的结算为 `failed/NO_PROGRESS`。有发布计划的作品只按原计划重放，不参与这项回收。
+恢复时，Sync 取首次领取时间、最近阶段更新时间、最近一次请求完成时间三者的最晚值。无发布计划且超过 10 分 45 秒没有进展时，领取次数未用尽的任务退回 `pending`，用尽的结算为 `failed/NO_PROGRESS`。旧任务缺少阶段更新时间时使用另外两项。
 
 ### 素材暂态失败
 

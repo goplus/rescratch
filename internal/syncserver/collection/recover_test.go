@@ -12,7 +12,7 @@ func TestRecoverOrphansResetsStaleAndFailsExhausted(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	run := uuid.New()
 	if _, err := db.Exec(`INSERT INTO sync.collection_runs(run_id,config_path,status,started_at,configured_project_count,requested_rps,worker_count)
- VALUES($1,'test','running',now(),4,1,1)`, run); err != nil {
+ VALUES($1,'test','running',now(),6,1,1)`, run); err != nil {
 		t.Fatal(err)
 	}
 	seed := func(project int64, status string, attempts int, started time.Time) {
@@ -27,8 +27,17 @@ func TestRecoverOrphansResetsStaleAndFailsExhausted(t *testing.T) {
 	seed(2, "collecting", maxNoProgressAttempts, stale)
 	seed(3, "collecting", 1, time.Now())
 	seed(4, "pending", 1, stale)
+	seed(5, "collecting", maxNoProgressAttempts, stale)
+	seed(6, "collecting", maxNoProgressAttempts, stale)
+	if _, err := db.Exec(`INSERT INTO sync.request_attempts(run_id,project_id,endpoint_kind,target_identifier,requested_at,duration_ms,succeeded)
+ VALUES($1,5,'project_file','5',now()-interval '10 minutes 50 seconds',30000,true)`, run); err != nil {
+		t.Fatal(err)
+	}
 
 	worker := newTestWorker(db, Scratch{}, nil, nil)
+	if err := worker.setPhase(t.Context(), run, 6, "downloading"); err != nil {
+		t.Fatal(err)
+	}
 	if err := worker.recoverOrphans(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +64,11 @@ func TestRecoverOrphansResetsStaleAndFailsExhausted(t *testing.T) {
 	}
 	if status, _, _ := read(4); status != "pending" {
 		t.Fatalf("pending task changed: status=%s", status)
+	}
+	for _, project := range []int64{5, 6} {
+		if status, _, finished := read(project); status != "collecting" || finished {
+			t.Fatalf("project %d with recent progress: status=%s finished=%v", project, status, finished)
+		}
 	}
 	var code string
 	if err := db.QueryRow(`SELECT coalesce(error_code,'') FROM sync.collection_run_results WHERE run_id=$1 AND project_id=2`, run).Scan(&code); err != nil {

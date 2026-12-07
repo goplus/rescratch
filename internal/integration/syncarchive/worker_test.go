@@ -141,6 +141,9 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 		t.Fatalf("Git Server did not accept the original publication: %+v %v", accepted, err)
 	}
 	requests := upstream.Load()
+	if _, err := db.ExecContext(ctx, "UPDATE sync.collection_run_results SET retry_after=now() WHERE run_id=$1", run); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `ALTER TABLE sync.collection_run_results ADD CONSTRAINT fail_settlement CHECK(receipt_json IS NULL)`); err != nil {
 		t.Fatal(err)
 	}

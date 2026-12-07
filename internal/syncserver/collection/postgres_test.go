@@ -152,9 +152,8 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 				len(result.Files) != 1 || result.Files[0].Object != objectOf(source)) {
 				return fmt.Errorf("unexpected Worker result: %+v", result)
 			}
-			if id == 1 && scenario == "truncated Storage response" &&
-				(result.Status != model.CollectionResultFailed || result.ErrorCode != "ARCHIVE_UNAVAILABLE" || result.KeepPendingSource) {
-				return fmt.Errorf("unexpected Storage failure result: %+v", result)
+			if id == 1 && scenario == "truncated Storage response" {
+				return errors.New("storage failure unexpectedly published")
 			}
 			if id == 2 && scenario == "publication failure" {
 				return publishErr
@@ -183,6 +182,7 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			fmt.Fprint(w, "{")
 		}))
 		defer server.Close()
+		p.RetryBackoff = time.Hour
 		collector.Archive = interruptedCheckArchive{
 			Archive: collector.Archive,
 			http:    HTTPArchive{Client: server.Client(), BaseURL: server.URL, Token: "test-token"},
@@ -196,6 +196,29 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 		capacity = -1
 	}
 	err = collector.RunRound(ctx, p, run, capacity, 1)
+	if scenario == "truncated Storage response" {
+		for claim := 1; claim < maxTaskAttempts; claim++ {
+			if err == nil {
+				t.Fatal("finished before the retry budget was exhausted")
+			}
+			var waiting, otherComplete bool
+			if err := p.DB.QueryRowContext(ctx, `SELECT
+ status='pending' AND phase IS NULL AND attempt_count=$2 AND retry_after>now(),
+ (SELECT status='complete' FROM sync.collection_run_results WHERE run_id=$1 AND project_id=2)
+ FROM sync.collection_run_results WHERE run_id=$1 AND project_id=1`, run, claim).Scan(&waiting, &otherComplete); err != nil {
+				t.Fatal(err)
+			}
+			if !waiting || !otherComplete {
+				t.Fatalf("after claim %d: waiting=%v other complete=%v", claim, waiting, otherComplete)
+			}
+			expireTaskRetry(t, p.DB, run)
+			err = collector.RunRound(ctx, p, run, capacity, 1)
+		}
+		var code string
+		if readErr := p.DB.QueryRowContext(ctx, "SELECT error_code FROM sync.collection_run_results WHERE run_id=$1 AND project_id=1", run).Scan(&code); readErr != nil || code != "ARCHIVE_UNAVAILABLE" {
+			t.Fatalf("exhausted storage retries: code=%s err=%v", code, readErr)
+		}
+	}
 	wantRun, wantTask := model.CollectionRunStatusSucceeded, model.CollectionResultComplete
 	wantFirst, wantAttempts := model.CollectionResultInaccessible, 3
 	var pause *RetryAfterError
@@ -223,7 +246,7 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 		}
 		if scenario == "truncated Storage response" {
 			wantFirst = model.CollectionResultFailed
-			wantAttempts = 4
+			wantAttempts = 8
 		}
 	}
 	statuses, err := p.Statuses(ctx, run, []int64{1, 2, 3})

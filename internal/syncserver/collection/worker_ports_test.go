@@ -22,11 +22,15 @@ import (
 
 const workerProject int64 = 382035329
 
-// newTestWorker 使用一秒退避，避免同一轮内立刻重复领取失败任务。
 func newTestWorker(db *sql.DB, scratch Scratch, archive Archive, remote Catalog) *Worker {
-	worker := NewWorker(db, scratch, archive, remote, time.Hour)
-	worker.pg.RetryBackoff = time.Second
-	return worker
+	return NewWorker(db, scratch, archive, remote, time.Hour)
+}
+
+func expireTaskRetry(t *testing.T, db *sql.DB, run uuid.UUID) {
+	t.Helper()
+	if _, err := db.Exec("UPDATE sync.collection_run_results SET retry_after=now() WHERE run_id=$1 AND retry_after IS NOT NULL", run); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type workerCatalog struct {
@@ -140,7 +144,13 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 	if status != "pending" || !plan || hasReceipt || watermark {
 		t.Fatalf("before retry: status=%s plan=%v receipt=%v watermark=%v", status, plan, hasReceipt, watermark)
 	}
-	time.Sleep(1200 * time.Millisecond)
+	if _, err := db.Exec("UPDATE sync.collection_run_results SET retry_after=now()+interval '1 hour' WHERE run_id=$1", run); err != nil {
+		t.Fatal(err)
+	}
+	if err := execute(); err == nil || calls != 1 {
+		t.Fatalf("premature replay: calls=%d err=%v", calls, err)
+	}
+	expireTaskRetry(t, db, run)
 	if err := execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -291,9 +301,11 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 				last = 2
 			}
 			for attempt := 1; attempt <= last; attempt++ {
-				time.Sleep(2500 * time.Millisecond)
+				if attempt > 1 {
+					expireTaskRetry(t, db, run)
+				}
 				err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1)
-				if attempt == last && err != nil {
+				if (attempt == last) != (err == nil) {
 					t.Fatalf("attempt %d: %v", attempt, err)
 				}
 				var status, code string
@@ -316,6 +328,70 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 			}
 			if tc.atState && calls != 0 || !tc.atState && calls != last {
 				t.Fatalf("publish calls = %d for %d attempts", calls, last)
+			}
+		})
+	}
+}
+
+type repairAuthArchive struct{ Archive }
+
+func (a repairAuthArchive) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
+	if repo == "scratch-1" {
+		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Authentication, Code: "UNAUTHENTICATED"}
+	}
+	return a.Archive.Check(ctx, repo, algorithm, digest)
+}
+
+func TestWorkerIsolatesRejectedPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode string
+		attempts int
+	}{
+		{"unprocessable publication", &catalog.ResponseError{Status: http.StatusUnprocessableEntity}, "ARCHIVE_HTTP_422", 1},
+		{"receipt for another project", nil, "PUBLICATION_RECEIPT_MISMATCH", 1},
+		{"repair authentication", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "UNAUTHENTICATED", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, run, scratch, archive, remote := workerWithPorts(t)
+			if _, err := db.Exec(`INSERT INTO sync.collection_run_results(run_id,project_id,status)
+ VALUES($1,1,'collecting')`, run); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO sync.sync_commit_plans(run_id,project_id,repo_id,operation_id,publication_id,request,publication)
+ VALUES($1,1,'scratch-1','fixed','fixed',$2,'{}')`, run, `{"repoId":"scratch-1","observedAt":"2026-01-01T00:00:00Z","result":"error","collectionStatus":"failed","metadata":{"id":1,"public":true},"metrics":{},"rawMetadata":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":4}}`); err != nil {
+				t.Fatal(err)
+			}
+			remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+				if id == 1 {
+					return catalog.Receipt{ProjectID: workerProject, PublicationID: key, RepoID: "scratch-1", Status: "failed"}, tc.err
+				}
+				var p catalog.Publication
+				if err := json.Unmarshal(body, &p); err != nil {
+					return catalog.Receipt{}, err
+				}
+				return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
+					ObservationID: new(int64(7)), VersionID: &p.Source.SHA256, CommitID: &p.Snapshot.CommitID}, nil
+			}
+			for attempt := 1; attempt <= tc.attempts; attempt++ {
+				err := newTestWorker(db, scratch, repairAuthArchive{archive}, remote).Run(t.Context(), run, 1, 1)
+				if (err == nil) != (attempt == tc.attempts) {
+					t.Fatalf("attempt %d: %v", attempt, err)
+				}
+				var otherStatus string
+				if err := db.QueryRow("SELECT status FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2", run, workerProject).Scan(&otherStatus); err != nil || otherStatus != "complete" {
+					t.Fatalf("other project: status=%s err=%v", otherStatus, err)
+				}
+				expireTaskRetry(t, db, run)
+			}
+			var status, code string
+			var attempts int
+			if err := db.QueryRow(`SELECT status,error_code,attempt_count FROM sync.collection_run_results WHERE run_id=$1 AND project_id=1`, run).Scan(&status, &code, &attempts); err != nil {
+				t.Fatal(err)
+			}
+			if status != "failed" || code != tc.wantCode || attempts != tc.attempts {
+				t.Fatalf("rejected plan: status=%s code=%s attempts=%d", status, code, attempts)
 			}
 		})
 	}

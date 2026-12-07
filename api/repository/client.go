@@ -60,7 +60,7 @@ func closeSmallResponse(body io.ReadCloser) {
 
 func (a RepositoryClient) request(ctx context.Context, method, repo, path, contentType, md5 string, body []byte) (*http.Response, error) {
 	if !repositoryID.MatchString(repo) {
-		return nil, errors.New("invalid Storage request configuration")
+		return nil, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "INVALID_ARGUMENT", Cause: errors.New("invalid Storage repository ID")}
 	}
 	return a.ServiceRequest(ctx, method, "/internal/v1/repos/"+repo+path, contentType, md5, body)
 }
@@ -145,11 +145,11 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 		return Object{}, false, fmt.Errorf("%w: read object check response: %w", ErrUnavailable, err)
 	}
 	if len(data) > maxCheckResponseBytes {
-		return Object{}, false, errors.New("Storage object check response exceeds read limit")
+		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("Storage object check response exceeds read limit")}
 	}
 	var result ObjectCheckResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return Object{}, false, errors.New("invalid Storage object check response")
+		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("invalid Storage object check response")}
 	}
 	if len(result.Available) == 1 && len(result.Missing) == 0 {
 		item := result.Available[0]
@@ -161,7 +161,7 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 	if len(result.Available) == 0 && len(result.Missing) == 1 && result.Missing[0] == want {
 		return Object{}, false, nil
 	}
-	return Object{}, false, errors.New("unexpected Storage object check result")
+	return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("unexpected Storage object check result")}
 }
 
 func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte, bool, error) {
@@ -188,7 +188,7 @@ func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte
 		return nil, false, fmt.Errorf("%w: read object response: %w", ErrUnavailable, err)
 	}
 	if int64(len(data)) > a.MaxObjectBytes {
-		return nil, false, errors.New("Storage object exceeds read limit")
+		return nil, false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_TOO_LARGE", Cause: errors.New("Storage object exceeds read limit")}
 	}
 	return data, true, nil
 }
