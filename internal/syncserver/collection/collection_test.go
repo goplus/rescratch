@@ -100,9 +100,9 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 	}
 }
 
-type testGate struct{ attempted int }
+type testGate struct{ attempted atomic.Int64 }
 
-func (g *testGate) Wait(context.Context) error                                    { g.attempted++; return nil }
+func (g *testGate) Wait(context.Context) error                                    { g.attempted.Add(1); return nil }
 func (*testGate) Observe(model.RequestAttempt, time.Duration) *model.ControlEvent { return nil }
 
 type archiveFixture struct {
@@ -317,6 +317,7 @@ func TestCollectorOffline(t *testing.T) {
 			}))
 			defer server.Close()
 			var audit []model.RequestAttempt
+			var auditMu sync.Mutex
 			var result Result
 			var state ProjectState
 			stateCalls := 0
@@ -326,7 +327,12 @@ func TestCollectorOffline(t *testing.T) {
 					MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
 					ProjectHost: "127.0.0.1",
 					BackupURL:   server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
-					Audit: func(_ context.Context, a model.RequestAttempt) error { audit = append(audit, a); return nil }},
+					Audit: func(_ context.Context, a model.RequestAttempt) error {
+						auditMu.Lock()
+						defer auditMu.Unlock()
+						audit = append(audit, a)
+						return nil
+					}},
 				Archive: archive, MetadataTTL: time.Minute,
 				State: func(_ context.Context, id int64) (ProjectState, error) {
 					stateCalls++
@@ -517,8 +523,8 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("upstream failure not classified: %v", lastErr)
 				}
 			}
-			if gate.attempted != len(audit) {
-				t.Fatalf("gate count = %d, audit count = %d", gate.attempted, len(audit))
+			if attempts := gate.attempted.Load(); attempts != int64(len(audit)) {
+				t.Fatalf("gate count = %d, audit count = %d", attempts, len(audit))
 			}
 			audited, _ := json.Marshal(audit)
 			if bytes.Contains(audited, []byte("token-never-persisted")) || bytes.Contains(result.Metadata, []byte("token-never-persisted")) {
