@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 const workerProject int64 = 382035329
@@ -82,13 +82,13 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, Scratch, *archiveFixture
 	sourceObject := objectOf(source)
 	thumb := []byte("existing thumbnail")
 	thumbObject := objectOf(thumb)
-	file := model.RepositoryFile{Path: "project.json", SHA256: sourceObject.SHA256, Size: sourceObject.Size}
+	file := archiveapi.RepositoryFile{Path: "project.json", SHA256: sourceObject.SHA256, Size: sourceObject.Size}
 	modified := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	state := catalog.State{
 		ProjectID: workerProject, Exists: true, RepoID: "existing-repo", ThumbnailModified: &modified,
 		Thumbnail: &catalog.Object{SHA256: thumbObject.SHA256, Size: thumbObject.Size},
 		Current: &catalog.Version{CommitID: "existing-commit", Modified: &modified, Complete: true,
-			Source: catalog.Source{RepositoryFile: file, Format: model.ProjectFormatScratch3JSON}, Files: []model.RepositoryFile{file}},
+			Source: catalog.Source{RepositoryFile: file, Format: archiveapi.ProjectFormatScratch3JSON}, Files: []archiveapi.RepositoryFile{file}},
 	}
 	archive := &archiveFixture{sha: map[string][]byte{file.SHA256: source, thumbObject.SHA256: thumb}}
 	return db, run, scratch, archive, &workerCatalog{state: state}
@@ -112,7 +112,7 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 		if err := json.Unmarshal(body, &p); err != nil {
 			return catalog.Receipt{}, err
 		}
-		if id != workerProject || key == "" || p.Status != model.CollectionResultComplete ||
+		if id != workerProject || key == "" || p.Status != archiveapi.CollectionResultComplete ||
 			p.Snapshot == nil || p.Snapshot.Kind != "reuse" || p.Snapshot.CommitID != remote.state.Current.CommitID ||
 			p.RawMetadata == nil || p.RawMetadata.Size == 0 || objectOf(archive.sha[p.RawMetadata.SHA256]) != Object(*p.RawMetadata) {
 			return catalog.Receipt{}, fmt.Errorf("unexpected publication for project %d: %s", id, body)
@@ -188,18 +188,18 @@ func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 			t.Fatalf("unexpected error observation request: %s", body)
 		}
 		return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
-			ObservationID: new(int64(7)), PublishedAt: p.ObservedAt, MissingAssets: []model.MissingAsset{}}, nil
+			ObservationID: new(int64(7)), PublishedAt: p.ObservedAt, MissingAssets: []archiveapi.MissingAsset{}}, nil
 	}
 	source := remote.state.Current.Source
-	missing := model.MissingAsset{MD5Ext: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg", Reason: model.MissingAssetReasonMissing}
+	missing := archiveapi.MissingAsset{MD5Ext: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg", Reason: archiveapi.MissingAssetReasonMissing}
 	result := Result{
 		RepoID:            remote.state.RepoID,
-		Status:            model.CollectionResultFailed,
+		Status:            archiveapi.CollectionResultFailed,
 		ErrorCode:         "ASSET_UNCONFIRMED",
 		ObservedAt:        time.Now().UTC(),
 		Modified:          remote.state.Current.Modified,
 		Source:            File{Path: source.Path, Object: Object{SHA256: source.SHA256, Size: source.Size}},
-		Missing:           []model.MissingAsset{missing},
+		Missing:           []archiveapi.MissingAsset{missing},
 		KeepPendingSource: true,
 	}
 	worker := newTestWorker(db, scratch, archive, remote)

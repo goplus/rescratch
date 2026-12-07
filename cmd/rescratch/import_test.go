@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/catalog"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/gitserver"
@@ -25,7 +26,6 @@ import (
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/gitserver/web"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 // A Scratch importer uses the same publication and public read paths as Sync,
@@ -63,13 +63,13 @@ func TestImportWithoutSync(t *testing.T) {
 	defer server.Close()
 
 	dir := t.TempDir()
-	stage := func(path, content string) model.RepositoryFile {
+	stage := func(path, content string) archiveapi.RepositoryFile {
 		t.Helper()
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 		if err := os.WriteFile(filepath.Join(dir, digest), []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return model.RepositoryFile{Path: path, SHA256: digest, Size: int64(len(content))}
+		return archiveapi.RepositoryFile{Path: path, SHA256: digest, Size: int64(len(content))}
 	}
 	assetData := "<svg/>"
 	asset := stage(fmt.Sprintf("%x.svg", md5.Sum([]byte(assetData))), assetData)
@@ -80,7 +80,7 @@ func TestImportWithoutSync(t *testing.T) {
 		Metrics:  &catalog.Metrics{Views: new(int64(12))},
 		Source:   &catalog.Source{Format: "scratch3_json", RepositoryFile: source},
 		Assets:   []catalog.Asset{{MD5Ext: asset.Path, Status: "ok", Object: &catalog.Object{SHA256: asset.SHA256, Size: asset.Size}}},
-		Snapshot: &catalog.Snapshot{Kind: "replace", Files: []model.RepositoryFile{source, asset}},
+		Snapshot: &catalog.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{source, asset}},
 	}
 	body, err := json.Marshal(p)
 	if err != nil {

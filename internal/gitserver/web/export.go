@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	pack "github.com/goplus/rescratch/internal/gitserver/export"
+	pack "github.com/goplus/rescratch/internal/archive/export"
 )
 
 // ExportReader 必须在一个读视图中固定内容身份、文件引用及缺件，随后结束查询。

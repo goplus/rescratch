@@ -15,17 +15,17 @@ import (
 	"strings"
 
 	"github.com/gofrs/flock"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/repository"
-	"github.com/goplus/rescratch/model"
 	"github.com/spf13/pflag"
 )
 
 const workingState = ".rescratch/worktree.json"
 
 type repoWorktree struct {
-	Repo   string                 `json:"repoId"`
-	Commit *string                `json:"commitId"`
-	Files  []model.RepositoryFile `json:"files"`
+	Repo   string                      `json:"repoId"`
+	Commit *string                     `json:"commitId"`
+	Files  []archiveapi.RepositoryFile `json:"files"`
 }
 
 func (w *repoWorktree) save(ctx context.Context) error {
@@ -92,8 +92,8 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		tree := repoWorktree{Repo: repo, Files: []model.RepositoryFile{}}
-		var files []model.RepositoryFile
+		tree := repoWorktree{Repo: repo, Files: []archiveapi.RepositoryFile{}}
+		var files []archiveapi.RepositoryFile
 		if head != nil {
 			files, err = client.Files(ctx, repo, *head)
 			if err != nil {
@@ -201,8 +201,8 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	return err
 }
 
-func workingFiles() ([]model.RepositoryFile, error) {
-	files := []model.RepositoryFile{}
+func workingFiles() ([]archiveapi.RepositoryFile, error) {
+	files := []archiveapi.RepositoryFile{}
 	err := fs.WalkDir(os.DirFS("."), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || path == "." {
 			return err
@@ -235,22 +235,22 @@ func workingFiles() ([]model.RepositoryFile, error) {
 		if closeErr != nil {
 			return closeErr
 		}
-		files = append(files, model.RepositoryFile{Path: path, SHA256: fmt.Sprintf("%x", h.Sum(nil)), Size: n})
+		files = append(files, archiveapi.RepositoryFile{Path: path, SHA256: fmt.Sprintf("%x", h.Sum(nil)), Size: n})
 		return nil
 	})
-	slices.SortFunc(files, func(a, b model.RepositoryFile) int { return strings.Compare(a.Path, b.Path) })
+	slices.SortFunc(files, func(a, b archiveapi.RepositoryFile) int { return strings.Compare(a.Path, b.Path) })
 	return files, err
 }
 
-func fileIndex(files []model.RepositoryFile) map[string]model.RepositoryFile {
-	index := make(map[string]model.RepositoryFile, len(files))
+func fileIndex(files []archiveapi.RepositoryFile) map[string]archiveapi.RepositoryFile {
+	index := make(map[string]archiveapi.RepositoryFile, len(files))
 	for _, f := range files {
 		index[f.Path] = f
 	}
 	return index
 }
 
-func printFileChanges(out io.Writer, base, local []model.RepositoryFile) error {
+func printFileChanges(out io.Writer, base, local []archiveapi.RepositoryFile) error {
 	old, current := fileIndex(base), fileIndex(local)
 	for _, f := range local {
 		flag := "M"
@@ -273,7 +273,7 @@ func printFileChanges(out io.Writer, base, local []model.RepositoryFile) error {
 	return nil
 }
 
-func pushRepository(ctx context.Context, client repository.RepositoryClient, w *repoWorktree, files []model.RepositoryFile, message string, out io.Writer) error {
+func pushRepository(ctx context.Context, client repository.RepositoryClient, w *repoWorktree, files []archiveapi.RepositoryFile, message string, out io.Writer) error {
 	for _, f := range files {
 		_, ok, err := client.Check(ctx, w.Repo, "sha256", f.SHA256)
 		if err != nil {

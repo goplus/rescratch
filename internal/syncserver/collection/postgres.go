@@ -13,8 +13,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/model"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/lib/pq"
 )
 
@@ -224,7 +225,7 @@ func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]Projec
 	return tasks, nil
 }
 
-func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64) (map[int64]model.CollectionResultStatus, error) {
+func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64) (map[int64]archiveapi.CollectionResultStatus, error) {
 	rows, err := p.DB.QueryContext(ctx, `
 		SELECT project_id,status FROM sync.collection_run_results
 		WHERE run_id=$1 AND project_id=ANY($2::bigint[])`, run, pq.Array(projects))
@@ -232,10 +233,10 @@ func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64)
 		return nil, err
 	}
 	defer rows.Close()
-	statuses := make(map[int64]model.CollectionResultStatus, len(projects))
+	statuses := make(map[int64]archiveapi.CollectionResultStatus, len(projects))
 	for rows.Next() {
 		var project int64
-		var status model.CollectionResultStatus
+		var status archiveapi.CollectionResultStatus
 		if err := rows.Scan(&project, &status); err != nil {
 			return nil, err
 		}
@@ -244,7 +245,7 @@ func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64)
 	return statuses, rows.Err()
 }
 
-func (p Postgres) Audit(ctx context.Context, a model.RequestAttempt) error {
+func (p Postgres) Audit(ctx context.Context, a runmodel.RequestAttempt) error {
 	_, err := p.DB.ExecContext(ctx, `
 		INSERT INTO sync.request_attempts (run_id,project_id,endpoint_kind,target_identifier,requested_at,
 			first_byte_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded)
@@ -253,7 +254,7 @@ func (p Postgres) Audit(ctx context.Context, a model.RequestAttempt) error {
 	return err
 }
 
-func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event model.ControlEvent) error {
+func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event runmodel.ControlEvent) error {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -267,8 +268,8 @@ func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event model
 
 func (p Postgres) recordPause(ctx context.Context, run uuid.UUID, resumeAt time.Time) error {
 	resumeAt = resumeAt.UTC()
-	data, err := json.Marshal(model.ControlEvent{
-		At: time.Now().UTC(), Action: model.ControlActionPause, Reason: "UPSTREAM_RETRY_AFTER", ResumeAt: &resumeAt,
+	data, err := json.Marshal(runmodel.ControlEvent{
+		At: time.Now().UTC(), Action: runmodel.ControlActionPause, Reason: "UPSTREAM_RETRY_AFTER", ResumeAt: &resumeAt,
 	})
 	if err != nil {
 		return err

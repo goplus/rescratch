@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/goplus/rescratch/model"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	archive "github.com/goplus/rescratch/internal/archive"
 )
 
 func TestObservationCollectionFacts(t *testing.T) {
@@ -20,7 +21,7 @@ INSERT INTO mirror.observations (run_id,project_id,observed_at,result) VALUES (m
 SET CONSTRAINTS ALL IMMEDIATE;`)
 	execSQL(t, ctx, tx, migrationSQL(t, "006_service_boundaries.sql"))
 
-	var observation model.Observation
+	var observation archive.Observation
 	var missing []byte
 	if err := tx.QueryRowContext(ctx, "SELECT collection_status, missing_assets FROM mirror.observations").Scan(&observation.CollectionStatus, &missing); err != nil {
 		t.Fatal(err)
@@ -30,20 +31,20 @@ SET CONSTRAINTS ALL IMMEDIATE;`)
 	}
 	err := tx.QueryRowContext(ctx, `INSERT INTO mirror.observations (project_id,observed_at,result,collection_status,missing_assets)
 VALUES (382035329,now(),'error',$1,'[]') RETURNING collection_status, missing_assets`,
-		model.ObservationCollectionFailed).Scan(&observation.CollectionStatus, &missing)
+		archive.ObservationCollectionFailed).Scan(&observation.CollectionStatus, &missing)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(missing, &observation.MissingAssets); err != nil {
 		t.Fatal(err)
 	}
-	if observation.CollectionStatus == nil || *observation.CollectionStatus != model.ObservationCollectionFailed {
+	if observation.CollectionStatus == nil || *observation.CollectionStatus != archive.ObservationCollectionFailed {
 		t.Fatal("expected the observation to retain its terminal status")
 	}
 	if observation.MissingAssets == nil || len(*observation.MissingAssets) != 0 {
 		t.Fatal("expected a known empty list of missing assets")
 	}
-	for _, status := range []model.CollectionResultStatus{model.CollectionResultPending, model.CollectionResultCollecting} {
+	for _, status := range []archiveapi.CollectionResultStatus{archiveapi.CollectionResultPending, archiveapi.CollectionResultCollecting} {
 		execSQL(t, ctx, tx, "SAVEPOINT invalid_status")
 		_, err := tx.ExecContext(ctx, `INSERT INTO mirror.observations (project_id,observed_at,result,collection_status)
 VALUES (382035329,now(),'error',$1)`, status)

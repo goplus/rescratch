@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/goplus/rescratch/internal/archive/blob"
+	"github.com/goplus/rescratch/internal/archive/postgres"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,18 +49,18 @@ type pacedBackend struct {
 	content []byte
 }
 
-func (b pacedBackend) put(ctx context.Context, key, stagedFile string) error {
+func (b pacedBackend) Put(ctx context.Context, key, stagedFile string) error {
 	timer := time.NewTimer(150 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		return b.objectBackend.put(ctx, key, stagedFile)
+		return b.objectBackend.Put(ctx, key, stagedFile)
 	}
 }
 
-func (b pacedBackend) open(ctx context.Context, _ string, _ int64) (io.ReadCloser, error) {
+func (b pacedBackend) Open(ctx context.Context, _ string, _ int64) (io.ReadCloser, error) {
 	return io.NopCloser(&pacedReader{ctx: ctx, content: b.content}), nil
 }
 
@@ -67,13 +69,13 @@ func TestStorageTransfersOutliveServerDeadlines(t *testing.T) {
 	if _, err := snapshots.CreateRepository(t.Context(), "demo"); err != nil {
 		t.Fatal(err)
 	}
-	objects, err := OpenLocalObjects(snapshots, t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = objects.Close() })
+	t.Cleanup(func() { _ = backend.Close() })
 	content := []byte("slow-transfer")
-	objects.backend = pacedBackend{objectBackend: objects.backend, content: content}
+	objects := postgres.NewObjects(snapshots, pacedBackend{objectBackend: backend, content: content})
 	const token = "test-service-token"
 	handler := &storageHTTP{
 		objects: objects, access: repohttp.NewAccess(map[string]string{"repository": token}, []string{"demo"}, nil),

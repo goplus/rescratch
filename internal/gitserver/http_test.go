@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/catalog"
 	service "github.com/goplus/rescratch/internal/gitserver/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
@@ -195,9 +195,9 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	base := CatalogPrefix + ids[0]
 	url := base + "/publications/first"
 	source := []byte(`{"targets":[]}`)
-	file := model.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(source)), Size: int64(len(source))}
+	file := archiveapi.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(source)), Size: int64(len(source))}
 	meta := catalog.Metadata{ID: id, Public: new(true), Title: new("initial")}
-	p := catalog.Publication{ObservedAt: time.Now().UTC().Truncate(time.Microsecond), Result: "ok", Status: "complete", RepoID: repo, Metadata: &meta, Metrics: &catalog.Metrics{Views: new(int64(12))}, Source: &catalog.Source{RepositoryFile: file, Format: "scratch3_json"}, Snapshot: &catalog.Snapshot{Kind: "replace", Files: []model.RepositoryFile{file}}}
+	p := catalog.Publication{ObservedAt: time.Now().UTC().Truncate(time.Microsecond), Result: "ok", Status: "complete", RepoID: repo, Metadata: &meta, Metrics: &catalog.Metrics{Views: new(int64(12))}, Source: &catalog.Source{RepositoryFile: file, Format: "scratch3_json"}, Snapshot: &catalog.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{file}}}
 	body, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	// A new source, followed by a return to the first one, is two switches.
 	original := p.Source
 	next := []byte(`{"targets":[{}]}`)
-	nextFile := model.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(next)), Size: int64(len(next))}
+	nextFile := archiveapi.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(next)), Size: int64(len(next))}
 	send("PUT", storage.InternalPrefix+repo+"/objects/"+nextFile.SHA256, "sync-token", next, "application/octet-stream", 201)
 	publish := func(key string, want int) catalog.Receipt {
 		t.Helper()
@@ -273,11 +273,11 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	}
 	p.Source = &catalog.Source{RepositoryFile: nextFile, Format: original.Format}
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
-	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []model.RepositoryFile{nextFile}}
+	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{nextFile}}
 	second := publish("second", 201)
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
 	p.Source = original
-	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []model.RepositoryFile{file}}
+	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{file}}
 	publish("stale-head", 409)
 	p.Snapshot.ExpectedHead = second.CommitID
 	reverted := publish("revert", 201)
@@ -300,7 +300,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	assetBytes := []byte("asset")
 	md := fmt.Sprintf("%x", md5.Sum(assetBytes))
 	sha := fmt.Sprintf("%x", sha256.Sum256(assetBytes))
-	assetFile := model.RepositoryFile{Path: md + ".svg", SHA256: sha, Size: int64(len(assetBytes))}
+	assetFile := archiveapi.RepositoryFile{Path: md + ".svg", SHA256: sha, Size: int64(len(assetBytes))}
 	p.ObservedAt = p.ObservedAt.Add(6 * time.Second)
 	p.Source = original
 	p.Status = "partial"
@@ -327,7 +327,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	p.Status = "complete"
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
 	p.Assets = []catalog.Asset{{MD5Ext: assetFile.Path, Status: "ok", Object: &catalog.Object{SHA256: sha, Size: assetFile.Size}}}
-	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []model.RepositoryFile{file, assetFile}}
+	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{file, assetFile}}
 	repaired := publish("repair", 201)
 	if repaired.FilesComplete == nil || !*repaired.FilesComplete || *repaired.VersionID != *partial.VersionID || *repaired.CommitID == *partial.CommitID || repaired.HistoryID != nil {
 		t.Fatalf("repair receipt: %+v", repaired)

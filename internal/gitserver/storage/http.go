@@ -13,9 +13,10 @@ import (
 	"sync"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/repository"
+	"github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/gitserver/repohttp"
-	"github.com/goplus/rescratch/model"
 )
 
 const InternalPrefix = "/internal/v1/repos/"
@@ -28,7 +29,7 @@ func ValidateHandlerConfig(token string, repositories []string) error {
 		return fmt.Errorf("%w: RESCRATCH_STORAGE_TOKEN must be set and contain no whitespace", ErrInvalidArgument)
 	}
 	for _, repoID := range repositories {
-		if !identifierPattern.MatchString(repoID) {
+		if !ValidIdentifier(repoID) {
 			return fmt.Errorf("%w: invalid repository ID %q in -storage-repos", ErrInvalidArgument, repoID)
 		}
 	}
@@ -90,7 +91,7 @@ func (h *storageHTTP) handle(operation repohttp.Operation, endpoint repositoryEn
 			return
 		}
 		repoID := r.PathValue("repoId")
-		if !identifierPattern.MatchString(repoID) {
+		if !ValidIdentifier(repoID) {
 			WriteHTTPError(w, ErrInvalidArgument)
 			return
 		}
@@ -136,7 +137,7 @@ func (h *storageHTTP) create(w http.ResponseWriter, r *http.Request, repoID, _ s
 	if r.ContentLength != 0 {
 		return ErrInvalidArgument
 	}
-	created, err := h.objects.snapshots.CreateRepository(r.Context(), repoID)
+	created, err := h.objects.Snapshots().CreateRepository(r.Context(), repoID)
 	if err != nil {
 		return err
 	}
@@ -149,7 +150,7 @@ func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID, call
 	if !repohttp.ReadJSON(w, r, &body) {
 		return ErrInvalidArgument
 	}
-	result, err := h.objects.checkScoped(r.Context(), repoID, body.Objects, h.access.Repositories(), h.access.NumberedPrefix(caller))
+	result, err := h.objects.CheckScoped(r.Context(), repoID, body.Objects, h.access.Repositories(), h.access.NumberedPrefix(caller))
 	if err != nil {
 		return err
 	}
@@ -161,7 +162,7 @@ func (h *storageHTTP) upload(w http.ResponseWriter, r *http.Request, repoID, _ s
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	md5Header := r.Header.Values("X-Content-MD5")
 	if contentType != "application/octet-stream" || r.ContentLength < 0 ||
-		(len(md5Header) != 0 && (len(md5Header) != 1 || !md5Pattern.MatchString(md5Header[0]))) {
+		(len(md5Header) != 0 && (len(md5Header) != 1 || !postgres.ValidMD5(md5Header[0]))) {
 		return ErrInvalidArgument
 	}
 	controller := http.NewResponseController(w)
@@ -199,7 +200,7 @@ func (r *uploadReader) Read(p []byte) (int, error) {
 }
 
 func (h *storageHTTP) head(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
-	head, err := h.objects.snapshots.MainHead(r.Context(), repoID)
+	head, err := h.objects.Snapshots().MainHead(r.Context(), repoID)
 	if err != nil {
 		return err
 	}
@@ -214,9 +215,9 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID, _ s
 	}
 	var parentField json.RawMessage
 	switch {
-	case body.Mode == model.CommitModeMain && body.ParentCommitID == nil:
+	case body.Mode == archiveapi.CommitModeMain && body.ParentCommitID == nil:
 		parentField = body.ExpectedHead
-	case body.Mode == model.CommitModeDetached && body.ExpectedHead == nil:
+	case body.Mode == archiveapi.CommitModeDetached && body.ExpectedHead == nil:
 		parentField = body.ParentCommitID
 	default:
 		return ErrInvalidArgument
@@ -225,14 +226,14 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID, _ s
 	if body.Files == nil || json.Unmarshal(parentField, &request.ParentCommitID) != nil {
 		return ErrInvalidArgument
 	}
-	request.Files = make([]model.RepositoryFile, 0, len(body.Files))
+	request.Files = make([]archiveapi.RepositoryFile, 0, len(body.Files))
 	for _, file := range body.Files {
 		if file.Size == nil {
 			return ErrInvalidArgument
 		}
-		request.Files = append(request.Files, model.RepositoryFile{Path: file.Path, SHA256: file.SHA256, Size: *file.Size})
+		request.Files = append(request.Files, archiveapi.RepositoryFile{Path: file.Path, SHA256: file.SHA256, Size: *file.Size})
 	}
-	receipt, created, err := h.objects.snapshots.Commit(r.Context(), repoID, r.PathValue("operationId"), request)
+	receipt, created, err := h.objects.Snapshots().Commit(r.Context(), repoID, r.PathValue("operationId"), request)
 	if err != nil {
 		return err
 	}
@@ -241,11 +242,11 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID, _ s
 }
 
 func (h *storageHTTP) files(w http.ResponseWriter, r *http.Request, repoID, _ string) error {
-	files, err := h.objects.snapshots.ListFiles(r.Context(), repoID, r.PathValue("commitId"))
+	files, err := h.objects.Snapshots().ListFiles(r.Context(), repoID, r.PathValue("commitId"))
 	if err != nil {
 		return err
 	}
-	repohttp.WriteJSON(w, http.StatusOK, map[string][]model.RepositoryFile{"files": files})
+	repohttp.WriteJSON(w, http.StatusOK, map[string][]archiveapi.RepositoryFile{"files": files})
 	return nil
 }
 

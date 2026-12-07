@@ -13,8 +13,8 @@ import (
 	"regexp"
 	"strings"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/model"
 )
 
 type RepositoryClient struct {
@@ -143,7 +143,7 @@ func (a RepositoryClient) EnsureRepo(ctx context.Context, repo string) error {
 }
 
 func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
-	want := ObjectQuery{Algorithm: model.HashAlgorithm(algorithm), Digest: digest}
+	want := ObjectQuery{Algorithm: archiveapi.HashAlgorithm(algorithm), Digest: digest}
 	body, err := json.Marshal(ObjectCheckRequest{Objects: []ObjectQuery{want}})
 	if err != nil {
 		return Object{}, false, err

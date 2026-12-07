@@ -8,7 +8,7 @@ import (
 
 	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/model"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 // repairObjects restores references from the saved publication. Upstream may have
@@ -77,7 +77,7 @@ func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte)
 	}
 	return restore(w.collector.Archive, p.Thumbnail, func() ([]byte, error) {
 		id := strconv.FormatInt(key.project, 10)
-		out, err := scratch.get(ctx, key, model.EndpointThumbnail, "project:"+id,
+		out, err := scratch.get(ctx, key, runmodel.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", nil)
 		if out.code != "" {
 			return nil, err

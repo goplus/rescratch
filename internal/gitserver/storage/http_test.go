@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,17 +18,25 @@ import (
 	"testing"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	repositorytest "github.com/goplus/rescratch/api/repository/testdata"
+	"github.com/goplus/rescratch/internal/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
+	"github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/gitserver/repohttp"
-	"github.com/goplus/rescratch/model"
+	"github.com/goplus/rescratch/internal/testpostgres"
 )
+
+type objectBackend = archive.Backend
+
+func newSnapshotTestDB(t *testing.T) *sql.DB { return testpostgres.New(t, "../../../migrations") }
 
 type checkBackend struct {
 	objectBackend
 	checkObject func(context.Context, string, int64) error
 }
 
-func (b checkBackend) check(ctx context.Context, key string, size int64) error {
+func (b checkBackend) Check(ctx context.Context, key string, size int64) error {
 	return b.checkObject(ctx, key, size)
 }
 
@@ -35,7 +44,8 @@ func TestLocalStorageHTTP(t *testing.T) {
 	db := newSnapshotTestDB(t)
 	snapshots := NewSnapshots(db)
 	dir := t.TempDir()
-	objects, err := OpenLocalObjects(snapshots, dir)
+	backend, err := blob.OpenLocal(dir)
+	objects := postgres.NewObjects(snapshots, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,15 +99,15 @@ func TestLocalStorageHTTP(t *testing.T) {
 		}
 		return body
 	}
-	fixture := func(name string) (model.RepositoryFile, []byte) {
+	fixture := func(name string) (archiveapi.RepositoryFile, []byte) {
 		t.Helper()
 		raw, err := os.ReadFile(filepath.Join("../../../testdata/m1/storage", name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return model.RepositoryFile{Path: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Size: int64(len(raw))}, raw
+		return archiveapi.RepositoryFile{Path: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Size: int64(len(raw))}, raw
 	}
-	commit := func(operation string, head *string, files []model.RepositoryFile, status int) Receipt {
+	commit := func(operation string, head *string, files []archiveapi.RepositoryFile, status int) Receipt {
 		t.Helper()
 		w := send("PUT", "generic/operations/"+operation, jsonBody(map[string]any{
 			"mode": "main", "expectedHead": head, "files": files,
@@ -156,15 +166,15 @@ func TestLocalStorageHTTP(t *testing.T) {
 	}
 	send("GET", "generic/objects/"+binary.SHA256, nil, 404)
 	upload("generic", binary.SHA256, md5Digest, binaryBytes, 201)
-	originalFiles := []model.RepositoryFile{binary, oldFile}
+	originalFiles := []archiveapi.RepositoryFile{binary, oldFile}
 	first := commit("first", nil, originalFiles, 201)
 	upload("generic", newFile.SHA256, "", newBytes, 201)
 	newFile.Path = oldFile.Path
-	second := commit("second", &first.CommitID, []model.RepositoryFile{newFile}, 201)
+	second := commit("second", &first.CommitID, []archiveapi.RepositoryFile{newFile}, 201)
 	if first.CommitID == "" || first.CommitID == second.CommitID {
 		t.Fatal("commit identifiers are missing or reused")
 	}
-	if replay := commit("first", nil, []model.RepositoryFile{oldFile, binary}, 200); !bytes.Equal(jsonBody(first), jsonBody(replay)) {
+	if replay := commit("first", nil, []archiveapi.RepositoryFile{oldFile, binary}, 200); !bytes.Equal(jsonBody(first), jsonBody(replay)) {
 		t.Fatalf("replayed receipt changed: %+v", replay)
 	}
 
@@ -236,7 +246,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	}
 	send("GET", commitFile(second.CommitID, binary.Path), nil, 404)
 	files := send("GET", "generic/commits/"+first.CommitID+"/files", nil, 200)
-	if !bytes.Equal(bytes.TrimSpace(files.Body.Bytes()), jsonBody(map[string][]model.RepositoryFile{"files": {oldFile, binary}})) {
+	if !bytes.Equal(bytes.TrimSpace(files.Body.Bytes()), jsonBody(map[string][]archiveapi.RepositoryFile{"files": {oldFile, binary}})) {
 		t.Fatalf("old manifest: %s", files.Body)
 	}
 
@@ -273,7 +283,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	send("PUT", "source", nil, 201)
 	send("PUT", "target", nil, 201)
 	upload("source", binary.SHA256, md5Digest, binaryBytes, 201)
-	check := jsonBody(map[string][]ObjectQuery{"objects": {{Algorithm: model.HashAlgorithmMD5, Digest: md5Digest}}})
+	check := jsonBody(map[string][]ObjectQuery{"objects": {{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}}})
 	missing := request(restricted, "POST", "target/objects/check", token, "application/json", "", check, 200)
 	if !strings.Contains(missing.Body.String(), `"available":[]`) || strings.Contains(missing.Body.String(), binary.SHA256) {
 		t.Fatalf("private candidate was disclosed: %s", missing.Body)
@@ -294,8 +304,8 @@ func TestLocalStorageHTTP(t *testing.T) {
 	if err := os.Remove(physical); err != nil {
 		t.Fatal(err)
 	}
-	missingQuery := ObjectQuery{Algorithm: model.HashAlgorithmSHA256, Digest: oldFile.SHA256}
-	availableQuery := ObjectQuery{Algorithm: model.HashAlgorithmMD5, Digest: md5Digest}
+	missingQuery := ObjectQuery{Algorithm: archiveapi.HashAlgorithmSHA256, Digest: oldFile.SHA256}
+	availableQuery := ObjectQuery{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}
 	batch := jsonBody(map[string][]ObjectQuery{"objects": {missingQuery, availableQuery}})
 	checkBatch := func(wantAvailable, wantMissing int) {
 		t.Helper()
@@ -320,7 +330,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	}
 	checkBatch(1, 1)
 	commitBody := jsonBody(map[string]any{
-		"mode": "main", "expectedHead": nil, "files": []model.RepositoryFile{oldFile},
+		"mode": "main", "expectedHead": nil, "files": []archiveapi.RepositoryFile{oldFile},
 	})
 	rejected := send("PUT", "target/operations/repair", commitBody, 409)
 	if !strings.Contains(rejected.Body.String(), "OBJECT_REQUIRED") {
@@ -340,14 +350,13 @@ func TestLocalStorageHTTP(t *testing.T) {
 	}
 
 	const limit = 500 * time.Millisecond
-	timedHandler := (&storageHTTP{
+	timedHTTP := &storageHTTP{
 		objects: objects, access: repohttp.NewAccess(map[string]string{"repository": token}, []string{"target"}, nil),
 		jsonTimeout: limit,
-	}).routes()
-	original := objects.backend
-	defer func() { objects.backend = original }()
+	}
+	original := backend
 	cancelled := false
-	objects.backend = checkBackend{
+	timedHTTP.objects = postgres.NewObjects(snapshots, checkBackend{
 		objectBackend: original,
 		checkObject: func(ctx context.Context, _ string, _ int64) error {
 			deadline, ok := ctx.Deadline()
@@ -358,8 +367,8 @@ func TestLocalStorageHTTP(t *testing.T) {
 			cancelled = errors.Is(ctx.Err(), context.DeadlineExceeded)
 			return ctx.Err()
 		},
-	}
-	timedOut := request(timedHandler, "POST", "target/objects/check", token, "application/json", "", batch, 503)
+	})
+	timedOut := request(timedHTTP.routes(), "POST", "target/objects/check", token, "application/json", "", batch, 503)
 	if !cancelled || !strings.Contains(timedOut.Body.String(), `"code":"STORAGE_UNAVAILABLE"`) {
 		t.Fatalf("expected timeout to cancel backend check and return 503: %s", timedOut.Body)
 	}

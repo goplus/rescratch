@@ -15,21 +15,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/model"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 type RequestGate interface {
 	Wait(context.Context) error
-	Observe(model.RequestAttempt, time.Duration) *model.ControlEvent
+	Observe(runmodel.RequestAttempt, time.Duration) *runmodel.ControlEvent
 }
 
 type Scratch struct {
 	UserAgent                                                  string
 	Client                                                     *http.Client
 	Gate                                                       RequestGate
-	Audit                                                      func(context.Context, model.RequestAttempt) error
-	RecordThrottle                                             func(context.Context, uuid.UUID, model.ControlEvent) error
+	Audit                                                      func(context.Context, runmodel.RequestAttempt) error
+	RecordThrottle                                             func(context.Context, uuid.UUID, runmodel.ControlEvent) error
 	Attempts                                                   int32
 	Backoff                                                    time.Duration
 	MaxBytes                                                   int64
@@ -82,7 +83,7 @@ func (out upstreamResponse) transientFailure() *upstreamFailure {
 	return nil
 }
 
-func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.EndpointKind, target, address string, check func([]byte) string) (upstreamResponse, error) {
+func (s Scratch) get(ctx context.Context, key requestKey, endpoint runmodel.EndpointKind, target, address string, check func([]byte) string) (upstreamResponse, error) {
 	if s.Client == nil || s.Gate == nil || s.Audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
 		return upstreamResponse{}, errors.New("invalid Scratch request configuration")
 	}
@@ -111,7 +112,7 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 		}}))
 		resp, requestErr := client.Do(req)
 		out := upstreamResponse{code: "UPSTREAM_NETWORK_ERROR"}
-		a := model.RequestAttempt{RunID: key.run, ProjectID: key.project, EndpointKind: endpoint,
+		a := runmodel.RequestAttempt{RunID: key.run, ProjectID: key.project, EndpointKind: endpoint,
 			TargetIdentifier: target, RequestedAt: start.UTC(), RetryNumber: retry}
 		var delay time.Duration
 		if requestErr == nil {
@@ -169,7 +170,7 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.Endpoin
 			return upstreamResponse{}, pause
 		}
 		if a.Succeeded || retry+1 == s.Attempts || out.status == http.StatusForbidden ||
-			(out.status == http.StatusNotFound && endpoint == model.EndpointMetadata) {
+			(out.status == http.StatusNotFound && endpoint == runmodel.EndpointMetadata) {
 			return out, nil
 		}
 		_, endRetry := measure(ctx, "waitRetry")
@@ -199,11 +200,11 @@ func retryAfter(value string, now time.Time) time.Duration {
 	return 0
 }
 
-func (s Scratch) metadata(ctx context.Context, key requestKey) (*CheckedScratchMetadata, model.CollectionResultStatus, error) {
+func (s Scratch) metadata(ctx context.Context, key requestKey) (*CheckedScratchMetadata, archiveapi.CollectionResultStatus, error) {
 	var metadata *CheckedScratchMetadata
 	var public bool
 	id := strconv.FormatInt(key.project, 10)
-	out, err := s.get(ctx, key, model.EndpointMetadata, "project:"+id, strings.TrimRight(s.MetadataURL, "/")+"/"+id, func(data []byte) string {
+	out, err := s.get(ctx, key, runmodel.EndpointMetadata, "project:"+id, strings.TrimRight(s.MetadataURL, "/")+"/"+id, func(data []byte) string {
 		var wire struct {
 			metadataSnapshot
 			Token string `json:"project_token"`
@@ -224,13 +225,13 @@ func (s Scratch) metadata(ctx context.Context, key requestKey) (*CheckedScratchM
 		return nil, "", err
 	}
 	if out.status == http.StatusNotFound || (out.code == "" && !public) {
-		return nil, model.CollectionResultInaccessible, nil
+		return nil, archiveapi.CollectionResultInaccessible, nil
 	}
 	if out.code != "" {
 		if transient := out.transientFailure(); transient != nil {
 			return nil, "", transient
 		}
-		return nil, model.CollectionResultFailed, nil
+		return nil, archiveapi.CollectionResultFailed, nil
 	}
 	return metadata, "", nil
 }
@@ -248,7 +249,7 @@ func (s Scratch) project(ctx context.Context, key requestKey, metadata *CheckedS
 	id := strconv.FormatInt(key.project, 10)
 	endpoint := base.JoinPath(id)
 	endpoint.RawQuery = url.Values{"token": {metadata.token}}.Encode()
-	return s.get(ctx, key, model.EndpointProjectFile, "project:"+id, endpoint.String(), func(data []byte) string {
+	return s.get(ctx, key, runmodel.EndpointProjectFile, "project:"+id, endpoint.String(), func(data []byte) string {
 		if len(data) == 0 {
 			return "EMPTY_PROJECT_FILE"
 		}

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goplus/rescratch/model"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 const maxInlineRetryAfter = 10 * time.Minute
@@ -70,21 +70,21 @@ func (g *RateGate) Wait(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (g *RateGate) Observe(attempt model.RequestAttempt, retryAfter time.Duration) *model.ControlEvent {
+func (g *RateGate) Observe(attempt runmodel.RequestAttempt, retryAfter time.Duration) *runmodel.ControlEvent {
 	if attempt.HTTPStatus == nil {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	var event *model.ControlEvent
+	var event *runmodel.ControlEvent
 	if *attempt.HTTPStatus == http.StatusTooManyRequests && attempt.RequestedAt.After(g.throttledAt) &&
 		now.Sub(g.throttledAt) >= g.interval && g.interval < maxThrottleInterval {
 		previous := g.interval
 		g.interval = min(2*g.interval, maxThrottleInterval)
 		g.throttledAt = now
-		event = &model.ControlEvent{
-			At: now.UTC(), Action: model.ControlActionThrottle, Reason: "UPSTREAM_HTTP_429",
+		event = &runmodel.ControlEvent{
+			At: now.UTC(), Action: runmodel.ControlActionThrottle, Reason: "UPSTREAM_HTTP_429",
 			PreviousRPS: float64(time.Second) / float64(previous), NewRPS: float64(time.Second) / float64(g.interval),
 		}
 	}
