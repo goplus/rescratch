@@ -48,6 +48,11 @@ func NewHandler(s Service, scheduleToken, readToken string) (http.Handler, error
 			unauthorized(w)
 			return
 		}
+		if r.URL.Path == api.CollectionResultsPath && r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			failure(w, 405, "METHOD_NOT_ALLOWED", "method not allowed")
+			return
+		}
 		if r.Method == http.MethodPost && !isScheduler {
 			failure(w, 403, "PERMISSION_DENIED", "scheduler permission required")
 			return
@@ -55,6 +60,11 @@ func NewHandler(s Service, scheduleToken, readToken string) (http.Handler, error
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			respond(w, nil, errInvalid)
+			return
+		}
+		if r.URL.Path == api.CollectionResultsPath {
+			out, err := s.collectionResults(r.Context(), q)
+			respond(w, out, err)
 			return
 		}
 		if r.URL.Path == api.RunsPath && r.Method == http.MethodPost {

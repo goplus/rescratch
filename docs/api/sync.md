@@ -42,6 +42,7 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 | `GET /internal/v1/sync/runs` | 按开始时间和轮次编号倒序分页。 |
 | `GET /internal/v1/sync/runs/{runId}` | 返回状态、项目总数、各终态计数、最近阶段计数、控制事件及起止时间，`workerCount` 是本轮实际生效的作品并发，`workerCountPrevious` 只在启动参数替换过旧值时出现。直接提交的列表没有文件摘要，`configSha256` 为 `null`。 |
 | `GET /internal/v1/sync/runs/{runId}/results` | 按作品 ID 升序分页，可按 `status` 筛选。每项包含当轮缺件、最近阶段、适用的错误码及已取得的固定发布回执。 |
+| `GET /internal/v1/sync/collection-results` | 按作品完成时间跨轮次读取四种终态计数和分页明细。参数与响应见[跨轮次采集结果](web/collection-runs.md#跨轮次采集结果)。 |
 | `GET /internal/v1/sync/runs/{runId}/stage-stats` | 返回六类操作和三类等待已提交的样本数、累计毫秒和最长单次毫秒。 |
 | `GET /internal/v1/sync/runs/{runId}/request-stats` | 按实际上游请求汇总次数、错误、重试、流量及耗时；未观测到的分位数为 `null`。 |
 

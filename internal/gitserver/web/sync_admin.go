@@ -31,12 +31,12 @@ func NewSyncReports(endpoint, token string) (*SyncReports, error) {
 	if _, err := NewTokenAuthorizer(token); err != nil {
 		return nil, errors.New("invalid Sync read token configuration: RESCRATCH_SYNC_READ_TOKEN requires 16 to 4096 bytes without spaces, tabs or newlines")
 	}
-	return &SyncReports{baseURL: strings.TrimRight(u.String(), "/") + syncapi.RunsPath, token: token,
+	return &SyncReports{baseURL: strings.TrimRight(u.String(), "/"), token: token,
 		client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
-func (s *SyncReports) get(ctx context.Context, suffix string, q url.Values, result any) error {
-	address := s.baseURL + suffix
+func (s *SyncReports) get(ctx context.Context, path string, q url.Values, result any) error {
+	address := s.baseURL + path
 	if len(q) > 0 {
 		address += "?" + q.Encode()
 	}
@@ -53,7 +53,7 @@ func (s *SyncReports) get(ctx context.Context, suffix string, q url.Values, resu
 	if resp.StatusCode == http.StatusOK {
 		return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(result)
 	}
-	if (resp.StatusCode == http.StatusBadRequest) || (resp.StatusCode == http.StatusNotFound && suffix != "") {
+	if resp.StatusCode == http.StatusBadRequest || (resp.StatusCode == http.StatusNotFound && strings.HasPrefix(path, syncapi.RunsPath+"/")) {
 		var body syncapi.ErrorResponse
 		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil {
 			switch {
@@ -70,18 +70,23 @@ func (s *SyncReports) get(ctx context.Context, suffix string, q url.Values, resu
 }
 
 func (s *SyncReports) ListCollectionRuns(ctx context.Context, q url.Values) (r api.ListCollectionRunsResponse, err error) {
-	err = s.get(ctx, "", q, &r)
+	err = s.get(ctx, syncapi.RunsPath, q, &r)
 	return
 }
 func (s *SyncReports) GetCollectionRun(ctx context.Context, id string) (r api.CollectionRunSummaryResponse, err error) {
-	err = s.get(ctx, "/"+id, nil, &r)
+	err = s.get(ctx, syncapi.RunsPath+"/"+id, nil, &r)
 	return
 }
 func (s *SyncReports) ListCollectionRunResults(ctx context.Context, id string, q url.Values) (r api.ListCollectionRunResultsResponse, err error) {
-	err = s.get(ctx, "/"+id+"/results", q, &r)
+	err = s.get(ctx, syncapi.RunsPath+"/"+id+"/results", q, &r)
 	return
 }
 func (s *SyncReports) GetRunRequestStats(ctx context.Context, id string) (r api.GetRunRequestStatsResponse, err error) {
-	err = s.get(ctx, "/"+id+"/request-stats", nil, &r)
+	err = s.get(ctx, syncapi.RunsPath+"/"+id+"/request-stats", nil, &r)
+	return
+}
+
+func (s *SyncReports) ListCollectionResults(ctx context.Context, q url.Values) (r api.ListCollectionResultsResponse, err error) {
+	err = s.get(ctx, syncapi.CollectionResultsPath, q, &r)
 	return
 }

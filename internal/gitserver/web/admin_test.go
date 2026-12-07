@@ -161,3 +161,63 @@ func TestSyncReportsProxyAndOutage(t *testing.T) {
 		t.Fatalf("readiness depends on Sync: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestPublicCollectionStatus(t *testing.T) {
+	const publicRuns = "/api/v1/collection-runs"
+	detail := publicRuns + "/" + run1
+	reader, _ := historyFixture(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer private-read-token" {
+			t.Error("missing Sync read credential")
+		}
+		const summary = `{"runId":"` + run1 + `","status":"running","configSha256":"internal","controlEvents":[]}`
+		switch r.URL.Path {
+		case syncapi.RunsPath:
+			io.WriteString(w, `{"items":[`+summary+`],"limit":1}`)
+		case syncapi.RunsPath + "/" + run1:
+			io.WriteString(w, summary)
+		case syncapi.RunsPath + "/" + run1 + "/results":
+			if r.URL.Query().Get("status") != "failed" {
+				t.Error("public results must request failures")
+			}
+			io.WriteString(w, `{"items":[{"projectId":42,"status":"failed","receipt":{"commitId":"internal"}}],"limit":1}`)
+		case syncapi.CollectionResultsPath:
+			if r.URL.Query().Get("status") != "failed" {
+				t.Error("public recent results must request failures")
+			}
+			io.WriteString(w, `{"items":[{"projectId":42,"status":"failed"}],"limit":1}`)
+		default:
+			t.Errorf("unexpected Sync request: %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	reports, err := NewSyncReports(upstream.URL, "private-read-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewTokenAuthorizer("public-admin-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHandler(reader, false, WithSyncReports(reports), WithAdminAuthorizer(auth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ path, want string }{
+		{publicRuns + "?limit=1", `"status":"running"`},
+		{detail, `"status":"running"`},
+		{detail + "/results", `"projectId":42`},
+		{"/api/v1/collection-results", `"projectId":42`},
+	} {
+		w := request(t, h, "GET", tt.path)
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, tt.want) || strings.Contains(body, "internal") || strings.Contains(body, "controlEvents") {
+			t.Errorf("GET %s: %d %s", tt.path, w.Code, body)
+		}
+	}
+	assertError(t, request(t, h, "GET", detail+"/results?status=complete"), 400, "INVALID_ARGUMENT")
+	assertError(t, request(t, h, "GET", "/api/v1/collection-results?status=complete"), 400, "INVALID_ARGUMENT")
+	assertError(t, request(t, h, "GET", detail+"/request-stats"), 404, "ROUTE_NOT_FOUND")
+	assertError(t, request(t, h, "GET", "/api/v1/admin/collection-runs/"+run1+"/request-stats"), 401, "UNAUTHENTICATED")
+}

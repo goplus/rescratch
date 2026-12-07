@@ -63,15 +63,23 @@ func canonicalID(s string) bool {
 	return err == nil && id != uuid.Nil && id.String() == s
 }
 
+func reportLimit(q url.Values) (int, error) {
+	if !q.Has("limit") {
+		return 50, nil
+	}
+	raw := q.Get("limit")
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit < 1 || limit > 200 || strconv.Itoa(limit) != raw {
+		return 0, errInvalid
+	}
+	return limit, nil
+}
+
 func pagination(q url.Values, resource, id, status string) (int, cursor, error) {
 	c := cursor{Version: 1, Resource: resource, RunID: id, Status: status}
-	limit := 50
-	if q.Has("limit") {
-		var err error
-		limit, err = strconv.Atoi(q.Get("limit"))
-		if err != nil || limit < 1 || limit > 200 || strconv.Itoa(limit) != q.Get("limit") {
-			return 0, c, errInvalid
-		}
+	limit, err := reportLimit(q)
+	if err != nil {
+		return 0, c, err
 	}
 	if raw := q.Get("marker"); raw != "" {
 		data, err := base64.RawURLEncoding.DecodeString(raw)
