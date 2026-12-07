@@ -173,7 +173,7 @@ func TestClaimAccountsForRetryOnce(t *testing.T) {
 func TestSettleTimingExcludesPendingSourceWrite(t *testing.T) {
 	db, run, _, _, _ := workerWithPorts(t)
 	if _, err := db.Exec(`CREATE FUNCTION delay_pending_source() RETURNS trigger LANGUAGE plpgsql AS $$
- BEGIN NEW.observed_at := clock_timestamp(); PERFORM pg_sleep(0.5); RETURN NEW; END $$;
+ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$;
  CREATE TRIGGER delay_pending_source BEFORE INSERT ON sync.pending_source_retries
  FOR EACH ROW EXECUTE FUNCTION delay_pending_source()`); err != nil {
 		t.Fatal(err)
@@ -188,13 +188,12 @@ func TestSettleTimingExcludesPendingSourceWrite(t *testing.T) {
  SET retry_since=now() WHERE run_id=$1 AND project_id=$2`, run, workerProject); err != nil {
 		t.Fatal(err)
 	}
-	var writeStarted time.Time
-	if err := db.QueryRow(`SELECT observed_at FROM sync.pending_source_retries WHERE project_id=$1`, workerProject).Scan(&writeStarted); err != nil {
-		t.Fatal(err)
+	if elapsed := time.Since(start); elapsed < time.Second {
+		t.Fatalf("settlement took %v, want at least the pending source write delay", elapsed)
 	}
 	sample := readStages(t, db, run, workerProject).delta["settle"]
-	if sample.Samples != 1 || sample.TotalMs > (writeStarted.Sub(start)+10*time.Millisecond).Milliseconds() {
-		t.Fatalf("settle sample = %+v, pending source write started after %v", sample, writeStarted.Sub(start))
+	if sample.Samples != 1 || sample.TotalMs >= time.Second.Milliseconds() {
+		t.Fatalf("settle sample = %+v, want one sample shorter than the pending source write delay", sample)
 	}
 }
 

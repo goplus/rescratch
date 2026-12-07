@@ -317,6 +317,110 @@ func TestWorkerReusesSourceAfterTransientAssetFailure(t *testing.T) {
 	}
 }
 
+type archiveReadCounter struct {
+	Archive
+	reads int
+}
+
+func (a *archiveReadCounter) Read(ctx context.Context, repo, sha string) ([]byte, bool, error) {
+	a.reads++
+	return a.Archive.Read(ctx, repo, sha)
+}
+
+func TestWorkerKeepsVerifiedSourceOnTransientAssetFailure(t *testing.T) {
+	db, run, scratch, archive, remote := workerWithPorts(t)
+	const asset = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg"
+	source := fmt.Appendf(nil, `{"targets":[{"costumes":[{"md5ext":%q}]}]}`, asset)
+	object := objectOf(source)
+	archive.sha[object.SHA256] = source
+	file := model.RepositoryFile{Path: "project.json", SHA256: object.SHA256, Size: object.Size}
+	remote.state.Current.Source.RepositoryFile = file
+	remote.state.Current.Files = []model.RepositoryFile{file}
+	remote.state.Current.Assets = []catalog.Asset{{MD5Ext: asset}}
+	scratch.AssetURL = "https://scratch.invalid/asset"
+	scratch.BackupURL = "https://scratch.invalid/backup"
+	scratch.Client.Transport = stageTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/asset/" + asset + "/get/", "/backup/" + asset + "/get/":
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		default:
+			return workerMetadataTransport{}.RoundTrip(req)
+		}
+	})
+	trackedArchive := &archiveReadCounter{Archive: archive}
+	worker := newTestWorker(db, scratch, trackedArchive, remote)
+	for range 2 {
+		if err := worker.Run(t.Context(), run, 1, 1); err == nil {
+			t.Fatal("worker finished despite retryable asset failure")
+		}
+		expireTaskRetry(t, db, run)
+	}
+	var status string
+	var attempts, assetFailures int
+	var hasPending bool
+	if err := db.QueryRowContext(t.Context(), `SELECT r.status, r.attempt_count,
+ EXISTS(SELECT 1 FROM sync.pending_source_retries WHERE project_id=r.project_id),
+ (SELECT count(*) FROM sync.request_attempts WHERE run_id=r.run_id AND project_id=r.project_id AND http_status=503)
+ FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, run, workerProject).
+		Scan(&status, &attempts, &hasPending, &assetFailures); err != nil {
+		t.Fatal(err)
+	}
+	if status != "pending" || attempts != 2 || assetFailures != 4 || hasPending || trackedArchive.reads != 0 {
+		t.Fatalf("status=%s attempts=%d asset failures=%d pending source=%t archive reads=%d", status, attempts, assetFailures, hasPending, trackedArchive.reads)
+	}
+}
+
+func TestWorkerClearsOnlyMatchingPendingSource(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		change   func(*model.PendingSourceRetry)
+		wantKeep bool
+	}{
+		{name: "matching nullable modified"},
+		{"different archive", func(p *model.PendingSourceRetry) { p.RepoID = "other-repo" }, true},
+		{"different digest", func(p *model.PendingSourceRetry) { p.SourceSHA256 = objectOf([]byte("other source")).SHA256 }, true},
+		{"different modified", func(p *model.PendingSourceRetry) { p.Modified = &p.ObservedAt }, true},
+		{"newer observation", func(p *model.PendingSourceRetry) { p.ObservedAt = p.ObservedAt.Add(2 * time.Second) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, run, scratch, archive, remote := workerWithPorts(t)
+			ctx := t.Context()
+			observedAt := time.Now().UTC()
+			file := remote.state.Current.Source
+			pending := model.PendingSourceRetry{
+				ProjectID: workerProject, RepoID: remote.state.RepoID, SourceSHA256: file.SHA256,
+				ObservedAt: observedAt.Add(-time.Second),
+			}
+			if tc.change != nil {
+				tc.change(&pending)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO sync.pending_source_retries(project_id,repo_id,source_sha256,observed_at,modified)
+ VALUES($1,$2,$3,$4,$5)`, pending.ProjectID, pending.RepoID, pending.SourceSHA256, pending.ObservedAt, pending.Modified); err != nil {
+				t.Fatal(err)
+			}
+			remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
+				return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: remote.state.RepoID, Status: model.CollectionResultComplete,
+					ObservationID: new(int64(1)), VersionID: &file.SHA256, CommitID: &remote.state.Current.CommitID, PublishedAt: observedAt}, nil
+			}
+			result := Result{RepoID: remote.state.RepoID, Status: model.CollectionResultComplete, ObservedAt: observedAt,
+				Source: File{Path: file.Path, Object: Object{SHA256: file.SHA256, Size: file.Size}}, Format: file.Format,
+				ReuseSnapshot: true, CommitID: remote.state.Current.CommitID}
+			if err := newTestWorker(db, scratch, archive, remote).publish(ctx, run, workerProject, result); err != nil {
+				t.Fatal(err)
+			}
+			var status model.CollectionResultStatus
+			var kept bool
+			if err := db.QueryRowContext(ctx, `SELECT status, EXISTS(SELECT 1 FROM sync.pending_source_retries WHERE project_id=$2)
+ FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &kept); err != nil {
+				t.Fatal(err)
+			}
+			if status != model.CollectionResultComplete || kept != tc.wantKeep {
+				t.Fatalf("status=%s kept pending source=%t, want complete and %t", status, kept, tc.wantKeep)
+			}
+		})
+	}
+}
+
 func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

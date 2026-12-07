@@ -493,7 +493,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 	for _, out := range outcomes {
 		if out.err != nil {
 			var upstream *upstreamFailure
-			if errors.As(out.err, &upstream) {
+			if data != nil && errors.As(out.err, &upstream) {
 				upstream.pendingSource = &model.PendingSourceRetry{
 					ProjectID: key.project, RepoID: r.RepoID, SourceSHA256: source.SHA256,
 					ObservedAt: r.ObservedAt, Modified: r.Modified,

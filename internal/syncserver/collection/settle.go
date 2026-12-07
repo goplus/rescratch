@@ -193,7 +193,10 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 		err = savePendingSource(ctx, tx, model.PendingSourceRetry{
 			ProjectID: id, RepoID: repo, SourceSHA256: saved.Source, ObservedAt: saved.ObservedAt, Modified: saved.Modified,
 		})
-	} else if receipt.VersionID != nil || receipt.Status == "inaccessible" {
+	} else if receipt.VersionID != nil {
+		_, err = tx.ExecContext(ctx, `DELETE FROM sync.pending_source_retries WHERE project_id=$1 AND observed_at<=$2
+ AND repo_id=$3 AND source_sha256=$4 AND modified IS NOT DISTINCT FROM $5`, id, saved.ObservedAt, repo, saved.Source, saved.Modified)
+	} else if receipt.Status == "inaccessible" {
 		_, err = tx.ExecContext(ctx, `DELETE FROM sync.pending_source_retries WHERE project_id=$1 AND observed_at<=$2`, id, saved.ObservedAt)
 	}
 	if err != nil {
