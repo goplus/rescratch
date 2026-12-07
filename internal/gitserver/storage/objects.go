@@ -104,31 +104,29 @@ type indexedObject struct {
 	verifiedAt sql.NullTime
 }
 
-// 摘要先行：先用摘要索引收缩到候选物理对象，再核对仓库范围。
-// 把范围条件和摘要条件写进同一个 WHERE 会让计划退化成 repository_objects
-// 全表有序扫描，代价随归档总量线性增长（#75）。
-const reuseScopeFilter = `
-      AND (object.repo_id = $2 OR object.repo_id = ANY($3::text[])
-           OR ($4::boolean AND (substring(object.repo_id FROM $5::text))::numeric <= 9223372036854775807))`
-
-const reuseSHA256SQL = `
+// 两条查询共用参数：$1 摘要、$2 目标仓库、$3 可读仓库、$4 是否允许编号仓库、$5 编号仓库正则。
+const reuseSelect = `
 SELECT repo_id, sha256, blob_id, object_key, byte_size, last_verified_at
 FROM (
     SELECT DISTINCT ON (blob.blob_id)
-           object.repo_id, object.sha256, blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
-    FROM mirror.repository_objects AS object
-    JOIN mirror.blobs AS blob USING (blob_id)
-    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
-      AND object.sha256 = $1` + reuseScopeFilter + `
+           object.repo_id, object.sha256, blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at`
+
+const reuseScopeAndOrder = `
+      AND (object.repo_id = $2 OR object.repo_id = ANY($3::text[])
+           OR ($4::boolean AND (substring(object.repo_id FROM $5::text))::numeric <= 9223372036854775807))
     ORDER BY blob.blob_id, (object.repo_id = $2) DESC, object.repo_id, object.sha256
 ) AS candidates
 ORDER BY (repo_id = $2) DESC, repo_id, sha256, blob_id`
 
-const reuseMD5SQL = `
-SELECT repo_id, sha256, blob_id, object_key, byte_size, last_verified_at
-FROM (
-    SELECT DISTINCT ON (blob.blob_id)
-           object.repo_id, object.sha256, blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
+// SHA-256 可直接定位仓库对象。
+const reuseSHA256SQL = reuseSelect + `
+    FROM mirror.repository_objects AS object
+    JOIN mirror.blobs AS blob USING (blob_id)
+    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
+      AND object.sha256 = $1` + reuseScopeAndOrder
+
+// MD5 分别从两处摘要记录取得候选 blob_id，再查仓库引用，避免跨表 OR 导致整表扫描（#75）。
+const reuseMD5SQL = reuseSelect + `
     FROM (
         SELECT blob_id FROM mirror.blobs
         WHERE blob_kind = 'asset' AND hash_algorithm = 'md5' AND content_hash = $1
@@ -137,17 +135,25 @@ FROM (
     ) AS candidate
     JOIN mirror.blobs AS blob USING (blob_id)
     JOIN mirror.repository_objects AS object USING (blob_id)
-    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'` + reuseScopeFilter + `
-    ORDER BY blob.blob_id, (object.repo_id = $2) DESC, object.repo_id, object.sha256
-) AS candidates
-ORDER BY (repo_id = $2) DESC, repo_id, sha256, blob_id`
+    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'` + reuseScopeAndOrder
+
+func reuseStatement(algorithm model.HashAlgorithm) (string, error) {
+	switch algorithm {
+	case model.HashAlgorithmSHA256:
+		return reuseSHA256SQL, nil
+	case model.HashAlgorithmMD5:
+		return reuseMD5SQL, nil
+	default:
+		return "", ErrInvalidArgument
+	}
+}
 
 func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string, numberedEnabled bool, numberedRegex string) (*AvailableObject, error) {
-	db := s.snapshots.db
-	statement := reuseSHA256SQL
-	if query.Algorithm == model.HashAlgorithmMD5 {
-		statement = reuseMD5SQL
+	statement, err := reuseStatement(query.Algorithm)
+	if err != nil {
+		return nil, err
 	}
+	db := s.snapshots.db
 	rows, err := db.QueryContext(ctx, statement, query.Digest, repoID, pq.Array(readableRepos), numberedEnabled, numberedRegex)
 	if err != nil {
 		return nil, err
