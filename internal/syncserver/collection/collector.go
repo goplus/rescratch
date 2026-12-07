@@ -348,6 +348,9 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 			return err
 		}
 		if out.code != "" {
+			if transient := out.transientFailure(); transient != nil {
+				return transient
+			}
 			r.Status, r.ErrorCode = model.CollectionResultFailed, "THUMBNAIL_UNAVAILABLE"
 			return nil
 		}
@@ -421,6 +424,9 @@ func (c Collector) source(ctx context.Context, key requestKey, metadata *Checked
 		}
 	}
 	if out.code != "" {
+		if transient := out.transientFailure(); transient != nil {
+			return nil, File{}, nil, transient
+		}
 		r.Status, r.ErrorCode = model.CollectionResultFailed, "PROJECT_FILE_UNAVAILABLE"
 		if out.status == http.StatusForbidden {
 			r.ErrorCode = "PROJECT_FILE_FORBIDDEN"
@@ -443,6 +449,7 @@ func (c Collector) asset(ctx context.Context, key requestKey, repo, name string,
 		base string
 	}
 	var confirmed int
+	var transient error
 	reason := model.MissingAssetReasonMissing
 	for _, loc := range []location{{model.EndpointAsset, c.Scratch.AssetURL}, {model.EndpointAssetBackup, c.Scratch.BackupURL}} {
 		out, err := c.Scratch.get(ctx, key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) string {
@@ -454,6 +461,11 @@ func (c Collector) asset(ctx context.Context, key requestKey, repo, name string,
 		if err != nil {
 			return Object{}, "", err
 		}
+		// 临时故障不能当成"确认缺件"：继续试备用源，两侧都不成功时按任务重试。
+		if failure := out.transientFailure(); failure != nil {
+			transient = failure
+			continue
+		}
 		switch {
 		case out.code == "":
 			object = objectOf(out.body)
@@ -464,6 +476,9 @@ func (c Collector) asset(ctx context.Context, key requestKey, repo, name string,
 		case out.code == "UPSTREAM_HTTP_404":
 			confirmed++
 		}
+	}
+	if transient != nil {
+		return Object{}, "", transient
 	}
 	if confirmed == 2 {
 		return Object{}, reason, nil
