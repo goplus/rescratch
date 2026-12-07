@@ -199,7 +199,7 @@ func TestCollectorOffline(t *testing.T) {
 
 	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable",
 		"existing-not-found", "unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only", "asset-upload-unavailable",
-		"truncated-thumbnail", "oversized-thumbnail"} {
+		"truncated-thumbnail", "oversized-thumbnail", "asset-network-error", "project-network-error", "metadata-network-error", "thumbnail-network-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 			archive := &archiveFixture{map[string][]byte{}, map[string]Object{}}
@@ -212,6 +212,10 @@ func TestCollectorOffline(t *testing.T) {
 				assetStatus.Store(http.StatusNotFound)
 			}
 			if scenario == "pending" {
+				// 403 不属于临时故障，也构不成缺件确认，落在 ASSET_UNCONFIRMED。
+				assetStatus.Store(http.StatusForbidden)
+			}
+			if scenario == "asset-network-error" {
 				assetStatus.Store(http.StatusServiceUnavailable)
 			}
 			projectBytes := raw
@@ -228,6 +232,10 @@ func TestCollectorOffline(t *testing.T) {
 				case "metadata":
 					if scenario == "existing-not-found" {
 						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					if scenario == "metadata-network-error" {
+						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
 					id := int64(0)
@@ -247,6 +255,10 @@ func TestCollectorOffline(t *testing.T) {
 					}
 					if scenario == "forbidden" || scenario == "unshared-on-refresh" || scenario == "unconfirmed-on-refresh" {
 						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					if scenario == "project-network-error" {
+						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
 					if scenario == "empty-source" {
@@ -282,6 +294,11 @@ func TestCollectorOffline(t *testing.T) {
 						return
 					}
 					if scenario == "thumbnail" {
+						// 404 是明确结论；临时故障另见 thumbnail-network-error。
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					if scenario == "thumbnail-network-error" {
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
@@ -311,6 +328,7 @@ func TestCollectorOffline(t *testing.T) {
 				},
 				Publish: func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { result = r; return nil },
 			}
+			var lastErr error
 			process := func(id int64) {
 				t.Helper()
 				run := uuid.New()
@@ -326,11 +344,18 @@ func TestCollectorOffline(t *testing.T) {
 					}
 				}
 				err := collector.Process(t.Context(), run, task)
-				if scenario == "archive-unavailable" || scenario == "asset-upload-unavailable" {
+				lastErr = err
+				var transient *upstreamFailure
+				switch {
+				case scenario == "archive-unavailable" || scenario == "asset-upload-unavailable":
 					if !errors.Is(err, errArchiveUnavailable) {
 						t.Fatalf("expected retryable storage error, got %v", err)
 					}
-				} else if err != nil {
+				case errors.As(err, &transient):
+					if result.Status != "" {
+						t.Fatalf("upstream failure published a result: %+v", result)
+					}
+				case err != nil:
 					t.Fatal(err)
 				}
 				requestsMu.Lock()
@@ -477,6 +502,12 @@ func TestCollectorOffline(t *testing.T) {
 			case "private":
 				if result.Status != model.CollectionResultInaccessible || result.Gone || len(audit) != 1 {
 					t.Fatalf("private project: %+v, %v", result, endpoints)
+				}
+			case "asset-network-error", "project-network-error", "metadata-network-error", "thumbnail-network-error":
+				// 临时故障只影响当前作品，交给任务级重试，不写终态。
+				var failure *upstreamFailure
+				if !errors.As(lastErr, &failure) || !strings.HasPrefix(failure.Code, "UPSTREAM_") {
+					t.Fatalf("upstream failure not classified: %v", lastErr)
 				}
 			}
 			if gate.attempted != len(audit) {

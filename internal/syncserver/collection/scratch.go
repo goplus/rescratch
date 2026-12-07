@@ -64,6 +64,24 @@ type upstreamResponse struct {
 	code   string
 }
 
+// upstreamFailure 表示上游临时故障（连接断开、超时、5xx），只影响当前作品并按任务重试。
+type upstreamFailure struct {
+	Code string
+}
+
+func (e *upstreamFailure) Error() string {
+	return "scratch upstream transient failure: " + e.Code
+}
+
+// transientFailure 取出上游临时故障；明确的客户端结论返回 nil，仍按原规则结算。
+func (out upstreamResponse) transientFailure() *upstreamFailure {
+	switch {
+	case out.code == "UPSTREAM_NETWORK_ERROR", strings.HasPrefix(out.code, "UPSTREAM_HTTP_5"):
+		return &upstreamFailure{Code: out.code}
+	}
+	return nil
+}
+
 func (s Scratch) get(ctx context.Context, key requestKey, endpoint model.EndpointKind, target, address string, check func([]byte) string) (upstreamResponse, error) {
 	if s.Client == nil || s.Gate == nil || s.Audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
 		return upstreamResponse{}, errors.New("invalid Scratch request configuration")
@@ -203,6 +221,9 @@ func (s Scratch) metadata(ctx context.Context, key requestKey) (*CheckedScratchM
 		return nil, model.CollectionResultInaccessible, nil
 	}
 	if out.code != "" {
+		if transient := out.transientFailure(); transient != nil {
+			return nil, "", transient
+		}
 		return nil, model.CollectionResultFailed, nil
 	}
 	return metadata, "", nil

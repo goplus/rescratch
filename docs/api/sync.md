@@ -42,6 +42,8 @@ Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号�
 
 单个作品的失败只影响该作品。归档暂时不可用时，无计划的任务延后重领，等待期间 `phase` 为 `null`，第三次仍失败时结算为 `failed/ARCHIVE_UNAVAILABLE`。已保存计划且发布结果未知时，到期使用原编号重放。回执与请求不符时记 `PUBLICATION_RECEIPT_MISMATCH`。补传对象返回 401 也计入发布计划的认证失败次数。没有发布计划且连续 10 分 45 秒没有进展的任务，领取次数未用尽时退回 `pending`，用尽时结算为 `failed/NO_PROGRESS` 并保留最近执行阶段。补传收到 `400 OBJECT_HASH_MISMATCH` 时仅终止当前作品。归档重试耗尽后，可按 `run_id` 和 `project_id` 查询 `sync.collection_run_results.last_failure_reason`，例如 `HTTP_503`、`TIMEOUT` 或 `INVALID_RESPONSE`。
 
+上游连接断开、调用超时和 5xx 属于任务级临时故障：元数据、源码、缩略图和素材主备源任一处遇到时，该作品在重试预算内退回 `pending`，只有预算用尽才结算为 `failed`。此时 `error_code` 保留上游码（`UPSTREAM_NETWORK_ERROR` 或 `UPSTREAM_HTTP_<状态码>`），`last_failure_reason` 记去掉前缀的短码（`NETWORK_ERROR`、`HTTP_503`）。明确的结论仍按原规则结算：元数据 404 或非公开记 `inaccessible`，源码 403 记 `PROJECT_FILE_FORBIDDEN`，素材主源与备用源都确认缺件才记缺件。
+
 ## 错误码
 
 | HTTP | 稳定错误码 |

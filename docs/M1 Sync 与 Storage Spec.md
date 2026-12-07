@@ -81,7 +81,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, runID uuid.UUID, tasks []Projec
 | 记录 | 错误码 |
 | --- | --- |
 | 单次上游请求 `request_attempts.error_code` | `UPSTREAM_HTTP_<状态码>`、`UPSTREAM_NETWORK_ERROR`、`UPSTREAM_RESPONSE_TOO_LARGE`、`INVALID_METADATA`、`EMPTY_PROJECT_FILE`、`ASSET_HASH_MISMATCH`、`INVALID_THUMBNAIL`。 |
-| 项目结算 `collection_run_results.error_code` | 采集结果包括 `PUBLIC_STATUS_UNCONFIRMED`、`PROJECT_FILE_FORBIDDEN`、`PROJECT_FILE_UNAVAILABLE`、`INVALID_PROJECT_FILE`、`INVALID_ASSET_REFERENCE`、`ARCHIVE_UNAVAILABLE`、`ASSET_UNCONFIRMED`、`THUMBNAIL_UNAVAILABLE`。任务恢复可能返回 `NO_PROGRESS`、`INVALID_PUBLICATION_PLAN` 或 `PUBLICATION_RECEIPT_MISMATCH`。归档拒绝时记录服务错误码，未约定的 HTTP 响应使用 `ARCHIVE_HTTP_<状态码>`。 |
+| 项目结算 `collection_run_results.error_code` | 采集结果包括 `PUBLIC_STATUS_UNCONFIRMED`、`PROJECT_FILE_FORBIDDEN`、`PROJECT_FILE_UNAVAILABLE`、`INVALID_PROJECT_FILE`、`INVALID_ASSET_REFERENCE`、`ARCHIVE_UNAVAILABLE`、`ASSET_UNCONFIRMED`、`THUMBNAIL_UNAVAILABLE`。上游临时故障按任务重试，预算用尽后记 `UPSTREAM_NETWORK_ERROR` 或 `UPSTREAM_HTTP_<状态码>`。任务恢复可能返回 `NO_PROGRESS`、`INVALID_PUBLICATION_PLAN` 或 `PUBLICATION_RECEIPT_MISMATCH`。归档拒绝时记录服务错误码，未约定的 HTTP 响应使用 `ARCHIVE_HTTP_<状态码>`。 |
 
 归档预检、读取或写入遇到暂态故障时，按第 4 节重试。没有发布计划的作品在第三次领取仍遇到归档暂态故障时结算为 `failed/ARCHIVE_UNAVAILABLE`，`last_failure_reason` 保存最后一次 HTTP 状态或故障类别。源码已保存、上游素材仍无法确认时记 `failed/ASSET_UNCONFIRMED`，按第 4 节保留待补源码。
 

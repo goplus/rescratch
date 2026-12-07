@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,6 +39,11 @@ const (
 func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64, err error) error {
 	if err == nil || ctx.Err() != nil {
 		return ctx.Err()
+	}
+	// 上游临时故障按任务级重试，预算用尽后保留上游码作为终态原因。
+	var upstream *upstreamFailure
+	if errors.As(err, &upstream) {
+		return p.retryTask(ctx, run, id, upstream.Code, strings.TrimPrefix(upstream.Code, "UPSTREAM_"))
 	}
 	var response interface{ HTTPStatus() int }
 	switch {
