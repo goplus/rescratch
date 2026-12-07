@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/model"
 )
@@ -61,6 +63,66 @@ func pipelineCollector(t *testing.T, db *sql.DB, upstream *httptest.Server, arch
  SET status=$3,finished_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, result.Status)
 			return err
 		},
+	}
+}
+
+type unavailableAssetArchive struct {
+	Archive
+	digest string
+	failed chan struct{}
+}
+
+func (a unavailableAssetArchive) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
+	if algorithm == "md5" && digest == a.digest {
+		close(a.failed)
+		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "ARCHIVE_HTTP_503"}
+	}
+	return a.Archive.Check(ctx, repo, algorithm, digest)
+}
+
+func TestAssetPauseSurvivesStorageFailureAndRestart(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	run := seedPipelineRound(t, db, 1)
+	up := newParallelUpstream(t, 2, 0)
+	names := slices.Clone(up.names)
+	slices.Sort(names)
+	archive := unavailableAssetArchive{
+		Archive: &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}},
+		digest:  names[0][:32], failed: make(chan struct{}),
+	}
+	handler := up.handler(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/asset/"+names[1]+"/get/" {
+			select {
+			case <-archive.failed:
+				w.Header().Set("Retry-After", "3600")
+				w.WriteHeader(http.StatusTooManyRequests)
+			case <-r.Context().Done():
+			}
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c := pipelineCollector(t, db, server, archive)
+	pg := Postgres{DB: db, RetryBackoff: time.Minute}
+	earliest := time.Now().Add(time.Hour)
+	err := c.RunRound(ctx, pg, run, 1, 1)
+	var pause *RetryAfterError
+	if !errors.As(err, &pause) || pause.ResumeAt.Before(earliest) {
+		t.Fatalf("expected one-hour pause, got %v", err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT pause_count FROM sync.collection_runs WHERE run_id=$1", run).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("persisted pauses = %d, error = %v", count, err)
+	}
+	restarted := Worker{pg: pg}
+	var restored *RetryAfterError
+	err = restarted.Run(ctx, run, 1, 1)
+	if !errors.As(err, &restored) || restored.ResumeAt.Sub(pause.ResumeAt).Abs() > time.Microsecond {
+		t.Fatalf("restart returned %v, want pause until %s", err, pause.ResumeAt)
 	}
 }
 

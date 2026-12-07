@@ -110,6 +110,8 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	if c.Scratch.RecordThrottle == nil {
 		c.Scratch.RecordThrottle = pg.RecordThrottle
 	}
+	roundCtx, cancelRound := context.WithCancelCause(ctx)
+	defer cancelRound(nil)
 	var pauseMu sync.Mutex
 	var resumeAt time.Time
 	c.Scratch.observePause = func(until time.Time) {
@@ -118,9 +120,9 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			resumeAt = until
 		}
 		pauseMu.Unlock()
+		// 长暂停作用于整轮，不等待作品按素材顺序汇总错误。
+		cancelRound(&RetryAfterError{ResumeAt: until})
 	}
-	roundCtx, cancelRound := context.WithCancelCause(ctx)
-	defer cancelRound(nil)
 
 	// 素材池全轮共享：同一作品的素材和不同作品的素材都能同时在途。
 	assetJobs := make(chan assetJob, c.assetWorkerCount()*assetQueueFactor)
@@ -193,6 +195,13 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	checkers.Wait()
 	close(assetJobs)
 	assetPool.Wait()
+	var pause *RetryAfterError
+	if errors.As(err, &pause) && pause.ResumeAt.After(resumeAt) {
+		resumeAt = pause.ResumeAt
+	}
+	if !resumeAt.IsZero() && (pause == nil || resumeAt.After(pause.ResumeAt)) {
+		err = errors.Join(&RetryAfterError{ResumeAt: resumeAt}, err)
+	}
 	if err != nil {
 		// 中止时仍在检查阶段的作品退回可重领状态；已进入采集的作品沿用恢复流程。
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -200,18 +209,11 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 			err = errors.Join(err, fmt.Errorf("release checked tasks: %w", releaseErr))
 		}
 		cancel()
-		var pause *RetryAfterError
-		if errors.As(err, &pause) && pause.ResumeAt.After(resumeAt) {
-			resumeAt = pause.ResumeAt
-		}
 		if !resumeAt.IsZero() {
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			if recordErr := pg.recordPause(recordCtx, run, resumeAt); recordErr != nil {
 				err = errors.Join(err, fmt.Errorf("record collection pause: %w", recordErr))
-			}
-			if pause != nil && resumeAt.After(pause.ResumeAt) {
-				err = errors.Join(&RetryAfterError{ResumeAt: resumeAt}, err)
 			}
 		}
 		return err
