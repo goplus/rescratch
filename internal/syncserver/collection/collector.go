@@ -649,7 +649,7 @@ func (c Collector) assetWorker(jobs <-chan assetJob) {
 		if !job.group.taken[job.index].CompareAndSwap(false, true) {
 			continue
 		}
-		statsFrom(job.ctx).add("waitQueue", queueElapsed(job.group.queued, time.Now(), job.ctx))
+		statsFrom(job.ctx).add("waitQueue", elapsedWithinBudget(job.ctx, job.group.queued, time.Now()))
 		name := job.group.names[job.index]
 		out := assetOutcome{name: name, err: job.ctx.Err()}
 		if out.err == nil {
@@ -675,7 +675,7 @@ func (c Collector) sharedAssets(ctx context.Context, key requestKey, repo string
 	group.pending.Add(len(names))
 	// 取消时结清尚未开始的素材；已被线程领取的素材自行结束并交回计时结果。
 	stop := context.AfterFunc(ctx, func() {
-		elapsed := queueElapsed(group.queued, time.Now(), ctx)
+		elapsed := elapsedWithinBudget(ctx, group.queued, time.Now())
 		for i := range names {
 			if group.taken[i].CompareAndSwap(false, true) {
 				statsFrom(ctx).add("waitQueue", elapsed)

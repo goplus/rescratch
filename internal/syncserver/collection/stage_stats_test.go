@@ -125,6 +125,8 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 		},
 			Scratch: Scratch{Client: &http.Client{Transport: stageTransport(func(r *http.Request) (*http.Response, error) {
 				<-r.Context().Done()
+				// 请求退出前可能仍需清理连接，这段时间在预算之外。
+				time.Sleep(150 * time.Millisecond)
 				return nil, r.Context().Err()
 			})}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, ProjectURL: "https://scratch.invalid/project", ProjectHost: "scratch.invalid", Audit: func(context.Context, model.RequestAttempt) error { return nil }}}
 		task := ProjectTask{ProjectID: 1, deadline: time.Now().Add(time.Second), Metadata: &CheckedScratchMetadata{projectID: 1, observedAt: modified, modified: &modified}}

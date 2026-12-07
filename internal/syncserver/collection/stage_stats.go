@@ -51,7 +51,7 @@ func (s *stageStats) finishQueue(at time.Time) {
 	s.queued = time.Time{}
 }
 
-func queueElapsed(start, end time.Time, ctx context.Context) time.Duration {
+func elapsedWithinBudget(ctx context.Context, start, end time.Time) time.Duration {
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(end) {
 		end = deadline
 	}
@@ -78,7 +78,7 @@ func measure(ctx context.Context, key string) (context.Context, func()) {
 	span := new(stageSpan)
 	start := time.Now()
 	return context.WithValue(ctx, spanKey{}, span), sync.OnceFunc(func() {
-		elapsed := time.Since(start)
+		elapsed := elapsedWithinBudget(ctx, start, time.Now())
 		stats.add(key, elapsed-span.children)
 		if parent != nil {
 			parent.children += elapsed
