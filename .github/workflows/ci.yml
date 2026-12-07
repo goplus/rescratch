@@ -36,6 +36,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: go test ./...
       - run: go vet ./...
+      - name: Assert integration tests actually ran
+        shell: bash
+        run: |
+          go test ./internal/integration/syncarchive/ -v 2>&1 | tee /tmp/it.log
+          ! grep -q '^--- SKIP' /tmp/it.log
       - name: Check out the PR commit for coverage
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v7
