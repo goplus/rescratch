@@ -53,15 +53,24 @@ func (s Service) drive(ctx context.Context, worker RunWorker) (bool, error) {
 		}
 	}()
 	var id uuid.UUID
-	var workers int
+	var recorded int
 	err = conn.QueryRowContext(ctx, `SELECT run_id,worker_count FROM sync.collection_runs WHERE status='running'
  AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(control_events) e
- WHERE e->>'action'='pause' AND (e->>'resume_at')::timestamptz > now()) LIMIT 1`).Scan(&id, &workers)
+ WHERE e->>'action'='pause' AND (e->>'resume_at')::timestamptz > now()) LIMIT 1`).Scan(&id, &recorded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, worker.Run(ctx, id, workers, workers)
+	// 启动参数是持续生效的并发入口：恢复已存在的轮次同样以本次启动的 -workers 为准，
+	// 被替换的旧值留在 worker_count_previous 里便于核对。
+	if recorded != s.Workers {
+		if _, err = conn.ExecContext(ctx, `UPDATE sync.collection_runs
+ SET worker_count_previous=worker_count, worker_count=$2 WHERE run_id=$1`, id, s.Workers); err != nil {
+			return false, err
+		}
+		slog.Info("Sync run workers replaced by startup setting", "run", id, "previous", recorded, "workers", s.Workers)
+	}
+	return true, worker.Run(ctx, id, s.Workers, s.Workers)
 }

@@ -1,0 +1,217 @@
+package collection
+
+import (
+	"context"
+	"crypto/md5"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/model"
+)
+
+// seedPipelineRound 建立一轮只有前 count 个作品待处理的轮次。
+func seedPipelineRound(t *testing.T, db *sql.DB, count int) uuid.UUID {
+	t.Helper()
+	run := uuid.New()
+	if _, err := db.Exec(`INSERT INTO sync.collection_runs(run_id,config_path,status,started_at,configured_project_count,requested_rps,worker_count)
+ VALUES($1,'fixture.txt','running',now(),$2,1000,2)`, run, count); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sync.collection_run_results(run_id,project_id,status)
+ SELECT $1,id,'pending' FROM generate_series(1,$2) AS project(id)`, run, count); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// pipelineCollector 只把结算写回数据库，其余端口用测试桩代替。
+func pipelineCollector(t *testing.T, db *sql.DB, upstream *httptest.Server, archive Archive) Collector {
+	t.Helper()
+	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	gate, err := NewRateGate(1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Collector{
+		Scratch: Scratch{Client: upstream.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20,
+			MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project",
+			AssetURL: upstream.URL + "/asset", BackupURL: upstream.URL + "/backup", ThumbnailURL: upstream.URL + "/thumbnail",
+			ProjectHost: "127.0.0.1", Audit: func(context.Context, model.RequestAttempt) error { return nil }},
+		Archive: archive, MetadataTTL: time.Minute,
+		State: func(_ context.Context, id int64) (ProjectState, error) {
+			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("thumb")), ThumbnailModified: &modified}, nil
+		},
+		SetPhase: func(ctx context.Context, run uuid.UUID, id int64, phase string) error {
+			_, err := db.ExecContext(ctx, `UPDATE sync.collection_run_results
+ SET phase=$3,phase_updated_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, phase)
+			return err
+		},
+		Publish: func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
+			_, err := db.ExecContext(ctx, `UPDATE sync.collection_run_results
+ SET status=$3,finished_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, result.Status)
+			return err
+		},
+	}
+}
+
+// 一个作品的元数据还没返回时，另一个作品已经进入源码下载：检查不按批等待。
+func TestMetadataChecksDoNotWaitForBatch(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	p := Postgres{DB: db}
+	run := seedPipelineRound(t, db, 2)
+
+	projectTwoStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var twoOnce sync.Once
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metadata/1":
+			// 第一个作品的元数据一直挂起，直到第二个作品开始下载源码。
+			select {
+			case <-projectTwoStarted:
+			case <-releaseFirst:
+			}
+			fmt.Fprint(w, `{"id":1,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`)
+		case "/metadata/2":
+			fmt.Fprint(w, `{"id":2,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`)
+		case "/project/1", "/project/2":
+			if r.URL.Path == "/project/2" {
+				twoOnce.Do(func() { close(projectTwoStarted) })
+			}
+			fmt.Fprint(w, `{"targets":[]}`)
+		default:
+			t.Errorf("unexpected Scratch path %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer upstream.Close()
+	defer close(releaseFirst)
+
+	collector := pipelineCollector(t, db, upstream, &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}})
+	collector.Checkers = 2
+	collector.AssetWorkers = 2
+	done := make(chan error, 1)
+	go func() { done <- collector.RunRound(t.Context(), p, run, 4, 2) }()
+	select {
+	case <-projectTwoStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second project never started while the first metadata response was pending")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{1, 2} {
+		var status model.CollectionResultStatus
+		if err := db.QueryRow(`SELECT status FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, id).
+			Scan(&status); err != nil || status != model.CollectionResultComplete {
+			t.Fatalf("project %d: status = %s, %v", id, status, err)
+		}
+	}
+}
+
+// 素材池全轮共享：并发上限是本轮配置，不是每个作品各算一份。
+func TestAssetsShareOneRoundPool(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	p := Postgres{DB: db}
+	run := seedPipelineRound(t, db, 2)
+
+	const perProject = 3
+	projectJSON := map[string][]byte{}
+	type assetFile struct {
+		data    []byte
+		project int
+	}
+	assetBytes := map[string]assetFile{}
+	for _, id := range []int64{1, 2} {
+		costumes := make([]map[string]string, 0, perProject)
+		for i := range perProject {
+			content := fmt.Appendf(nil, "project-%d-asset-%d", id, i)
+			name := fmt.Sprintf("%x.svg", md5.Sum(content))
+			assetBytes[name] = assetFile{data: content, project: int(id)}
+			costumes = append(costumes, map[string]string{"md5ext": name})
+		}
+		raw, err := json.Marshal(map[string]any{"targets": []any{map[string]any{"costumes": costumes}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectJSON[fmt.Sprintf("/project/%d", id)] = raw
+	}
+
+	var mu sync.Mutex
+	inFlight := map[int]int{}
+	peak, running := 0, 0
+	mixedProjects := false
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/metadata/"):
+			fmt.Fprintf(w, `{"id":%s,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`, r.URL.Path[len("/metadata/"):])
+		case projectJSON[r.URL.Path] != nil:
+			_, _ = w.Write(projectJSON[r.URL.Path])
+		default:
+			segments := strings.Split(r.URL.Path, "/")
+			if len(segments) < 3 {
+				t.Errorf("unexpected Scratch path %s", r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			asset, ok := assetBytes[segments[2]]
+			if !ok {
+				t.Errorf("unexpected Scratch path %s", r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			inFlight[asset.project]++
+			running++
+			if running > peak {
+				peak = running
+			}
+			if len(inFlight) == 2 {
+				mixedProjects = true
+			}
+			mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			inFlight[asset.project]--
+			if inFlight[asset.project] == 0 {
+				delete(inFlight, asset.project)
+			}
+			running--
+			mu.Unlock()
+			_, _ = w.Write(asset.data)
+		}
+	}))
+	defer upstream.Close()
+
+	collector := pipelineCollector(t, db, upstream, &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}})
+	collector.Checkers = 2
+	collector.AssetWorkers = 2
+	if err := collector.RunRound(t.Context(), p, run, 4, 2); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if peak > 2 {
+		t.Fatalf("peak asset concurrency = %d, want at most the round pool size 2", peak)
+	}
+	if !mixedProjects {
+		t.Fatal("assets from both projects were never in flight together")
+	}
+	for _, id := range []int64{1, 2} {
+		var status model.CollectionResultStatus
+		var files int
+		if err := db.QueryRow(`SELECT status,missing_asset_count FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, id).
+			Scan(&status, &files); err != nil || status != model.CollectionResultComplete || files != 0 {
+			t.Fatalf("project %d: status = %s missing = %d, %v", id, status, files, err)
+		}
+	}
+}

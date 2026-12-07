@@ -110,6 +110,7 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 		t.Fatal(err)
 	}
 	source := []byte(`{"targets":[]}`)
+	paused := make(chan struct{})
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/metadata/1":
@@ -118,12 +119,20 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 				return
 			}
 			if scenario == "upstream pause" {
+				// 先发出 429，再放行另一个作品的元数据，确认并发检查确实在同时进行。
+				close(paused)
 				w.Header().Set("Retry-After", "3600")
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
 			w.WriteHeader(http.StatusNotFound)
 		case "/metadata/2":
+			if scenario == "upstream pause" {
+				// 另一个作品的元数据在途，直到本轮因 429 中止才断开。
+				<-paused
+				<-r.Context().Done()
+				return
+			}
 			fmt.Fprint(w, `{"id":2,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`)
 		case "/project/1", "/project/2":
 			w.Write(source)
@@ -148,6 +157,11 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil
 		},
 		MetadataTTL: time.Minute,
+		SetPhase: func(ctx context.Context, run uuid.UUID, id int64, phase string) error {
+			_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results
+ SET phase=$3,phase_updated_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, phase)
+			return err
+		},
 		Publish: func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
 			if id == 2 && (result.Status != model.CollectionResultComplete || !result.FilesComplete ||
 				len(result.Files) != 1 || result.Files[0].Object != objectOf(source)) {
@@ -240,8 +254,9 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			t.Fatalf("RunRound error = %v, want %v", err, publishErr)
 		}
 	case "upstream pause":
-		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultCollecting, model.CollectionResultPending
-		wantAttempts = 1
+		// 两个作品同时检查：一个收到 429 后本轮中止，两个都退回可重领状态。
+		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultPending, model.CollectionResultPending
+		wantAttempts = 2
 		if !errors.As(err, &pause) {
 			t.Fatalf("RunRound pause = %v", err)
 		}

@@ -45,6 +45,9 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 	if errors.As(err, &upstream) {
 		return p.retryTask(ctx, run, id, upstream.Code, strings.TrimPrefix(upstream.Code, "UPSTREAM_"))
 	}
+	if errors.Is(err, errProjectBudgetExceeded) {
+		return p.settleBudget(ctx, run, id)
+	}
 	var response interface{ HTTPStatus() int }
 	switch {
 	case errors.Is(err, archiveerr.Authentication):
@@ -113,6 +116,40 @@ func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code, 
 func (p Postgres) failTask(ctx context.Context, run uuid.UUID, id int64, code string) error {
 	_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3
  WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code)
+	return err
+}
+
+// settleBudget 结算超出单作品时间预算的任务。
+// 已保存发布计划的作品保留计划，按原有发布编号等待重放；其余作品结算为终态，
+// 不占用后续重试预算。
+func (p Postgres) settleBudget(ctx context.Context, run uuid.UUID, id int64) error {
+	_, err := p.DB.ExecContext(ctx, `WITH planned AS (
+ SELECT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=$1 AND p.project_id=$2) AS has_plan)
+ UPDATE sync.collection_run_results r
+ SET status=CASE WHEN planned.has_plan THEN 'pending' ELSE 'failed' END,
+     phase=CASE WHEN planned.has_plan THEN NULL ELSE r.phase END,
+     retry_after=CASE WHEN planned.has_plan
+       THEN now() + $3::double precision * greatest(r.attempt_count,1) * interval '1 second' END,
+     finished_at=CASE WHEN planned.has_plan THEN NULL ELSE now() END,
+     error_code=CASE WHEN planned.has_plan THEN NULL ELSE 'COLLECTION_BUDGET_EXCEEDED' END,
+     last_failure_reason=CASE WHEN planned.has_plan THEN NULL ELSE 'PROJECT_BUDGET_EXCEEDED' END
+ FROM planned
+ WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting')`,
+		run, id, p.RetryBackoff.Seconds())
+	return err
+}
+
+// releaseChecking 把本轮中止时仍停在检查阶段的作品退回可重领状态。
+// 已进入采集的作品沿用 #60 的恢复流程，已有发布计划的作品等待重放。
+func (p Postgres) releaseChecking(ctx context.Context, run uuid.UUID, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r
+ SET status='pending', phase=NULL, retry_after=now() + $3::double precision * greatest(r.attempt_count,1) * interval '1 second'
+ WHERE r.run_id=$1 AND r.project_id=ANY($2::bigint[]) AND r.status='collecting' AND r.phase='checking'
+   AND NOT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)`,
+		run, pq.Array(ids), p.RetryBackoff.Seconds())
 	return err
 }
 

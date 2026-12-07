@@ -35,8 +35,11 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	gitURL := flags.String("git-url", "", "private Git Server HTTPS URL")
 	fixture := flags.String("scratch-fixture-url", "", "local HTTPS origin serving recorded Scratch responses")
 	workers := flags.Int("workers", 2, "concurrent collectors")
+	metadataWorkers := flags.Int("metadata-workers", 2, "concurrent metadata checks")
+	assetWorkers := flags.Int("asset-workers", 8, "shared asset download concurrency per run")
 	rps := flags.Float64("rps", 1, "maximum total Scratch requests per second")
 	maxProjects := flags.Int("max-projects", 1000, "maximum IDs per submitted run")
+	budget := flags.Duration("project-time-budget", 0, "per-project budget covering checking through publishing; 0 disables (e.g. 30m)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -49,6 +52,12 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	}
 	if *workers < 1 || *workers > 64 {
 		return errors.New("invalid worker count")
+	}
+	if *metadataWorkers < 1 || *metadataWorkers > 64 || *assetWorkers < 1 || *assetWorkers > 64 {
+		return errors.New("invalid metadata or asset worker count")
+	}
+	if *budget < 0 {
+		return errors.New("invalid project time budget")
 	}
 	gate, err := collection.NewRateGate(*rps)
 	if err != nil {
@@ -70,7 +79,8 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 		return errors.New("invalid Sync database configuration")
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(*workers + 8)
+	// 素材 Worker 也写请求审计，连接池按三段并发之和留出余量。
+	db.SetMaxOpenConns(*workers + *metadataWorkers + *assetWorkers + 8)
 	client := &http.Client{Timeout: 45 * time.Second}
 	const maxBytes = 64 << 20
 	scratch := collection.Scratch{Client: client, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes,
@@ -95,8 +105,12 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	}
 	archive := repository.RepositoryClient{Client: client, BaseURL: *gitURL, Token: gitToken, MaxObjectBytes: maxBytes}
 	worker := collection.NewWorker(db, scratch, archive, catalog.Client{Repository: archive}, 5*time.Minute)
+	worker.ProjectBudget = *budget
+	worker.Checkers = *metadataWorkers
+	worker.AssetWorkers = *assetWorkers
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
-	_, err = db.ExecContext(check, `SELECT r.run_id, t.receipt_json, t.retry_after, t.phase_updated_at, t.last_failure_reason
+	_, err = db.ExecContext(check, `SELECT r.run_id, r.worker_count, r.worker_count_previous,
+ t.receipt_json, t.retry_after, t.phase_updated_at, t.last_failure_reason
  FROM sync.collection_runs r JOIN sync.collection_run_results t USING(run_id) LIMIT 0`)
 	cancel()
 	if err != nil {

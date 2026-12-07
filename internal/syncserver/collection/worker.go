@@ -21,6 +21,11 @@ type Worker struct {
 	archive   Archive
 	catalog   Catalog
 	collector Collector
+	// ProjectBudget 是单个作品的时间上限，由启动参数 -project-time-budget 决定。
+	ProjectBudget time.Duration
+	// Checkers 与 AssetWorkers 分别是元数据检查和共享素材池的并发数。
+	Checkers     int
+	AssetWorkers int
 }
 
 func NewWorker(db *sql.DB, scratch Scratch, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
@@ -38,6 +43,9 @@ func (w *Worker) setPhase(ctx context.Context, run uuid.UUID, project int64, pha
 
 // Run resumes a single running round. The caller holds the Sync executor lock for its duration.
 func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) error {
+	w.collector.ProjectBudget = w.ProjectBudget
+	w.collector.Checkers = w.Checkers
+	w.collector.AssetWorkers = w.AssetWorkers
 	var resume *time.Time
 	err := w.pg.DB.QueryRowContext(ctx, `SELECT max((event->>'resume_at')::timestamptz)
  FROM sync.collection_runs, jsonb_array_elements(control_events) AS event
