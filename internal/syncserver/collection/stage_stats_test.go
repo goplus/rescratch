@@ -196,12 +196,19 @@ func TestStageCheckpointRollback(t *testing.T) {
 		var clean bool
 		if err := db.QueryRow(`SELECT r.stage_stats IS NULL AND r.retry_since IS NULL AND r.status='collecting' AND r.phase='checking'
    AND NOT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)
+   AND NOT EXISTS (SELECT 1 FROM sync.pending_source_retries p WHERE p.project_id=r.project_id)
    FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&clean); err != nil || !clean {
 			t.Fatalf("rollback: clean=%v err=%v", clean, err)
 		}
 	}
 	assertRollback(w.publish(ctx, run, workerProject, result))
-	assertRollback(pg.retryTask(ctx, run, workerProject, "ARCHIVE_UNAVAILABLE", "HTTP_503"))
+	assertRollback(pg.settleTaskFailure(ctx, run, workerProject, &upstreamFailure{
+		Code: "UPSTREAM_HTTP_503",
+		pendingSource: &model.PendingSourceRetry{
+			ProjectID: workerProject, RepoID: "repo", SourceSHA256: objectOf([]byte("source")).SHA256,
+			ObservedAt: result.ObservedAt,
+		},
+	}))
 	assertRollback(pg.failTask(ctx, run, workerProject, "TASK_REJECTED"))
 	if _, err := db.Exec("DROP TRIGGER reject_stage_commit ON sync.collection_run_results"); err != nil {
 		t.Fatal(err)

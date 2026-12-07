@@ -3,6 +3,7 @@ package collection
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,6 +224,96 @@ func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 		receiptMissingCount != 0 || pendingSource != source.SHA256 || hasPlan {
 		t.Fatalf("status=%s code=%s local missing=%s receipt missing=%d pending source=%s has plan=%v",
 			status, code, localMissing, receiptMissingCount, pendingSource, hasPlan)
+	}
+}
+
+func TestWorkerReusesSourceAfterTransientAssetFailure(t *testing.T) {
+	db, run, scratch, archive, remote := workerWithPorts(t)
+	archive.md5 = make(map[string]Object)
+	remote.state.Current = nil
+	asset := []byte("fixture asset")
+	name := fmt.Sprintf("%x.svg", md5.Sum(asset))
+	source := fmt.Appendf(nil, `{"targets":[{"costumes":[{"md5ext":%q}]}]}`, name)
+	digest := objectOf(source).SHA256
+	var sourceRequests atomic.Int32
+	var assetAvailable atomic.Bool
+	scratch.ProjectURL = "https://scratch.invalid/project"
+	scratch.ProjectHost = "scratch.invalid"
+	scratch.AssetURL = "https://scratch.invalid/asset"
+	scratch.BackupURL = "https://scratch.invalid/backup"
+	scratch.Client.Transport = stageTransport(func(req *http.Request) (*http.Response, error) {
+		status := http.StatusOK
+		var body []byte
+		switch req.URL.Path {
+		case fmt.Sprintf("/project/%d", workerProject):
+			sourceRequests.Add(1)
+			body = source
+		case "/asset/" + name + "/get/", "/backup/" + name + "/get/":
+			if assetAvailable.Load() {
+				body = asset
+			} else {
+				status = http.StatusServiceUnavailable
+			}
+		default:
+			return workerMetadataTransport{}.RoundTrip(req)
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})
+	remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+		var p catalog.Publication
+		if err := json.Unmarshal(body, &p); err != nil {
+			return catalog.Receipt{}, err
+		}
+		if !assetAvailable.Load() || p.Status != model.CollectionResultComplete || p.Source == nil || p.Source.SHA256 != digest {
+			t.Errorf("unexpected publication: status=%s, source=%v", p.Status, p.Source)
+		}
+		return catalog.Receipt{
+			ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
+			ObservationID: new(int64(1)), VersionID: &digest, CommitID: new("fixture-commit"),
+			PublishedAt: p.ObservedAt, SourceModifiedAt: remote.state.ThumbnailModified, SourceObservedAt: &p.ObservedAt,
+		}, nil
+	}
+
+	for attempt := 1; attempt <= maxTaskAttempts; attempt++ {
+		err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1)
+		wantStatus, wantCode := "pending", ""
+		if attempt == maxTaskAttempts {
+			wantStatus, wantCode = "failed", "UPSTREAM_HTTP_503"
+		}
+		if (err == nil) != (wantStatus == "failed") {
+			t.Fatalf("attempt %d: worker returned %v", attempt, err)
+		}
+		var status, code, pending string
+		if err := db.QueryRow(`SELECT r.status,coalesce(r.error_code,''),coalesce(p.source_sha256,'')
+ FROM sync.collection_run_results r LEFT JOIN sync.pending_source_retries p USING (project_id)
+ WHERE r.run_id=$1 AND r.project_id=$2`, run, workerProject).Scan(&status, &code, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if status != wantStatus || code != wantCode || pending != digest {
+			t.Errorf("attempt %d: status=%s code=%q pending source=%q", attempt, status, code, pending)
+		}
+		expireTaskRetry(t, db, run)
+	}
+	if got := sourceRequests.Load(); got != 1 {
+		t.Errorf("Scratch source requests after three attempts = %d, want 1", got)
+	}
+
+	nextRun := seedPipelineRound(t, db, 1)
+	if _, err := db.Exec(`UPDATE sync.collection_run_results SET project_id=$2 WHERE run_id=$1`, nextRun, workerProject); err != nil {
+		t.Fatal(err)
+	}
+	assetAvailable.Store(true)
+	if err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), nextRun, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var hasPending bool
+	if err := db.QueryRow(`SELECT status, EXISTS(SELECT 1 FROM sync.pending_source_retries WHERE project_id=$2)
+ FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, nextRun, workerProject).Scan(&status, &hasPending); err != nil {
+		t.Fatal(err)
+	}
+	if status != "complete" || hasPending || sourceRequests.Load() != 1 {
+		t.Fatalf("recovery: status=%s pending source=%v Scratch source requests=%d", status, hasPending, sourceRequests.Load())
 	}
 }
 

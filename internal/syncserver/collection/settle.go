@@ -104,7 +104,7 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 		if settleStart.IsZero() {
 			settleStart = time.Now()
 		}
-		return s.pg.settleUpdate(ctx, run, id, settleStart, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3,publication_id=$4,repo_id=$5
+		return s.pg.settleUpdate(ctx, run, id, settleStart, nil, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3,publication_id=$4,repo_id=$5
  WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code, publicationID, repo)
 	}
 	if !publicationID.Valid {
@@ -190,9 +190,9 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 		return err
 	}
 	if saved.KeepSource {
-		_, err = tx.ExecContext(ctx, `INSERT INTO sync.pending_source_retries(project_id,repo_id,source_sha256,observed_at,modified) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(project_id) DO UPDATE SET repo_id=excluded.repo_id,source_sha256=excluded.source_sha256,observed_at=excluded.observed_at,modified=excluded.modified
- WHERE excluded.observed_at>=pending_source_retries.observed_at`, id, repo, saved.Source, saved.ObservedAt, saved.Modified)
+		err = savePendingSource(ctx, tx, model.PendingSourceRetry{
+			ProjectID: id, RepoID: repo, SourceSHA256: saved.Source, ObservedAt: saved.ObservedAt, Modified: saved.Modified,
+		})
 	} else if receipt.VersionID != nil || receipt.Status == "inaccessible" {
 		_, err = tx.ExecContext(ctx, `DELETE FROM sync.pending_source_retries WHERE project_id=$1 AND observed_at<=$2`, id, saved.ObservedAt)
 	}
@@ -206,10 +206,17 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	return commitStats(ctx, tx, run, id, &settleElapsed)
 }
 
+func savePendingSource(ctx context.Context, tx *sql.Tx, pending model.PendingSourceRetry) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO sync.pending_source_retries(project_id,repo_id,source_sha256,observed_at,modified) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(project_id) DO UPDATE SET repo_id=excluded.repo_id,source_sha256=excluded.source_sha256,observed_at=excluded.observed_at,modified=excluded.modified
+ WHERE excluded.observed_at>=pending_source_retries.observed_at`, pending.ProjectID, pending.RepoID, pending.SourceSHA256, pending.ObservedAt, pending.Modified)
+	return err
+}
+
 // The existing local settlement JSON keeps the authentication count across restarts.
 // Counting the failure and settling the last attempt are atomic.
 func (s *Worker) recordPublicationAuthenticationFailure(ctx context.Context, run uuid.UUID, id int64, key string, cause error) error {
-	return s.pg.settleUpdate(ctx, run, id, time.Now(), `WITH counted AS (
+	return s.pg.settleUpdate(ctx, run, id, time.Now(), nil, `WITH counted AS (
  UPDATE sync.sync_commit_plans SET publication=jsonb_set(publication, '{authenticationFailures}',
  to_jsonb(coalesce((publication->>'authenticationFailures')::integer,0)+1))
  WHERE run_id=$1 AND project_id=$2 AND publication_id=$3

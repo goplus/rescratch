@@ -66,7 +66,8 @@ type upstreamResponse struct {
 
 // upstreamFailure 表示上游临时故障（连接断开、超时、5xx），只影响当前作品并按任务重试。
 type upstreamFailure struct {
-	Code string
+	Code          string
+	pendingSource *model.PendingSourceRetry
 }
 
 func (e *upstreamFailure) Error() string {

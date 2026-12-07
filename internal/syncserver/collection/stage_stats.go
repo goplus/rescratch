@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/model"
 )
 
 type stageSample struct {
@@ -149,7 +150,7 @@ func commitStats(ctx context.Context, tx *sql.Tx, run uuid.UUID, id int64, settl
 }
 
 // 结算计时到业务更新语句返回为止。
-func (p Postgres) settleUpdate(ctx context.Context, run uuid.UUID, id int64, start time.Time, query string, args ...any) error {
+func (p Postgres) settleUpdate(ctx context.Context, run uuid.UUID, id int64, start time.Time, pending *model.PendingSourceRetry, query string, args ...any) error {
 	tx, err := p.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -165,6 +166,11 @@ func (p Postgres) settleUpdate(ctx context.Context, run uuid.UUID, id int64, sta
 	}
 	if n == 0 {
 		return tx.Commit()
+	}
+	if pending != nil {
+		if err := savePendingSource(ctx, tx, *pending); err != nil {
+			return err
+		}
 	}
 	elapsed := time.Since(start)
 	return commitStats(ctx, tx, run, id, &elapsed)

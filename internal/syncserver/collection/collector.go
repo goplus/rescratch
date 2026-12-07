@@ -492,6 +492,13 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 	// 同一作品的素材全部结束后按输入顺序合并，单个素材失败不打断其他素材。
 	for _, out := range outcomes {
 		if out.err != nil {
+			var upstream *upstreamFailure
+			if errors.As(out.err, &upstream) {
+				upstream.pendingSource = &model.PendingSourceRetry{
+					ProjectID: key.project, RepoID: r.RepoID, SourceSHA256: source.SHA256,
+					ObservedAt: r.ObservedAt, Modified: r.Modified,
+				}
+			}
 			return out.err
 		}
 	}

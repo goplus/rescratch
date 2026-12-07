@@ -43,7 +43,7 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 	// 上游临时故障按任务级重试，预算用尽后保留上游码作为终态原因。
 	var upstream *upstreamFailure
 	if errors.As(err, &upstream) {
-		return p.retryTask(ctx, run, id, upstream.Code, strings.TrimPrefix(upstream.Code, "UPSTREAM_"))
+		return p.retryTask(ctx, run, id, upstream.Code, strings.TrimPrefix(upstream.Code, "UPSTREAM_"), upstream.pendingSource)
 	}
 	if errors.Is(err, errProjectBudgetExceeded) {
 		return p.settleBudget(ctx, run, id)
@@ -51,13 +51,13 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 	var response interface{ HTTPStatus() int }
 	switch {
 	case errors.Is(err, archiveerr.Authentication):
-		return p.retryTask(ctx, run, id, taskCode(err, "UNAUTHENTICATED"), "")
+		return p.retryTask(ctx, run, id, taskCode(err, "UNAUTHENTICATED"), "", nil)
 	case errors.Is(err, archiveerr.Permission):
 		return p.failTask(ctx, run, id, taskCode(err, "PERMISSION_DENIED"))
 	case errors.Is(err, archiveerr.Conflict):
 		return p.failTask(ctx, run, id, taskCode(err, "TASK_REJECTED"))
 	case errors.Is(err, archiveerr.Transient):
-		return p.retryTask(ctx, run, id, "ARCHIVE_UNAVAILABLE", archiveFailureReason(err))
+		return p.retryTask(ctx, run, id, "ARCHIVE_UNAVAILABLE", archiveFailureReason(err), nil)
 	case errors.As(err, &response):
 		code := fmt.Sprintf("ARCHIVE_HTTP_%d", response.HTTPStatus())
 		switch response.HTTPStatus() {
@@ -65,7 +65,7 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 			return p.failTask(ctx, run, id, code)
 		}
 		// 未约定的 HTTP 响应只影响当前作品，发布结果未知时保留固定计划。
-		return p.retryTask(ctx, run, id, code, "")
+		return p.retryTask(ctx, run, id, code, "", nil)
 	}
 	return err
 }
@@ -96,8 +96,8 @@ func archiveFailureReason(err error) string {
 }
 
 // 发布结果未知时保留固定计划，其他任务按领取次数决定重试或结算。
-func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code, reason string) error {
-	return p.settleUpdate(ctx, run, id, time.Now(), `WITH decision AS (
+func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code, reason string, pending *model.PendingSourceRetry) error {
+	return p.settleUpdate(ctx, run, id, time.Now(), pending, `WITH decision AS (
  SELECT attempt_count < $4 OR EXISTS (
    SELECT 1 FROM sync.sync_commit_plans WHERE run_id=$1 AND project_id=$2) AS retry
  FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2)
@@ -114,7 +114,7 @@ func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code, 
 }
 
 func (p Postgres) failTask(ctx context.Context, run uuid.UUID, id int64, code string) error {
-	return p.settleUpdate(ctx, run, id, time.Now(), `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3
+	return p.settleUpdate(ctx, run, id, time.Now(), nil, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3
  WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code)
 }
 
@@ -122,7 +122,7 @@ func (p Postgres) failTask(ctx context.Context, run uuid.UUID, id int64, code st
 // 已保存发布计划的作品保留计划，按原有发布编号等待重放；其余作品结算为终态，
 // 不占用后续重试预算。
 func (p Postgres) settleBudget(ctx context.Context, run uuid.UUID, id int64) error {
-	return p.settleUpdate(ctx, run, id, time.Now(), `WITH planned AS (
+	return p.settleUpdate(ctx, run, id, time.Now(), nil, `WITH planned AS (
  SELECT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=$1 AND p.project_id=$2) AS has_plan)
  UPDATE sync.collection_run_results r
  SET status=CASE WHEN planned.has_plan THEN 'pending' ELSE 'failed' END,
