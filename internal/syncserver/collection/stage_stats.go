@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"sync"
 	"time"
 
@@ -51,6 +52,33 @@ func (s *stageStats) finishQueue(at time.Time) {
 	s.queued = time.Time{}
 }
 
+type stageCancellationKey struct{}
+
+// 轮次中所有并发阶段共用取消时刻；请求退出和清理可以稍后完成。
+func withStageCancellation(parent context.Context) (context.Context, context.CancelCauseFunc) {
+	ctx, cancel := context.WithCancelCause(parent)
+	cancelledAt := sync.OnceValue(time.Now)
+	stop := context.AfterFunc(ctx, func() { cancelledAt() })
+	end := func() time.Time {
+		if ctx.Err() != nil {
+			return cancelledAt()
+		}
+		return time.Now()
+	}
+	return context.WithValue(ctx, stageCancellationKey{}, end), func(cause error) {
+		cancelledAt()
+		cancel(cause)
+		stop()
+	}
+}
+
+func stageEnd(ctx context.Context) time.Time {
+	if end, ok := ctx.Value(stageCancellationKey{}).(func() time.Time); ok {
+		return end()
+	}
+	return time.Now()
+}
+
 func elapsedWithinBudget(ctx context.Context, start, end time.Time) time.Duration {
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(end) {
 		end = deadline
@@ -78,7 +106,7 @@ func measure(ctx context.Context, key string) (context.Context, func()) {
 	span := new(stageSpan)
 	start := time.Now()
 	return context.WithValue(ctx, spanKey{}, span), sync.OnceFunc(func() {
-		elapsed := elapsedWithinBudget(ctx, start, time.Now())
+		elapsed := elapsedWithinBudget(ctx, start, stageEnd(ctx))
 		stats.add(key, elapsed-span.children)
 		if parent != nil {
 			parent.children += elapsed
@@ -95,14 +123,22 @@ func (a measuredArchive) Put(ctx context.Context, repo string, obj Object, diges
 }
 
 // 业务更新和统计增量共用事务。提交成功后才清除内存中的增量。
-func commitStats(ctx context.Context, tx *sql.Tx, run uuid.UUID, id int64) error {
+func commitStats(ctx context.Context, tx *sql.Tx, run uuid.UUID, id int64, settle *time.Duration) error {
 	s := statsFrom(ctx)
 	if s == nil {
 		return tx.Commit()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.write(ctx, tx, run, id); err != nil {
+	delta := s.delta
+	if settle != nil {
+		// 本次结算样本只属于当前事务，回滚后仍保留其他阶段的增量。
+		delta = make(map[string]stageSample, len(s.delta)+1)
+		maps.Copy(delta, s.delta)
+		ms := settle.Milliseconds()
+		delta["settle"] = stageSample{Samples: 1, TotalMs: ms, MaxMs: ms}
+	}
+	if err := writeStageStats(ctx, tx, run, id, delta); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -130,8 +166,8 @@ func (p Postgres) settleUpdate(ctx context.Context, run uuid.UUID, id int64, sta
 	if n == 0 {
 		return tx.Commit()
 	}
-	statsFrom(ctx).add("settle", time.Since(start))
-	return commitStats(ctx, tx, run, id)
+	elapsed := time.Since(start)
+	return commitStats(ctx, tx, run, id, &elapsed)
 }
 
 const claimRetryStats = `stage_stats=CASE WHEN retry_since IS NULL OR retry_after IS NULL THEN stage_stats
@@ -140,9 +176,9 @@ const claimRetryStats = `stage_stats=CASE WHEN retry_since IS NULL OR retry_afte
  'maxMs',trunc(extract(epoch FROM retry_after-retry_since)*1000)))) END,
  retry_since=NULL, retry_after=NULL`
 
-func (s *stageStats) write(ctx context.Context, tx *sql.Tx, run uuid.UUID, id int64) error {
-	if len(s.delta) > 0 {
-		delta, err := json.Marshal(s.delta)
+func writeStageStats(ctx context.Context, tx *sql.Tx, run uuid.UUID, id int64, samples map[string]stageSample) error {
+	if len(samples) > 0 {
+		delta, err := json.Marshal(samples)
 		if err != nil {
 			return err
 		}

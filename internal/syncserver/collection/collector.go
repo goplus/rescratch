@@ -110,10 +110,8 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	if c.Scratch.RecordThrottle == nil {
 		c.Scratch.RecordThrottle = pg.RecordThrottle
 	}
-	roundCtx, cancelRound := context.WithCancelCause(ctx)
+	roundCtx, cancelRound := withStageCancellation(ctx)
 	defer cancelRound(nil)
-	cancelledAt := make(chan time.Time, 1)
-	context.AfterFunc(roundCtx, func() { cancelledAt <- time.Now() })
 	var pauseMu sync.Mutex
 	var resumeAt time.Time
 	c.Scratch.observePause = func(until time.Time) {
@@ -189,7 +187,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 		return c.nextTasks(ctx, ready, n)
 	}, func(ctx context.Context, run uuid.UUID, task ProjectTask) error {
 		ctx = context.WithValue(ctx, statsKey{}, task.stats)
-		task.stats.finishQueue(time.Now())
+		task.stats.finishQueue(stageEnd(ctx))
 		err := pg.settleTaskFailure(ctx, run, task.ProjectID, c.Process(ctx, run, task))
 		if err != nil {
 			cancelRound(err)
@@ -211,7 +209,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	if err != nil {
 		// 中止时仍在检查阶段的作品退回可重领状态；已进入采集的作品沿用恢复流程。
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		if releaseErr := pg.releaseChecking(cleanup, run, claimedStats, <-cancelledAt); releaseErr != nil {
+		if releaseErr := pg.releaseChecking(cleanup, run, claimedStats, stageEnd(roundCtx)); releaseErr != nil {
 			err = errors.Join(err, fmt.Errorf("release checked tasks: %w", releaseErr))
 		}
 		cancel()
@@ -275,7 +273,7 @@ func (c Collector) nextTasks(ctx context.Context, ready <-chan ProjectTask, n in
 // check 检查一个已领取的作品：能直接结算的当场结算，其余交给作品队列继续采集。
 func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task ProjectTask, ready chan<- ProjectTask) error {
 	ctx = context.WithValue(ctx, statsKey{}, task.stats)
-	task.stats.finishQueue(time.Now())
+	task.stats.finishQueue(stageEnd(ctx))
 	task.deadline = c.projectDeadline()
 	taskCtx, cancel := withBudget(ctx, task.deadline)
 	defer cancel()
@@ -291,7 +289,7 @@ func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task P
 			case ready <- task:
 				return nil
 			case <-taskCtx.Done():
-				task.stats.finishQueue(time.Now())
+				task.stats.finishQueue(stageEnd(ctx))
 				err = taskCtx.Err()
 			}
 		}
@@ -649,7 +647,7 @@ func (c Collector) assetWorker(jobs <-chan assetJob) {
 		if !job.group.taken[job.index].CompareAndSwap(false, true) {
 			continue
 		}
-		statsFrom(job.ctx).add("waitQueue", elapsedWithinBudget(job.ctx, job.group.queued, time.Now()))
+		statsFrom(job.ctx).add("waitQueue", elapsedWithinBudget(job.ctx, job.group.queued, stageEnd(job.ctx)))
 		name := job.group.names[job.index]
 		out := assetOutcome{name: name, err: job.ctx.Err()}
 		if out.err == nil {
@@ -675,7 +673,7 @@ func (c Collector) sharedAssets(ctx context.Context, key requestKey, repo string
 	group.pending.Add(len(names))
 	// 取消时结清尚未开始的素材；已被线程领取的素材自行结束并交回计时结果。
 	stop := context.AfterFunc(ctx, func() {
-		elapsed := elapsedWithinBudget(ctx, group.queued, time.Now())
+		elapsed := elapsedWithinBudget(ctx, group.queued, stageEnd(ctx))
 		for i := range names {
 			if group.taken[i].CompareAndSwap(false, true) {
 				statsFrom(ctx).add("waitQueue", elapsed)

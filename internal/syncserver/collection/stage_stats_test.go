@@ -270,7 +270,7 @@ func TestPublishAndSettleStageTimes(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.WithValue(t.Context(), statsKey{}, new(stageStats))
-		result := Result{RepoID: "repo", Status: model.CollectionResultInaccessible, ObservedAt: time.Now()}
+		result := Result{RepoID: "repo", Status: model.CollectionResultInaccessible, ObservedAt: time.Now(), Metadata: json.RawMessage(`{}`)}
 		remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
 			time.Sleep(200 * time.Millisecond)
 			// Hold the connection needed by settlement for another 300 virtual milliseconds.
@@ -281,12 +281,68 @@ func TestPublishAndSettleStageTimes(t *testing.T) {
 			go func() { time.Sleep(300 * time.Millisecond); conn.Close() }()
 			return catalog.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 		}
-		w := newTestWorker(db, scratch, archive, remote)
+		w := newTestWorker(db, scratch, delayedUpload{archive}, remote)
 		if err := w.publish(ctx, run, workerProject, result); err != nil {
 			t.Fatal(err)
 		}
 	})
 	got := readStages(t, db, run, workerProject)
-	testSample(t, got, "publishing", 1, 200, 200)
+	// 写元数据和发布请求各耗时 200 毫秒，都属于发布。
+	testSample(t, got, "publishing", 1, 400, 400)
+	testSample(t, got, "uploading", 0, 0, 0)
 	testSample(t, got, "settle", 1, 300, 300)
+}
+
+func TestRoundCancellationStopsCheckingClock(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	run := seedPipelineRound(t, db, 1)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		c := Collector{MetadataTTL: time.Minute, Archive: &archiveFixture{},
+			Publish: func(context.Context, uuid.UUID, int64, Result) error { return nil },
+			State: func(ctx context.Context, _ int64) (ProjectState, error) {
+				time.Sleep(100 * time.Millisecond)
+				cancel()
+				time.Sleep(150 * time.Millisecond)
+				return ProjectState{}, ctx.Err()
+			},
+		}
+		if err := c.RunRound(ctx, Postgres{DB: db}, run, 1, 1); !errors.Is(err, context.Canceled) {
+			t.Fatalf("round cancellation: %v", err)
+		}
+	})
+	testSample(t, readStages(t, db, run, 1), "checking", 1, 100, 100)
+}
+
+func TestRolledBackSettlementIsNotCountedOnBudgetRetry(t *testing.T) {
+	db, run, scratch, archive, remote := workerWithPorts(t)
+	w := newTestWorker(db, scratch, archive, remote)
+	ctx := context.WithValue(t.Context(), statsKey{}, new(stageStats))
+	if _, err := w.pg.Claim(ctx, run, 1); err != nil {
+		t.Fatal(err)
+	}
+	result := Result{RepoID: "repo", Status: model.CollectionResultInaccessible, ObservedAt: time.Now()}
+	remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
+		return catalog.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
+	}
+	if _, err := db.Exec(`CREATE FUNCTION reject_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'settlement rolled back'; END $$;
+ CREATE CONSTRAINT TRIGGER reject_settlement AFTER UPDATE ON sync.collection_run_results
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status IN ('inaccessible','failed'))
+ EXECUTE FUNCTION reject_settlement()`); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{w.publish(ctx, run, workerProject, result), w.pg.failTask(ctx, run, workerProject, "TASK_REJECTED")} {
+		if err == nil || !strings.Contains(err.Error(), "settlement rolled back") {
+			t.Fatalf("expected rollback, got %v", err)
+		}
+	}
+	if err := w.pg.settleBudget(ctx, run, workerProject); err != nil {
+		t.Fatal(err)
+	}
+	got := readStages(t, db, run, workerProject)
+	if got.delta["settle"].Samples != 1 || got.delta["publishing"].Samples != 1 {
+		t.Fatalf("after budget settlement: %v", got.delta)
+	}
 }

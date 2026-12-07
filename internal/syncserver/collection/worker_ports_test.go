@@ -152,7 +152,7 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 		t.Fatalf("premature replay: calls=%d err=%v", calls, err)
 	}
 	before := readStages(t, db, run, workerProject)
-	if before.delta["checking"].Samples != 1 || before.delta["uploading"].Samples != 1 || before.delta["publishing"].Samples != 1 || before.delta["settle"].Samples != 1 {
+	if before.delta["checking"].Samples != 1 || before.delta["uploading"].Samples != 0 || before.delta["publishing"].Samples != 1 || before.delta["settle"].Samples != 1 {
 		t.Fatalf("before replay: %v", before.delta)
 	}
 	if _, err := db.Exec("UPDATE sync.collection_run_results SET retry_since=now()-interval '8 seconds',retry_after=now()-interval '3 seconds' WHERE run_id=$1", run); err != nil {

@@ -176,7 +176,7 @@ func (p Postgres) releaseChecking(ctx context.Context, run uuid.UUID, claimed ma
 	for _, id := range released {
 		stats := claimed[id]
 		stats.finishQueue(cancelledAt)
-		if err := stats.write(ctx, tx, run, id); err != nil {
+		if err := writeStageStats(ctx, tx, run, id, stats.delta); err != nil {
 			return err
 		}
 	}

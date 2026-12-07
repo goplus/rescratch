@@ -18,8 +18,8 @@ func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte)
 	if err := json.Unmarshal(body, &p); err != nil {
 		return false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "INVALID_PUBLICATION_PLAN", Cause: err}
 	}
-	restore := func(want *catalog.Object, load func() ([]byte, error)) (bool, error) {
-		got, ok, err := w.archive.Check(ctx, p.RepoID, "sha256", want.SHA256)
+	restore := func(archive Archive, want *catalog.Object, load func() ([]byte, error)) (bool, error) {
+		got, ok, err := archive.Check(ctx, p.RepoID, "sha256", want.SHA256)
 		if err != nil || ok && got == Object(*want) {
 			return ok, err
 		}
@@ -27,11 +27,11 @@ func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte)
 		if err != nil || data == nil || objectOf(data) != Object(*want) {
 			return false, err
 		}
-		return true, w.archive.Put(ctx, p.RepoID, Object(*want), "", data)
+		return true, archive.Put(ctx, p.RepoID, Object(*want), "", data)
 	}
 
 	if p.RawMetadata != nil {
-		ok, err := restore(p.RawMetadata, func() ([]byte, error) {
+		ok, err := restore(w.archive, p.RawMetadata, func() ([]byte, error) {
 			if p.Metadata == nil || p.Metrics == nil {
 				return nil, nil
 			}
@@ -44,7 +44,7 @@ func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte)
 	scratch := w.collector.Scratch
 	if p.Source != nil {
 		obj := catalog.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}
-		ok, err := restore(&obj, func() ([]byte, error) {
+		ok, err := restore(w.collector.Archive, &obj, func() ([]byte, error) {
 			meta, _, err := scratch.metadata(ctx, key)
 			if err != nil || meta == nil {
 				return nil, err
@@ -75,7 +75,7 @@ func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte)
 	if p.Thumbnail == nil {
 		return true, nil
 	}
-	return restore(p.Thumbnail, func() ([]byte, error) {
+	return restore(w.collector.Archive, p.Thumbnail, func() ([]byte, error) {
 		id := strconv.FormatInt(key.project, 10)
 		out, err := scratch.get(ctx, key, model.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", nil)

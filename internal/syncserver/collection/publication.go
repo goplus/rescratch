@@ -138,7 +138,7 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 	if err != nil {
 		return err
 	}
-	if err = commitStats(ctx, tx, run, id); err != nil {
+	if err = commitStats(ctx, tx, run, id, nil); err != nil {
 		return err
 	}
 	return s.replayPublication(ctx, run, id, endPublish)

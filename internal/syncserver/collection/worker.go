@@ -29,13 +29,13 @@ type Worker struct {
 }
 
 func NewWorker(db *sql.DB, scratch Scratch, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
-	if archive != nil {
-		archive = measuredArchive{archive}
-	}
 	w := &Worker{pg: Postgres{DB: db, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
 	scratch.Audit = w.pg.Audit
 	scratch.RecordThrottle = w.pg.RecordThrottle
 	w.collector = Collector{Scratch: scratch, Archive: archive, State: w.state, Publish: w.publish, MetadataTTL: metadataTTL, SetPhase: w.setPhase}
+	if archive != nil {
+		w.collector.Archive = measuredArchive{archive}
+	}
 	return w
 }
 
