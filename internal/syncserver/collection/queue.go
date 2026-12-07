@@ -18,6 +18,7 @@ type ProjectTask struct {
 	checkedState *ProjectState
 	// deadline 是单作品时间预算的截止时间，零值表示不限制。
 	deadline time.Time
+	stats    *stageStats
 }
 
 type taskKey struct {

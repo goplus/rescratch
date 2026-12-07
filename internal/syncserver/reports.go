@@ -191,3 +191,17 @@ func (s Service) stats(ctx context.Context, id string) (api.RequestStatsReport[j
 	}
 	return out, nil
 }
+
+func (s Service) stageStats(ctx context.Context, id string) (json.RawMessage, error) {
+	var report json.RawMessage
+	err := s.DB.QueryRowContext(ctx, `SELECT coalesce((
+ SELECT jsonb_object_agg(key,jsonb_build_object('samples',samples,'totalMs',total_ms,'maxMs',max_ms))
+ FROM (
+  SELECT key,sum((value->>'samples')::bigint) samples,sum((value->>'totalMs')::bigint) total_ms,
+         max((value->>'maxMs')::bigint) max_ms
+  FROM sync.collection_run_results r CROSS JOIN LATERAL jsonb_each(r.stage_stats)
+  WHERE r.run_id=run.run_id GROUP BY key
+ ) stages
+ ),'{}'::jsonb) FROM sync.collection_runs run WHERE run_id=$1`, id).Scan(&report)
+	return report, err
+}

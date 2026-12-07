@@ -86,10 +86,10 @@ func TestStartAndStop(t *testing.T) {
 	query.Del("dbname")
 	dsn.RawQuery = query.Encode()
 	setEnvironment(t, dsn.String())
-	if _, err := db.Exec("ALTER TABLE sync.collection_run_results DROP COLUMN retry_after, DROP COLUMN phase_updated_at, DROP COLUMN last_failure_reason; ALTER TABLE sync.collection_runs DROP COLUMN worker_count_previous"); err != nil {
+	if _, err := db.Exec("ALTER TABLE sync.collection_run_results DROP COLUMN stage_stats, DROP COLUMN retry_since, DROP COLUMN retry_after, DROP COLUMN phase_updated_at, DROP COLUMN last_failure_reason; ALTER TABLE sync.collection_runs DROP COLUMN worker_count_previous; DROP FUNCTION sync.merge_stage_stats(jsonb,jsonb)"); err != nil {
 		t.Fatal(err)
 	}
-	for _, migration := range []string{"010_task_retry_after", "011_task_phase_updated_at", "012_task_failure_reason", "013_worker_count_previous"} {
+	for _, migration := range []string{"010_task_retry_after", "011_task_phase_updated_at", "012_task_failure_reason", "013_worker_count_previous", "014_stage_stats"} {
 		t.Run("missing "+migration, func(t *testing.T) {
 			listen := func(string, string) (net.Listener, error) {
 				t.Fatal("listening before all task migrations were applied")

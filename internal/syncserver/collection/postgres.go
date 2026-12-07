@@ -97,37 +97,37 @@ func archiveFailureReason(err error) string {
 
 // 发布结果未知时保留固定计划，其他任务按领取次数决定重试或结算。
 func (p Postgres) retryTask(ctx context.Context, run uuid.UUID, id int64, code, reason string) error {
-	_, err := p.DB.ExecContext(ctx, `WITH decision AS (
+	return p.settleUpdate(ctx, run, id, time.Now(), `WITH decision AS (
  SELECT attempt_count < $4 OR EXISTS (
    SELECT 1 FROM sync.sync_commit_plans WHERE run_id=$1 AND project_id=$2) AS retry
  FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2)
  UPDATE sync.collection_run_results r
  SET status=CASE WHEN retry THEN 'pending' ELSE 'failed' END,
      phase=CASE WHEN retry THEN NULL ELSE phase END,
+     retry_since=CASE WHEN retry THEN now() END,
      retry_after=CASE WHEN retry THEN now() + $5::double precision * r.attempt_count * interval '1 second' END,
      finished_at=CASE WHEN NOT retry THEN now() END,
      error_code=CASE WHEN NOT retry THEN $3 END,
      last_failure_reason=CASE WHEN NOT retry THEN nullif($6,'') END
  FROM decision WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting')`,
 		run, id, code, maxTaskAttempts, p.RetryBackoff.Seconds(), reason)
-	return err
 }
 
 func (p Postgres) failTask(ctx context.Context, run uuid.UUID, id int64, code string) error {
-	_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3
+	return p.settleUpdate(ctx, run, id, time.Now(), `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3
  WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code)
-	return err
 }
 
 // settleBudget 结算超出单作品时间预算的任务。
 // 已保存发布计划的作品保留计划，按原有发布编号等待重放；其余作品结算为终态，
 // 不占用后续重试预算。
 func (p Postgres) settleBudget(ctx context.Context, run uuid.UUID, id int64) error {
-	_, err := p.DB.ExecContext(ctx, `WITH planned AS (
+	return p.settleUpdate(ctx, run, id, time.Now(), `WITH planned AS (
  SELECT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=$1 AND p.project_id=$2) AS has_plan)
  UPDATE sync.collection_run_results r
  SET status=CASE WHEN planned.has_plan THEN 'pending' ELSE 'failed' END,
      phase=CASE WHEN planned.has_plan THEN NULL ELSE r.phase END,
+     retry_since=CASE WHEN planned.has_plan THEN now() END,
      retry_after=CASE WHEN planned.has_plan
        THEN now() + $3::double precision * greatest(r.attempt_count,1) * interval '1 second' END,
      finished_at=CASE WHEN planned.has_plan THEN NULL ELSE now() END,
@@ -136,21 +136,51 @@ func (p Postgres) settleBudget(ctx context.Context, run uuid.UUID, id int64) err
  FROM planned
  WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting')`,
 		run, id, p.RetryBackoff.Seconds())
-	return err
 }
 
 // releaseChecking 把本轮中止时仍停在检查阶段的作品退回可重领状态。
 // 已进入采集的作品沿用 #60 的恢复流程，已有发布计划的作品等待重放。
-func (p Postgres) releaseChecking(ctx context.Context, run uuid.UUID, ids []int64) error {
-	if len(ids) == 0 {
+func (p Postgres) releaseChecking(ctx context.Context, run uuid.UUID, claimed map[int64]*stageStats, cancelledAt time.Time) error {
+	if len(claimed) == 0 {
 		return nil
 	}
-	_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results r
- SET status='pending', phase=NULL, retry_after=now() + $3::double precision * greatest(r.attempt_count,1) * interval '1 second'
+	ids := make([]int64, 0, len(claimed))
+	for id := range claimed {
+		ids = append(ids, id)
+	}
+	tx, err := p.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `UPDATE sync.collection_run_results r
+ SET status='pending', phase=NULL,retry_since=NULL,retry_after=now()+$3::double precision * greatest(r.attempt_count,1) * interval '1 second'
  WHERE r.run_id=$1 AND r.project_id=ANY($2::bigint[]) AND r.status='collecting' AND r.phase='checking'
-   AND NOT EXISTS (SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)`,
-		run, pq.Array(ids), p.RetryBackoff.Seconds())
-	return err
+ AND NOT EXISTS(SELECT 1 FROM sync.sync_commit_plans p WHERE p.run_id=r.run_id AND p.project_id=r.project_id)
+ RETURNING project_id`, run, pq.Array(ids), p.RetryBackoff.Seconds())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var released []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		released = append(released, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range released {
+		stats := claimed[id]
+		stats.finishQueue(cancelledAt)
+		if err := stats.write(ctx, tx, run, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]ProjectTask, error) {
@@ -162,7 +192,7 @@ func (p Postgres) Claim(ctx context.Context, run uuid.UUID, limit int) ([]Projec
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `
 		UPDATE sync.collection_run_results
-		SET status='collecting', phase='checking', phase_updated_at=now(), retry_after=NULL,
+		SET status='collecting', phase='checking', phase_updated_at=now(), `+claimRetryStats+`,
 		    attempt_count=attempt_count+1, started_at=coalesce(started_at,NOW())
 		WHERE (run_id,project_id) IN (
 			SELECT r.run_id,r.project_id FROM sync.collection_run_results r

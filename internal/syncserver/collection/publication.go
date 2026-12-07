@@ -45,6 +45,8 @@ func (s *Worker) state(ctx context.Context, id int64) (ProjectState, error) {
 }
 
 func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Result) error {
+	ctx, endPublish := measure(ctx, "publishing")
+	defer endPublish()
 	p := catalog.Publication{RepoID: result.RepoID, ObservedAt: result.ObservedAt, Status: result.Status, Result: "error", ErrorCode: result.ErrorCode,
 		Provenance: &catalog.Provenance{RunID: &run, TaskID: strconv.FormatInt(id, 10)}}
 	if result.Status == "inaccessible" {
@@ -136,8 +138,8 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 	if err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = commitStats(ctx, tx, run, id); err != nil {
 		return err
 	}
-	return s.replay(ctx, run, id)
+	return s.replayPublication(ctx, run, id, endPublish)
 }

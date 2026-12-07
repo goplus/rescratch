@@ -42,6 +42,7 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 | `GET /internal/v1/sync/runs` | 按开始时间和轮次编号倒序分页。 |
 | `GET /internal/v1/sync/runs/{runId}` | 返回状态、项目总数、各终态计数、最近阶段计数、控制事件及起止时间，`workerCount` 是本轮实际生效的作品并发，`workerCountPrevious` 只在启动参数替换过旧值时出现。直接提交的列表没有文件摘要，`configSha256` 为 `null`。 |
 | `GET /internal/v1/sync/runs/{runId}/results` | 按作品 ID 升序分页，可按 `status` 筛选。每项包含当轮缺件、最近阶段、适用的错误码及已取得的固定发布回执。 |
+| `GET /internal/v1/sync/runs/{runId}/stage-stats` | 返回六类操作和三类等待已提交的样本数、累计毫秒和最长单次毫秒。 |
 | `GET /internal/v1/sync/runs/{runId}/request-stats` | 按实际上游请求汇总次数、错误、重试、流量及耗时；未观测到的分位数为 `null`。 |
 
 `clientRequestId` 和 `source` 均必填。两者最长 128 字节，首尾须无空白，内容须无控制字符。
@@ -59,6 +60,16 @@ Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号�
 单作品超出 `-project-time-budget` 时结算为 `failed/COLLECTION_BUDGET_EXCEEDED`，`last_failure_reason` 记 `PROJECT_BUDGET_EXCEEDED`；已有发布计划的作品不丢计划，退回 `pending` 等原编号重放。预算从首次元数据检查开始，包含此后的排队和发布时间。
 
 本轮因上游要求长时间暂停或数据库故障中止时，已领取但仍在检查阶段的作品退回 `pending` 并按领取次数延后重领；已进入采集的作品沿用上面的恢复流程。暂停到达前已经结算的作品保持原结果，不回退。
+
+## 采集阶段耗时
+
+`GET /internal/v1/sync/runs/{runId}/stage-stats` 使用 Sync 只读令牌。返回该轮所有作品已提交的操作与等待样本。缺令牌返回 401，轮次不存在返回 404，无样本返回 200 和 `{}`。每个键分别返回样本数、累计毫秒和最长单次毫秒；实际耗时为零仍有样本。
+
+```json
+{"assets":{"samples":2,"totalMs":2000,"maxMs":1000},"uploading":{"samples":2,"totalMs":400,"maxMs":200}}
+```
+
+六个操作项为 `checking`（检查）、`downloading`（源码或封面）、`assets`（单个素材）、`uploading`（写归档对象）、`publishing`（发布或重放）、`settle`（本地结算）。三个等待项为 `waitQueue`（队列交接）、`waitGate`（等待请求放行）、`waitRetry`（请求或作品退避）。重试和备用源的多个请求仍属于一次素材处理；逐请求耗时和次数见 `request-stats`。并发样本分别累计，作品实际用时取其起止时间。
 
 ## 错误码
 

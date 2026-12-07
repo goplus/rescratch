@@ -79,6 +79,12 @@ func checkReceipt(receipt catalog.Receipt, saved settlement, request receiptRequ
 }
 
 func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
+	ctx, endPublish := measure(ctx, "publishing")
+	defer endPublish()
+	return s.replayPublication(ctx, run, id, endPublish)
+}
+
+func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64, endPublish func()) error {
 	var publicationID sql.NullString
 	var repo string
 	var body, local []byte
@@ -90,10 +96,14 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 		return err
 	}
 	// Pre-HTTP plans have no publication ID and cannot be replayed safely.
+	var settleStart time.Time
 	reject := func(code string) error {
-		_, err := s.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3,publication_id=$4,repo_id=$5
+		endPublish()
+		if settleStart.IsZero() {
+			settleStart = time.Now()
+		}
+		return s.pg.settleUpdate(ctx, run, id, settleStart, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3,publication_id=$4,repo_id=$5
  WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code, publicationID, repo)
-		return err
 	}
 	if !publicationID.Valid {
 		return reject("LEGACY_PUBLICATION_PLAN")
@@ -118,6 +128,8 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 			receipt, err = s.catalog.Publish(ctx, id, key, body)
 		}
 	}
+	endPublish()
+	settleStart = time.Now()
 	if err != nil {
 		if errors.Is(err, archiveerr.Authentication) {
 			return s.recordPublicationAuthenticationFailure(ctx, run, id, key, err)
@@ -159,6 +171,7 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	if err != nil {
 		return err
 	}
+	statsFrom(ctx).add("settle", time.Since(settleStart))
 	n, err := res.RowsAffected()
 	if err != nil {
 		return err
@@ -188,13 +201,13 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitStats(ctx, tx, run, id)
 }
 
 // The existing local settlement JSON keeps the authentication count across restarts.
 // Counting the failure and settling the last attempt are atomic.
 func (s *Worker) recordPublicationAuthenticationFailure(ctx context.Context, run uuid.UUID, id int64, key string, cause error) error {
-	_, err := s.pg.DB.ExecContext(ctx, `WITH counted AS (
+	return s.pg.settleUpdate(ctx, run, id, time.Now(), `WITH counted AS (
  UPDATE sync.sync_commit_plans SET publication=jsonb_set(publication, '{authenticationFailures}',
  to_jsonb(coalesce((publication->>'authenticationFailures')::integer,0)+1))
  WHERE run_id=$1 AND project_id=$2 AND publication_id=$3
@@ -205,9 +218,9 @@ func (s *Worker) recordPublicationAuthenticationFailure(ctx context.Context, run
      finished_at=CASE WHEN counted.failures >= $5 THEN now() END,
      error_code=CASE WHEN counted.failures >= $5 THEN $4 END,
      phase=CASE WHEN counted.failures >= $5 THEN r.phase END,
+     retry_since=CASE WHEN counted.failures < $5 THEN now() END,
      retry_after=CASE WHEN counted.failures < $5 THEN now() + $6::double precision * r.attempt_count * interval '1 second' END,
      publication_id=$3,repo_id=counted.repo_id
  FROM counted WHERE r.run_id=$1 AND r.project_id=$2 AND r.status IN ('pending','collecting')`,
 		run, id, key, taskCode(cause, "UNAUTHENTICATED"), maxAuthenticationAttempts, s.pg.RetryBackoff.Seconds())
-	return err
 }
