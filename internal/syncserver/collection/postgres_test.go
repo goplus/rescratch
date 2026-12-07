@@ -110,6 +110,8 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 		t.Fatal(err)
 	}
 	source := []byte(`{"targets":[]}`)
+	secondChecking := make(chan struct{})
+	firstPublished := make(chan struct{})
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/metadata/1":
@@ -118,12 +120,24 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 				return
 			}
 			if scenario == "upstream pause" {
+				// 两个检查都已发出，再让其中一个触发暂停。
+				select {
+				case <-secondChecking:
+				case <-r.Context().Done():
+					return
+				}
 				w.Header().Set("Retry-After", "3600")
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
 			w.WriteHeader(http.StatusNotFound)
 		case "/metadata/2":
+			if scenario == "upstream pause" {
+				// 另一个作品的元数据在途，直到本轮因 429 中止才断开。
+				close(secondChecking)
+				<-r.Context().Done()
+				return
+			}
 			fmt.Fprint(w, `{"id":2,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`)
 		case "/project/1", "/project/2":
 			w.Write(source)
@@ -148,6 +162,11 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil
 		},
 		MetadataTTL: time.Minute,
+		SetPhase: func(ctx context.Context, run uuid.UUID, id int64, phase string) error {
+			_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results
+ SET phase=$3,phase_updated_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, phase)
+			return err
+		},
 		Publish: func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
 			if id == 2 && (result.Status != model.CollectionResultComplete || !result.FilesComplete ||
 				len(result.Files) != 1 || result.Files[0].Object != objectOf(source)) {
@@ -157,7 +176,12 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 				return errors.New("storage failure unexpectedly published")
 			}
 			if id == 2 && scenario == "publication failure" {
-				return publishErr
+				select {
+				case <-firstPublished:
+					return publishErr
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 			update, err := p.DB.ExecContext(ctx, `
 				UPDATE sync.collection_run_results SET status=$3,finished_at=NOW()
@@ -168,6 +192,9 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			count, err := update.RowsAffected()
 			if err != nil || count != 1 {
 				return fmt.Errorf("settlement updated %d rows: %v", count, err)
+			}
+			if id == 1 && scenario == "publication failure" {
+				close(firstPublished)
 			}
 			return nil
 		},
@@ -240,8 +267,9 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			t.Fatalf("RunRound error = %v, want %v", err, publishErr)
 		}
 	case "upstream pause":
-		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultCollecting, model.CollectionResultPending
-		wantAttempts = 1
+		// 两个作品同时检查：一个收到 429 后本轮中止，两个都退回可重领状态。
+		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultPending, model.CollectionResultPending
+		wantAttempts = 2
 		if !errors.As(err, &pause) {
 			t.Fatalf("RunRound pause = %v", err)
 		}

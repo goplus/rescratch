@@ -35,6 +35,9 @@ func TestStartupValidation(t *testing.T) {
 		{"public bind", []string{"-listen", "0.0.0.0:8091"}, "", "", "loopback"},
 		{"plain HTTP Git", []string{"-git-url", "http://localhost:8080"}, "", "", "HTTPS"},
 		{"workers", []string{"-workers", "65"}, "", "", "worker count"},
+		{"metadata workers", []string{"-metadata-workers", "0"}, "", "", "metadata or asset worker count"},
+		{"asset workers", []string{"-asset-workers", "65"}, "", "", "metadata or asset worker count"},
+		{"negative budget", []string{"-project-time-budget", "-1s"}, "", "", "project time budget"},
 		{"zero rate", []string{"-rps", "0"}, "", "", "request rate"},
 		{"infinite rate", []string{"-rps", "+Inf"}, "", "", "request rate"},
 		{"NaN rate", []string{"-rps", "NaN"}, "", "", "request rate"},
@@ -83,10 +86,10 @@ func TestStartAndStop(t *testing.T) {
 	query.Del("dbname")
 	dsn.RawQuery = query.Encode()
 	setEnvironment(t, dsn.String())
-	if _, err := db.Exec("ALTER TABLE sync.collection_run_results DROP COLUMN retry_after, DROP COLUMN phase_updated_at, DROP COLUMN last_failure_reason"); err != nil {
+	if _, err := db.Exec("ALTER TABLE sync.collection_run_results DROP COLUMN retry_after, DROP COLUMN phase_updated_at, DROP COLUMN last_failure_reason; ALTER TABLE sync.collection_runs DROP COLUMN worker_count_previous"); err != nil {
 		t.Fatal(err)
 	}
-	for _, migration := range []string{"010_task_retry_after", "011_task_phase_updated_at", "012_task_failure_reason"} {
+	for _, migration := range []string{"010_task_retry_after", "011_task_phase_updated_at", "012_task_failure_reason", "013_worker_count_previous"} {
 		t.Run("missing "+migration, func(t *testing.T) {
 			listen := func(string, string) (net.Listener, error) {
 				t.Fatal("listening before all task migrations were applied")

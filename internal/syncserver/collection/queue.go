@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/model"
@@ -15,6 +16,8 @@ type ProjectTask struct {
 	ProjectID    int64
 	Metadata     *CheckedScratchMetadata
 	checkedState *ProjectState
+	// deadline 是单作品时间预算的截止时间，零值表示不限制。
+	deadline time.Time
 }
 
 type taskKey struct {

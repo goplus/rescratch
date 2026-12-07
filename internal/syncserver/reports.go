@@ -17,6 +17,7 @@ import (
 const runSummaryProjection = `SELECT jsonb_strip_nulls(jsonb_build_object(
  'runId',r.run_id,'configuredProjectCount',r.configured_project_count,
  'status',r.status,'startedAt',r.started_at,'finishedAt',r.finished_at,'throttleCount',r.throttle_count,'pauseCount',r.pause_count,
+ 'workerCount',r.worker_count,'workerCountPrevious',r.worker_count_previous,
  'phaseCounts',jsonb_build_object('checking',c.checking,'downloading',c.downloading,'uploading',c.uploading,'publishing',c.publishing),
  'pendingCount',c.pending,'collectingCount',c.collecting,'completeCount',c.complete,'partialCount',c.partial,
  'inaccessibleCount',c.inaccessible,'failedCount',c.failed,

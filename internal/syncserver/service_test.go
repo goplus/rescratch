@@ -325,6 +325,48 @@ func TestWorkerClaimsPersistedRunOnce(t *testing.T) {
 	}
 }
 
+func TestStartupWorkersReplaceRecordedCount(t *testing.T) {
+	s, handler := setup(t)
+	s.Workers = 3
+	ctx := t.Context()
+	run, _, err := s.submit(ctx, "scheduler", api.SubmitRequest{Source: "fixed", ClientRequestID: "workers", ProjectIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 已存在的轮次记录的旧并发不再生效，启动参数覆盖并保留被替换的值。
+	if _, err = s.DB.Exec(`UPDATE sync.collection_runs SET worker_count=8 WHERE run_id=$1`, run.RunID); err != nil {
+		t.Fatal(err)
+	}
+	applied := make(chan [2]int, 1)
+	worker := runFunc(func(_ context.Context, id uuid.UUID, capacity, workers int) error {
+		if id != run.RunID {
+			t.Errorf("worker run = %s", id)
+		}
+		applied <- [2]int{capacity, workers}
+		return nil
+	})
+	progressed, err := s.drive(ctx, worker)
+	if err != nil || !progressed {
+		t.Fatalf("drive = %t, %v", progressed, err)
+	}
+	if got := <-applied; got != [2]int{3, 3} {
+		t.Fatalf("worker started with %v", got)
+	}
+	var workers, previous int
+	if err = s.DB.QueryRow(`SELECT worker_count,worker_count_previous FROM sync.collection_runs WHERE run_id=$1`, run.RunID).
+		Scan(&workers, &previous); err != nil || workers != 3 || previous != 8 {
+		t.Fatalf("recorded workers = %d, previous = %d, %v", workers, previous, err)
+	}
+	var summary struct {
+		WorkerCount         int
+		WorkerCountPrevious int
+	}
+	body := expect(t, handler, "GET", api.RunsPath+"/"+run.RunID.String(), testReader, nil, 200)
+	if err = json.Unmarshal(body, &summary); err != nil || summary.WorkerCount != 3 || summary.WorkerCountPrevious != 8 {
+		t.Fatalf("summary = %s", body)
+	}
+}
+
 func TestWorkerDatabaseFailureKeepsRunRecoverable(t *testing.T) {
 	s, _ := setup(t)
 	ctx := t.Context()

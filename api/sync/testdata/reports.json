@@ -9,6 +9,7 @@
       "configuredProjectCount": 3,
       "status": "running",
       "startedAt": "2026-01-02T00:00:00+00:00",
+      "workerCount": 1,
       "pendingCount": 1,
       "collectingCount": 0,
       "completeCount": 2,

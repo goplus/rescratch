@@ -100,12 +100,13 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 	}
 }
 
-type testGate struct{ attempted int }
+type testGate struct{ attempted atomic.Int64 }
 
-func (g *testGate) Wait(context.Context) error                                    { g.attempted++; return nil }
+func (g *testGate) Wait(context.Context) error                                    { g.attempted.Add(1); return nil }
 func (*testGate) Observe(model.RequestAttempt, time.Duration) *model.ControlEvent { return nil }
 
 type archiveFixture struct {
+	mu  sync.Mutex
 	sha map[string][]byte
 	md5 map[string]Object
 }
@@ -126,6 +127,8 @@ func TestSourceLayoutKeepsSB2EmbeddedAssets(t *testing.T) {
 
 func (*archiveFixture) EnsureRepo(context.Context, string) error { return nil }
 func (a *archiveFixture) Check(_ context.Context, _ string, algorithm, digest string) (Object, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if algorithm == "md5" {
 		obj, ok := a.md5[digest]
 		return obj, ok, nil
@@ -134,10 +137,14 @@ func (a *archiveFixture) Check(_ context.Context, _ string, algorithm, digest st
 	return objectOf(data), ok, nil
 }
 func (a *archiveFixture) Read(_ context.Context, _, sha string) ([]byte, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	data, ok := a.sha[sha]
 	return data, ok, nil
 }
 func (a *archiveFixture) Put(_ context.Context, _ string, obj Object, md5sum string, data []byte) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.sha[obj.SHA256] = data
 	if md5sum != "" {
 		a.md5[md5sum] = obj
@@ -202,7 +209,7 @@ func TestCollectorOffline(t *testing.T) {
 		"truncated-thumbnail", "oversized-thumbnail", "asset-network-error", "project-network-error", "metadata-network-error", "thumbnail-network-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
-			archive := &archiveFixture{map[string][]byte{}, map[string]Object{}}
+			archive := &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}
 			endpoints := map[string]int{}
 			requests := map[string]int{}
 			var requestsMu sync.Mutex
@@ -310,6 +317,7 @@ func TestCollectorOffline(t *testing.T) {
 			}))
 			defer server.Close()
 			var audit []model.RequestAttempt
+			var auditMu sync.Mutex
 			var result Result
 			var state ProjectState
 			stateCalls := 0
@@ -319,7 +327,12 @@ func TestCollectorOffline(t *testing.T) {
 					MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
 					ProjectHost: "127.0.0.1",
 					BackupURL:   server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
-					Audit: func(_ context.Context, a model.RequestAttempt) error { audit = append(audit, a); return nil }},
+					Audit: func(_ context.Context, a model.RequestAttempt) error {
+						auditMu.Lock()
+						defer auditMu.Unlock()
+						audit = append(audit, a)
+						return nil
+					}},
 				Archive: archive, MetadataTTL: time.Minute,
 				State: func(_ context.Context, id int64) (ProjectState, error) {
 					stateCalls++
@@ -510,8 +523,8 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("upstream failure not classified: %v", lastErr)
 				}
 			}
-			if gate.attempted != len(audit) {
-				t.Fatalf("gate count = %d, audit count = %d", gate.attempted, len(audit))
+			if attempts := gate.attempted.Load(); attempts != int64(len(audit)) {
+				t.Fatalf("gate count = %d, audit count = %d", attempts, len(audit))
 			}
 			audited, _ := json.Marshal(audit)
 			if bytes.Contains(audited, []byte("token-never-persisted")) || bytes.Contains(result.Metadata, []byte("token-never-persisted")) {
