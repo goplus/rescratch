@@ -23,14 +23,13 @@ func TestScratchSendsUserAgent(t *testing.T) {
 		io.WriteString(w, `{"id":1,"public":true}`)
 	}))
 	defer server.Close()
-	scratch := Scratch{
+	scratch := New(Config{
 		Client:    server.Client(),
 		Gate:      noopGate{},
-		Audit:     func(context.Context, RequestAttempt) error { return nil },
 		Attempts:  1,
 		MaxBytes:  1 << 20,
 		UserAgent: "rescratch",
-	}
+	}, func(context.Context, RequestAttempt) error { return nil })
 	if _, err := scratch.Get(t.Context(), RequestKey{}, archiveapi.EndpointMetadata, "project:1", server.URL, nil); err != nil {
 		t.Fatal(err)
 	}

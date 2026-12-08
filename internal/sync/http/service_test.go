@@ -381,7 +381,7 @@ func TestWorkerDatabaseFailureKeepsRunRecoverable(t *testing.T) {
 ALTER TABLE sync.collection_run_results ADD CONSTRAINT test_reset_fails CHECK (status<>'pending') NOT VALID`); err != nil {
 		t.Fatal(err)
 	}
-	worker := collect.NewWorker(s.DB, upstream.Scratch{}, nil, nil, time.Minute)
+	worker := collect.NewWorker(s.DB, upstream.Config{}, nil, nil, time.Minute)
 	_, err = s.drive(ctx, worker)
 	var pgError *pq.Error
 	if !errors.As(err, &pgError) || pgError.Constraint != "test_reset_fails" {

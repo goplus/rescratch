@@ -83,16 +83,19 @@ func TestCollectorWithStorage(t *testing.T) {
 	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var result collect.Result
 	collector := collect.Collector{
-		Scratch: upstream.Scratch{
-			Client: fixtureServer.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1",
+		Scratch: upstream.New(upstream.Config{
+			Client:   fixtureServer.Client(),
+			Gate:     gate,
+			Attempts: 1,
+			MaxBytes: 1 << 20,
+			Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1",
 				Metadata: fixtureServer.URL + "/metadata", Project: fixtureServer.URL + "/project", Asset: fixtureServer.URL + "/asset"},
-			Audit: func(_ context.Context, attempt upstream.RequestAttempt) error {
-				if attempt.EndpointKind == archiveapi.EndpointAsset {
-					assetRequests++
-				}
-				return nil
-			},
-		},
+		}, func(_ context.Context, attempt upstream.RequestAttempt) error {
+			if attempt.EndpointKind == archiveapi.EndpointAsset {
+				assetRequests++
+			}
+			return nil
+		}),
 		Archive: archive,
 		Planner: stateFunc(func(_ context.Context, id int64) (collect.ProjectState, error) {
 			return collect.ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil

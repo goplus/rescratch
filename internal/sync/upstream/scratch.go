@@ -24,10 +24,18 @@ type RequestGate interface {
 }
 
 type Scratch struct {
+	Config
+	audit func(context.Context, RequestAttempt) error
+}
+
+func New(client Config, auditor func(context.Context, RequestAttempt) error) Scratch {
+	return Scratch{Config: client, audit: auditor}
+}
+
+type Config struct {
 	UserAgent      string
 	Client         *http.Client
 	Gate           RequestGate
-	Audit          func(context.Context, RequestAttempt) error
 	RecordThrottle func(context.Context, uuid.UUID, ControlEvent) error
 	Attempts       int32
 	Backoff        time.Duration
@@ -66,7 +74,7 @@ func (e *Failure) Error() string {
 }
 
 func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.EndpointKind, target, address string, check func([]byte) Verdict) (Result, error) {
-	if s.Client == nil || s.Gate == nil || s.Audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
+	if s.Client == nil || s.Gate == nil || s.audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
 		return Result{}, errors.New("invalid Scratch request configuration")
 	}
 	client := *s.Client
@@ -133,7 +141,7 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 			}
 		}
 		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		err = s.Audit(auditCtx, a)
+		err = s.audit(auditCtx, a)
 		if err == nil && event != nil && s.RecordThrottle != nil {
 			err = s.RecordThrottle(auditCtx, key.Run, *event)
 		}

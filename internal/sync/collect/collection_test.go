@@ -324,14 +324,18 @@ func TestCollectorOffline(t *testing.T) {
 			stateCalls := 0
 			gate := &testGate{}
 			collector := Collector{
-				Scratch: upstream.Scratch{Client: server.Client(), Gate: gate, Attempts: 2, MaxBytes: 1 << 20,
+				Scratch: upstream.New(upstream.Config{
+					Client:    server.Client(),
+					Gate:      gate,
+					Attempts:  2,
+					MaxBytes:  1 << 20,
 					Endpoints: (upstream.Endpoints{}).ForFixture(server.URL),
-					Audit: func(_ context.Context, a upstream.RequestAttempt) error {
-						auditMu.Lock()
-						defer auditMu.Unlock()
-						audit = append(audit, a)
-						return nil
-					}},
+				}, func(_ context.Context, a upstream.RequestAttempt) error {
+					auditMu.Lock()
+					defer auditMu.Unlock()
+					audit = append(audit, a)
+					return nil
+				}),
 				Archive: archive, MetadataTTL: time.Minute,
 				Planner: stateFunc(func(_ context.Context, id int64) (ProjectState, error) {
 					stateCalls++

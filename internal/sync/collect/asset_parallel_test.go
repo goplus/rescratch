@@ -128,9 +128,14 @@ func (up *parallelUpstream) handler(t *testing.T) http.Handler {
 
 func (up *parallelUpstream) collector(server *httptest.Server, archive *archiveFixture, published *Result) Collector {
 	return Collector{
-		Scratch: upstream.Scratch{Client: server.Client(), Gate: &testGate{}, Attempts: 1, Backoff: time.Millisecond, MaxBytes: 1 << 20,
+		Scratch: upstream.New(upstream.Config{
+			Client:    server.Client(),
+			Gate:      &testGate{},
+			Attempts:  1,
+			Backoff:   time.Millisecond,
+			MaxBytes:  1 << 20,
 			Endpoints: (upstream.Endpoints{}).ForFixture(server.URL),
-			Audit:     func(context.Context, upstream.RequestAttempt) error { return nil }},
+		}, func(context.Context, upstream.RequestAttempt) error { return nil }),
 		Archive: archive, MetadataTTL: time.Minute,
 		Planner: stateFunc(func(context.Context, int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", parallelProject)}, nil

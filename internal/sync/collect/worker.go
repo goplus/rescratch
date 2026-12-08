@@ -29,9 +29,9 @@ type Worker struct {
 	AssetWorkers int
 }
 
-func NewWorker(db *sql.DB, scratch upstream.Scratch, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
+func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
 	w := &Worker{pg: Postgres{DB: db, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
-	scratch.Audit = w.pg.Audit
+	scratch := upstream.New(client, w.pg.Audit)
 	scratch.RecordThrottle = w.pg.RecordThrottle
 	w.collector = Collector{Scratch: scratch, Archive: archive, Planner: w, Publisher: w, MetadataTTL: metadataTTL, PhaseSetter: w}
 	if archive != nil {

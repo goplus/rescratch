@@ -24,7 +24,7 @@ import (
 
 const workerProject int64 = 382035329
 
-func newTestWorker(db *sql.DB, scratch upstream.Scratch, archive Archive, remote Catalog) *Worker {
+func newTestWorker(db *sql.DB, scratch upstream.Config, archive Archive, remote Catalog) *Worker {
 	return NewWorker(db, scratch, archive, remote, time.Hour)
 }
 
@@ -65,7 +65,7 @@ func (workerMetadataTransport) RoundTrip(req *http.Request) (*http.Response, err
 }
 
 // Only the Sync ledger is real. Neither Scratch nor Git Server listens on a socket.
-func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Scratch, *archiveFixture, *workerCatalog) {
+func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Config, *archiveFixture, *workerCatalog) {
 	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
 	run := uuid.New()
@@ -78,7 +78,7 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Scratch, *archi
 	if err != nil {
 		t.Fatal(err)
 	}
-	scratch := upstream.Scratch{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Metadata: "https://scratch.invalid/meta"}}
+	scratch := upstream.Config{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Metadata: "https://scratch.invalid/meta"}}
 	source := []byte(`{"targets":[]}`)
 	sourceObject := objectOf(source)
 	thumb := []byte("existing thumbnail")

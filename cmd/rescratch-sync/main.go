@@ -83,7 +83,7 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	db.SetMaxOpenConns(*workers + *metadataWorkers + *assetWorkers + 8)
 	client := &http.Client{Timeout: 45 * time.Second}
 	const maxBytes = 64 << 20
-	scratch := upstream.Scratch{Client: client, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes,
+	scratch := upstream.Config{Client: client, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes,
 		Endpoints: upstream.Endpoints{Metadata: "https://api.scratch.mit.edu/projects", Project: "https://projects.scratch.mit.edu", Asset: "https://assets.scratch.mit.edu/internalapi/asset",
 			Backup: "https://cdn.assets.scratch.mit.edu/internalapi/asset", Thumbnail: "https://uploads.scratch.mit.edu/get_image/project"}}
 	if *fixture != "" {

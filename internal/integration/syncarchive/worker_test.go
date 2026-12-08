@@ -107,7 +107,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	defer scratch.Close()
 	newWorker := func(token string) *collect.Worker {
 		client := archiveapi.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
-		return collect.NewWorker(db, upstream.Scratch{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
+		return collect.NewWorker(db, upstream.Config{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
 			Endpoints: upstream.Endpoints{Metadata: scratch.URL + "/meta", Project: scratch.URL + "/source", ProjectHost: "127.0.0.1", Asset: scratch.URL + "/asset", Backup: scratch.URL + "/backup", Thumbnail: scratch.URL + "/thumb"}}, client, archiveapi.Client{Repository: client}, time.Minute)
 	}
 	submit := func() uuid.UUID {
