@@ -194,14 +194,10 @@ func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 	source := remote.state.Current.Source
 	missing := archiveapi.MissingAsset{MD5Ext: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg", Reason: archiveapi.MissingAssetReasonMissing}
 	result := Result{
-		RepoID:            remote.state.RepoID,
-		Status:            archiveapi.CollectionResultFailed,
-		ErrorCode:         "ASSET_UNCONFIRMED",
-		ObservedAt:        time.Now().UTC(),
-		Modified:          remote.state.Current.Modified,
-		Source:            File{Path: source.Path, Object: Object{SHA256: source.SHA256, Size: source.Size}},
-		Missing:           []archiveapi.MissingAsset{missing},
-		KeepPendingSource: true,
+		ProjectState: ProjectState{RepoID: remote.state.RepoID, Source: File{Path: source.Path, Object: Object{SHA256: source.SHA256, Size: source.Size}}},
+		Verdict:      Verdict{Status: archiveapi.CollectionResultFailed, ErrorCode: "ASSET_UNCONFIRMED", ObservedAt: time.Now().UTC(), KeepPendingSource: true},
+		Modified:     remote.state.Current.Modified,
+		Missing:      []archiveapi.MissingAsset{missing},
 	}
 	worker := newTestWorker(db, scratch, archive, remote)
 	result.Reason = plan.ReasonAssetGap

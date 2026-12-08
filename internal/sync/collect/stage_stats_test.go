@@ -183,7 +183,7 @@ func TestStageCheckpointRollback(t *testing.T) {
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_stage_commit()`); err != nil {
 		t.Fatal(err)
 	}
-	result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}
+	result := Result{ProjectState: ProjectState{RepoID: "repo"}, Verdict: Verdict{Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}}
 	w := newTestWorker(db, scratch, archive, remote)
 	stats := new(stageStats)
 	stats.add("checking", 100*time.Millisecond)
@@ -270,7 +270,7 @@ func TestPublishAndSettleStageTimes(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.WithValue(t.Context(), statsKey{}, new(stageStats))
-		result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now(), Metadata: json.RawMessage(`{}`)}
+		result := Result{ProjectState: ProjectState{RepoID: "repo"}, Verdict: Verdict{Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now(), Metadata: json.RawMessage(`{}`)}}
 		remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
 			time.Sleep(200 * time.Millisecond)
 			// Hold the connection needed by settlement for another 300 virtual milliseconds.
@@ -322,7 +322,7 @@ func TestRolledBackSettlementIsNotCountedOnBudgetRetry(t *testing.T) {
 	if _, err := w.pg.Claim(ctx, run, 1); err != nil {
 		t.Fatal(err)
 	}
-	result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}
+	result := Result{ProjectState: ProjectState{RepoID: "repo"}, Verdict: Verdict{Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}}
 	remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
 		return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 	}

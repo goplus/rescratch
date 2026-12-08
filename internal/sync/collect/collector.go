@@ -53,26 +53,28 @@ type ProjectState struct {
 	Pending           *PendingSourceRetry
 }
 
-type Result struct {
+// Verdict 保存本次检查的结论及用于发布的观测数据。
+type Verdict struct {
 	Reason            plan.Reason
-	Head              *string
-	CommitID          string
-	Format            archivebase.ProjectFormat
 	Status            archiveapi.CollectionResultStatus
 	ErrorCode         string
 	Metadata          json.RawMessage
 	ObservedAt        time.Time
-	Modified          *time.Time
 	Gone              bool
-	RepoID            string
-	Source            File
-	Assets            []string
-	Files             []File
-	Missing           []archiveapi.MissingAsset
-	Thumbnail         Object
-	FilesComplete     bool
-	ReuseSnapshot     bool
 	KeepPendingSource bool
+}
+
+type Result struct {
+	ProjectState
+	Verdict
+	Modified      *time.Time
+	Missing       []archiveapi.MissingAsset
+	FilesComplete bool
+	ReuseSnapshot bool
+}
+
+func (s ProjectState) publicationBase() ProjectState {
+	return ProjectState{RepoID: s.RepoID, Head: s.Head, CommitID: s.CommitID, Format: s.Format}
 }
 
 type Planner interface {
@@ -345,7 +347,7 @@ func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask)
 	if state.RepoID == "" {
 		return Result{}, nil, state, &archiveapi.Error{Kind: archiveapi.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("catalog returned an empty repository ID")}
 	}
-	result := Result{RepoID: state.RepoID, Head: state.Head, CommitID: state.CommitID, Format: state.Format, ObservedAt: time.Now().UTC()}
+	result := Result{ProjectState: state.publicationBase(), Verdict: Verdict{ObservedAt: time.Now().UTC()}}
 	metadata := task.Metadata
 	if !c.metadataFresh(task) {
 		var status archiveapi.CollectionResultStatus
@@ -420,7 +422,7 @@ func (c Collector) resume(ctx context.Context, run uuid.UUID, job readyProject) 
 	ctx, cancel := withBudget(ctx, job.deadline)
 	defer cancel()
 	state := job.state
-	result := Result{RepoID: state.RepoID, Head: state.Head, CommitID: state.CommitID, Format: state.Format}
+	result := Result{ProjectState: state.publicationBase()}
 	result.setMetadata(job.Metadata)
 	return budgetError(ctx, c.finish(ctx, run, job.ProjectID, result, job.Metadata, state))
 }
