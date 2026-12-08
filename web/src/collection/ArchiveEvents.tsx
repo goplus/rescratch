@@ -103,8 +103,7 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
           }}>{labels[value]}</Button>
       ))}
     </div>
-    {events.isPending && <p role="status">正在读取最近收录…</p>}
-    {items.length > 0 ? (
+    {events.isPending || items.length > 0 ? (
       <Table aria-label={labels[kind]}>
         <TableHeader><TableRow>
           <TableHead scope="col">作品 ID</TableHead>
@@ -112,18 +111,23 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
           <TableHead scope="col">归档时间</TableHead>
           <TableHead scope="col">归档时的采集状态</TableHead>
         </TableRow></TableHeader>
-        <TableBody>{items.map(item => (
-          <TableRow key={item.projectId + "/" + item.versionId}>
-            <TableCell><code>{item.projectId}</code></TableCell>
-            <TableCell>
-              <StatusLink href={"/projects/" + item.projectId + "/versions/" + item.versionId + archiveSearch(kind, currentPage, marker, windowEnd)} navigate={navigate}>
-                <code title={item.versionId}>{item.versionId.slice(0, 12)}</code>
-              </StatusLink>
-            </TableCell>
-            <TableCell><Time value={item.publishedAt} /></TableCell>
-            <TableCell>{statuses[item.collectionStatus]}</TableCell>
-          </TableRow>
-        ))}</TableBody>
+        <TableBody>
+          {events.isPending && <TableRow>
+            <TableCell colSpan={4}><span role="status">正在读取最近收录…</span></TableCell>
+          </TableRow>}
+          {items.map(item => (
+            <TableRow key={item.projectId + "/" + item.versionId}>
+              <TableCell><code>{item.projectId}</code></TableCell>
+              <TableCell>
+                <StatusLink href={"/projects/" + item.projectId + "/versions/" + item.versionId + archiveSearch(kind, currentPage, marker, windowEnd)} navigate={navigate}>
+                  <code title={item.versionId}>{item.versionId.slice(0, 12)}</code>
+                </StatusLink>
+              </TableCell>
+              <TableCell><Time value={item.publishedAt} /></TableCell>
+              <TableCell>{statuses[item.collectionStatus]}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
       </Table>
     ) : events.isSuccess && <p className="empty-note">{marker ? "此页暂无记录" : `暂无${labels[kind]}`}</p>}
     {events.error && <StatusError error={events.error} retry={

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -137,7 +138,10 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 	assertError(t, get(admin+"?kind=first_archive", ""), 401, "UNAUTHENTICATED")
 	assertError(t, get(public, ""), 400, "INVALID_ARGUMENT")
 	assertError(t, get(public+"?kind=first_archive&kind=new_version", ""), 400, "INVALID_ARGUMENT")
-	assertError(t, get(public+"?kind=first_archive&from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z", ""), 400, "INVALID_ARGUMENT")
+	assertError(t, get(public+"?kind=first_archive&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z", ""), 400, "INVALID_ARGUMENT")
+	for _, until := range []string{"2026-01-01T00:00:00Z", "2025-12-31T00:00:00Z"} {
+		assertError(t, get(admin+"?kind=first_archive&from=2026-01-01T00:00:00Z&to="+until, token), 400, "INVALID_ARGUMENT")
+	}
 
 	load := func(path, credential string) api.ArchiveEventsPage[api.AdminArchiveEvent] {
 		t.Helper()
@@ -172,18 +176,55 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 	if third.ObservationID == nil || original.ObservationID == nil || *third.ObservationID <= *original.ObservationID {
 		t.Fatal("test requires ordered observation IDs")
 	}
-	publicPage := get(public+"?kind=first_archive&limit=1", "")
-	if bytes.Contains(publicPage.Body.Bytes(), []byte("runId")) {
-		t.Fatal("public response exposed runId")
+	publicPage := get(public+"?kind=first_archive&limit=2", "")
+	var publicFields api.ArchiveEventsPage[map[string]json.RawMessage]
+	if publicPage.Code != 200 || json.Unmarshal(publicPage.Body.Bytes(), &publicFields) != nil || len(publicFields.Items) != 2 {
+		t.Fatalf("public response: %d %s", publicPage.Code, publicPage.Body)
+	}
+	for _, item := range publicFields.Items {
+		if len(item) != 5 || item["kind"] == nil || item["projectId"] == nil || item["versionId"] == nil ||
+			item["publishedAt"] == nil || item["collectionStatus"] == nil {
+			t.Fatalf("unexpected public fields: %v", item)
+		}
 	}
 	one := load(public+"?kind=first_archive&limit=1", "")
-	two := load(public+"?kind=first_archive&limit=1&marker="+one.NextMarker, "")
+	two := load(public+"?kind=first_archive&marker="+one.NextMarker, "")
 	if one.NextMarker == "" || len(one.Items) != 1 || one.Items[0].ProjectID != 42 || len(two.Items) != 1 ||
-		two.Items[0].ProjectID != project || two.NextMarker != "" || !one.To.Equal(two.To) {
+		two.Items[0].ProjectID != project || two.Limit != 50 || two.NextMarker != "" || !one.To.Equal(two.To) ||
+		one.From == nil || two.From == nil || !one.From.Equal(one.To.Add(-24*time.Hour)) || !one.From.Equal(*two.From) {
 		t.Fatalf("pagination: %+v %+v", one, two)
+	}
+	pinnedTo := url.QueryEscape(one.To.Format(time.RFC3339Nano))
+	previous := load(public+"?kind=first_archive&limit=1&to="+pinnedTo, "")
+	if previous.NextMarker != one.NextMarker {
+		t.Fatalf("return to first page changed the cursor: %+v", previous)
 	}
 	assertError(t, get(public+"?kind=new_version&marker="+one.NextMarker, ""), 400, "INVALID_MARKER")
 	assertError(t, get(public+"?kind=first_archive&marker="+one.NextMarker+"&to="+to, ""), 400, "INVALID_MARKER")
+
+	cursor := archiveEventsCursor{
+		Version: 1, Resource: "archive-events", Kind: "first_archive", To: one.To,
+		PublishedAt: one.Items[0].PublishedAt, ObservationID: *third.ObservationID,
+	}
+	for _, from := range []*time.Time{nil, new(one.To.Add(-48 * time.Hour))} {
+		cursor.From = from
+		raw, err := json.Marshal(cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := base64.RawURLEncoding.EncodeToString(raw)
+		assertError(t, get(public+"?kind=first_archive&marker="+marker, ""), 400, "INVALID_MARKER")
+	}
+
+	if _, err := db.Exec("UPDATE mirror.catalog_publication_operations SET published_at=$1 WHERE publication_id='a'", one.To.Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	recentFirst := load(public+"?kind=first_archive&to="+pinnedTo, "")
+	recentVersions := load(public+"?kind=new_version&to="+pinnedTo, "")
+	if len(recentFirst.Items) != 1 || recentFirst.Items[0].ProjectID != 42 ||
+		len(recentVersions.Items) != 1 || recentVersions.Items[0].VersionID != *second.VersionID {
+		t.Fatalf("classification across window: %+v %+v", recentFirst, recentVersions)
+	}
 
 	unavailable, err := NewHandler(reader, false, func(s *server) { s.archiveReports = nil })
 	if err != nil {

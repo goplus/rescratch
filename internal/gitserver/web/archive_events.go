@@ -17,6 +17,8 @@ type archiveEventsReader interface {
 	ListArchiveEvents(context.Context, read.ArchiveEventFilter) ([]read.ArchiveEventRow, error)
 }
 
+const publicArchiveWindow = 24 * time.Hour
+
 type archiveEventsCursor struct {
 	Version       int        `json:"v"`
 	Resource      string     `json:"resource"`
@@ -27,7 +29,7 @@ type archiveEventsCursor struct {
 	ObservationID int64      `json:"observationId"`
 }
 
-func archiveEventsQuery(q url.Values, now time.Time) (archiveEventsCursor, int, error) {
+func archiveEventsQuery(q url.Values, now time.Time, public bool) (archiveEventsCursor, int, error) {
 	const resource = "archive-events"
 	c := archiveEventsCursor{Version: 1, Resource: resource, Kind: q.Get("kind")}
 	if (c.Kind != "first_archive" && c.Kind != "new_version") || normalizePageLimit(q) != nil {
@@ -68,6 +70,12 @@ func archiveEventsQuery(q url.Values, now time.Time) (archiveEventsCursor, int, 
 			(q.Has("to") && !c.To.Equal(marker.To)) {
 			return c, 0, errInvalidReportMarker
 		}
+		if public {
+			from := marker.To.Add(-publicArchiveWindow)
+			if !archiveEventTimeValid(from) || marker.From == nil || !marker.From.Equal(from) {
+				return c, 0, errInvalidReportMarker
+			}
+		}
 		marker.To = marker.To.UTC()
 		marker.PublishedAt = marker.PublishedAt.UTC()
 		if marker.From != nil {
@@ -78,6 +86,13 @@ func archiveEventsQuery(q url.Values, now time.Time) (archiveEventsCursor, int, 
 	}
 	if !q.Has("to") {
 		c.To = now.UTC().Truncate(time.Microsecond)
+	}
+	if public {
+		from := c.To.Add(-publicArchiveWindow)
+		if !archiveEventTimeValid(from) {
+			return c, 0, errInvalidReportQuery
+		}
+		c.From = &from
 	}
 	if c.From != nil && !c.From.Before(c.To) {
 		return c, 0, errInvalidReportQuery
@@ -94,12 +109,16 @@ func (s *server) archiveEvents(public bool) http.HandlerFunc {
 		if !getOnly(w, r) {
 			return
 		}
-		q, err := queryValues(r, "kind", "from", "to", "limit", "marker")
+		params := []string{"kind", "to", "limit", "marker"}
+		if !public {
+			params = append(params, "from")
+		}
+		q, err := queryValues(r, params...)
 		if err != nil {
 			s.readError(w, r, errInvalidReportQuery)
 			return
 		}
-		cursor, limit, err := archiveEventsQuery(q, time.Now())
+		cursor, limit, err := archiveEventsQuery(q, time.Now(), public)
 		if err != nil {
 			s.readError(w, r, err)
 			return

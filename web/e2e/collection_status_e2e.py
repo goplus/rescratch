@@ -57,12 +57,12 @@ def fixed(page, base):
     down = False
     empty = False
     page_error = True
-    archive_error = True
+    pending_archive = None
     archive_empty = True
     latest_to = TO
 
     def serve(route):
-        nonlocal page_error, archive_error
+        nonlocal page_error, pending_archive
         url = urlsplit(route.request.url)
         q = parse_qs(url.query)
         path = url.path.removeprefix(PREFIX)
@@ -92,9 +92,9 @@ def fixed(page, base):
         elif path == "/archive-events":
             kind = q["kind"][0]
             more = q.get("marker") == ["archive-next"]
-            if more and archive_error:
-                archive_error = False
-                return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
+            if more and pending_archive is None:
+                pending_archive = route
+                return
             until = q.get("to", [latest_to])[0]
             data = {"from": None, "to": until, "limit": 1, "items": []}
             if kind == "first_archive" or not archive_empty:
@@ -119,6 +119,11 @@ def fixed(page, base):
     pagination = archives.get_by_role("navigation", name="最近收录分页")
     expect(pagination.get_by_label("第 1 页", exact=True)).to_have_attribute("aria-current", "page")
     pagination.get_by_role("link", name="第 2 页", exact=True).click()
+    expect(first.get_by_role("columnheader", name="作品 ID")).to_be_visible()
+    expect(first.get_by_role("status")).to_have_text("正在读取最近收录…")
+    expect(first.get_by_role("link")).to_have_count(0)
+    assert pending_archive is not None
+    pending_archive.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
     expect(archives.get_by_role("alert")).to_contain_text("状态暂时查不到")
     archives.get_by_role("button", name="重试").click()
     expect(first.get_by_role("cell", name="42", exact=True)).to_be_visible()
