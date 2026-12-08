@@ -52,6 +52,10 @@ func TestLoadOverrides(t *testing.T) {
 func TestLoadRejectsInvalidConfig(t *testing.T) {
 	for name, input := range map[string]string{
 		"same listeners":       "web: {listen: '127.0.0.1:8092'}",
+		"content without port": "web: {content_listen: 'localhost'}",
+		"invalid content port": "web: {content_listen: 'localhost:65536'}",
+		"content on web":       "web: {content_listen: '127.0.0.1:8080'}",
+		"content on archive":   "web: {content_listen: '127.0.0.1:8092'}",
 		"empty bucket":         "blob: {driver: kodo}",
 		"invalid driver":       "blob: {driver: other}",
 		"empty token env":      "archive: {reader_token_env: ''}",
