@@ -26,6 +26,7 @@ type Archive struct {
 }
 
 type Web struct {
+	ArchiveURL    string `yaml:"archive_url"`
 	Listen        string `yaml:"listen"`
 	AdminTokenEnv string `yaml:"admin_token_env"`
 	SyncURL       string `yaml:"sync_url"`
@@ -67,7 +68,7 @@ type Database struct {
 func Default() Config {
 	return Config{
 		Archive: Archive{Listen: "127.0.0.1:8092", PublisherTokenEnv: "RESCRATCH_STORAGE_TOKEN", ReaderTokenEnv: "RESCRATCH_READ_TOKEN", ImporterTokenEnv: "RESCRATCH_IMPORT_TOKEN", Repositories: []string{}},
-		Web:     Web{Listen: "127.0.0.1:8080", AdminTokenEnv: "RESCRATCH_ADMIN_TOKEN", SyncURL: "http://127.0.0.1:8091"},
+		Web:     Web{ArchiveURL: "http://127.0.0.1:8092", Listen: "127.0.0.1:8080", AdminTokenEnv: "RESCRATCH_ADMIN_TOKEN", SyncURL: "http://127.0.0.1:8091"},
 		Blob:    Blob{Driver: "local", Dir: "/var/lib/rescratch/objects"},
 		Database: Database{
 			Host:            "localhost",
@@ -218,6 +219,26 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.Archive.Listen == cfg.Web.Listen {
 		return errors.New("archive.listen and web.listen must differ")
+	}
+	archiveURL, err := syncapi.ServiceURL(cfg.Web.ArchiveURL)
+	if err != nil || archiveURL.ForceQuery {
+		return errors.New("web.archive_url requires an absolute HTTPS URL or loopback HTTP URL")
+	}
+	archivePort := archiveURL.Port()
+	if archivePort == "" {
+		archivePort = "443"
+		if archiveURL.Scheme == "http" {
+			archivePort = "80"
+		}
+	}
+	if !validPort(archivePort) {
+		return errors.New("invalid web.archive_url port")
+	}
+	webHost, webPort, _ := net.SplitHostPort(cfg.Web.Listen)
+	target := archiveURL.Hostname()
+	local := func(h string) bool { return strings.EqualFold(h, "localhost") || net.ParseIP(h).IsLoopback() }
+	if webPort == archivePort && (strings.EqualFold(webHost, target) || (local(target) && (local(webHost) || webHost == "" || net.ParseIP(webHost).IsUnspecified()))) {
+		return errors.New("web.archive_url and web.listen must differ")
 	}
 	if cfg.Web.SyncURL != "" {
 		if _, err := syncapi.ServiceURL(cfg.Web.SyncURL); err != nil {

@@ -55,7 +55,7 @@ func run(ctx context.Context, args []string) error {
 		if token == "" {
 			return errors.New("archive reader token is required")
 		}
-		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: http.DefaultClient, BaseURL: "http://" + cfg.Archive.Listen, Token: token}
+		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: http.DefaultClient, BaseURL: cfg.Web.ArchiveURL, Token: token}
 		reader.Objects = objects
 		if cfg.Web.SyncURL != "" {
 			reports, err := web.NewSyncReports(cfg.Web.SyncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
