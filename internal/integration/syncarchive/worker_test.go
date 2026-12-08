@@ -20,7 +20,8 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/syncserver/collection"
+	"github.com/goplus/rescratch/internal/sync/collect"
+	"github.com/goplus/rescratch/internal/sync/upstream"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -86,9 +87,9 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	if err := png.Encode(&thumb, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 		t.Fatal(err)
 	}
-	var upstream atomic.Int32
+	var requestCount atomic.Int32
 	scratch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstream.Add(1)
+		requestCount.Add(1)
 		switch r.URL.Path {
 		case "/meta/382035329":
 			fmt.Fprint(w, `{"id":382035329,"public":true,"project_token":"sensitive","history":{"modified":"2026-01-02T00:00:00Z"},"stats":{"views":42}}`)
@@ -104,9 +105,9 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 		}
 	}))
 	defer scratch.Close()
-	newWorker := func(token string) *collection.Worker {
+	newWorker := func(token string) *collect.Worker {
 		client := archiveapi.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
-		return collection.NewWorker(db, collection.Scratch{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
+		return collect.NewWorker(db, upstream.Scratch{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
 			MetadataURL: scratch.URL + "/meta", ProjectURL: scratch.URL + "/source", ProjectHost: "127.0.0.1", AssetURL: scratch.URL + "/asset", BackupURL: scratch.URL + "/backup", ThumbnailURL: scratch.URL + "/thumb"}, client, archiveapi.Client{Repository: client}, time.Minute)
 	}
 	submit := func() uuid.UUID {
@@ -140,7 +141,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	if err != nil || accepted.CommitID == nil || accepted.HistoryID == nil {
 		t.Fatalf("Git Server did not accept the original publication: %+v %v", accepted, err)
 	}
-	requests := upstream.Load()
+	requests := requestCount.Load()
 	if _, err := db.ExecContext(ctx, "UPDATE sync.collection_run_results SET retry_after=now() WHERE run_id=$1", run); err != nil {
 		t.Fatal(err)
 	}
@@ -163,20 +164,20 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
  FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2 AND status='complete' AND phase='publishing'`, run, id).Scan(&raw, &plans, &observations, &commits)
 	var receipt archiveapi.Receipt
 	if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt.PublicationID != key || receipt.CommitID == nil || *receipt.CommitID != *accepted.CommitID || receipt.HistoryID == nil || *receipt.HistoryID != *accepted.HistoryID ||
-		plans != 0 || observations != 1 || commits != 1 || upstream.Load() != requests {
-		t.Fatalf("invalid recovery: %+v counts=%d/%d/%d requests=%d/%d: %v", receipt, plans, observations, commits, requests, upstream.Load(), err)
+		plans != 0 || observations != 1 || commits != 1 || requestCount.Load() != requests {
+		t.Fatalf("invalid recovery: %+v counts=%d/%d/%d requests=%d/%d: %v", receipt, plans, observations, commits, requests, requestCount.Load(), err)
 	}
 	if err := newWorker(workerToken).Run(ctx, submit(), 1, 1); err != nil {
 		t.Fatal(err)
 	}
-	if upstream.Load() != requests+1 {
-		t.Fatalf("unchanged project performed %d upstream requests", upstream.Load()-requests)
+	if requestCount.Load() != requests+1 {
+		t.Fatalf("unchanged project performed %d upstream requests", requestCount.Load()-requests)
 	}
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM mirror.repository_commits").Scan(&commits); err != nil || commits != 1 {
 		t.Fatalf("second run commits=%d: %v", commits, err)
 	}
 	t.Run("restore a missing archived thumbnail", func(t *testing.T) {
-		before := upstream.Load()
+		before := requestCount.Load()
 		var thumbKey string
 		err := db.QueryRowContext(ctx, "SELECT object_key FROM mirror.blobs WHERE storage_sha256=$1", objectOf(thumb.Bytes()).SHA256).Scan(&thumbKey)
 		if err != nil {
@@ -191,8 +192,8 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 		}
 		var status string
 		err = db.QueryRowContext(ctx, "SELECT status FROM sync.collection_run_results WHERE run_id=$1 AND receipt_json IS NOT NULL", run).Scan(&status)
-		if err != nil || status != "complete" || upstream.Load() != before+2 {
-			t.Fatalf("thumbnail recovery status=%q requests=%d: %v", status, upstream.Load()-before, err)
+		if err != nil || status != "complete" || requestCount.Load() != before+2 {
+			t.Fatalf("thumbnail recovery status=%q requests=%d: %v", status, requestCount.Load()-before, err)
 		}
 	})
 	t.Run("repository outside import token scope", func(t *testing.T) {

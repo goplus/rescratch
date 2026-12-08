@@ -14,7 +14,7 @@ import (
 
 	syncapi "github.com/goplus/rescratch/api/sync"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/syncserver"
+	"github.com/goplus/rescratch/internal/sync/http"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -27,7 +27,7 @@ func TestAdminReportsThroughSync(t *testing.T) {
 	if _, err := db.Exec("SET TIME ZONE 'UTC'"); err != nil {
 		t.Fatal(err)
 	}
-	syncHandler, err := syncserver.NewHandler(syncserver.Service{DB: db, MaxProjects: 3, Workers: 1, RPS: 1}, "scheduler-test-token", readToken)
+	syncHandler, err := synchttp.NewHandler(synchttp.Service{DB: db, MaxProjects: 3, Workers: 1, RPS: 1}, "scheduler-test-token", readToken)
 	if err != nil {
 		t.Fatal(err)
 	}

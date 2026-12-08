@@ -13,7 +13,7 @@ import (
 
 	syncapi "github.com/goplus/rescratch/api/sync"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/syncserver"
+	"github.com/goplus/rescratch/internal/sync/http"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -53,7 +53,7 @@ func TestCollectionResultsThroughSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sync, err := syncserver.NewHandler(syncserver.Service{DB: db, MaxProjects: 10, Workers: 1, RPS: 1}, "collection-scheduler-test-token", readToken)
+	sync, err := synchttp.NewHandler(synchttp.Service{DB: db, MaxProjects: 10, Workers: 1, RPS: 1}, "collection-scheduler-test-token", readToken)
 	if err != nil {
 		t.Fatal(err)
 	}

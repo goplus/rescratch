@@ -19,8 +19,9 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/syncserver"
-	"github.com/goplus/rescratch/internal/syncserver/collection"
+	"github.com/goplus/rescratch/internal/sync/collect"
+	"github.com/goplus/rescratch/internal/sync/http"
+	"github.com/goplus/rescratch/internal/sync/upstream"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -55,7 +56,7 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sharedDownloads atomic.Int32
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fixtureServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/meta/101", "/meta/102":
 			fmt.Fprintf(w, `{"id":%s,"public":true,"history":{"modified":"2026-01-02T00:00:00Z"}}`, path.Base(r.URL.Path))
@@ -77,14 +78,14 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer upstream.Close()
-	worker := collection.NewWorker(db, collection.Scratch{
-		Client: upstream.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
-		ProjectHost: "127.0.0.1", MetadataURL: upstream.URL + "/meta", ProjectURL: upstream.URL + "/source",
-		AssetURL: upstream.URL + "/asset", BackupURL: upstream.URL + "/backup", ThumbnailURL: upstream.URL + "/thumb",
+	defer fixtureServer.Close()
+	worker := collect.NewWorker(db, upstream.Scratch{
+		Client: fixtureServer.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
+		ProjectHost: "127.0.0.1", MetadataURL: fixtureServer.URL + "/meta", ProjectURL: fixtureServer.URL + "/source",
+		AssetURL: fixtureServer.URL + "/asset", BackupURL: fixtureServer.URL + "/backup", ThumbnailURL: fixtureServer.URL + "/thumb",
 	}, repos, projects, time.Minute)
 	const schedulerToken = "test-scheduler-token"
-	syncHandler, err := syncserver.NewHandler(syncserver.Service{DB: db, Workers: 1, MaxProjects: 1, RPS: 1000}, schedulerToken, "")
+	syncHandler, err := synchttp.NewHandler(synchttp.Service{DB: db, Workers: 1, MaxProjects: 1, RPS: 1000}, schedulerToken, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,8 +17,8 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/syncserver/collection"
-	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
+	"github.com/goplus/rescratch/internal/sync/collect"
+	"github.com/goplus/rescratch/internal/sync/upstream"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -26,9 +26,9 @@ func objectOf(data []byte) archiveapi.Object {
 	return archiveapi.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
 }
 
-func upstreamGate(t *testing.T) *collection.RateGate {
+func upstreamGate(t *testing.T) *collect.RateGate {
 	t.Helper()
-	gate, err := collection.NewRateGate(1000)
+	gate, err := collect.NewRateGate(1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestCollectorWithStorage(t *testing.T) {
 	asset := scratchFixture(t, filepath.Join("assets", assetName))
 	assetRequests := 0
 	gate := upstreamGate(t)
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fixtureServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/metadata/1", "/metadata/2":
 			fmt.Fprintf(w, `{"id":%s,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`, filepath.Base(r.URL.Path))
@@ -79,14 +79,14 @@ func TestCollectorWithStorage(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer upstream.Close()
+	defer fixtureServer.Close()
 	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	var result collection.Result
-	collector := collection.Collector{
-		Scratch: collection.Scratch{
-			Client: upstream.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, ProjectHost: "127.0.0.1",
-			MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project", AssetURL: upstream.URL + "/asset",
-			Audit: func(_ context.Context, attempt runmodel.RequestAttempt) error {
+	var result collect.Result
+	collector := collect.Collector{
+		Scratch: upstream.Scratch{
+			Client: fixtureServer.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, ProjectHost: "127.0.0.1",
+			MetadataURL: fixtureServer.URL + "/metadata", ProjectURL: fixtureServer.URL + "/project", AssetURL: fixtureServer.URL + "/asset",
+			Audit: func(_ context.Context, attempt upstream.RequestAttempt) error {
 				if attempt.EndpointKind == archiveapi.EndpointAsset {
 					assetRequests++
 				}
@@ -94,10 +94,10 @@ func TestCollectorWithStorage(t *testing.T) {
 			},
 		},
 		Archive: archive,
-		State: func(_ context.Context, id int64) (collection.ProjectState, error) {
-			return collection.ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil
+		State: func(_ context.Context, id int64) (collect.ProjectState, error) {
+			return collect.ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil
 		},
-		Publish: func(_ context.Context, _ uuid.UUID, _ int64, r collection.Result) error {
+		Publish: func(_ context.Context, _ uuid.UUID, _ int64, r collect.Result) error {
 			result = r
 			return nil
 		},
@@ -106,11 +106,11 @@ func TestCollectorWithStorage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	for _, id := range []int64{1, 2} {
-		if err := collector.Process(ctx, uuid.New(), collection.ProjectTask{ProjectID: id}); err != nil {
+		if err := collector.Process(ctx, uuid.New(), collect.ProjectTask{ProjectID: id}); err != nil {
 			t.Fatalf("collect project %d: %v", id, err)
 		}
 		if result.Status != archiveapi.CollectionResultComplete || !result.FilesComplete || result.RepoID != fmt.Sprintf("scratch-%d", id) ||
-			len(result.Files) != 2 || result.Source.Object != objectOf(source) || result.Files[1] != (collection.File{Path: assetName, Object: objectOf(asset)}) {
+			len(result.Files) != 2 || result.Source.Object != objectOf(source) || result.Files[1] != (collect.File{Path: assetName, Object: objectOf(asset)}) {
 			t.Fatalf("project %d archive result: %+v", id, result)
 		}
 		for index, want := range [][]byte{source, asset} {
