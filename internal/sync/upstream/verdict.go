@@ -22,17 +22,17 @@ type Result struct {
 	Body    []byte
 	Status  int
 	Verdict Verdict
-	// 收到响应头后，读取正文仍可能断流。
-	readFailed bool
+	// 请求失败或读取正文中断，独立于已经收到的状态码。
+	networkFailure bool
 }
 
 func (r Result) OK() bool {
-	return r.Status == http.StatusOK && !r.readFailed && r.Verdict == VerdictOK
+	return r.Status == http.StatusOK && !r.networkFailure && r.Verdict == VerdictOK
 }
 
 func (r Result) errorCode() string {
 	switch {
-	case r.Status == 0 || r.readFailed:
+	case r.networkFailure:
 		return "UPSTREAM_NETWORK_ERROR"
 	case r.Verdict != VerdictOK:
 		return string(r.Verdict)
@@ -44,7 +44,12 @@ func (r Result) errorCode() string {
 }
 
 func (r Result) TransientFailure() *Failure {
-	if r.Status == 0 || r.readFailed || (r.Verdict == VerdictOK && r.Status >= 500 && r.Status < 600) {
+	// HTTP 客户端也接受前导零；沿用按十进制状态码首位 5 重试的规则。
+	status := r.Status
+	for status >= 10 {
+		status /= 10
+	}
+	if r.networkFailure || (r.Verdict == VerdictOK && status == 5) {
 		return &Failure{Code: r.errorCode()}
 	}
 	return nil

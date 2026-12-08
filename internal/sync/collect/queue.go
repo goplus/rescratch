@@ -12,7 +12,7 @@ import (
 	"github.com/goplus/rescratch/internal/sync/upstream"
 )
 
-var ErrQueueFull = errors.New("collection queue full")
+var errQueueFull = errors.New("collection queue full")
 
 type ProjectTask struct {
 	ProjectID int64
@@ -39,7 +39,7 @@ type queuedTask struct {
 	task readyProject
 }
 
-type Queue struct {
+type projectQueue struct {
 	mu           sync.Mutex
 	active       map[taskKey]struct{}
 	jobs         chan queuedTask
@@ -49,12 +49,12 @@ type Queue struct {
 	taskStatuses func(context.Context, uuid.UUID, []int64) (map[int64]archiveapi.CollectionResultStatus, error)
 }
 
-// NewQueue 的容量按作品数计算。排队期间每个作品仍引用 Files 和 Assets 切片，内存占用随文件和素材数量增加。
-func NewQueue(capacity int, statuses func(context.Context, uuid.UUID, []int64) (map[int64]archiveapi.CollectionResultStatus, error)) *Queue {
-	return &Queue{active: make(map[taskKey]struct{}), jobs: make(chan queuedTask, capacity), space: make(chan struct{}, 1), taskStatuses: statuses}
+// newProjectQueue 的容量按作品数计算。排队期间每个作品仍引用 Files 和 Assets 切片，内存占用随文件和素材数量增加。
+func newProjectQueue(capacity int, statuses func(context.Context, uuid.UUID, []int64) (map[int64]archiveapi.CollectionResultStatus, error)) *projectQueue {
+	return &projectQueue{active: make(map[taskKey]struct{}), jobs: make(chan queuedTask, capacity), space: make(chan struct{}, 1), taskStatuses: statuses}
 }
 
-func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []readyProject) error {
+func (q *projectQueue) submitBatch(ctx context.Context, run uuid.UUID, tasks []readyProject) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -104,7 +104,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []readyPro
 	}
 	// 先核对去重后整批容量，拒绝时不留下部分队列状态。
 	if len(ready) > cap(q.jobs)-len(q.jobs) {
-		return ErrQueueFull
+		return errQueueFull
 	}
 	for _, job := range ready {
 		q.active[job.key] = struct{}{}
@@ -113,8 +113,8 @@ func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []readyPro
 	return nil
 }
 
-// Run 由单轮采集入口调用，分别通过回调领取和处理任务。业务发布由处理回调负责。
-func (q *Queue) Run(ctx context.Context, run uuid.UUID, workers int,
+// run 由单轮采集入口调用，分别通过回调领取和处理任务。业务发布由处理回调负责。
+func (q *projectQueue) run(ctx context.Context, run uuid.UUID, workers int,
 	claim func(context.Context, uuid.UUID, int) ([]readyProject, error),
 	process func(context.Context, uuid.UUID, readyProject) error,
 ) error {
@@ -164,7 +164,7 @@ func (q *Queue) Run(ctx context.Context, run uuid.UUID, workers int,
 	return context.Cause(ctx)
 }
 
-func (q *Queue) dispatch(ctx context.Context, run uuid.UUID, claim func(context.Context, uuid.UUID, int) ([]readyProject, error)) error {
+func (q *projectQueue) dispatch(ctx context.Context, run uuid.UUID, claim func(context.Context, uuid.UUID, int) ([]readyProject, error)) error {
 	for ctx.Err() == nil {
 		free := cap(q.jobs) - len(q.jobs)
 		if free == 0 {
@@ -180,8 +180,8 @@ func (q *Queue) dispatch(ctx context.Context, run uuid.UUID, claim func(context.
 			return err
 		}
 		for {
-			err = q.SubmitBatch(ctx, run, tasks)
-			if !errors.Is(err, ErrQueueFull) {
+			err = q.submitBatch(ctx, run, tasks)
+			if !errors.Is(err, errQueueFull) {
 				if err != nil {
 					return err
 				}

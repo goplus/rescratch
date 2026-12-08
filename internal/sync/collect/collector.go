@@ -199,8 +199,8 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 		close(ready)
 	}()
 
-	queue := NewQueue(capacity, pg.Statuses)
-	err := queue.Run(roundCtx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]readyProject, error) {
+	queue := newProjectQueue(capacity, pg.Statuses)
+	err := queue.run(roundCtx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]readyProject, error) {
 		return c.nextTasks(ctx, ready, n)
 	}, func(ctx context.Context, run uuid.UUID, task readyProject) error {
 		ctx = context.WithValue(ctx, statsKey{}, task.stats)

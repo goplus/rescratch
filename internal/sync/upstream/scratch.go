@@ -101,7 +101,7 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 			firstByte.Store(&ms)
 		}}))
 		resp, requestErr := client.Do(req)
-		out := Result{}
+		out := Result{networkFailure: requestErr != nil}
 		a := RequestAttempt{RunID: key.Run, ProjectID: key.Project, EndpointKind: endpoint,
 			TargetIdentifier: target, RequestedAt: start.UTC(), RetryNumber: retry}
 		var delay time.Duration
@@ -118,7 +118,7 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 			}
 			switch {
 			case err != nil:
-				out.readFailed = true
+				out.networkFailure = true
 			case size > s.MaxBytes:
 				out.Verdict = VerdictTooLarge
 			case out.Status == http.StatusOK && check != nil:

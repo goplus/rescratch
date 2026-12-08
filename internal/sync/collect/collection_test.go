@@ -32,7 +32,7 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 	var mu sync.Mutex
 	completed := map[int64]int{9: 1}
 	queries := 0
-	q := NewQueue(2, func(_ context.Context, _ uuid.UUID, ids []int64) (map[int64]archiveapi.CollectionResultStatus, error) {
+	q := newProjectQueue(2, func(_ context.Context, _ uuid.UUID, ids []int64) (map[int64]archiveapi.CollectionResultStatus, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		queries++
@@ -45,10 +45,10 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 		}
 		return statuses, nil
 	})
-	if err := q.SubmitBatch(ctx, run, []readyProject{{ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 2}}, {ProjectTask: ProjectTask{ProjectID: 3}}}); !errors.Is(err, ErrQueueFull) || len(q.jobs) != 0 {
+	if err := q.submitBatch(ctx, run, []readyProject{{ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 2}}, {ProjectTask: ProjectTask{ProjectID: 3}}}); !errors.Is(err, errQueueFull) || len(q.jobs) != 0 {
 		t.Fatalf("oversized batch: %v, queued = %d", err, len(q.jobs))
 	}
-	if err := q.SubmitBatch(ctx, run, []readyProject{{ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 2}}, {ProjectTask: ProjectTask{ProjectID: 9}}}); err != nil {
+	if err := q.submitBatch(ctx, run, []readyProject{{ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 2}}, {ProjectTask: ProjectTask{ProjectID: 9}}}); err != nil {
 		t.Fatal(err)
 	}
 	if queries != 2 {
@@ -60,7 +60,7 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		claimed := false
-		done <- q.Run(ctx, run, 2, func(_ context.Context, _ uuid.UUID, _ int) ([]readyProject, error) {
+		done <- q.run(ctx, run, 2, func(_ context.Context, _ uuid.UUID, _ int) ([]readyProject, error) {
 			if claimed {
 				return nil, nil
 			}

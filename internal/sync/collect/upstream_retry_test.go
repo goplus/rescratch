@@ -16,7 +16,7 @@ func TestTransientFailureClassification(t *testing.T) {
 		verdict upstream.Verdict
 		want    string
 	}{
-		{200, upstream.VerdictOK, ""}, {0, upstream.VerdictOK, "UPSTREAM_NETWORK_ERROR"},
+		{200, upstream.VerdictOK, ""}, {0, upstream.VerdictOK, ""},
 		{500, upstream.VerdictOK, "UPSTREAM_HTTP_500"}, {503, upstream.VerdictOK, "UPSTREAM_HTTP_503"},
 		{404, upstream.VerdictOK, ""}, {429, upstream.VerdictOK, ""}, {403, upstream.VerdictOK, ""},
 		{503, upstream.VerdictTooLarge, ""}, {200, upstream.VerdictInvalidMetadata, ""},

@@ -51,18 +51,12 @@ flowchart LR
 
 ### 采集进程内的交接接口
 
-```go
-type ProjectTask struct {
-    ProjectID int64
-    Metadata  *CheckedScratchMetadata
-}
+检查完成后，采集器将任务、已核验的作品状态和决策原因交给包内下载队列。等待时间超过元数据有效期时，执行线程重新检查作品。
 
-func (q *Queue) SubmitBatch(ctx context.Context, runID uuid.UUID, tasks []ProjectTask) error
-```
 
 ### 队列与 Worker
 
-- Discover 按实际空位组批，每项对应本轮已领取的项目。队列按 `(run_id, project_id)` 去重，跳过已有终态的项目。按去重后实际需要入队的任务数原子检查容量。全部接收返回 `nil`。容量不足时整批拒绝并返回 `ErrQueueFull`，Discover 用 `errors.Is` 判断，暂停领取后重试原批次。上下文取消返回 `ctx.Err()`。Worker 数量限制执行并发，各项目独立结算。结果从 PostgreSQL 读取，管理查询沿用 #19。
+- Discover 按实际空位组批，每项对应本轮已领取的项目。队列按 `(run_id, project_id)` 去重，跳过已有终态的项目。按去重后实际需要入队的任务数原子检查容量。全部接收返回 `nil`。容量不足时整批拒绝并返回 `errQueueFull`，Discover 用 `errors.Is` 判断，暂停领取后重试原批次。上下文取消返回 `ctx.Err()`。Worker 数量限制执行并发，各项目独立结算。结果从 PostgreSQL 读取，管理查询沿用 #19。
 - 一轮采集分成三段流水线：并发检查元数据、按作品并行采集、全轮共享素材池。每段队列都有容量上限，下游满时上游等待，不再继续领取数据库任务。检查结果逐条交接，不等待整批返回；元数据、源码、素材、缩略图和重试共用同一个限速器，并发度只影响本机调度，不改变每秒请求上限。并发参数由 `-workers`、`-metadata-workers`、`-asset-workers` 提供，其中 `-workers` 以本次启动值为准并覆盖轮次记录中的旧值。
 - 阶段耗时按实际操作分别采样，外层扣除嵌套等待和上传。已领取作品等检查、检查结果等作品线程、素材等素材线程各记一次排队。多个并发素材分别累计，作品线程等待素材汇总的时间不再计入。操作与字段见[接口说明](api/sync.md#采集阶段耗时)。
 - 每次领取在内存累计增量，保存发布计划、退回待重试、写入终态时随业务事务提交。重启后只追加新操作。作品级退避在普通领取或重放领取时记一次 `retry_after - retry_since`，轮次暂停与到期后的额外等待不计入。结算耗时截至业务更新返回。
@@ -78,7 +72,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, runID uuid.UUID, tasks []Projec
 ### 公开性校验与文件采集
 
 - 下载内容前须取得 ID 匹配、`public=true` 的有效响应。明确非公开或元数据 404 记 `inaccessible`，已有作品记 `gone` 并保留归档。无法确认公开性记 `failed/PUBLIC_STATUS_UNCONFIRMED`。项目文件 403 可刷新令牌一次，刷新后仍公开且文件仍返回 403 时记 `failed/PROJECT_FILE_FORBIDDEN`。
-- 携带项目令牌的原件请求仅发送到可信 HTTPS 项目主机。默认主机为 `projects.scratch.mit.edu`，离线联调可通过 `Scratch.ProjectHost` 显式指定受信任的测试主机。
+- 携带项目令牌的原件请求仅发送到可信 HTTPS 项目主机。默认主机为 `projects.scratch.mit.edu`，离线联调可通过 `upstream.Endpoints.ProjectHost` 显式指定受信任的测试主机。
 - 先检查第 4 节的待补件记录。没有可复用的待补件源码，且遇到首采、水位为空或变化、已归档源码不可用时，获取原件并计算原始字节的 SHA-256。相同水位且源码可复用时，按已归档引用补当前缺件或按需补缩略图。完整且对象可复用时，只请求元数据。所有上游尝试共用限速入口并逐请求审计，重试遵循基线策略及 `Retry-After`，审计移除令牌。 [#4](https://github.com/goplus/rescratch/issues/4) · [#15](https://github.com/goplus/rescratch/pull/15/files)
 
 ### 项目结算状态
@@ -336,7 +330,7 @@ M1 验收 Storage 私有 HTTP 的对象读写、提交和固定快照读取。Gi
 | 验收场景 | 可判定结果 |
 | --- | --- |
 | 通用文件树归档 | 用非 Scratch 的嵌套目录、文本及二进制文件提交两次，验证对象协商、替换、删除、CAS 冲突及按旧提交读原字节。通过私有 HTTP API 上传、提交和读取对象，通过 Web 的固定版本读取能力验证旧提交。首次上传返回 `201`，重复上传返回 `204`，首次提交返回 `201`。推进 `main` 后用返回的旧 `commitId` 列文件、读取原字节，缺少的路径返回 `404 FILE_NOT_FOUND`。 |
-| 批次交接 | 用不同完成顺序的 Worker 跑两个批次。容量不足时返回 `ErrQueueFull`，该次提交不入队任何任务。重复交接和重启不重复结算，执行并发受 Worker 数量约束。 |
+| 批次交接 | 用不同完成顺序的 Worker 跑两个批次。容量不足时返回 `errQueueFull`，该次提交不入队任何任务。重复交接和重启不重复结算，执行并发受 Worker 数量约束。 |
 | 跨失败点恢复 | 分别在上传后、计划持久化后、Git Server 发布事务内、发布已提交但 Sync 尚未结算时中断。事务内失败要同时撤销快照和作品记录；提交后恢复要取回原回执，任务只结算一次。 |
 | 业务时间与版本 | 验证 A → B → A、相同原件但 modified 变化、仅指标变化、迟到观察、源码失败后同水位重试。依次入库 X、B、A，且观察顺序为 X、A、B。查询 A 与 B 之间的时点应得到 A，当前版本仍为 B。 |
 | 缺件及并发读取 | 部分缺件时默认 409。允许缺件可导出并有清单。补齐后持旧弱 ETag 得到 200 和新包，旧轮次仍显示缺件。并发发布时旧下载只读固定清单。模拟对象物理丢失和修复。 |
