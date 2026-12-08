@@ -2,6 +2,7 @@ package archivehttp
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
@@ -19,6 +20,32 @@ import (
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
+
+func TestProjectStateConnectionTimeout(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	h, err := NewHandler(service.New(db, nil), nil, "sync", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 占住唯一连接，使状态查询在等待连接时达到请求期限。
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, "GET", CatalogPrefix+"1/sync-state", nil)
+	req.Header.Set("Authorization", "Bearer sync")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 503 {
+		t.Fatalf("status %d, body %s", w.Code, w.Body)
+	}
+	assertJSONFields(t, w.Body.Bytes(), map[string]string{"code": `"STORAGE_UNAVAILABLE"`})
+}
 
 func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 	repos := []string{"scratch-1"}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/archive"
 )
 
 type historyTestReader struct {
@@ -208,6 +209,17 @@ func TestHistoryHTTPPaginationAndValidation(t *testing.T) {
 	assertError(t, request(t, h, "GET", "/api/v1/projects/100/history/+10"), 400, "INVALID_ARGUMENT")
 	assertError(t, request(t, h, "GET", "/api/v1/projects/100/history/10"), 404, "HISTORY_NOT_FOUND")
 	assertError(t, request(t, h, "GET", "/api/v1/projects/100/thumbnail?historyId="), 400, "INVALID_ARGUMENT")
+}
+
+func TestRawUnverifiedObject(t *testing.T) {
+	reader, blobs := historyFixture(t)
+	blobs.err = archive.ErrObjectUnverified
+	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/projects/100/versions/" + reader.snapshot.Detail.Version.VersionID + "/raw"
+	assertError(t, request(t, h, "GET", path), 503, "SERVICE_UNAVAILABLE")
 }
 
 func TestArchiveRawAndAssetHTTP(t *testing.T) {

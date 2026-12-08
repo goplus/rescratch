@@ -14,6 +14,7 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 )
 
@@ -246,6 +247,7 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		code, message string
 		status        int
 	}{
+		{archive.ErrUnavailable, "SERVICE_UNAVAILABLE", "project storage is unavailable", 503},
 		{ErrStorageUnavailable, "SERVICE_UNAVAILABLE", "project storage is unavailable", 503},
 		{context.DeadlineExceeded, "SERVICE_UNAVAILABLE", "project storage is unavailable", 503},
 		{ErrProjectNotFound, "PROJECT_NOT_FOUND", "project not found", 404},
