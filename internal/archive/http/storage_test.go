@@ -1,4 +1,4 @@
-package storage
+package archivehttp
 
 import (
 	"bytes"
@@ -19,11 +19,10 @@ import (
 	"time"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	repositorytest "github.com/goplus/rescratch/api/repository/testdata"
+	repositorytest "github.com/goplus/rescratch/api/archive/testdata"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	"github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -42,7 +41,7 @@ func (b checkBackend) Check(ctx context.Context, key string, size int64) error {
 
 func TestLocalStorageHTTP(t *testing.T) {
 	db := newSnapshotTestDB(t)
-	snapshots := NewSnapshots(db)
+	snapshots := postgres.NewSnapshots(db)
 	dir := t.TempDir()
 	backend, err := blob.OpenLocal(dir)
 	if err != nil {
@@ -51,11 +50,11 @@ func TestLocalStorageHTTP(t *testing.T) {
 	objects := postgres.NewObjects(snapshots, backend)
 	t.Cleanup(func() { _ = objects.Close() })
 	const token = "test-service-token"
-	handler, err := NewHandler(objects, token, []string{"generic", "source", "target", "contract"})
+	handler, err := NewStorageHandler(objects, token, []string{"generic", "source", "target", "contract"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	restricted, err := NewHandler(objects, token, []string{"target"})
+	restricted, err := NewStorageHandler(objects, token, []string{"target"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,12 +106,12 @@ func TestLocalStorageHTTP(t *testing.T) {
 		}
 		return archiveapi.RepositoryFile{Path: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Size: int64(len(raw))}, raw
 	}
-	commit := func(operation string, head *string, files []archiveapi.RepositoryFile, status int) Receipt {
+	commit := func(operation string, head *string, files []archiveapi.RepositoryFile, status int) archiveapi.CommitReceipt {
 		t.Helper()
 		w := send("PUT", "generic/operations/"+operation, jsonBody(map[string]any{
 			"mode": "main", "expectedHead": head, "files": files,
 		}), status)
-		var receipt Receipt
+		var receipt archiveapi.CommitReceipt
 		if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +124,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 		w := send(sample.Method, "contract"+sample.Path, []byte(sample.Request), sample.Status)
 		got := w.Body.String()
 		if sample.Status == http.StatusCreated {
-			var receipt Receipt
+			var receipt archiveapi.CommitReceipt
 			if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || receipt.CommitID == "" {
 				t.Fatalf("missing commit ID: %s", got)
 			}
@@ -226,7 +225,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 		}
 	}
 	detached := send("PUT", "generic/operations/detached", []byte(`{"mode":"detached","parentCommitId":null,"files":[]}`), 201)
-	var detachedReceipt Receipt
+	var detachedReceipt archiveapi.CommitReceipt
 	if err := json.Unmarshal(detached.Body.Bytes(), &detachedReceipt); err != nil || detachedReceipt.CommitID == "" || detachedReceipt.Ref != nil {
 		t.Fatalf("invalid detached receipt: %s (%v)", detached.Body, err)
 	}
@@ -283,7 +282,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	send("PUT", "source", nil, 201)
 	send("PUT", "target", nil, 201)
 	upload("source", binary.SHA256, md5Digest, binaryBytes, 201)
-	check := jsonBody(map[string][]ObjectQuery{"objects": {{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}}})
+	check := jsonBody(map[string][]archiveapi.ObjectQuery{"objects": {{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}}})
 	missing := request(restricted, "POST", "target/objects/check", token, "application/json", "", check, 200)
 	if !strings.Contains(missing.Body.String(), `"available":[]`) || strings.Contains(missing.Body.String(), binary.SHA256) {
 		t.Fatalf("private candidate was disclosed: %s", missing.Body)
@@ -304,13 +303,13 @@ func TestLocalStorageHTTP(t *testing.T) {
 	if err := os.Remove(physical); err != nil {
 		t.Fatal(err)
 	}
-	missingQuery := ObjectQuery{Algorithm: archiveapi.HashAlgorithmSHA256, Digest: oldFile.SHA256}
-	availableQuery := ObjectQuery{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}
-	batch := jsonBody(map[string][]ObjectQuery{"objects": {missingQuery, availableQuery}})
+	missingQuery := archiveapi.ObjectQuery{Algorithm: archiveapi.HashAlgorithmSHA256, Digest: oldFile.SHA256}
+	availableQuery := archiveapi.ObjectQuery{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}
+	batch := jsonBody(map[string][]archiveapi.ObjectQuery{"objects": {missingQuery, availableQuery}})
 	checkBatch := func(wantAvailable, wantMissing int) {
 		t.Helper()
 		w := send("POST", "target/objects/check", batch, 200)
-		var result ObjectCheck
+		var result archiveapi.ObjectCheckResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
@@ -340,7 +339,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	upload("target", oldFile.SHA256, "", oldBytes, 204)
 	checkBatch(2, 0)
 	committed := send("PUT", "target/operations/repair", commitBody, 201)
-	var repairedReceipt Receipt
+	var repairedReceipt archiveapi.CommitReceipt
 	if err := json.Unmarshal(committed.Body.Bytes(), &repairedReceipt); err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +350,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 
 	const limit = 500 * time.Millisecond
 	timedHTTP := &storageHTTP{
-		objects: objects, access: repohttp.NewAccess(map[string]string{"repository": token}, []string{"target"}, nil),
+		objects: objects, access: NewAccess(map[string]string{"repository": token}, []string{"target"}, nil),
 		jsonTimeout: limit,
 	}
 	original := backend

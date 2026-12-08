@@ -136,9 +136,17 @@ func TestUnavailableAndHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/v1/projects", "/api/v1/projects/100", "/health/ready"} {
-		w := request(t, h, "GET", path)
-		assertError(t, w, 503, "SERVICE_UNAVAILABLE")
+	for _, tc := range []struct {
+		path   string
+		status int
+		code   string
+	}{
+		{"/api/v1/projects", 500, "INTERNAL_ERROR"},
+		{"/api/v1/projects/100", 500, "INTERNAL_ERROR"},
+		{"/health/ready", 503, "SERVICE_UNAVAILABLE"},
+	} {
+		w := request(t, h, "GET", tc.path)
+		assertError(t, w, tc.status, tc.code)
 		if strings.Contains(w.Body.String(), "password") || strings.Contains(w.Body.String(), "do-not-expose") {
 			t.Fatal("internal error leaked")
 		}

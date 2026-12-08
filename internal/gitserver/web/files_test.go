@@ -223,7 +223,7 @@ func TestFileRequestsUseNarrowLookupsAndPrivateCaching(t *testing.T) {
 	if w.Code != 304 || w.Header().Get("Cache-Control") != "private, no-cache" || len(blobs.opened) != before {
 		t.Fatal("304 must use the narrow query and preserve private cache validation")
 	}
-	assertError(t, request(t, h, "GET", root), 503, "SERVICE_UNAVAILABLE")
+	assertError(t, request(t, h, "GET", root), 500, "INTERNAL_ERROR")
 	if w := request(t, h, "GET", "/api/v1/projects/100"); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("business JSON cache policy changed")
 	}

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/api/repository"
+	repository "github.com/goplus/rescratch/api/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )

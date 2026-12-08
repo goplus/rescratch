@@ -1,4 +1,4 @@
-package repository
+package client
 
 import (
 	"bytes"
@@ -142,35 +142,35 @@ func (a RepositoryClient) EnsureRepo(ctx context.Context, repo string) error {
 	return storageStatus("create repository", resp)
 }
 
-func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
-	want := ObjectQuery{Algorithm: archiveapi.HashAlgorithm(algorithm), Digest: digest}
-	body, err := json.Marshal(ObjectCheckRequest{Objects: []ObjectQuery{want}})
+func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (archiveapi.Object, bool, error) {
+	want := archiveapi.ObjectQuery{Algorithm: archiveapi.HashAlgorithm(algorithm), Digest: digest}
+	body, err := json.Marshal(archiveapi.ObjectCheckRequest{Objects: []archiveapi.ObjectQuery{want}})
 	if err != nil {
-		return Object{}, false, err
+		return archiveapi.Object{}, false, err
 	}
 	resp, err := a.request(ctx, http.MethodPost, repo, "/objects/check", "application/json", "", body)
 	if err != nil {
-		return Object{}, false, err
+		return archiveapi.Object{}, false, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer closeSmallResponse(resp.Body)
-		return Object{}, false, storageStatus("object check", resp)
+		return archiveapi.Object{}, false, storageStatus("object check", resp)
 	}
 	defer resp.Body.Close()
 	const maxCheckResponseBytes = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckResponseBytes+1))
 	if err != nil {
 		if ctx.Err() != nil {
-			return Object{}, false, ctx.Err()
+			return archiveapi.Object{}, false, ctx.Err()
 		}
-		return Object{}, false, fmt.Errorf("%w: read object check response: %w", ErrUnavailable, err)
+		return archiveapi.Object{}, false, fmt.Errorf("%w: read object check response: %w", ErrUnavailable, err)
 	}
 	if len(data) > maxCheckResponseBytes {
-		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Storage object check response exceeds read limit")}
+		return archiveapi.Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Storage object check response exceeds read limit")}
 	}
-	var result ObjectCheckResponse
+	var result archiveapi.ObjectCheckResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("invalid Storage object check response")}
+		return archiveapi.Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("invalid Storage object check response")}
 	}
 	if len(result.Available) == 1 && len(result.Missing) == 0 {
 		item := result.Available[0]
@@ -180,9 +180,9 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 		}
 	}
 	if len(result.Available) == 0 && len(result.Missing) == 1 && result.Missing[0] == want {
-		return Object{}, false, nil
+		return archiveapi.Object{}, false, nil
 	}
-	return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected Storage object check result")}
+	return archiveapi.Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected Storage object check result")}
 }
 
 func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte, bool, error) {
@@ -214,7 +214,7 @@ func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte
 	return data, true, nil
 }
 
-func (a RepositoryClient) Put(ctx context.Context, repo string, object Object, md5 string, data []byte) error {
+func (a RepositoryClient) Put(ctx context.Context, repo string, object archiveapi.Object, md5 string, data []byte) error {
 	if object.Size != int64(len(data)) {
 		return errors.New("invalid Storage upload object")
 	}
@@ -222,7 +222,7 @@ func (a RepositoryClient) Put(ctx context.Context, repo string, object Object, m
 }
 
 // Upload streams a known-length file. Storage verifies its digests before registration.
-func (a RepositoryClient) Upload(ctx context.Context, repo string, object Object, md5 string, r io.Reader) error {
+func (a RepositoryClient) Upload(ctx context.Context, repo string, object archiveapi.Object, md5 string, r io.Reader) error {
 	if !repositoryID.MatchString(repo) || !objectDigest.MatchString(object.SHA256) || object.Size < 0 || r == nil {
 		return errors.New("invalid Storage upload object")
 	}

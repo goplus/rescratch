@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/goplus/rescratch/api/catalog"
+	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 

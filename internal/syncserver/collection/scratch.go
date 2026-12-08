@@ -16,7 +16,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/catalog"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
@@ -50,8 +49,8 @@ type CheckedScratchMetadata struct {
 }
 
 type metadataSnapshot struct {
-	catalog.Metadata
-	Stats catalog.Metrics `json:"stats"`
+	archiveapi.Metadata
+	Stats archiveapi.Metrics `json:"stats"`
 }
 
 type requestKey struct {

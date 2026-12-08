@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/api/catalog"
 )
 
 // settlement 是发布计划里保存的本地结算事实，与发给 Git Server 的请求分开保存。
@@ -33,7 +32,7 @@ type receiptRequestFields struct {
 }
 
 // 未收录的作品在请求无元数据时只生成回执。只有发布了源码才核对版本、提交和缺件。
-func checkReceipt(receipt catalog.Receipt, saved settlement, request receiptRequestFields) error {
+func checkReceipt(receipt archiveapi.Receipt, saved settlement, request receiptRequestFields) error {
 	mismatch := func(reason string) error {
 		return &archiveerr.Error{Kind: archiveerr.Conflict, Code: "PUBLICATION_RECEIPT_MISMATCH",
 			Cause: fmt.Errorf("publication receipt does not match the request: %s", reason)}

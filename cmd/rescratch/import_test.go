@@ -18,10 +18,9 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/catalog"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/gitserver"
-	gitcatalog "github.com/goplus/rescratch/internal/gitserver/catalog"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	gitcatalog "github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/gitserver/web"
@@ -40,7 +39,7 @@ func TestImportWithoutSync(t *testing.T) {
 	}
 	defer objects.Close()
 	repo := gitcatalog.RepoID(id)
-	private, err := gitserver.NewHandler(gitcatalog.New(db, objects), objects, "sync-token", "import-token", []string{repo})
+	private, err := archivehttp.NewHandler(gitcatalog.New(db, objects), objects, "sync-token", "import-token", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,12 +74,12 @@ func TestImportWithoutSync(t *testing.T) {
 	asset := stage(fmt.Sprintf("%x.svg", md5.Sum([]byte(assetData))), assetData)
 	sourceData := fmt.Sprintf(`{"targets":[{"costumes":[{"md5ext":%q}]}]}`, asset.Path)
 	source := stage("project.json", sourceData)
-	p := catalog.Publication{ObservedAt: time.Now().UTC(), Result: "ok", Status: "complete", RepoID: repo,
-		Metadata: &catalog.Metadata{ID: id, Public: new(true), Title: new("作品导入")},
-		Metrics:  &catalog.Metrics{Views: new(int64(12))},
-		Source:   &catalog.Source{Format: "scratch3_json", RepositoryFile: source},
-		Assets:   []catalog.Asset{{MD5Ext: asset.Path, Status: "ok", Object: &catalog.Object{SHA256: asset.SHA256, Size: asset.Size}}},
-		Snapshot: &catalog.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{source, asset}},
+	p := archiveapi.Publication{ObservedAt: time.Now().UTC(), Result: "ok", Status: "complete", RepoID: repo,
+		Metadata: &archiveapi.Metadata{ID: id, Public: new(true), Title: new("作品导入")},
+		Metrics:  &archiveapi.Metrics{Views: new(int64(12))},
+		Source:   &archiveapi.Source{Format: "scratch3_json", RepositoryFile: source},
+		Assets:   []archiveapi.Asset{{MD5Ext: asset.Path, Status: "ok", Object: &archiveapi.Object{SHA256: asset.SHA256, Size: asset.Size}}},
+		Snapshot: &archiveapi.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{source, asset}},
 	}
 	body, err := json.Marshal(p)
 	if err != nil {
@@ -107,11 +106,14 @@ func TestImportWithoutSync(t *testing.T) {
 		}
 	}
 	// Reject a foreign repository, a fabricated run and bad object content before issuing a receipt.
-	for _, change := range []func(*catalog.Publication){
-		func(q *catalog.Publication) { q.RepoID = "wrong-repo" },
-		func(q *catalog.Publication) { runID := uuid.New(); q.Provenance = &catalog.Provenance{RunID: &runID} },
-		func(q *catalog.Publication) { copy := *q.Source; copy.SHA256 = "../escape"; q.Source = &copy },
-		func(q *catalog.Publication) { copy := *q.Source; copy.Size++; q.Source = &copy },
+	for _, change := range []func(*archiveapi.Publication){
+		func(q *archiveapi.Publication) { q.RepoID = "wrong-repo" },
+		func(q *archiveapi.Publication) {
+			runID := uuid.New()
+			q.Provenance = &archiveapi.Provenance{RunID: &runID}
+		},
+		func(q *archiveapi.Publication) { copy := *q.Source; copy.SHA256 = "../escape"; q.Source = &copy },
+		func(q *archiveapi.Publication) { copy := *q.Source; copy.Size++; q.Source = &copy },
 	} {
 		bad := p
 		change(&bad)
@@ -147,7 +149,7 @@ func TestImportWithoutSync(t *testing.T) {
 	if !bytes.Equal(first, replay) {
 		t.Fatalf("different receipts: %s vs %s", first, replay)
 	}
-	var receipt catalog.Receipt
+	var receipt archiveapi.Receipt
 	if err := json.Unmarshal(first, &receipt); err != nil || receipt.HistoryID == nil || receipt.CommitID == nil {
 		t.Fatalf("receipt %s: %v", first, err)
 	}

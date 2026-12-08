@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/api/catalog"
+	catalog "github.com/goplus/rescratch/api/archive"
 )
 
 type Catalog interface {

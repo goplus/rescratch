@@ -16,7 +16,7 @@ import (
 
 	"github.com/gofrs/flock"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/repository"
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
 	"github.com/spf13/pflag"
 )
 
@@ -80,7 +80,7 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	if flags.NArg() != want {
 		return invalid("参数数量不正确，请运行 rescratch --help")
 	}
-	client := repository.RepositoryClient{BaseURL: *address, Token: os.Getenv("RESCRATCH_STORAGE_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	client := archiveclient.RepositoryClient{BaseURL: *address, Token: os.Getenv("RESCRATCH_STORAGE_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
 	if command == "repo create" {
 		return client.EnsureRepo(ctx, flags.Arg(0))
 	}
@@ -273,7 +273,7 @@ func printFileChanges(out io.Writer, base, local []archiveapi.RepositoryFile) er
 	return nil
 }
 
-func pushRepository(ctx context.Context, client repository.RepositoryClient, w *repoWorktree, files []archiveapi.RepositoryFile, message string, out io.Writer) error {
+func pushRepository(ctx context.Context, client archiveclient.RepositoryClient, w *repoWorktree, files []archiveapi.RepositoryFile, message string, out io.Writer) error {
 	for _, f := range files {
 		_, ok, err := client.Check(ctx, w.Repo, "sha256", f.SHA256)
 		if err != nil {
@@ -289,7 +289,7 @@ func pushRepository(ctx context.Context, client repository.RepositoryClient, w *
 		if err != nil {
 			return err
 		}
-		err = client.Upload(ctx, w.Repo, repository.Object{SHA256: f.SHA256, Size: f.Size}, "", file)
+		err = client.Upload(ctx, w.Repo, archiveapi.Object{SHA256: f.SHA256, Size: f.Size}, "", file)
 		if err = errors.Join(err, file.Close()); err != nil {
 			return fmt.Errorf("上传 %s: %w", f.Path, err)
 		}

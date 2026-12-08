@@ -11,14 +11,13 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	api "github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/lib/pq"
 )
 
-func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, p api.Publication) (api.Receipt, bool, error) {
-	var receipt api.Receipt
+func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, p archiveapi.Publication) (archiveapi.Receipt, bool, error) {
+	var receipt archiveapi.Receipt
 	if err := validatePublication(id, &p); err != nil {
 		return receipt, false, err
 	}
@@ -47,21 +46,21 @@ func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, 
 	return decodeReplay(result.raw)
 }
 
-func decodeReplay(raw archive.Receipt) (api.Receipt, bool, error) {
-	var receipt api.Receipt
+func decodeReplay(raw archive.Receipt) (archiveapi.Receipt, bool, error) {
+	var receipt archiveapi.Receipt
 	err := json.Unmarshal(raw, &receipt)
 	return receipt, false, err
 }
 
 // New publications already have a typed receipt. Replays retain the stored JSON.
 type publicationResult struct {
-	receipt api.Receipt
+	receipt archiveapi.Receipt
 	raw     archive.Receipt
 }
 
 func (s *Service) Execute(ctx context.Context, pub archive.Publication) (archive.Receipt, bool, error) {
 	id := pub.ProjectID
-	var p api.Publication
+	var p archiveapi.Publication
 	if err := json.Unmarshal(pub.Body, &p); err != nil {
 		return nil, false, err
 	}
@@ -80,7 +79,7 @@ func (s *Service) replay(ctx context.Context, pub archive.Publication) (archive.
 	return archive.Replay(pub, record, found, err)
 }
 
-func (s *Service) execute(ctx context.Context, pub archive.Publication, p api.Publication) (publicationResult, bool, error) {
+func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiveapi.Publication) (publicationResult, bool, error) {
 	id, key, publisher := pub.ProjectID, pub.Key.ID, pub.Key.Publisher
 	if p.RawMetadata != nil || p.Thumbnail != nil {
 		if err := s.validateAttachments(ctx, p, id); err != nil {
@@ -106,7 +105,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p api.Pu
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, id); err != nil {
 		return publicationResult{}, false, err
 	}
-	receipt := api.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: time.Now().UTC().Truncate(time.Microsecond), MissingAssets: []archiveapi.MissingAsset{}}
+	receipt := archiveapi.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: time.Now().UTC().Truncate(time.Microsecond), MissingAssets: []archiveapi.MissingAsset{}}
 	project, err := scoped.Project(ctx, id)
 	if err != nil && !errors.Is(err, archive.ErrProjectAbsent) {
 		return publicationResult{}, false, err
@@ -123,7 +122,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p api.Pu
 	if err != nil {
 		return publicationResult{}, false, err
 	}
-	var provenance api.Provenance
+	var provenance archiveapi.Provenance
 	if p.Provenance != nil {
 		provenance = *p.Provenance
 	}
@@ -137,7 +136,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p api.Pu
 	return publicationResult{receipt: receipt, raw: archive.Receipt(raw)}, true, nil
 }
 
-func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p api.Publication, r *api.Receipt) error {
+func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p archiveapi.Publication, r *archiveapi.Receipt) error {
 	if s.tx == nil {
 		return errors.New("writeObservation requires a scoped transaction")
 	}
@@ -173,7 +172,7 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	var source *int64
 	missing := []archiveapi.MissingAsset{}
 	if p.Source != nil {
-		source, err = s.objectID(ctx, p.RepoID, &api.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, "")
+		source, err = s.objectID(ctx, p.RepoID, &archiveapi.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, "")
 		if err != nil {
 			return err
 		}
@@ -190,7 +189,7 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	if p.Provenance != nil {
 		run = p.Provenance.RunID
 	}
-	var summary api.RequestSummary
+	var summary archiveapi.RequestSummary
 	if p.RequestSummary != nil {
 		summary = *p.RequestSummary
 	}
@@ -237,7 +236,7 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	return err
 }
 
-func (s *Service) writeVersion(ctx context.Context, id int64, p api.Publication, source int64, r *api.Receipt) ([]archiveapi.MissingAsset, error) {
+func (s *Service) writeVersion(ctx context.Context, id int64, p archiveapi.Publication, source int64, r *archiveapi.Receipt) ([]archiveapi.MissingAsset, error) {
 	version := p.Source.SHA256
 	var previous *string
 	var late bool
@@ -320,7 +319,7 @@ func (s *Service) writeVersion(ctx context.Context, id int64, p api.Publication,
 
 // publishSnapshot chooses which immutable files describe this observation. A late or
 // less complete observation can have its own snapshot without moving the main ref.
-func (s *Service) publishSnapshot(ctx context.Context, p api.Publication, previous, head *string, late bool) (string, bool, error) {
+func (s *Service) publishSnapshot(ctx context.Context, p archiveapi.Publication, previous, head *string, late bool) (string, bool, error) {
 	cache := make(map[string][]archiveapi.RepositoryFile)
 	filesAt := func(commit string) ([]archiveapi.RepositoryFile, error) {
 		if files, ok := cache[commit]; ok {

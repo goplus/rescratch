@@ -1,4 +1,4 @@
-package catalog
+package client
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	"testing/iotest"
 
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/api/repository"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)
@@ -43,7 +42,7 @@ func TestPublishClassifiesFailures(t *testing.T) {
 		{"unknown status", 422, strings.NewReader(`{"code":"REF_CONFLICT"}`), "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := Client{Repository: repository.RepositoryClient{
+			c := Client{Repository: RepositoryClient{
 				BaseURL: "https://git.example", Token: "test",
 				Client: &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
 					if tc.name == "transport timeout" {
@@ -83,7 +82,7 @@ func TestStateIdentifiesRequestedProject(t *testing.T) {
 		{"missing repository", `{"projectId":42,"exists":false}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := Client{Repository: repository.RepositoryClient{
+			c := Client{Repository: RepositoryClient{
 				BaseURL: "https://git.example",
 				Token:   "test",
 				Client: &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {

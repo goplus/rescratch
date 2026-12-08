@@ -2,6 +2,7 @@ package archive
 
 import (
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -54,6 +55,19 @@ func TestArchiveImports(t *testing.T) {
 			}
 			for line := range strings.Lines(string(output)) {
 				pkg := strings.TrimSpace(line)
+				// The publication UUID implements driver.Valuer. Only its transitive
+				// dependency on the standard driver interfaces is allowed.
+				if tc.pattern == "./internal/archive" && pkg == "database/sql/driver" {
+					direct := exec.Command("go", "list", "-f", "{{range .Imports}}{{.}} {{end}}", tc.pattern)
+					direct.Dir = cmd.Dir
+					imports, err := direct.CombinedOutput()
+					if err != nil {
+						t.Fatalf("go list direct imports: %v: %s", err, imports)
+					}
+					if !slices.Contains(strings.Fields(string(imports)), pkg) {
+						continue
+					}
+				}
 				if forbiddenImport(pkg, tc.forbidden) {
 					t.Errorf("%s imports %s", tc.pattern, pkg)
 				}

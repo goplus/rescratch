@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/repository"
 )
 
 func TestRepositoryTransactionUsesCallerSnapshot(t *testing.T) {
@@ -38,7 +37,7 @@ func TestRepositoryTransactionUsesCallerSnapshot(t *testing.T) {
 		t.Fatalf("unregistered MD5: %v", err)
 	}
 	verified, err := objects.VerifiedObjectsByID(ctx, tx, repo, []int64{id, -1})
-	if err != nil || len(verified) != 1 || verified[id] != (repository.Object{SHA256: file.SHA256, Size: file.Size}) {
+	if err != nil || len(verified) != 1 || verified[id] != (archiveapi.Object{SHA256: file.SHA256, Size: file.Size}) {
 		t.Fatalf("verified objects = %v, %v", verified, err)
 	}
 	foreign, err := objects.VerifiedObjectsByID(ctx, tx, "other", []int64{id})

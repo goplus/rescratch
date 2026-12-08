@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/repository"
+	repository "github.com/goplus/rescratch/api/archive/client"
 )
 
 func localRepoPath(path string) (string, error) {

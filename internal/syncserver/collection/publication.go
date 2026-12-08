@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/catalog"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
@@ -48,8 +47,8 @@ func (s *Worker) state(ctx context.Context, id int64) (ProjectState, error) {
 func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Result) error {
 	ctx, endPublish := measure(ctx, "publishing")
 	defer endPublish()
-	p := catalog.Publication{RepoID: result.RepoID, ObservedAt: result.ObservedAt, Status: result.Status, Result: "error", ErrorCode: result.ErrorCode,
-		Provenance: &catalog.Provenance{RunID: &run, TaskID: strconv.FormatInt(id, 10)}}
+	p := archiveapi.Publication{RepoID: result.RepoID, ObservedAt: result.ObservedAt, Status: result.Status, Result: "error", ErrorCode: result.ErrorCode,
+		Provenance: &archiveapi.Provenance{RunID: &run, TaskID: strconv.FormatInt(id, 10)}}
 	if result.Status == "inaccessible" {
 		p.Result = "gone"
 	}
@@ -74,23 +73,23 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 				return err
 			}
 		}
-		p.RawMetadata = &catalog.Object{SHA256: raw.SHA256, Size: raw.Size}
+		p.RawMetadata = &archiveapi.Object{SHA256: raw.SHA256, Size: raw.Size}
 	}
 	if result.Thumbnail.SHA256 != "" {
-		thumb := catalog.Object(result.Thumbnail)
+		thumb := archiveapi.Object(result.Thumbnail)
 		p.Thumbnail = &thumb
 	}
 	if result.Status == "complete" || result.Status == "partial" || (result.ErrorCode == "THUMBNAIL_UNAVAILABLE" && result.Source.SHA256 != "") {
 		p.Result = "ok"
-		p.Source = &catalog.Source{RepositoryFile: archiveapi.RepositoryFile{Path: result.Source.Path, SHA256: result.Source.SHA256, Size: result.Source.Size}, Format: result.Format}
-		snapshot := &catalog.Snapshot{Kind: archiveapi.SnapshotKindReplace, ExpectedHead: result.Head}
-		objects := map[string]catalog.Object{}
+		p.Source = &archiveapi.Source{RepositoryFile: archiveapi.RepositoryFile{Path: result.Source.Path, SHA256: result.Source.SHA256, Size: result.Source.Size}, Format: result.Format}
+		snapshot := &archiveapi.Snapshot{Kind: archiveapi.SnapshotKindReplace, ExpectedHead: result.Head}
+		objects := map[string]archiveapi.Object{}
 		for _, f := range result.Files {
 			snapshot.Files = append(snapshot.Files, archiveapi.RepositoryFile{Path: f.Path, SHA256: f.SHA256, Size: f.Size})
-			objects[f.Path] = catalog.Object(f.Object)
+			objects[f.Path] = archiveapi.Object(f.Object)
 		}
 		if result.ReuseSnapshot {
-			snapshot = &catalog.Snapshot{Kind: archiveapi.SnapshotKindReuse, CommitID: result.CommitID}
+			snapshot = &archiveapi.Snapshot{Kind: archiveapi.SnapshotKindReuse, CommitID: result.CommitID}
 		}
 		p.Snapshot = snapshot
 		reasons := map[string]archiveapi.MissingAssetReason{}
@@ -98,7 +97,7 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 			reasons[m.MD5Ext] = m.Reason
 		}
 		for _, name := range result.Assets {
-			a := catalog.Asset{MD5Ext: name}
+			a := archiveapi.Asset{MD5Ext: name}
 			if obj, ok := objects[name]; ok {
 				a.Status = "ok"
 				a.Object = &obj
@@ -108,13 +107,13 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 			p.Assets = append(p.Assets, a)
 		}
 	}
-	var summary catalog.RequestSummary
+	var summary archiveapi.RequestSummary
 	err := s.pg.DB.QueryRowContext(ctx, `SELECT count(*),sum(response_bytes),sum(duration_ms) FROM sync.request_attempts WHERE run_id=$1 AND project_id=$2`, run, id).Scan(&summary.RequestCount, &summary.ResponseBytes, &summary.DurationMS)
 	if err != nil {
 		return err
 	}
 	p.RequestSummary = &summary
-	body, err := catalog.MarshalPublication(p)
+	body, err := archiveapi.MarshalPublication(p)
 	if err != nil {
 		return err
 	}

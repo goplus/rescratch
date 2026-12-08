@@ -16,8 +16,8 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -35,21 +35,21 @@ func expireTaskRetry(t *testing.T, db *sql.DB, run uuid.UUID) {
 }
 
 type workerCatalog struct {
-	state      catalog.State
+	state      archiveapi.State
 	stateErr   error
 	stateCalls int
-	publish    func(int64, string, json.RawMessage) (catalog.Receipt, error)
+	publish    func(int64, string, json.RawMessage) (archiveapi.Receipt, error)
 }
 
-func (c *workerCatalog) State(_ context.Context, project int64) (catalog.State, error) {
+func (c *workerCatalog) State(_ context.Context, project int64) (archiveapi.State, error) {
 	c.stateCalls++
 	if project != workerProject {
-		return catalog.State{}, fmt.Errorf("unexpected project %d", project)
+		return archiveapi.State{}, fmt.Errorf("unexpected project %d", project)
 	}
 	return c.state, c.stateErr
 }
 
-func (c *workerCatalog) Publish(_ context.Context, project int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+func (c *workerCatalog) Publish(_ context.Context, project int64, key string, body json.RawMessage) (archiveapi.Receipt, error) {
 	return c.publish(project, key, body)
 }
 
@@ -84,11 +84,11 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, Scratch, *archiveFixture
 	thumbObject := objectOf(thumb)
 	file := archiveapi.RepositoryFile{Path: "project.json", SHA256: sourceObject.SHA256, Size: sourceObject.Size}
 	modified := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-	state := catalog.State{
+	state := archiveapi.State{
 		ProjectID: workerProject, Exists: true, RepoID: "existing-repo", ThumbnailModified: &modified,
-		Thumbnail: &catalog.Object{SHA256: thumbObject.SHA256, Size: thumbObject.Size},
-		Current: &catalog.Version{CommitID: "existing-commit", Modified: &modified, Complete: true,
-			Source: catalog.Source{RepositoryFile: file, Format: archiveapi.ProjectFormatScratch3JSON}, Files: []archiveapi.RepositoryFile{file}},
+		Thumbnail: &archiveapi.Object{SHA256: thumbObject.SHA256, Size: thumbObject.Size},
+		Current: &archiveapi.Version{CommitID: "existing-commit", Modified: &modified, Complete: true,
+			Source: archiveapi.Source{RepositoryFile: file, Format: archiveapi.ProjectFormatScratch3JSON}, Files: []archiveapi.RepositoryFile{file}},
 	}
 	archive := &archiveFixture{sha: map[string][]byte{file.SHA256: source, thumbObject.SHA256: thumb}}
 	return db, run, scratch, archive, &workerCatalog{state: state}
@@ -96,34 +96,34 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, Scratch, *archiveFixture
 
 func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 	db, run, scratch, archive, remote := workerWithPorts(t)
-	var accepted catalog.Receipt
+	var accepted archiveapi.Receipt
 	var request json.RawMessage
 	var calls int
 	lost := &archiveerr.Error{Kind: archiveerr.Transient, Code: "RESPONSE_LOST"}
-	remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+	remote.publish = func(id int64, key string, body json.RawMessage) (archiveapi.Receipt, error) {
 		calls++
 		if calls > 1 {
 			if key != accepted.PublicationID || id != accepted.ProjectID || !bytes.Equal(request, body) {
-				return catalog.Receipt{}, errors.New("replayed publication changed")
+				return archiveapi.Receipt{}, errors.New("replayed publication changed")
 			}
 			return accepted, nil
 		}
-		var p catalog.Publication
+		var p archiveapi.Publication
 		if err := json.Unmarshal(body, &p); err != nil {
-			return catalog.Receipt{}, err
+			return archiveapi.Receipt{}, err
 		}
 		if id != workerProject || key == "" || p.Status != archiveapi.CollectionResultComplete ||
 			p.Snapshot == nil || p.Snapshot.Kind != "reuse" || p.Snapshot.CommitID != remote.state.Current.CommitID ||
 			p.RawMetadata == nil || p.RawMetadata.Size == 0 || objectOf(archive.sha[p.RawMetadata.SHA256]) != Object(*p.RawMetadata) {
-			return catalog.Receipt{}, fmt.Errorf("unexpected publication for project %d: %s", id, body)
+			return archiveapi.Receipt{}, fmt.Errorf("unexpected publication for project %d: %s", id, body)
 		}
 		request = bytes.Clone(body)
 		version := p.Source.SHA256
 		observation := int64(1)
-		accepted = catalog.Receipt{ProjectID: id, PublicationID: key, PublishedAt: p.ObservedAt, Status: p.Status,
+		accepted = archiveapi.Receipt{ProjectID: id, PublicationID: key, PublishedAt: p.ObservedAt, Status: p.Status,
 			RepoID: p.RepoID, CommitID: &p.Snapshot.CommitID, VersionID: &version, ObservationID: &observation,
 			SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}
-		return catalog.Receipt{}, lost
+		return archiveapi.Receipt{}, lost
 	}
 	execute := func() error { return newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1) }
 	if err := execute(); err == nil {
@@ -179,15 +179,15 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 
 func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 	db, run, scratch, archive, remote := workerWithPorts(t)
-	remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
-		var p catalog.Publication
+	remote.publish = func(id int64, key string, body json.RawMessage) (archiveapi.Receipt, error) {
+		var p archiveapi.Publication
 		if err := json.Unmarshal(body, &p); err != nil {
-			return catalog.Receipt{}, err
+			return archiveapi.Receipt{}, err
 		}
 		if p.Source != nil || len(p.Assets) != 0 || p.Result != "error" {
 			t.Fatalf("unexpected error observation request: %s", body)
 		}
-		return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
+		return archiveapi.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
 			ObservationID: new(int64(7)), PublishedAt: p.ObservedAt, MissingAssets: []archiveapi.MissingAsset{}}, nil
 	}
 	source := remote.state.Current.Source
@@ -241,9 +241,9 @@ func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 				remote.stateErr = tc.err
 			}
 			calls := 0
-			remote.publish = func(int64, string, json.RawMessage) (catalog.Receipt, error) {
+			remote.publish = func(int64, string, json.RawMessage) (archiveapi.Receipt, error) {
 				calls++
-				return catalog.Receipt{}, tc.err
+				return archiveapi.Receipt{}, tc.err
 			}
 			if err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1); err != nil {
 				t.Fatal(err)
@@ -286,24 +286,24 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 			var planned json.RawMessage
 			var publicationID string
 			calls := 0
-			remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+			remote.publish = func(id int64, key string, body json.RawMessage) (archiveapi.Receipt, error) {
 				calls++
 				if calls == 1 {
 					planned, publicationID = bytes.Clone(body), key
 				}
 				if key != publicationID || !bytes.Equal(planned, body) {
-					return catalog.Receipt{}, errors.New("authentication retry changed the fixed publication")
+					return archiveapi.Receipt{}, errors.New("authentication retry changed the fixed publication")
 				}
 				if !tc.recovers || calls == 1 {
-					return catalog.Receipt{}, cause
+					return archiveapi.Receipt{}, cause
 				}
-				var p catalog.Publication
+				var p archiveapi.Publication
 				if err := json.Unmarshal(body, &p); err != nil {
-					return catalog.Receipt{}, err
+					return archiveapi.Receipt{}, err
 				}
 				version := p.Source.SHA256
 				observation := int64(1)
-				return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status, PublishedAt: p.ObservedAt,
+				return archiveapi.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status, PublishedAt: p.ObservedAt,
 					CommitID: &p.Snapshot.CommitID, VersionID: &version, ObservationID: &observation,
 					SourceModifiedAt: remote.state.Current.Modified, SourceObservedAt: &p.ObservedAt}, nil
 			}
@@ -371,14 +371,14 @@ func TestWorkerIsolatesRejectedPlan(t *testing.T) {
 		wantCode string
 		attempts int
 	}{
-		{"unprocessable publication", &catalog.ResponseError{Status: http.StatusUnprocessableEntity}, "ARCHIVE_HTTP_422", 1},
+		{"unprocessable publication", &archiveclient.ResponseError{Status: http.StatusUnprocessableEntity}, "ARCHIVE_HTTP_422", 1},
 		{"receipt for another project", nil, "PUBLICATION_RECEIPT_MISMATCH", 1},
 		{"repair authentication", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "UNAUTHENTICATED", 3},
 		{"repair upload rejected", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "OBJECT_HASH_MISMATCH", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, run, scratch, archive, remote := workerWithPorts(t)
-			raw, err := json.Marshal(metadataSnapshot{Metadata: catalog.Metadata{ID: 1, Public: new(true)}})
+			raw, err := json.Marshal(metadataSnapshot{Metadata: archiveapi.Metadata{ID: 1, Public: new(true)}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -406,15 +406,15 @@ func TestWorkerIsolatesRejectedPlan(t *testing.T) {
  VALUES($1,1,'scratch-1','fixed','fixed',$2,'{}')`, run, fmt.Sprintf(`{"repoId":"scratch-1","observedAt":"2026-01-01T00:00:00Z","result":"error","collectionStatus":"failed","metadata":{"id":1,"public":true},"metrics":{},"rawMetadata":{"sha256":%q,"size":%d}}`, obj.SHA256, obj.Size)); err != nil {
 				t.Fatal(err)
 			}
-			remote.publish = func(id int64, key string, body json.RawMessage) (catalog.Receipt, error) {
+			remote.publish = func(id int64, key string, body json.RawMessage) (archiveapi.Receipt, error) {
 				if id == 1 {
-					return catalog.Receipt{ProjectID: workerProject, PublicationID: key, RepoID: "scratch-1", Status: "failed"}, tc.err
+					return archiveapi.Receipt{ProjectID: workerProject, PublicationID: key, RepoID: "scratch-1", Status: "failed"}, tc.err
 				}
-				var p catalog.Publication
+				var p archiveapi.Publication
 				if err := json.Unmarshal(body, &p); err != nil {
-					return catalog.Receipt{}, err
+					return archiveapi.Receipt{}, err
 				}
-				return catalog.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
+				return archiveapi.Receipt{ProjectID: id, PublicationID: key, RepoID: p.RepoID, Status: p.Status,
 					ObservationID: new(int64(7)), VersionID: &p.Source.SHA256, CommitID: &p.Snapshot.CommitID}, nil
 			}
 			for attempt := 1; attempt <= tc.attempts; attempt++ {
