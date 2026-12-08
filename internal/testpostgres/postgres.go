@@ -15,6 +15,12 @@ import (
 
 func New(t *testing.T, migrationDir string) *sql.DB {
 	t.Helper()
+	return NewThrough(t, migrationDir, "")
+}
+
+// NewThrough creates an isolated database at the named migration for upgrade tests.
+func NewThrough(t *testing.T, migrationDir, last string) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set TEST_DATABASE_URL to a disposable PostgreSQL cluster with CREATEDB permission")
@@ -50,6 +56,7 @@ func New(t *testing.T, migrationDir string) *sql.DB {
 	if err != nil || len(migrations) == 0 {
 		t.Fatalf("find PostgreSQL migrations: %v", err)
 	}
+	found := last == ""
 	for _, path := range migrations {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -58,6 +65,13 @@ func New(t *testing.T, migrationDir string) *sql.DB {
 		if _, err := db.ExecContext(t.Context(), string(raw)); err != nil {
 			t.Fatalf("apply %s: %v", path, err)
 		}
+		if filepath.Base(path) == last {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("migration not found: %s", last)
 	}
 	return db
 }
