@@ -167,6 +167,24 @@ func TestBackfillLegacyArchive(t *testing.T) {
 	if err = db.QueryRow(`SELECT commit_id FROM mirror.project_versions WHERE project_id=7`).Scan(&current); err != nil || !current.Valid || current.String != commit {
 		t.Fatalf("repaired snapshot: %v %v", current, err)
 	}
+	srcPath := filepath.Join(dir, "project")
+	if err := os.Remove(srcPath); err != nil {
+		t.Fatal(err)
+	}
+	run(false, BackfillStats{Commits: 2, Lost: 2})
+	if err := db.QueryRow(`SELECT count(*) FROM mirror.project_versions v JOIN mirror.repository_commits c USING(repo_id,commit_id)
+ WHERE v.incomplete_reason='lost' AND NOT v.complete AND v.missing_asset_count=0
+ AND NOT c.files @> '[{"path":"project.json"}]' AND jsonb_array_length(c.files)=1`).Scan(&pending); err != nil || pending != 2 {
+		t.Fatalf("source loss was not recorded for both versions: %d %v", pending, err)
+	}
+	if err := os.WriteFile(srcPath, source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(false, BackfillStats{})
+	if err := db.QueryRow(`SELECT count(*) FROM mirror.project_versions WHERE complete AND incomplete_reason IS NULL`).Scan(&pending); err != nil || pending != 2 {
+		t.Fatalf("stale source loss after repair: %d %v", pending, err)
+	}
+
 	// A preexisting Sync commit can reference the same MD5 asset. Filling the
 	// catalog digest must leave both published commit references intact.
 	for _, id := range []int{7, 8} {
@@ -193,7 +211,6 @@ func TestBackfillLegacyArchive(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM mirror.project_versions JOIN mirror.repository_commits USING(repo_id,commit_id) WHERE operation_id='sync-publication'`).Scan(&pending); err != nil || pending != 2 {
 		t.Fatalf("published snapshots changed: %d %v", pending, err)
 	}
-
 }
 
 func TestBackfillMissingAttachmentCanBeRetried(t *testing.T) {

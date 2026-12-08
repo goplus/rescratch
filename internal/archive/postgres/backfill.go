@@ -76,6 +76,8 @@ func scanIDs(rows *sql.Rows) ([]int64, error) {
 type legacyVersion struct {
 	version, format string
 	source, size    int64
+	assetCount      int
+	reason          *string
 }
 type backfillProject struct {
 	tx      *sql.Tx
@@ -104,7 +106,7 @@ func (s *Objects) backfillProject(ctx context.Context, id int64, dryRun bool) (B
 		return p.stats, err
 	}
 	// Prefer the current version for a repository without a head, then the most recent version.
-	rows, err := tx.QueryContext(ctx, `SELECT v.version_id,v.format,v.project_blob_id,v.byte_size
+	rows, err := tx.QueryContext(ctx, `SELECT v.version_id,v.format,v.project_blob_id,v.byte_size,v.asset_count,v.incomplete_reason
 FROM mirror.project_versions v JOIN mirror.projects p USING(project_id)
 LEFT JOIN mirror.repository_commits c ON (c.repo_id,c.commit_id)=(v.repo_id,v.commit_id)
 WHERE v.project_id=$1 AND (v.commit_id IS NULL OR c.operation_id LIKE 'legacy-backfill:%')
@@ -115,7 +117,7 @@ ORDER BY (v.version_id=p.current_version_id) DESC NULLS LAST,v.first_seen_at DES
 	var versions []legacyVersion
 	for rows.Next() {
 		var v legacyVersion
-		if err = rows.Scan(&v.version, &v.format, &v.source, &v.size); err != nil {
+		if err = rows.Scan(&v.version, &v.format, &v.source, &v.size, &v.assetCount, &v.reason); err != nil {
 			rows.Close()
 			return p.stats, err
 		}
@@ -372,9 +374,17 @@ func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
 	if created {
 		p.stats.Commits++
 	}
-	complete := missing == 0 && source.status == "ok"
-	_, err = p.tx.ExecContext(ctx, `UPDATE mirror.project_versions SET repo_id=$3,commit_id=$4,missing_asset_count=$5,complete=$6
-WHERE project_id=$1 AND version_id=$2 AND (repo_id,commit_id,missing_asset_count,complete) IS DISTINCT FROM ($3::text,$4::text,$5::int,$6::boolean)`, p.id, v.version, p.repo, receipt.CommitID, missing, complete)
+	complete := len(assets) == v.assetCount && missing == 0 && source.status == "ok"
+	reason := v.reason
+	if source.status != "ok" {
+		// There is no per-version asset row on which to record source loss.
+		reason = &source.status
+	} else if complete || (reason != nil && (*reason == "lost" || *reason == "bad_hash")) {
+		reason = nil
+	}
+	_, err = p.tx.ExecContext(ctx, `UPDATE mirror.project_versions SET repo_id=$3,commit_id=$4,missing_asset_count=$5,complete=$6,incomplete_reason=$7
+WHERE project_id=$1 AND version_id=$2 AND (repo_id,commit_id,missing_asset_count,complete,incomplete_reason)
+ IS DISTINCT FROM ($3::text,$4::text,$5::int,$6::boolean,$7::text)`, p.id, v.version, p.repo, receipt.CommitID, missing, complete, reason)
 	if err != nil {
 		return err
 	}
