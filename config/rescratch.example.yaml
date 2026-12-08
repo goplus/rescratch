@@ -52,6 +52,8 @@ archive:
   repositories: []
 
 web:
+  # 通过独立内容域转发到此监听地址，例如 127.0.0.1:8082。
+  content_listen: ""
   listen: 127.0.0.1:8080
   admin_token_env: RESCRATCH_ADMIN_TOKEN
   archive_url: http://127.0.0.1:8092

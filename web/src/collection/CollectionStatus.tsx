@@ -195,10 +195,11 @@ function FailuresTable({ items, navigate }: {
 
 function StatusError({ error, retry }: { error: Error; retry?: () => void }) {
   const status = error instanceof ApiError ? error.status : undefined;
-  const action = status === 401 || status === 403 || status === 404 ? undefined : retry;
+  const missingRun = status === 404 && error instanceof ApiError && error.code === "COLLECTION_RUN_NOT_FOUND";
+  const action = status === 401 || status === 403 || missingRun ? undefined : retry;
   return <p className="banner collection-error" role="alert">
     <span>{status === 401 ? "请登录后查看采集状态。" : status === 403 ? "权限不足。"
-      : status === 404 ? "采集轮次不存在。" : "状态暂时查不到。"}</span>
+      : missingRun ? "采集轮次不存在。" : "采集状态加载失败。"}</span>
     {action && <Button variant="outline" size="sm" onClick={action}>重试</Button>}
   </p>;
 }

@@ -28,6 +28,7 @@ type Archive struct {
 }
 
 type Web struct {
+	ContentListen string `yaml:"content_listen"`
 	ArchiveURL    string `yaml:"archive_url"`
 	Listen        string `yaml:"listen"`
 	AdminTokenEnv string `yaml:"admin_token_env"`
@@ -223,6 +224,11 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.Archive.Listen == cfg.Web.Listen {
 		return errors.New("archive.listen and web.listen must differ")
+	}
+	if addr := cfg.Web.ContentListen; addr != "" {
+		if _, port, err := net.SplitHostPort(addr); err != nil || !validPort(port) || addr == cfg.Web.Listen || addr == cfg.Archive.Listen {
+			return errors.New("web.content_listen requires a separate listener address")
+		}
 	}
 	archiveURL, err := syncapi.ServiceURL(cfg.Web.ArchiveURL)
 	if err != nil || archiveURL.ForceQuery {

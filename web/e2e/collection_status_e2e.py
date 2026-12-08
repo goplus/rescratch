@@ -68,7 +68,9 @@ def fixed(page, base):
         elif path == "/collection-results":
             assert q.get("status") == ["failed"]
             more = q.get("marker") == ["next"]
-            if down or (more and page_error):
+            if down:
+                return route.fulfill(status=404, body="Not Found")
+            if more and page_error:
                 page_error = False
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
             items = [] if empty else (
@@ -92,7 +94,7 @@ def fixed(page, base):
     table = page.get_by_role("table", name="最近失败明细")
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
     page.get_by_role("button", name="加载更多").click()
-    expect(page.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    expect(page.get_by_role("alert")).to_contain_text("采集状态加载失败")
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
     page.get_by_role("button", name="重试").click()
     table.get_by_role("link", name=OLD_RUN).click()
@@ -102,7 +104,7 @@ def fixed(page, base):
 
     down = True
     page.get_by_role("button", name="刷新", exact=True).click()
-    expect(page.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    expect(page.get_by_role("alert")).to_contain_text("采集状态加载失败")
     expect(page.get_by_text("已处理 3 / 4 个作品")).to_be_visible()
     expect(page.get_by_text("过去 24 小时无失败")).to_have_count(0)
     down = False
