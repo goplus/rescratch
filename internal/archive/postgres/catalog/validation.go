@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
@@ -23,7 +22,7 @@ var assetPathPattern = regexp.MustCompile(`^[a-f0-9]{32}[.][a-z0-9]{1,16}$`)
 var ErrPublicationMismatch = archive.ErrPublicationMismatch
 var ErrPublicationNotFound = archive.ErrPublicationAbsent
 
-func validatePublication(id int64, p *archiveapi.Publication) error {
+func validatePublication(id int64, p *archive.ProjectPublication) error {
 	if p.ObservedAt.IsZero() || p.RepoID != RepoID(id) {
 		return storage.ErrInvalidArgument
 	}
@@ -69,14 +68,14 @@ func validatePublication(id int64, p *archiveapi.Publication) error {
 		if p.Snapshot.CommitID != "" {
 			return storage.ErrInvalidArgument
 		}
-		slices.SortFunc(p.Snapshot.Files, func(a, b archiveapi.RepositoryFile) int { return cmp.Compare(a.Path, b.Path) })
+		slices.SortFunc(p.Snapshot.Files, func(a, b archive.File) int { return cmp.Compare(a.Path, b.Path) })
 		if err := storage.ValidateManifest(p.Snapshot.Files); err != nil {
 			return err
 		}
 	} else {
 		return storage.ErrInvalidArgument
 	}
-	slices.SortFunc(p.Assets, func(a, b archiveapi.Asset) int { return cmp.Compare(a.MD5Ext, b.MD5Ext) })
+	slices.SortFunc(p.Assets, func(a, b archive.PublishedAsset) int { return cmp.Compare(a.MD5Ext, b.MD5Ext) })
 	missing := 0
 	for i, a := range p.Assets {
 		if !assetPathPattern.MatchString(a.MD5Ext) || (i > 0 && p.Assets[i-1].MD5Ext == a.MD5Ext) {
@@ -104,7 +103,7 @@ func validatePublication(id int64, p *archiveapi.Publication) error {
 	}
 	return nil
 }
-func (s *Service) objectID(ctx context.Context, repo string, o *archiveapi.Object, md5 string) (*int64, error) {
+func (s *Service) objectID(ctx context.Context, repo string, o *archive.Object, md5 string) (*int64, error) {
 	if o == nil {
 		return nil, nil
 	}
@@ -115,11 +114,11 @@ func (s *Service) objectID(ctx context.Context, repo string, o *archiveapi.Objec
 	return &id, nil
 }
 
-func checkFiles(p archiveapi.Publication, files []archiveapi.RepositoryFile) error {
-	expected := map[string]archiveapi.RepositoryFile{p.Source.Path: p.Source.RepositoryFile}
+func checkFiles(p archive.ProjectPublication, files []archive.File) error {
+	expected := map[string]archive.File{p.Source.Path: p.Source.File}
 	for _, a := range p.Assets {
 		if a.Status == "ok" {
-			expected[a.MD5Ext] = archiveapi.RepositoryFile{Path: a.MD5Ext, SHA256: a.SHA256, Size: a.Size}
+			expected[a.MD5Ext] = archive.File{Path: a.MD5Ext, SHA256: a.SHA256, Size: a.Size}
 		}
 	}
 	if len(files) != len(expected) {
@@ -134,8 +133,8 @@ func checkFiles(p archiveapi.Publication, files []archiveapi.RepositoryFile) err
 	return nil
 }
 
-func (s *Service) validateAttachments(ctx context.Context, p archiveapi.Publication, id int64) error {
-	for i, ref := range []*archiveapi.Object{p.Thumbnail, p.RawMetadata} {
+func (s *Service) validateAttachments(ctx context.Context, p archive.ProjectPublication, id int64) error {
+	for i, ref := range []*archive.Object{p.Thumbnail, p.RawMetadata} {
 		if ref == nil {
 			continue
 		}
@@ -167,8 +166,8 @@ func (s *Service) validateAttachments(ctx context.Context, p archiveapi.Publicat
 			}
 		} else {
 			var snapshot struct {
-				archiveapi.Metadata
-				Stats *archiveapi.Metrics `json:"stats"`
+				archive.Metadata
+				Stats *archive.Metrics `json:"stats"`
 			}
 			d := json.NewDecoder(bytes.NewReader(data))
 			d.DisallowUnknownFields()

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"time"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 )
 
@@ -42,10 +41,10 @@ type Observation struct {
 	PublicationID      *string
 	FilesComplete      *bool
 	CollectionStatus   *archivebase.ObservationCollectionStatus // 旧观察可能没有记录采集终态。
-	MissingAssets      *[]archiveapi.MissingAsset               // NULL 表示未记录，空数组表示已确认无缺件。
+	MissingAssets      *[]MissingAsset                          // NULL 表示未记录，空数组表示已确认无缺件。
 	Attributes         json.RawMessage
 	Metrics            json.RawMessage
-	Thumbnail          *archiveapi.Object
+	Thumbnail          *Object
 	RepoID             *string
 	CommitID           *string
 	ObservationID      int64                         // 内部观察 ID，主键。
@@ -53,8 +52,8 @@ type Observation struct {
 	RunID              *[16]byte                     // 所属运行。
 	ObservedAt         time.Time                     // 本次观察时间。
 	Result             archivebase.ObservationResult // 观察结果。
-	RawMetadata        *archiveapi.Object            // 本次脱敏元数据 blob，可为空。
-	Source             *archiveapi.Object            // 本次下载的源码 blob，跳过下载时为空。
+	RawMetadata        *Object                       // 本次脱敏元数据 blob，可为空。
+	Source             *Object                       // 本次下载的源码 blob，跳过下载时为空。
 	VersionID          *string                       // 本次有效源码版本；跳过下载仍记录，失败时可为空。
 	UpstreamModifiedAt *time.Time                    // Scratch history.modified。
 	RequestCount       *int32                        // 本项目本轮上游请求总数。

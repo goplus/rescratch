@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 )
 
@@ -12,11 +11,10 @@ type CommitID = string
 type CommitMode = archivebase.CommitMode
 
 const (
-	Main     = archivebase.CommitModeMain
-	Detached = archivebase.CommitModeDetached
+	Main               = archivebase.CommitModeMain
+	CommitModeDetached = archivebase.CommitModeDetached
+	Detached           = CommitModeDetached
 )
-
-type File = archiveapi.RepositoryFile
 
 type Tree struct {
 	Kind         archivebase.SnapshotKind

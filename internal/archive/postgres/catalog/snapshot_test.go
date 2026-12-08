@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
@@ -17,11 +16,11 @@ import (
 // Only the snapshot operations should be reached by the publication decision.
 type snapshotRepository struct {
 	Repository
-	commits map[string][]archiveapi.RepositoryFile
+	commits map[string][]archive.File
 	writes  []storage.SnapshotRequest
 }
 
-func (r *snapshotRepository) FilesInTx(_ context.Context, _ *sql.Tx, _, commit string) ([]archiveapi.RepositoryFile, error) {
+func (r *snapshotRepository) FilesInTx(_ context.Context, _ *sql.Tx, _, commit string) ([]archive.File, error) {
 	files, ok := r.commits[commit]
 	if !ok {
 		return nil, storage.ErrCommitNotFound
@@ -42,33 +41,33 @@ func (r *snapshotRepository) ApplyInTx(_ context.Context, _ *sql.Tx, _ string, d
 }
 
 func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
-	source := archiveapi.RepositoryFile{Path: "project.json", SHA256: strings.Repeat("a", 64), Size: 1}
-	asset := archiveapi.RepositoryFile{Path: strings.Repeat("c", 32) + ".png", SHA256: strings.Repeat("b", 64), Size: 2}
-	full := []archiveapi.RepositoryFile{asset, source}
-	partial := []archiveapi.RepositoryFile{source}
+	source := archive.File{Path: "project.json", SHA256: strings.Repeat("a", 64), Size: 1}
+	asset := archive.File{Path: strings.Repeat("c", 32) + ".png", SHA256: strings.Repeat("b", 64), Size: 2}
+	full := []archive.File{asset, source}
+	partial := []archive.File{source}
 	current := "partial"
-	p := archiveapi.Publication{RepoID: RepoID(54), Source: &archiveapi.Source{RepositoryFile: source}}
+	p := archive.ProjectPublication{RepoID: RepoID(54), Source: &archive.Source{File: source}}
 	cases := []struct {
 		name           string
 		head, previous string
-		snapshot       archiveapi.Snapshot
+		snapshot       archive.PublicationSnapshot
 		hasAsset, late bool
 		id             string
 		mode           archivebase.CommitMode
 		improves       bool
 	}{
-		{"complete missing asset", current, current, archiveapi.Snapshot{Kind: "replace", ExpectedHead: &current, Files: full}, true, false, "new", archivebase.CommitModeMain, true},
-		{"reuse unchanged head", "full", "full", archiveapi.Snapshot{Kind: "reuse", CommitID: "full"}, true, false, "full", "", true},
-		{"poorer snapshot does not move head", "full", "full", archiveapi.Snapshot{Kind: "replace", ExpectedHead: new("full"), Files: partial}, false, false, "new", archivebase.CommitModeDetached, false},
-		{"late observation reuses old commit", "full", "full", archiveapi.Snapshot{Kind: "reuse", CommitID: "partial"}, false, true, "partial", "", false},
+		{"complete missing asset", current, current, archive.PublicationSnapshot{Kind: "replace", ExpectedHead: &current, Files: full}, true, false, "new", archivebase.CommitModeMain, true},
+		{"reuse unchanged head", "full", "full", archive.PublicationSnapshot{Kind: "reuse", CommitID: "full"}, true, false, "full", "", true},
+		{"poorer snapshot does not move head", "full", "full", archive.PublicationSnapshot{Kind: "replace", ExpectedHead: new("full"), Files: partial}, false, false, "new", archivebase.CommitModeDetached, false},
+		{"late observation reuses old commit", "full", "full", archive.PublicationSnapshot{Kind: "reuse", CommitID: "partial"}, false, true, "partial", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := &snapshotRepository{commits: map[string][]archiveapi.RepositoryFile{"partial": partial, "full": full}}
+			repo := &snapshotRepository{commits: map[string][]archive.File{"partial": partial, "full": full}}
 			req := p
 			req.Snapshot = &tc.snapshot
 			if tc.hasAsset {
-				req.Assets = []archiveapi.Asset{{MD5Ext: asset.Path, Status: "ok", Object: &archiveapi.Object{SHA256: asset.SHA256, Size: asset.Size}}}
+				req.Assets = []archive.PublishedAsset{{MD5Ext: asset.Path, Status: "ok", Object: &archive.Object{SHA256: asset.SHA256, Size: asset.Size}}}
 			}
 			id, improves, err := New(nil, repo).publishSnapshot(t.Context(), req, &tc.previous, &tc.head, tc.late)
 			if err != nil || id != tc.id || improves != tc.improves {
@@ -90,9 +89,9 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 		})
 	}
 	t.Run("return to previously complete version", func(t *testing.T) {
-		repo := &snapshotRepository{commits: map[string][]archiveapi.RepositoryFile{"other": {{Path: "project.json", SHA256: strings.Repeat("d", 64), Size: 1}}, "full": full, "partial": partial}}
+		repo := &snapshotRepository{commits: map[string][]archive.File{"other": {{Path: "project.json", SHA256: strings.Repeat("d", 64), Size: 1}}, "full": full, "partial": partial}}
 		req := p
-		req.Snapshot = &archiveapi.Snapshot{Kind: "reuse", CommitID: "partial"}
+		req.Snapshot = &archive.PublicationSnapshot{Kind: "reuse", CommitID: "partial"}
 		observation, improves, err := New(nil, repo).publishSnapshot(t.Context(), req, new("full"), new("other"), false)
 		if err != nil || observation != "partial" || improves || len(repo.writes) != 1 {
 			t.Fatalf("revert: %s %v %+v %v", observation, improves, repo.writes, err)
@@ -104,7 +103,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 	})
 	t.Run("stale head", func(t *testing.T) {
 		repo := &snapshotRepository{}
-		p.Snapshot = &archiveapi.Snapshot{Kind: "replace", ExpectedHead: new("old"), Files: partial}
+		p.Snapshot = &archive.PublicationSnapshot{Kind: "replace", ExpectedHead: new("old"), Files: partial}
 		_, _, err := New(nil, repo).publishSnapshot(t.Context(), p, nil, &current, false)
 		var conflict *storage.RefConflict
 		if !errors.As(err, &conflict) || !sameString(conflict.CurrentHead, &current) || len(repo.writes) != 0 {

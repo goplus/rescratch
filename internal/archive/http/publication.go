@@ -19,7 +19,7 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 		}
 		receipt, err := h.service.Receipt(r.Context(), caller, key, id)
 		if err == nil {
-			WriteJSON(w, http.StatusOK, receipt)
+			WriteJSON(w, http.StatusOK, receiptDTO(receipt))
 		}
 		return err
 	}
@@ -27,9 +27,9 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 	if !ReadJSON(w, r, &p) {
 		return archive.ErrInvalidArgument
 	}
-	receipt, created, err := h.service.Publish(r.Context(), caller, key, id, p)
+	receipt, created, err := h.service.Publish(r.Context(), caller, key, id, publicationInput(p))
 	if err == nil {
-		WriteJSON(w, CreatedStatus(created), receipt)
+		WriteJSON(w, CreatedStatus(created), receiptDTO(receipt))
 	}
 	return err
 }

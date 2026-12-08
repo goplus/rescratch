@@ -10,15 +10,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/lib/pq"
 )
 
-func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, p archiveapi.Publication) (archiveapi.Receipt, bool, error) {
-	var receipt archiveapi.Receipt
+func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, p archive.ProjectPublication) (archive.PublicationReceipt, bool, error) {
+	var receipt archive.PublicationReceipt
 	if err := validatePublication(id, &p); err != nil {
 		return receipt, false, err
 	}
@@ -47,21 +46,21 @@ func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, 
 	return decodeReplay(result.raw)
 }
 
-func decodeReplay(raw archive.Receipt) (archiveapi.Receipt, bool, error) {
-	var receipt archiveapi.Receipt
+func decodeReplay(raw archive.Receipt) (archive.PublicationReceipt, bool, error) {
+	var receipt archive.PublicationReceipt
 	err := json.Unmarshal(raw, &receipt)
 	return receipt, false, err
 }
 
 // New publications already have a typed receipt. Replays retain the stored JSON.
 type publicationResult struct {
-	receipt archiveapi.Receipt
+	receipt archive.PublicationReceipt
 	raw     archive.Receipt
 }
 
 func (s *Service) Execute(ctx context.Context, pub archive.Publication) (archive.Receipt, bool, error) {
 	id := pub.ProjectID
-	var p archiveapi.Publication
+	var p archive.ProjectPublication
 	if err := json.Unmarshal(pub.Body, &p); err != nil {
 		return nil, false, err
 	}
@@ -80,7 +79,7 @@ func (s *Service) replay(ctx context.Context, pub archive.Publication) (archive.
 	return archive.Replay(pub, record, found, err)
 }
 
-func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiveapi.Publication) (publicationResult, bool, error) {
+func (s *Service) execute(ctx context.Context, pub archive.Publication, p archive.ProjectPublication) (publicationResult, bool, error) {
 	id, key, publisher := pub.ProjectID, pub.Key.ID, pub.Key.Publisher
 	if p.RawMetadata != nil || p.Thumbnail != nil {
 		if err := s.validateAttachments(ctx, p, id); err != nil {
@@ -106,7 +105,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, id); err != nil {
 		return publicationResult{}, false, err
 	}
-	receipt := archiveapi.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: time.Now().UTC().Truncate(time.Microsecond), MissingAssets: []archiveapi.MissingAsset{}}
+	receipt := archive.PublicationReceipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: time.Now().UTC().Truncate(time.Microsecond), MissingAssets: []archive.MissingAsset{}}
 	project, err := scoped.Project(ctx, id)
 	if err != nil && !errors.Is(err, archive.ErrProjectAbsent) {
 		return publicationResult{}, false, err
@@ -123,11 +122,19 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 	if err != nil {
 		return publicationResult{}, false, err
 	}
-	var provenance archiveapi.Provenance
+	var runID *uuid.UUID
+	var provenance archive.Provenance
 	if p.Provenance != nil {
 		provenance = *p.Provenance
 	}
-	err = scoped.RecordPublication(ctx, archive.PublicationRecord{Key: pub.Key, ProjectID: id, Digest: pub.Digest, Receipt: archive.Receipt(raw), SourceRunID: (*[16]byte)(provenance.RunID), SourceTaskID: provenance.TaskID, ObservationID: receipt.ObservationID, PublishedAt: receipt.PublishedAt})
+	if provenance.RunID != nil {
+		id, err := uuid.Parse(*provenance.RunID)
+		if err != nil {
+			return publicationResult{}, false, storage.ErrInvalidArgument
+		}
+		runID = &id
+	}
+	err = scoped.RecordPublication(ctx, archive.PublicationRecord{Key: pub.Key, ProjectID: id, Digest: pub.Digest, Receipt: archive.Receipt(raw), SourceRunID: (*[16]byte)(runID), SourceTaskID: provenance.TaskID, ObservationID: receipt.ObservationID, PublishedAt: receipt.PublishedAt})
 	if err != nil {
 		return publicationResult{}, false, err
 	}
@@ -137,7 +144,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 	return publicationResult{receipt: receipt, raw: archive.Receipt(raw)}, true, nil
 }
 
-func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p archiveapi.Publication, r *archiveapi.Receipt) error {
+func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p archive.ProjectPublication, r *archive.PublicationReceipt) error {
 	if s.tx == nil {
 		return errors.New("writeObservation requires a scoped transaction")
 	}
@@ -162,10 +169,10 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	if err != nil {
 		return err
 	}
-	var source *archiveapi.Object
-	missing := []archiveapi.MissingAsset{}
+	var source *archive.Object
+	missing := []archive.MissingAsset{}
 	if p.Source != nil {
-		source = &archiveapi.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}
+		source = &archive.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}
 		sourceID, err := s.objectID(ctx, p.RepoID, source, "")
 		if err != nil {
 			return err
@@ -181,9 +188,15 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	}
 	var run *uuid.UUID
 	if p.Provenance != nil {
-		run = p.Provenance.RunID
+		if p.Provenance.RunID != nil {
+			id, err := uuid.Parse(*p.Provenance.RunID)
+			if err != nil {
+				return storage.ErrInvalidArgument
+			}
+			run = &id
+		}
 	}
-	var summary archiveapi.RequestSummary
+	var summary archive.RequestSummary
 	if p.RequestSummary != nil {
 		summary = *p.RequestSummary
 	}
@@ -230,7 +243,7 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	return err
 }
 
-func (s *Service) writeVersion(ctx context.Context, id int64, p archiveapi.Publication, source int64, r *archiveapi.Receipt) ([]archiveapi.MissingAsset, error) {
+func (s *Service) writeVersion(ctx context.Context, id int64, p archive.ProjectPublication, source int64, r *archive.PublicationReceipt) ([]archive.MissingAsset, error) {
 	version := p.Source.SHA256
 	var previous *string
 	var late bool
@@ -262,10 +275,10 @@ func (s *Service) writeVersion(ctx context.Context, id int64, p archiveapi.Publi
 	if err != nil {
 		return nil, err
 	}
-	var missing = []archiveapi.MissingAsset{}
+	var missing = []archive.MissingAsset{}
 	for _, a := range p.Assets {
 		if a.Status != "ok" {
-			missing = append(missing, archiveapi.MissingAsset{MD5Ext: a.MD5Ext, Reason: archiveapi.MissingAssetReason(a.Status)})
+			missing = append(missing, archive.MissingAsset{MD5Ext: a.MD5Ext, Reason: archivebase.VersionAssetStatus(a.Status)})
 		}
 	}
 	if improves {
@@ -313,9 +326,9 @@ func (s *Service) writeVersion(ctx context.Context, id int64, p archiveapi.Publi
 
 // publishSnapshot chooses which immutable files describe this observation. A late or
 // less complete observation can have its own snapshot without moving the main ref.
-func (s *Service) publishSnapshot(ctx context.Context, p archiveapi.Publication, previous, head *string, late bool) (string, bool, error) {
-	cache := make(map[string][]archiveapi.RepositoryFile)
-	filesAt := func(commit string) ([]archiveapi.RepositoryFile, error) {
+func (s *Service) publishSnapshot(ctx context.Context, p archive.ProjectPublication, previous, head *string, late bool) (string, bool, error) {
+	cache := make(map[string][]archive.File)
+	filesAt := func(commit string) ([]archive.File, error) {
 		if files, ok := cache[commit]; ok {
 			return files, nil
 		}
@@ -340,7 +353,7 @@ func (s *Service) publishSnapshot(ctx context.Context, p archiveapi.Publication,
 		return "", false, err
 	}
 
-	tree := func(id string, files []archiveapi.RepositoryFile) *archive.Tree {
+	tree := func(id string, files []archive.File) *archive.Tree {
 		return &archive.Tree{CommitID: id, Files: files}
 	}
 	load := func(id *string) (*archive.Tree, error) {

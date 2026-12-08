@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -22,15 +22,15 @@ func (*attachmentRepository) HeadInTx(context.Context, *sql.Tx, string, bool) (*
 	return nil, storage.ErrRepoNotFound
 }
 
-func (r *attachmentRepository) VerifiedObjectsByID(_ context.Context, _ *sql.Tx, _ string, ids []int64) (map[int64]archiveapi.Object, error) {
+func (r *attachmentRepository) VerifiedObjectsByID(_ context.Context, _ *sql.Tx, _ string, ids []int64) (map[int64]archive.Object, error) {
 	r.batchSizes = append(r.batchSizes, len(ids))
-	found := map[int64]archiveapi.Object{}
+	found := map[int64]archive.Object{}
 	for _, id := range ids {
 		switch id {
 		case 1:
-			found[id] = archiveapi.Object{SHA256: strings.Repeat("1", 64), Size: 5}
+			found[id] = archive.Object{SHA256: strings.Repeat("1", 64), Size: 5}
 		case 3:
-			found[id] = archiveapi.Object{SHA256: strings.Repeat("3", 64), Size: 8}
+			found[id] = archive.Object{SHA256: strings.Repeat("3", 64), Size: 8}
 		}
 	}
 	return found, nil

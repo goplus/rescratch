@@ -47,3 +47,23 @@ type Asset struct {
 	LastCheckedAt *time.Time              // 最近下载或校验时间。
 	LastErrorCode *string                 // 最近失败原因。
 }
+
+type Object struct {
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+type ObjectQuery struct {
+	Algorithm archivebase.HashAlgorithm `json:"algorithm"`
+	Digest    string                    `json:"digest"`
+}
+
+type AvailableObject struct {
+	ObjectQuery
+	Object
+}
+
+type ObjectCheckResponse struct {
+	Available []AvailableObject `json:"available"`
+	Missing   []ObjectQuery     `json:"missing"`
+}

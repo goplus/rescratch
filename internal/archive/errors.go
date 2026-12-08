@@ -1,10 +1,10 @@
 package archive
 
 import (
+	"context"
 	"errors"
 	"fmt"
-
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"net"
 )
 
 var (
@@ -25,5 +25,6 @@ var (
 )
 
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrUnavailable) || archiveapi.IsUnavailable(err)
+	var op *net.OpError
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.Canceled))
 }

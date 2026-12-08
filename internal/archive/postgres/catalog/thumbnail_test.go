@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"testing"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -48,9 +48,9 @@ func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
 	if _, err = snapshots.CreateRepository(ctx, p.RepoID); err != nil {
 		t.Fatal(err)
 	}
-	upload := func(data []byte) *archiveapi.Object {
+	upload := func(data []byte) *archive.Object {
 		t.Helper()
-		ref := &archiveapi.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
+		ref := &archive.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
 		if _, err := objects.Upload(ctx, p.RepoID, ref.SHA256, "", ref.Size, bytes.NewReader(data)); err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
 	}
 	source := upload([]byte("{}"))
 	p.Source.SHA256 = source.SHA256
-	p.Snapshot.Files[0] = p.Source.RepositoryFile
+	p.Snapshot.Files[0] = p.Source.File
 	p.Thumbnail = upload(webpThumbnail(480, 360))
 	receipt, created, err := service.Publish(ctx, "sync", "webp-thumbnail", sampleProject, p)
 	if err != nil || !created {
@@ -66,7 +66,7 @@ func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
 	}
 	oversized := sourcePublication()
 	oversized.Source.SHA256 = source.SHA256
-	oversized.Snapshot.Files[0] = oversized.Source.RepositoryFile
+	oversized.Snapshot.Files[0] = oversized.Source.File
 	oversized.Thumbnail = upload(webpThumbnail(481, 360))
 	if _, _, err = service.Publish(ctx, "sync", "webp-thumbnail-oversized", sampleProject, oversized); !errors.Is(err, storage.ErrInvalidArgument) {
 		t.Fatalf("oversized webp thumbnail: %v", err)

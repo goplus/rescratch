@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/testpostgres"
@@ -18,14 +17,14 @@ func TestObserveMissingAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := New(db, nil)
-	var nilSlice []archiveapi.MissingAsset
+	var nilSlice []archive.MissingAsset
 	for _, tc := range []struct {
 		name     string
-		assets   *[]archiveapi.MissingAsset
+		assets   *[]archive.MissingAsset
 		expected sql.NullString
 	}{
 		{"unrecorded", nil, sql.NullString{}},
-		{"empty", &[]archiveapi.MissingAsset{}, sql.NullString{String: "[]", Valid: true}},
+		{"empty", &[]archive.MissingAsset{}, sql.NullString{String: "[]", Valid: true}},
 		{"present nil slice", &nilSlice, sql.NullString{String: "[]", Valid: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

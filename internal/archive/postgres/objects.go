@@ -15,7 +15,6 @@ import (
 	"slices"
 	"time"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/lib/pq"
@@ -48,9 +47,9 @@ func (s *Objects) CheckScoped(ctx context.Context, repoID string, queries []Obje
 
 func (s *Objects) Close() error { return s.backend.Close() }
 
-type ObjectQuery = archiveapi.ObjectQuery
-type AvailableObject = archiveapi.AvailableObject
-type ObjectCheck = archiveapi.ObjectCheckResponse
+type ObjectQuery = archive.ObjectQuery
+type AvailableObject = archive.AvailableObject
+type ObjectCheck = archive.ObjectCheckResponse
 
 const maxCheckObjects = 256
 
@@ -529,7 +528,7 @@ func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename strin
 	if err != nil {
 		return nil, 0, err
 	}
-	index, found := slices.BinarySearchFunc(files, filename, func(file archiveapi.RepositoryFile, name string) int {
+	index, found := slices.BinarySearchFunc(files, filename, func(file archive.File, name string) int {
 		if file.Path < name {
 			return -1
 		}

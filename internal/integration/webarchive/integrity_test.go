@@ -167,7 +167,7 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	}
 	upload()
 	commit, _, err := snapshots.Commit(ctx, repo, "first", storage.SnapshotRequest{
-		Mode: archivebase.CommitModeMain, Files: []archiveapi.RepositoryFile{{Path: file, SHA256: digest, Size: size}},
+		Mode: archivebase.CommitModeMain, Files: []archive.File{{Path: file, SHA256: digest, Size: size}},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -16,7 +16,7 @@ import (
 
 type objectService interface {
 	Snapshots() archive.RepositorySnapshots
-	CheckScoped(context.Context, string, []archiveapi.ObjectQuery, []string, string) (archiveapi.ObjectCheckResponse, error)
+	CheckScoped(context.Context, string, []archive.ObjectQuery, []string, string) (archive.ObjectCheckResponse, error)
 	Upload(context.Context, string, string, string, int64, io.Reader) (bool, error)
 	OpenObject(context.Context, string, string) (io.ReadCloser, int64, error)
 	OpenFile(context.Context, string, string, string) (io.ReadCloser, int64, error)
@@ -27,11 +27,11 @@ func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID, call
 	if !ReadJSON(w, r, &body) {
 		return archive.ErrInvalidArgument
 	}
-	result, err := h.objects.CheckScoped(r.Context(), repoID, body.Objects, h.access.Repositories(), h.access.NumberedPrefix(caller))
+	result, err := h.objects.CheckScoped(r.Context(), repoID, mapValues(body.Objects, func(q archiveapi.ObjectQuery) archive.ObjectQuery { return archive.ObjectQuery(q) }), h.access.Repositories(), h.access.NumberedPrefix(caller))
 	if err != nil {
 		return err
 	}
-	WriteJSON(w, http.StatusOK, result)
+	WriteJSON(w, http.StatusOK, checkDTO(result))
 	return nil
 }
 

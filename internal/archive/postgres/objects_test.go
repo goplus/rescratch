@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	"github.com/lib/pq"
 )
@@ -399,7 +399,7 @@ func TestUploadReservesMD5WithoutHoldingDatabaseConnection(t *testing.T) {
 		t.Fatal("upload did not reach the backend")
 	}
 	if _, _, err := snapshots.Commit(ctx, "first", "ready", SnapshotRequest{
-		Mode: archivebase.CommitModeMain, Files: []archiveapi.RepositoryFile{file},
+		Mode: archivebase.CommitModeMain, Files: []archive.File{file},
 	}); err != nil {
 		t.Fatalf("commit while backend upload is blocked: %v", err)
 	}

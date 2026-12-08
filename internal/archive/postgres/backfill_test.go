@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -68,7 +68,7 @@ func TestBackfillLegacyArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, _, err := snapshots.Commit(ctx, "scratch-8", "keep-main", SnapshotRequest{Mode: archivebase.CommitModeMain, Files: []archiveapi.RepositoryFile{}})
+	head, _, err := snapshots.Commit(ctx, "scratch-8", "keep-main", SnapshotRequest{Mode: archivebase.CommitModeMain, Files: []archive.File{}})
 	if err != nil {
 		t.Fatal(err)
 	}

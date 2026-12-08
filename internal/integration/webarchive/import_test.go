@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
@@ -40,9 +40,9 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
 		t.Fatal(err)
 	}
-	upload := func(path string, raw []byte, md5sum string) archiveapi.RepositoryFile {
+	upload := func(path string, raw []byte, md5sum string) archive.File {
 		t.Helper()
-		f := archiveapi.RepositoryFile{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Size: int64(len(raw))}
+		f := archive.File{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Size: int64(len(raw))}
 		if _, err := objects.Upload(ctx, repo, f.SHA256, md5sum, f.Size, bytes.NewReader(raw)); err != nil {
 			t.Fatal(err)
 		}
@@ -54,11 +54,11 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	name := assetMD5 + ".svg"
 	firstMetadata := []byte(`{"id":100,"public":true,"title":"first"}`)
 	firstObject := upload("metadata", firstMetadata, "")
-	p := archiveapi.Publication{ObservedAt: time.Now().UTC().Truncate(time.Microsecond), RepoID: repo, Result: "ok", Status: "partial",
-		Metadata: &archiveapi.Metadata{ID: id, Title: new("first"), Public: new(true)}, Metrics: &archiveapi.Metrics{Views: new(int64(2))},
-		RawMetadata: &archiveapi.Object{SHA256: firstObject.SHA256, Size: firstObject.Size},
-		Source:      &archiveapi.Source{Format: "scratch3_json", RepositoryFile: src}, Assets: []archiveapi.Asset{{MD5Ext: name, Status: "missing"}},
-		Snapshot: &archiveapi.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{src}}}
+	p := archive.ProjectPublication{ObservedAt: time.Now().UTC().Truncate(time.Microsecond), RepoID: repo, Result: "ok", Status: "partial",
+		Metadata: &archive.Metadata{ID: id, Title: new("first"), Public: new(true)}, Metrics: &archive.Metrics{Views: new(int64(2))},
+		RawMetadata: &archive.Object{SHA256: firstObject.SHA256, Size: firstObject.Size},
+		Source:      &archive.Source{Format: "scratch3_json", File: src}, Assets: []archive.PublishedAsset{{MD5Ext: name, Status: "missing"}},
+		Snapshot: &archive.PublicationSnapshot{Kind: "replace", Files: []archive.File{src}}}
 	c := catalog.New(db, objects)
 	first, _, err := c.Publish(ctx, "import", "first", id, p)
 	if err != nil || first.HistoryID == nil {
@@ -70,8 +70,8 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	p.Metadata.Title = new("after repair")
 	p.Metrics.Views = new(int64(3))
 	metadata := upload("metadata", []byte(`{"id":100,"public":true,"title":"after repair"}`), "")
-	p.RawMetadata = &archiveapi.Object{SHA256: metadata.SHA256, Size: metadata.Size}
-	p.Assets[0] = archiveapi.Asset{MD5Ext: name, Status: "ok", Object: &archiveapi.Object{SHA256: file.SHA256, Size: file.Size}}
+	p.RawMetadata = &archive.Object{SHA256: metadata.SHA256, Size: metadata.Size}
+	p.Assets[0] = archive.PublishedAsset{MD5Ext: name, Status: "ok", Object: &archive.Object{SHA256: file.SHA256, Size: file.Size}}
 	p.Snapshot.ExpectedHead = first.CommitID
 	p.Snapshot.Files = append(p.Snapshot.Files, file)
 	if _, _, err := c.Publish(ctx, "import", "repair", id, p); err != nil {

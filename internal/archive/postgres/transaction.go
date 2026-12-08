@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/lib/pq"
 )
@@ -16,12 +15,12 @@ func (*Objects) HeadInTx(ctx context.Context, tx *sql.Tx, repoID string, forUpda
 }
 
 // FilesInTx 在调用方的读视图中读取指定提交的文件清单。
-func (*Objects) FilesInTx(ctx context.Context, tx *sql.Tx, repoID, commitID string) ([]archiveapi.RepositoryFile, error) {
+func (*Objects) FilesInTx(ctx context.Context, tx *sql.Tx, repoID, commitID string) ([]archive.File, error) {
 	return listFiles(ctx, tx, repoID, commitID)
 }
 
 // CommitInTx 将快照及引用写入已有事务。事务的提交或回滚由调用方负责。
-func (*Objects) CommitInTx(ctx context.Context, tx *sql.Tx, repoID, operationID string, request SnapshotRequest) (archiveapi.CommitReceipt, bool, error) {
+func (*Objects) CommitInTx(ctx context.Context, tx *sql.Tx, repoID, operationID string, request SnapshotRequest) (archive.CommitReceipt, bool, error) {
 	return commitInTransaction(ctx, tx, repoID, operationID, request)
 }
 
@@ -54,11 +53,11 @@ WHERE r.repo_id = $1 AND r.sha256 = $2 AND b.byte_size = $3
 }
 
 // VerifiedObjectsByID 仅返回已登记到指定仓库且通过校验的对象引用。
-func (*Objects) VerifiedObjectsByID(ctx context.Context, tx *sql.Tx, repoID string, ids []int64) (map[int64]archiveapi.Object, error) {
+func (*Objects) VerifiedObjectsByID(ctx context.Context, tx *sql.Tx, repoID string, ids []int64) (map[int64]archive.Object, error) {
 	if !archive.ValidIdentifier(repoID) {
 		return nil, ErrInvalidArgument
 	}
-	found := make(map[int64]archiveapi.Object, len(ids))
+	found := make(map[int64]archive.Object, len(ids))
 	if len(ids) == 0 {
 		return found, nil
 	}
@@ -73,7 +72,7 @@ WHERE r.repo_id = $1 AND r.blob_id = ANY($2::bigint[])
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var obj archiveapi.Object
+		var obj archive.Object
 		if err := rows.Scan(&id, &obj.SHA256, &obj.Size); err != nil {
 			return nil, err
 		}
