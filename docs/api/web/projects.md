@@ -148,7 +148,8 @@ curl 'http://127.0.0.1:8080/api/v1/projects?q=game&status=active&limit=1'
 | 400 | `INVALID_ARGUMENT` | 未知/重复参数、无效查询编码、q 非 UTF-8/超长、非法 status/limit |
 | 400 | `INVALID_MARKER` | 游标超长、解码/内部值无效或过滤条件不一致 |
 | 405 | `METHOD_NOT_ALLOWED` | GET 之外的方法 |
-| 503 | `SERVICE_UNAVAILABLE` | 查询依赖不可用、超时或结果解码失败 |
+| 500 | `INTERNAL_ERROR` | 未归类的服务端错误，响应不含原始错误信息 |
+| 503 | `SERVICE_UNAVAILABLE` | 查询依赖不可用或超时 |
 
 ### 获取项目详情（GetProject）
 
@@ -212,7 +213,8 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100'
 | 400 | `INVALID_ARGUMENT` | projectId 非正 int64，或出现任何查询参数 |
 | 404 | `PROJECT_NOT_FOUND` | 本地尚未收录；已有项目上游 gone 仍可返回 200 |
 | 405 | `METHOD_NOT_ALLOWED` | GET 之外的方法 |
-| 503 | `SERVICE_UNAVAILABLE` | 查询依赖不可用、超时或结果解码失败 |
+| 500 | `INTERNAL_ERROR` | 未归类的服务端错误，响应不含原始错误信息 |
+| 503 | `SERVICE_UNAVAILABLE` | 查询依赖不可用或超时 |
 
 ## 当前限制
 

@@ -1,4 +1,4 @@
-package repository
+package client
 
 import (
 	"context"
@@ -79,11 +79,11 @@ func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string
 	if err != nil {
 		return "", err
 	}
-	request := CommitRequest{Mode: archiveapi.CommitModeMain, ExpectedHead: head, Message: &message}
+	request := archiveapi.CommitRequest{Mode: archiveapi.CommitModeMain, ExpectedHead: head, Message: &message}
 	if files != nil {
-		request.Files = make([]CommitFile, len(files))
+		request.Files = make([]archiveapi.CommitFile, len(files))
 		for i, file := range files {
-			request.Files[i] = CommitFile{Path: file.Path, SHA256: file.SHA256, Size: &files[i].Size}
+			request.Files[i] = archiveapi.CommitFile{Path: file.Path, SHA256: file.SHA256, Size: &files[i].Size}
 		}
 	}
 	body, err := json.Marshal(request)
@@ -94,7 +94,7 @@ func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string
 	if err != nil {
 		return "", err
 	}
-	var receipt CommitReceipt
+	var receipt archiveapi.CommitReceipt
 	if err = decodeSnapshotResponse(resp, &receipt); err != nil {
 		return "", err
 	}

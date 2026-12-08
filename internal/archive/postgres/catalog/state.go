@@ -5,61 +5,59 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"time"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	api "github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 )
 
-const RepoPrefix = "scratch-"
+const RepoPrefix = archive.ProjectRepoPrefix
 
-func RepoID(id int64) string { return RepoPrefix + strconv.FormatInt(id, 10) }
+func RepoID(id int64) string { return archive.ProjectRepoID(id) }
 
-func (s *Service) ProjectState(ctx context.Context, id int64) (api.State, error) {
+func (s *Service) ProjectState(ctx context.Context, id int64) (archiveapi.State, error) {
 	// Catalog facts and Storage refs must all describe the same publication.
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		return api.State{}, err
+		return archiveapi.State{}, err
 	}
 	defer tx.Rollback()
-	state := api.State{ProjectID: id, RepoID: RepoID(id)}
+	state := archiveapi.State{ProjectID: id, RepoID: RepoID(id)}
 	err = tx.QueryRowContext(ctx, `SELECT coalesce(repo_id,$2), status, last_observed_at FROM mirror.projects WHERE project_id=$1`,
 		id, state.RepoID).Scan(&state.RepoID, &state.Status, &state.LastObservedAt)
 	switch {
 	case err == nil:
 		state.Exists = true
 	case !errors.Is(err, sql.ErrNoRows):
-		return api.State{}, err
+		return archiveapi.State{}, err
 	}
 	if state.RepoID != RepoID(id) {
-		return api.State{}, storage.ErrInvalidArgument
+		return archiveapi.State{}, storage.ErrInvalidArgument
 	}
 	state.Head, err = s.repository.HeadInTx(ctx, tx, state.RepoID, false)
 	if err != nil && !errors.Is(err, storage.ErrRepoNotFound) {
-		return api.State{}, err
+		return archiveapi.State{}, err
 	}
 	if state.Exists {
 		state.Current, err = s.currentVersion(ctx, tx, id)
 		if err != nil {
-			return api.State{}, err
+			return archiveapi.State{}, err
 		}
 		state.Thumbnail, state.ThumbnailModified, err = s.latestAttachment(ctx, tx, state, true)
 		if err != nil {
-			return api.State{}, err
+			return archiveapi.State{}, err
 		}
 		state.RawMetadata, _, err = s.latestAttachment(ctx, tx, state, false)
 		if err != nil {
-			return api.State{}, err
+			return archiveapi.State{}, err
 		}
 	}
 	return state, tx.Commit()
 }
 
-func (s *Service) currentVersion(ctx context.Context, tx *sql.Tx, id int64) (*api.Version, error) {
-	var version api.Version
+func (s *Service) currentVersion(ctx context.Context, tx *sql.Tx, id int64) (*archiveapi.Version, error) {
+	var version archiveapi.Version
 	var repo string
 	err := tx.QueryRowContext(ctx, `SELECT v.repo_id, v.version_id, v.commit_id, v.format, v.complete,
  (SELECT upstream_modified_at FROM mirror.observations WHERE project_id=$1 AND version_id=v.version_id AND result='ok'
@@ -96,14 +94,14 @@ func (s *Service) currentVersion(ctx context.Context, tx *sql.Tx, id int64) (*ap
 		return nil, err
 	}
 	defer rows.Close()
-	version.Assets = []api.Asset{}
+	version.Assets = []archiveapi.Asset{}
 	for rows.Next() {
-		var asset api.Asset
+		var asset archiveapi.Asset
 		if err := rows.Scan(&asset.MD5Ext, &asset.Status); err != nil {
 			return nil, err
 		}
 		if obj, ok := objects[asset.MD5Ext]; ok {
-			asset.Object = &api.Object{SHA256: obj.SHA256, Size: obj.Size}
+			asset.Object = &archiveapi.Object{SHA256: obj.SHA256, Size: obj.Size}
 		}
 		version.Assets = append(version.Assets, asset)
 	}
@@ -114,7 +112,7 @@ func (s *Service) currentVersion(ctx context.Context, tx *sql.Tx, id int64) (*ap
 // the two kinds separately avoids walking all thumbnails if metadata is absent.
 const attachmentPageSize = 32
 
-func (s *Service) latestAttachment(ctx context.Context, tx *sql.Tx, state api.State, thumbnail bool) (*api.Object, *time.Time, error) {
+func (s *Service) latestAttachment(ctx context.Context, tx *sql.Tx, state archiveapi.State, thumbnail bool) (*archiveapi.Object, *time.Time, error) {
 	column, condition := "metadata_blob_id", "metadata_blob_id IS NOT NULL"
 	if thumbnail {
 		column, condition = "thumbnail_blob_id", "thumbnail_blob_id IS NOT NULL AND result='ok'"
@@ -150,7 +148,7 @@ func (s *Service) latestAttachment(ctx context.Context, tx *sql.Tx, state api.St
 		}
 		for i, id := range ids {
 			if ref, ok := verified[id]; ok {
-				return &api.Object{SHA256: ref.SHA256, Size: ref.Size}, modified[i], nil
+				return &archiveapi.Object{SHA256: ref.SHA256, Size: ref.Size}, modified[i], nil
 			}
 		}
 		if len(ids) < attachmentPageSize {
@@ -163,12 +161,12 @@ type rowQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func publicationReceipt(ctx context.Context, q rowQueryer, publisher, key string) (int64, string, api.Receipt, error) {
+func publicationReceipt(ctx context.Context, q rowQueryer, publisher, key string) (int64, string, archiveapi.Receipt, error) {
 	record, found, err := lookupPublication(ctx, q, archive.PublicationKey{Publisher: publisher, ID: key})
 	if err == nil && !found {
 		err = sql.ErrNoRows
 	}
-	var receipt api.Receipt
+	var receipt archiveapi.Receipt
 	if err == nil {
 		err = json.Unmarshal(record.Receipt, &receipt)
 	}

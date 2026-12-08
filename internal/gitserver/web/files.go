@@ -256,7 +256,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	}
 	if ref.ByteSize == 0 {
 		if err := reader.finish(); err != nil {
-			s.readError(w, r, err)
+			s.readError(w, r, errors.Join(ErrStorageUnavailable, err))
 			return
 		}
 	}

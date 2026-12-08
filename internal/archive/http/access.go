@@ -1,5 +1,5 @@
-// Package repohttp 为仓库和作品目录的 HTTP 接口提供认证、仓库授权和 JSON 响应。
-package repohttp
+// Package archivehttp 为仓库和作品目录的 HTTP 接口提供认证、仓库授权和 JSON 响应。
+package archivehttp
 
 import (
 	"bytes"
@@ -138,13 +138,4 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
-}
-
-func Error(w http.ResponseWriter, status int, code, message string, details map[string]any) {
-	WriteJSON(w, status, struct {
-		Code      string         `json:"code"`
-		Message   string         `json:"message"`
-		RequestID string         `json:"requestId"`
-		Details   map[string]any `json:"details,omitempty"`
-	}{code, message, w.Header().Get("X-Request-ID"), details})
 }

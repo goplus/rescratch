@@ -12,7 +12,7 @@
 
 ## 1. 首版范围
 
-调度端向 Sync 提交作品 ID。Sync 管采集任务和重试，Git Server 管作品成果。Git Server 内的 Catalog 决定作品版本、观察和历史，Storage 管仓库、对象、快照和文件。两组接口和返回码见[归档成果交接](api/catalog.md)与[通用仓库接口](api/storage.md)。下图为目标调用关系；独立 Sync 入口和 Web 读取切换由 [#53 的 PR3](https://github.com/goplus/rescratch/issues/53) 接入。
+调度端向 Sync 提交作品 ID。Sync 管采集任务和重试，Git Server 管作品成果。Git Server 内的 Catalog 决定作品版本、观察和历史，Storage 管仓库、对象、快照和文件。两组接口和返回码见[归档成果交接](api/archive.md#归档成果交接)与[通用仓库接口](api/archive.md)。下图为目标调用关系；独立 Sync 入口和 Web 读取切换由 [#53 的 PR3](https://github.com/goplus/rescratch/issues/53) 接入。
 
 ```mermaid
 flowchart LR

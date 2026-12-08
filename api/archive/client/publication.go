@@ -1,4 +1,4 @@
-package catalog
+package client
 
 import (
 	"context"
@@ -10,12 +10,12 @@ import (
 	"net/url"
 	"strconv"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/api/repository"
 )
 
 // Client uses the same private HTTPS endpoint and credentials as the repository client.
-type Client struct{ Repository repository.RepositoryClient }
+type Client struct{ Repository RepositoryClient }
 
 type ResponseError struct {
 	Status int
@@ -83,8 +83,8 @@ func (c Client) call(ctx context.Context, method string, project int64, path str
 	return nil
 }
 
-func (c Client) State(ctx context.Context, project int64) (State, error) {
-	var state State
+func (c Client) State(ctx context.Context, project int64) (archiveapi.State, error) {
+	var state archiveapi.State
 	err := c.call(ctx, http.MethodGet, project, "/sync-state", nil, &state)
 	if err == nil && (state.ProjectID != project || state.RepoID == "") {
 		err = &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Catalog state does not identify the requested project and repository")}
@@ -93,8 +93,8 @@ func (c Client) State(ctx context.Context, project int64) (State, error) {
 }
 
 // Publish replays the saved request under its original publication ID when a response is lost.
-func (c Client) Publish(ctx context.Context, project int64, key string, request json.RawMessage) (Receipt, error) {
-	var receipt Receipt
+func (c Client) Publish(ctx context.Context, project int64, key string, request json.RawMessage) (archiveapi.Receipt, error) {
+	var receipt archiveapi.Receipt
 	err := c.call(ctx, http.MethodPut, project, "/publications/"+url.PathEscape(key), request, &receipt)
 	return receipt, err
 }

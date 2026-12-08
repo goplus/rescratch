@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	api "github.com/goplus/rescratch/api/catalog"
+	api "github.com/goplus/rescratch/api/archive"
 )
 
 // Keep existing event IDs when inserting an out-of-order observation between two events.

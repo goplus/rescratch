@@ -14,12 +14,11 @@ import (
 )
 
 var (
-	identifierPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	sha256Pattern     = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	sha256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
 // ValidIdentifier 检查仓库或提交编号是否可以作为路径的一段。
-func ValidIdentifier(id string) bool { return identifierPattern.MatchString(id) }
+func ValidIdentifier(id string) bool { return archive.ValidIdentifier(id) }
 
 // ValidateManifest 使用与提交快照相同的文件清单规则。
 func ValidateManifest(files []archiveapi.RepositoryFile) error {

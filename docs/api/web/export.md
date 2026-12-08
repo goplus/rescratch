@@ -95,7 +95,8 @@ assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost
 | 409 | AMBIGUOUS_VERSION_PREFIX | 前缀不唯一 |
 | 409 | VERSION_INCOMPLETE | 默认不允许缺件导出 |
 | 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 指定的旧观察无法确定素材状态 |
-| 503 | SERVICE_UNAVAILABLE | 查询/文件读取器未装配，查询失败，引用不一致，未验证对象 |
+| 500 | `INTERNAL_ERROR` | 未归类的服务端错误，响应不含原始错误信息 |
+| 503 | SERVICE_UNAVAILABLE | 查询/文件读取器未装配，查询依赖不可用，引用不一致，未验证对象 |
 | 503 | SERVICE_UNAVAILABLE + `details.reason=ARCHIVED_OBJECT_LOST` | 已登记可读对象在 Storage 中丢失 |
 
 已登记可读对象丢失按存储故障处理，不当作允许缺件的省略项。首个对象打开前失败且响应尚未输出时返回 503；输出后失败中断下载，不追加 JSON，不写完整 ZIP 中央目录。打包逐文件核对原始大小与 SHA-256/MD5；数据伴随读取校验错误、长度或摘要不符都不能完成 ZIP。客户端须先写临时文件，完整校验 ZIP（含结束目录及各条目 CRC）后再发布目标文件。

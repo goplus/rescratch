@@ -16,7 +16,6 @@ import (
 	"time"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/repository"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/lib/pq"
 )
@@ -29,7 +28,6 @@ var (
 	ErrObjectUnverified = archive.ErrObjectUnverified
 	errObjectSize       = archive.ErrObjectSize
 	errObjectDigest     = errors.New("archived object digest mismatch")
-	md5Pattern          = regexp.MustCompile(`^[a-f0-9]{32}$`)
 )
 
 type Objects struct {
@@ -42,22 +40,21 @@ type objectBackend = archive.Backend
 func NewObjects(snapshots *Snapshots, backend archive.Backend) *Objects {
 	return &Objects{snapshots: snapshots, backend: backend}
 }
-func (s *Objects) Snapshots() *Snapshots { return s.snapshots }
+func (s *Objects) Snapshots() archive.RepositorySnapshots { return s.snapshots }
 func (s *Objects) CheckScoped(ctx context.Context, repoID string, queries []ObjectQuery, repos []string, prefix string) (ObjectCheck, error) {
 	return s.checkScoped(ctx, repoID, queries, repos, prefix)
 }
-func ValidMD5(value string) bool { return md5Pattern.MatchString(value) }
 
 func (s *Objects) Close() error { return s.backend.Close() }
 
-type ObjectQuery = repository.ObjectQuery
-type AvailableObject = repository.AvailableObject
-type ObjectCheck = repository.ObjectCheckResponse
+type ObjectQuery = archiveapi.ObjectQuery
+type AvailableObject = archiveapi.AvailableObject
+type ObjectCheck = archiveapi.ObjectCheckResponse
 
 const maxCheckObjects = 256
 
 func validObjectQuery(q ObjectQuery) bool {
-	return (q.Algorithm == archiveapi.HashAlgorithmMD5 && md5Pattern.MatchString(q.Digest)) ||
+	return (q.Algorithm == archiveapi.HashAlgorithmMD5 && archive.ValidMD5(q.Digest)) ||
 		(q.Algorithm == archiveapi.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
 }
 
@@ -248,6 +245,8 @@ func (s *Objects) checkIndexedObject(ctx context.Context, object indexedObject) 
 func (s *Objects) recordObjectFailure(ctx context.Context, object indexedObject, cause error) error {
 	var status string
 	switch {
+	case errors.Is(cause, context.DeadlineExceeded):
+		return errors.Join(ErrUnavailable, cause)
 	case errors.Is(cause, fs.ErrNotExist):
 		status = "missing"
 	case errors.Is(cause, errObjectSize), errors.Is(cause, errObjectDigest):
@@ -264,7 +263,7 @@ WHERE blob_id = $1 AND verification_status = 'verified'
 }
 
 func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader) (bool, error) {
-	if !sha256Pattern.MatchString(digest) || (md5Digest != "" && !md5Pattern.MatchString(md5Digest)) || size < 0 {
+	if !sha256Pattern.MatchString(digest) || (md5Digest != "" && !archive.ValidMD5(md5Digest)) || size < 0 {
 		return false, ErrInvalidArgument
 	}
 	if _, err := s.snapshots.MainHead(ctx, repoID); err != nil {
@@ -483,7 +482,7 @@ WHERE blob_kind = $1 AND hash_algorithm = $2 AND content_hash = $3 FOR UPDATE`,
 }
 
 func (s *Objects) OpenObject(ctx context.Context, repoID, digest string) (io.ReadCloser, int64, error) {
-	if !identifierPattern.MatchString(repoID) || !sha256Pattern.MatchString(digest) {
+	if !archive.ValidIdentifier(repoID) || !sha256Pattern.MatchString(digest) {
 		return nil, 0, ErrInvalidArgument
 	}
 	var key, encoding, status *string

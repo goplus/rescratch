@@ -163,7 +163,8 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb'
 | 409 | AMBIGUOUS_VERSION_PREFIX | 多个不同源码匹配该前缀 |
 | 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 旧观察的素材状态无法确定 |
 | 405 | METHOD_NOT_ALLOWED | GET 以外的方法 |
-| 503 | SERVICE_UNAVAILABLE | 查询适配未装配、数据库故障、超时或记录解码失败 |
+| 500 | `INTERNAL_ERROR` | 未归类的服务端错误，响应不含原始错误信息 |
+| 503 | SERVICE_UNAVAILABLE | 查询适配未装配、已归类的依赖故障或超时 |
 
 ## 当前边界
 

@@ -1,0 +1,129 @@
+package archivehttp
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/goplus/rescratch/internal/archive"
+)
+
+const CatalogPrefix = "/internal/v1/catalog/projects/"
+
+func NewHandler(service projectService, objects objectService, token, importToken string, repos []string) (http.Handler, error) {
+	if err := ValidateHandlerConfig(token, repos); err != nil {
+		return nil, err
+	}
+	const importer = "scratch-import"
+	credentials := map[string]string{"sync": token}
+	if importToken != "" {
+		if token == importToken {
+			return nil, fmt.Errorf("%w: publisher tokens must differ", archive.ErrInvalidArgument)
+		}
+		if err := ValidateHandlerConfig(importToken, repos); err != nil {
+			return nil, err
+		}
+		credentials[importer] = importToken
+	}
+	access := NewAccess(credentials, repos, func(r *http.Request, caller string) string {
+		if caller == importer && r.PathValue("operationId") != "" {
+			return "use a catalog publication to commit imported projects"
+		}
+		return ""
+	}).WithNumberedRepositories("sync", archive.ProjectRepoPrefix)
+	h := catalogHTTP{service: service, access: access}
+	mux := http.NewServeMux()
+	mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
+	const project = CatalogPrefix + "{projectId}"
+	mux.HandleFunc("GET "+project+"/sync-state", h.handle(h.state))
+	mux.HandleFunc("PUT "+project+"/publications/{publicationId}", h.handle(h.publication))
+	mux.HandleFunc("GET "+project+"/publications/{publicationId}", h.handle(h.publication))
+	return mux, nil
+}
+
+const InternalPrefix = "/internal/v1/repos/"
+
+const objectIdleTimeout = 30 * time.Second
+const jsonRequestTimeout = 10 * time.Second
+
+func ValidateHandlerConfig(token string, repositories []string) error {
+	if token == "" || strings.ContainsAny(token, " \r\n\t") {
+		return fmt.Errorf("%w: RESCRATCH_STORAGE_TOKEN must be set and contain no whitespace", archive.ErrInvalidArgument)
+	}
+	for _, repoID := range repositories {
+		if !archive.ValidIdentifier(repoID) {
+			return fmt.Errorf("%w: invalid repository ID %q in -storage-repos", archive.ErrInvalidArgument, repoID)
+		}
+	}
+	return nil
+}
+
+func NewStorageHandler(objects objectService, token string, repositories []string) (http.Handler, error) {
+	if err := ValidateHandlerConfig(token, repositories); err != nil {
+		return nil, err
+	}
+	if len(repositories) == 0 {
+		return nil, fmt.Errorf("%w: -storage-repos must list at least one repository ID", archive.ErrInvalidArgument)
+	}
+	access := NewAccess(map[string]string{"repository": token}, repositories, nil)
+	return NewRepositoryHandler(objects, access), nil
+}
+
+// NewRepositoryHandler 使用调用方提供的权限处理通用仓库操作。
+func NewRepositoryHandler(objects objectService, access *Access) http.Handler {
+	h := &storageHTTP{objects: objects, access: access, idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout}
+	return h.routes()
+}
+
+func (h *storageHTTP) routes() http.Handler {
+	mux := http.NewServeMux()
+	const repo = InternalPrefix + "{repoId}"
+	mux.HandleFunc("PUT "+repo, h.handleJSON(ArchiveOperation, h.create))
+	mux.HandleFunc("POST "+repo+"/objects/check", h.handleJSON(ArchiveOperation, h.check))
+	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.handle(ArchiveOperation, h.upload))
+	mux.HandleFunc("GET "+repo+"/objects/{sha256}", h.handle(ArchiveOperation, h.object))
+	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.handleJSON(RepositoryOperation, h.head))
+	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handleJSON(RepositoryOperation, h.commit))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handleJSON(RepositoryOperation, h.files))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.handle(RepositoryOperation, h.file))
+	return mux
+}
+
+type storageHTTP struct {
+	objects     objectService
+	access      *Access
+	idleTimeout time.Duration
+	jsonTimeout time.Duration
+}
+
+type repositoryEndpoint func(w http.ResponseWriter, r *http.Request, repoID, caller string) error
+
+func (h *storageHTTP) handleJSON(operation Operation, endpoint repositoryEndpoint) http.HandlerFunc {
+	return h.handle(operation, func(w http.ResponseWriter, r *http.Request, repoID, caller string) error {
+		ctx, cancel := context.WithTimeout(r.Context(), h.jsonTimeout)
+		defer cancel()
+		return endpoint(w, r.WithContext(ctx), repoID, caller)
+	})
+}
+
+func (h *storageHTTP) handle(operation Operation, endpoint repositoryEndpoint) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller := h.access.Authenticate(w, r)
+		if caller == "" {
+			return
+		}
+		repoID := r.PathValue("repoId")
+		if !archive.ValidIdentifier(repoID) {
+			writeErr(w, archive.ErrInvalidArgument)
+			return
+		}
+		if !h.access.Allow(w, r, repoID, caller, operation) {
+			return
+		}
+		if err := endpoint(w, r, repoID, caller); err != nil {
+			writeErr(w, err)
+		}
+	}
+}

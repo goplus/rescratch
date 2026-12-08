@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -245,6 +246,8 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		code, message string
 		status        int
 	}{
+		{ErrStorageUnavailable, "SERVICE_UNAVAILABLE", "project storage is unavailable", 503},
+		{context.DeadlineExceeded, "SERVICE_UNAVAILABLE", "project storage is unavailable", 503},
 		{ErrProjectNotFound, "PROJECT_NOT_FOUND", "project not found", 404},
 		{ErrVersionNotFound, "VERSION_NOT_FOUND", "version not found", 404},
 		{ErrHistoryNotFound, "HISTORY_NOT_FOUND", "history event not found", 404},
@@ -265,5 +268,6 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 503, api.APIErrorResponse{Code: "SERVICE_UNAVAILABLE", Message: "archived object is unavailable", RequestID: w.Header().Get("X-Request-ID"), Details: map[string]string{"reason": "ARCHIVED_OBJECT_LOST"}})
 		return
 	}
-	writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")
+	slog.Error("web query failed", "requestId", w.Header().Get("X-Request-ID"), "error", err)
+	writeError(w, r, 500, "INTERNAL_ERROR", "internal server error")
 }

@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"slices"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	api "github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/source/scratch"
@@ -24,7 +22,7 @@ var assetPathPattern = regexp.MustCompile(`^[a-f0-9]{32}[.][a-z0-9]{1,16}$`)
 var ErrPublicationMismatch = archive.ErrPublicationMismatch
 var ErrPublicationNotFound = archive.ErrPublicationAbsent
 
-func validatePublication(id int64, p *api.Publication) error {
+func validatePublication(id int64, p *archiveapi.Publication) error {
 	if p.ObservedAt.IsZero() || p.RepoID != RepoID(id) {
 		return storage.ErrInvalidArgument
 	}
@@ -77,7 +75,7 @@ func validatePublication(id int64, p *api.Publication) error {
 	} else {
 		return storage.ErrInvalidArgument
 	}
-	slices.SortFunc(p.Assets, func(a, b api.Asset) int { return cmp.Compare(a.MD5Ext, b.MD5Ext) })
+	slices.SortFunc(p.Assets, func(a, b archiveapi.Asset) int { return cmp.Compare(a.MD5Ext, b.MD5Ext) })
 	missing := 0
 	for i, a := range p.Assets {
 		if !assetPathPattern.MatchString(a.MD5Ext) || (i > 0 && p.Assets[i-1].MD5Ext == a.MD5Ext) {
@@ -105,7 +103,7 @@ func validatePublication(id int64, p *api.Publication) error {
 	}
 	return nil
 }
-func (s *Service) objectID(ctx context.Context, repo string, o *api.Object, md5 string) (*int64, error) {
+func (s *Service) objectID(ctx context.Context, repo string, o *archiveapi.Object, md5 string) (*int64, error) {
 	if o == nil {
 		return nil, nil
 	}
@@ -116,7 +114,7 @@ func (s *Service) objectID(ctx context.Context, repo string, o *api.Object, md5 
 	return &id, nil
 }
 
-func checkFiles(p api.Publication, files []archiveapi.RepositoryFile) error {
+func checkFiles(p archiveapi.Publication, files []archiveapi.RepositoryFile) error {
 	expected := map[string]archiveapi.RepositoryFile{p.Source.Path: p.Source.RepositoryFile}
 	for _, a := range p.Assets {
 		if a.Status == "ok" {
@@ -135,8 +133,8 @@ func checkFiles(p api.Publication, files []archiveapi.RepositoryFile) error {
 	return nil
 }
 
-func (s *Service) validateAttachments(ctx context.Context, p api.Publication, id int64) error {
-	for i, ref := range []*api.Object{p.Thumbnail, p.RawMetadata} {
+func (s *Service) validateAttachments(ctx context.Context, p archiveapi.Publication, id int64) error {
+	for i, ref := range []*archiveapi.Object{p.Thumbnail, p.RawMetadata} {
 		if ref == nil {
 			continue
 		}
@@ -168,8 +166,8 @@ func (s *Service) validateAttachments(ctx context.Context, p api.Publication, id
 			}
 		} else {
 			var snapshot struct {
-				api.Metadata
-				Stats *api.Metrics `json:"stats"`
+				archiveapi.Metadata
+				Stats *archiveapi.Metrics `json:"stats"`
 			}
 			d := json.NewDecoder(bytes.NewReader(data))
 			d.DisallowUnknownFields()
