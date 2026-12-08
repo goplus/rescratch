@@ -20,7 +20,6 @@ import (
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
@@ -38,7 +37,7 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	objects := storage.NewObjects(snapshots, backend)
 	t.Cleanup(func() { objects.Close() })
 	const id int64 = 100
-	repo := catalog.RepoID(id)
+	repo := storage.RepoID(id)
 	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +60,7 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 		RawMetadata: &archive.Object{SHA256: firstObject.SHA256, Size: firstObject.Size},
 		Source:      &archive.Source{Format: "scratch3_json", File: src}, Assets: []archive.PublishedAsset{{MD5Ext: name, Status: "missing"}},
 		Snapshot: &archive.PublicationSnapshot{Kind: "replace", Files: []archive.File{src}}}
-	c := catalog.New(db, objects)
+	c := storage.NewCatalog(db, objects)
 	first, _, err := c.Publish(ctx, "import", "first", id, p)
 	if err != nil || first.HistoryID == nil {
 		t.Fatalf("import receipt: %+v %v", first, err)

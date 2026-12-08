@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/internal/archive"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -19,7 +18,7 @@ type attachmentRepository struct {
 }
 
 func (*attachmentRepository) HeadInTx(context.Context, *sql.Tx, string, bool) (*string, error) {
-	return nil, storage.ErrRepoNotFound
+	return nil, ErrRepoNotFound
 }
 
 func (r *attachmentRepository) VerifiedObjectsByID(_ context.Context, _ *sql.Tx, _ string, ids []int64) (map[int64]archive.Object, error) {
@@ -37,7 +36,7 @@ func (r *attachmentRepository) VerifiedObjectsByID(_ context.Context, _ *sql.Tx,
 }
 
 func TestStateReadsLatestVerifiedAttachmentsWithoutStorageTables(t *testing.T) {
-	db := testpostgres.NewThrough(t, "../../../../migrations", "015_collection_results_cursor.sql")
+	db := testpostgres.NewThrough(t, "../../../migrations", "015_collection_results_cursor.sql")
 	// Seed a legacy version with both snapshot identifiers NULL. Many observations
 	// share a timestamp so the fallback must page by observation ID as well.
 	_, err := db.Exec(`INSERT INTO mirror.blobs(blob_id,blob_kind,hash_algorithm,content_hash,object_key,byte_size,first_seen_at,last_seen_at)
@@ -71,7 +70,7 @@ func TestStateReadsLatestVerifiedAttachmentsWithoutStorageTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := &attachmentRepository{}
-	state, err := New(db, repo).ProjectState(t.Context(), 7)
+	state, err := NewCatalog(db, repo).ProjectState(t.Context(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}

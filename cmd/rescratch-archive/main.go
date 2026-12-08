@@ -15,7 +15,6 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/postgres"
 	"github.com/goplus/rescratch/internal/server"
 )
@@ -54,7 +53,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
-	handler, err := archivehttp.NewHandlerWithReader(catalog.New(db, objects), objects,
+	handler, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects,
 		os.Getenv(cfg.Archive.PublisherTokenEnv), os.Getenv(cfg.Archive.ImporterTokenEnv), os.Getenv(cfg.Archive.ReaderTokenEnv), cfg.Archive.Repositories)
 	if err != nil {
 		return err

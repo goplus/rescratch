@@ -1,5 +1,4 @@
-// Package catalog manages Scratch projects, observations and their published versions.
-package catalog
+package postgres
 
 import (
 	"context"
@@ -27,7 +26,7 @@ type Service struct {
 	repository Repository
 }
 
-func New(db *sql.DB, repository Repository) *Service {
+func NewCatalog(db *sql.DB, repository Repository) *Service {
 	return &Service{db: db, repository: repository}
 }
 

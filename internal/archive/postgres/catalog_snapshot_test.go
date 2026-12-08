@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"context"
@@ -10,20 +10,19 @@ import (
 
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
 )
 
 // Only the snapshot operations should be reached by the publication decision.
 type snapshotRepository struct {
 	Repository
 	commits map[string][]archive.File
-	writes  []storage.SnapshotRequest
+	writes  []SnapshotRequest
 }
 
 func (r *snapshotRepository) FilesInTx(_ context.Context, _ *sql.Tx, _, commit string) ([]archive.File, error) {
 	files, ok := r.commits[commit]
 	if !ok {
-		return nil, storage.ErrCommitNotFound
+		return nil, ErrCommitNotFound
 	}
 	return files, nil
 }
@@ -34,7 +33,7 @@ func (r *snapshotRepository) ApplyInTx(_ context.Context, _ *sql.Tx, _ string, d
 		parent = &trees.Current.CommitID
 	}
 	id, err := archive.ApplyDecision(d, func(mode archive.CommitMode, t archive.Tree) (string, error) {
-		r.writes = append(r.writes, storage.SnapshotRequest{Mode: mode, ParentCommitID: parent, Files: t.Files})
+		r.writes = append(r.writes, SnapshotRequest{Mode: mode, ParentCommitID: parent, Files: t.Files})
 		return "new", nil
 	})
 	return archive.Commit{CommitID: id}, err
@@ -69,7 +68,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 			if tc.hasAsset {
 				req.Assets = []archive.PublishedAsset{{MD5Ext: asset.Path, Status: "ok", Object: &archive.Object{SHA256: asset.SHA256, Size: asset.Size}}}
 			}
-			id, improves, err := New(nil, repo).publishSnapshot(t.Context(), req, &tc.previous, &tc.head, tc.late)
+			id, improves, err := NewCatalog(nil, repo).publishSnapshot(t.Context(), req, &tc.previous, &tc.head, tc.late)
 			if err != nil || id != tc.id || improves != tc.improves {
 				t.Fatalf("decision = (%q, %t, %v)", id, improves, err)
 			}
@@ -92,7 +91,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 		repo := &snapshotRepository{commits: map[string][]archive.File{"other": {{Path: "project.json", SHA256: strings.Repeat("d", 64), Size: 1}}, "full": full, "partial": partial}}
 		req := p
 		req.Snapshot = &archive.PublicationSnapshot{Kind: "reuse", CommitID: "partial"}
-		observation, improves, err := New(nil, repo).publishSnapshot(t.Context(), req, new("full"), new("other"), false)
+		observation, improves, err := NewCatalog(nil, repo).publishSnapshot(t.Context(), req, new("full"), new("other"), false)
 		if err != nil || observation != "partial" || improves || len(repo.writes) != 1 {
 			t.Fatalf("revert: %s %v %+v %v", observation, improves, repo.writes, err)
 		}
@@ -104,8 +103,8 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 	t.Run("stale head", func(t *testing.T) {
 		repo := &snapshotRepository{}
 		p.Snapshot = &archive.PublicationSnapshot{Kind: "replace", ExpectedHead: new("old"), Files: partial}
-		_, _, err := New(nil, repo).publishSnapshot(t.Context(), p, nil, &current, false)
-		var conflict *storage.RefConflict
+		_, _, err := NewCatalog(nil, repo).publishSnapshot(t.Context(), p, nil, &current, false)
+		var conflict *RefConflict
 		if !errors.As(err, &conflict) || !sameString(conflict.CurrentHead, &current) || len(repo.writes) != 0 {
 			t.Fatalf("stale request: %v, writes = %d", err, len(repo.writes))
 		}

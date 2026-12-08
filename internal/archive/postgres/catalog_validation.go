@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"bytes"
@@ -14,7 +14,6 @@ import (
 
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
@@ -24,82 +23,82 @@ var ErrPublicationNotFound = archive.ErrPublicationAbsent
 
 func validatePublication(id int64, p *archive.ProjectPublication) error {
 	if p.ObservedAt.IsZero() || p.RepoID != RepoID(id) {
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	p.ObservedAt = p.ObservedAt.UTC().Truncate(1000)
 	if m := p.Metadata; m != nil && (m.ID != id || m.Public == nil || !*m.Public) {
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	if m := p.Metrics; m != nil {
 		for _, v := range []*int64{m.Views, m.Loves, m.Favorites, m.Remixes, m.Comments} {
 			if v != nil && *v < 0 {
-				return storage.ErrInvalidArgument
+				return ErrInvalidArgument
 			}
 		}
 	}
 	if q := p.RequestSummary; q != nil && ((q.RequestCount != nil && *q.RequestCount < 0) || (q.DurationMS != nil && *q.DurationMS < 0) || (q.ResponseBytes != nil && *q.ResponseBytes < 0)) {
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	if p.Result != "ok" {
 		if (p.Status != "failed" || p.Result != "error") && (p.Status != "inaccessible" || p.Result != "gone") {
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 		if p.Source != nil || p.Snapshot != nil || len(p.Assets) > 0 || (p.Metadata == nil && (p.Thumbnail != nil || p.RawMetadata != nil)) {
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 		return nil
 	}
 	if p.Source == nil || p.Metadata == nil || p.Snapshot == nil {
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	switch p.Source.Format {
 	case archivebase.ProjectFormatScratch3JSON, archivebase.ProjectFormatScratch2JSON, archivebase.ProjectFormatSB2Zip, archivebase.ProjectFormatScratch1, archivebase.ProjectFormatUnknown:
 	default:
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	if scratch.SourcePath(string(p.Source.Format)) != p.Source.Path {
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	if p.Snapshot.Kind == archivebase.SnapshotKindReuse {
 		if !archive.ValidIdentifier(p.Snapshot.CommitID) || p.Snapshot.ExpectedHead != nil || len(p.Snapshot.Files) > 0 {
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 	} else if p.Snapshot.Kind == archivebase.SnapshotKindReplace {
 		if p.Snapshot.CommitID != "" {
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 		slices.SortFunc(p.Snapshot.Files, func(a, b archive.File) int { return cmp.Compare(a.Path, b.Path) })
-		if err := storage.ValidateManifest(p.Snapshot.Files); err != nil {
+		if err := ValidateManifest(p.Snapshot.Files); err != nil {
 			return err
 		}
 	} else {
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	slices.SortFunc(p.Assets, func(a, b archive.PublishedAsset) int { return cmp.Compare(a.MD5Ext, b.MD5Ext) })
 	missing := 0
 	for i, a := range p.Assets {
 		if !assetPathPattern.MatchString(a.MD5Ext) || (i > 0 && p.Assets[i-1].MD5Ext == a.MD5Ext) {
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 		switch a.Status {
 		case "ok":
 			if a.Object == nil {
-				return storage.ErrInvalidArgument
+				return ErrInvalidArgument
 			}
 		case "missing", "bad_hash", "lost":
 			if a.Object != nil {
-				return storage.ErrInvalidArgument
+				return ErrInvalidArgument
 			}
 			missing++
 		default:
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 	}
 	// 缩略图失败仍允许发布已归档的源码与素材：只跳过下面的完整性组合校验，
 	// 前面的源码、快照、对象与素材状态校验照常执行。
 	thumbnailOnlyFailure := p.Status == "failed" && p.ErrorCode == "THUMBNAIL_UNAVAILABLE"
 	if !thumbnailOnlyFailure && ((missing == 0 && p.Status != "complete") || (missing > 0 && p.Status != "partial")) {
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	return nil
 }
@@ -122,11 +121,11 @@ func checkFiles(p archive.ProjectPublication, files []archive.File) error {
 		}
 	}
 	if len(files) != len(expected) {
-		return storage.ErrInvalidArgument
+		return ErrInvalidArgument
 	}
 	for _, f := range files {
 		if v, ok := expected[f.Path]; !ok || v != f {
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 		delete(expected, f.Path)
 	}
@@ -139,18 +138,18 @@ func (s *Service) validateAttachments(ctx context.Context, p archive.ProjectPubl
 			continue
 		}
 		if ref.Size < 0 || ref.Size > 16<<20 {
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 		body, size, err := s.repository.OpenObject(ctx, p.RepoID, ref.SHA256)
-		if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrRepoNotFound) || errors.Is(err, storage.ErrObjectUnverified) {
-			return storage.ErrObjectRequired
+		if errors.Is(err, ErrObjectNotFound) || errors.Is(err, ErrRepoNotFound) || errors.Is(err, ErrObjectUnverified) {
+			return ErrObjectRequired
 		}
 		if err != nil {
 			return err
 		}
 		if size != ref.Size {
 			body.Close()
-			return storage.ErrInvalidArgument
+			return ErrInvalidArgument
 		}
 		data, err := io.ReadAll(io.LimitReader(body, size+1))
 		body.Close()
@@ -158,11 +157,11 @@ func (s *Service) validateAttachments(ctx context.Context, p archive.ProjectPubl
 			return err
 		}
 		if int64(len(data)) != size || fmt.Sprintf("%x", sha256.Sum256(data)) != ref.SHA256 {
-			return storage.ErrHashMismatch
+			return ErrHashMismatch
 		}
 		if i == 0 {
 			if _, err = scratch.CheckThumbnail(data); err != nil {
-				return storage.ErrInvalidArgument
+				return ErrInvalidArgument
 			}
 		} else {
 			var snapshot struct {
@@ -172,7 +171,7 @@ func (s *Service) validateAttachments(ctx context.Context, p archive.ProjectPubl
 			d := json.NewDecoder(bytes.NewReader(data))
 			d.DisallowUnknownFields()
 			if d.Decode(&snapshot) != nil || d.Decode(new(any)) != io.EOF || snapshot.ID != id || snapshot.Public == nil || !*snapshot.Public {
-				return storage.ErrInvalidArgument
+				return ErrInvalidArgument
 			}
 		}
 	}

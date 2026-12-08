@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"database/sql"
@@ -11,12 +11,12 @@ import (
 )
 
 func TestObserveMissingAssets(t *testing.T) {
-	db := testpostgres.New(t, "../../../../migrations")
+	db := testpostgres.New(t, "../../../migrations")
 	ctx := t.Context()
 	if _, err := db.ExecContext(ctx, "INSERT INTO mirror.projects(project_id,status_since,first_seen_at,last_observed_at) VALUES(42,now(),now(),now())"); err != nil {
 		t.Fatal(err)
 	}
-	service := New(db, nil)
+	service := NewCatalog(db, nil)
 	var nilSlice []archive.MissingAsset
 	for _, tc := range []struct {
 		name     string

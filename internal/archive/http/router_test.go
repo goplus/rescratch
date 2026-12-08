@@ -18,7 +18,6 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	service "github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -30,7 +29,7 @@ func TestProjectStateConnectionTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	h, err := NewHandler(service.New(db, nil), nil, "sync", "", nil)
+	h, err := NewHandler(storage.NewCatalog(db, nil), nil, "sync", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +160,7 @@ func TestArchiveScopeOnlyGrantsCollectionOperations(t *testing.T) {
 
 func TestCatalogReplaysReceiptsFrom2491f18(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	h, err := NewHandler(service.New(db, nil), nil, "sync-token", "", []string{"scratch-7"})
+	h, err := NewHandler(storage.NewCatalog(db, nil), nil, "sync-token", "", []string{"scratch-7"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +224,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	for i, id := range ids {
 		repos[i] = "scratch-" + id
 	}
-	handler, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", repos)
+	handler, err := NewHandler(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", repos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +416,7 @@ func TestNumberedRepositoryArchiveAccess(t *testing.T) {
 	}
 	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	t.Cleanup(func() { _ = objects.Close() })
-	h, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", []string{"scratch-1"})
+	h, err := NewHandler(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", []string{"scratch-1"})
 	if err != nil {
 		t.Fatal(err)
 	}

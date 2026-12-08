@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/goplus/rescratch/internal/archive"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
 )
 
 const RepoPrefix = archive.ProjectRepoPrefix
@@ -32,10 +31,10 @@ func (s *Service) ProjectState(ctx context.Context, id int64) (archive.State, er
 		return archive.State{}, err
 	}
 	if state.RepoID != RepoID(id) {
-		return archive.State{}, storage.ErrInvalidArgument
+		return archive.State{}, ErrInvalidArgument
 	}
 	state.Head, err = s.repository.HeadInTx(ctx, tx, state.RepoID, false)
-	if err != nil && !errors.Is(err, storage.ErrRepoNotFound) {
+	if err != nil && !errors.Is(err, ErrRepoNotFound) {
 		return archive.State{}, err
 	}
 	if state.Exists {

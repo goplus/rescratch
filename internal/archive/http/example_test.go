@@ -14,7 +14,6 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -27,7 +26,7 @@ func TestExampleArchivePublication(t *testing.T) {
 	}
 	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	t.Cleanup(func() { objects.Close() })
-	handler, err := archivehttp.NewHandlerWithReader(catalog.New(db, objects), objects, "publisher", "", "reader", nil)
+	handler, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects, "publisher", "", "reader", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

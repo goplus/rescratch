@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"bytes"
@@ -21,7 +21,6 @@ import (
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/lib/pq"
 )
@@ -76,7 +75,7 @@ func TestInvalidPublicationFacts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := sourcePublication()
 			tc.change(&p)
-			if err := validatePublication(sampleProject, &p); !errors.Is(err, storage.ErrInvalidArgument) {
+			if err := validatePublication(sampleProject, &p); !errors.Is(err, ErrInvalidArgument) {
 				t.Fatalf("expected invalid argument, got %v", err)
 			}
 		})
@@ -100,7 +99,7 @@ func sameReceipt(t *testing.T, a, b archive.PublicationReceipt) bool {
 func TestPublicationAttachmentsAndReplay(t *testing.T) {
 	for _, zone := range []string{"UTC", "Etc/UTC"} {
 		t.Run(zone, func(t *testing.T) {
-			db := testpostgres.New(t, "../../../../migrations")
+			db := testpostgres.New(t, "../../../migrations")
 			db.SetMaxOpenConns(1)
 			if _, err := db.ExecContext(t.Context(), "SELECT set_config('TimeZone',$1,false)", zone); err != nil {
 				t.Fatal(err)
@@ -113,13 +112,13 @@ func TestPublicationAttachmentsAndReplay(t *testing.T) {
 func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := t.Context()
-	snapshots := storage.NewSnapshots(db)
+	snapshots := NewSnapshots(db)
 	objects, err := openLocalObjects(snapshots, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer objects.Close()
-	service := New(db, objects)
+	service := NewCatalog(db, objects)
 	p := sourcePublication()
 	if _, err = snapshots.CreateRepository(ctx, p.RepoID); err != nil {
 		t.Fatal(err)
@@ -152,14 +151,14 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 		thumb, raw *archive.Object
 		want       error
 	}{
-		{"unknown thumbnail", &archive.Object{SHA256: strings.Repeat("f", 64), Size: 1}, nil, storage.ErrObjectRequired},
-		{"incorrect object size", &archive.Object{SHA256: thumbnail.SHA256, Size: thumbnail.Size + 1}, nil, storage.ErrInvalidArgument},
-		{"oversized reference", &archive.Object{SHA256: thumbnail.SHA256, Size: 17 << 20}, nil, storage.ErrInvalidArgument},
-		{"not PNG", metadata, nil, storage.ErrInvalidArgument},
-		{"oversized dimensions", upload(imageBytes(481)), nil, storage.ErrInvalidArgument},
-		{"truncated PNG", upload(smallPNG[:len(smallPNG)-12]), nil, storage.ErrInvalidArgument},
-		{"unknown metadata field", thumbnail, badMeta, storage.ErrInvalidArgument},
-		{"wrong metadata project", nil, upload([]byte(`{"id":1,"public":true}`)), storage.ErrInvalidArgument},
+		{"unknown thumbnail", &archive.Object{SHA256: strings.Repeat("f", 64), Size: 1}, nil, ErrObjectRequired},
+		{"incorrect object size", &archive.Object{SHA256: thumbnail.SHA256, Size: thumbnail.Size + 1}, nil, ErrInvalidArgument},
+		{"oversized reference", &archive.Object{SHA256: thumbnail.SHA256, Size: 17 << 20}, nil, ErrInvalidArgument},
+		{"not PNG", metadata, nil, ErrInvalidArgument},
+		{"oversized dimensions", upload(imageBytes(481)), nil, ErrInvalidArgument},
+		{"truncated PNG", upload(smallPNG[:len(smallPNG)-12]), nil, ErrInvalidArgument},
+		{"unknown metadata field", thumbnail, badMeta, ErrInvalidArgument},
+		{"wrong metadata project", nil, upload([]byte(`{"id":1,"public":true}`)), ErrInvalidArgument},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := p
@@ -239,13 +238,13 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 }
 
 func TestNonSourcePublicationRetries(t *testing.T) {
-	db := testpostgres.New(t, "../../../../migrations")
-	objects, err := openLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	db := testpostgres.New(t, "../../../migrations")
+	objects, err := openLocalObjects(NewSnapshots(db), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer objects.Close()
-	service := New(db, objects)
+	service := NewCatalog(db, objects)
 	ctx := t.Context()
 	p := archive.ProjectPublication{RepoID: RepoID(sampleProject), ObservedAt: time.Now().UTC(), Result: "gone", Status: "inaccessible"}
 	receipt, created, err := service.Publish(ctx, "sync", "gone", sampleProject, p)
@@ -302,14 +301,14 @@ func TestNonSourcePublicationRetries(t *testing.T) {
 
 func TestPublicationRollbackAtCatalogWrites(t *testing.T) {
 	ctx := t.Context()
-	db := testpostgres.New(t, "../../../../migrations")
-	snapshots := storage.NewSnapshots(db)
+	db := testpostgres.New(t, "../../../migrations")
+	snapshots := NewSnapshots(db)
 	objects, err := openLocalObjects(snapshots, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer objects.Close()
-	service := New(db, objects)
+	service := NewCatalog(db, objects)
 	p := sourcePublication()
 	if _, err = snapshots.CreateRepository(ctx, p.RepoID); err != nil {
 		t.Fatal(err)
@@ -365,15 +364,15 @@ func TestPublicationRollbackAtCatalogWrites(t *testing.T) {
 
 func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 	ctx := t.Context()
-	db := testpostgres.New(t, "../../../../migrations")
-	snapshots := storage.NewSnapshots(db)
+	db := testpostgres.New(t, "../../../migrations")
+	snapshots := NewSnapshots(db)
 	dir := t.TempDir()
 	objects, err := openLocalObjects(snapshots, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer objects.Close()
-	service := New(db, objects)
+	service := NewCatalog(db, objects)
 	p := sourcePublication()
 	if _, err = snapshots.CreateRepository(ctx, p.RepoID); err != nil {
 		t.Fatal(err)
@@ -402,7 +401,7 @@ func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 	ref := archive.PublishedAsset{MD5Ext: md + ".svg", Status: "ok", Object: &archive.Object{SHA256: sha, Size: int64(len(raw))}}
 	p.Assets = []archive.PublishedAsset{ref}
 	p.Snapshot.Files = append(p.Snapshot.Files, archive.File{Path: ref.MD5Ext, SHA256: sha, Size: ref.Size})
-	queries := []storage.ObjectQuery{{Algorithm: archivebase.HashAlgorithmMD5, Digest: md}}
+	queries := []ObjectQuery{{Algorithm: archivebase.HashAlgorithmMD5, Digest: md}}
 	check, err := objects.Check(ctx, p.RepoID, queries, nil)
 	if err != nil || len(check.Available) != 1 || check.Available[0].SHA256 != sha || check.Available[0].Size != ref.Size {
 		t.Fatalf("legacy MD5 lookup: %+v, %v", check, err)
@@ -410,7 +409,7 @@ func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 	wrong := strings.Repeat("a", 32) + ".svg"
 	p.Assets[0].MD5Ext = wrong
 	p.Snapshot.Files[1].Path = wrong
-	if _, _, err = service.Publish(ctx, "sync", "upgrade", sampleProject, p); !errors.Is(err, storage.ErrObjectRequired) {
+	if _, _, err = service.Publish(ctx, "sync", "upgrade", sampleProject, p); !errors.Is(err, ErrObjectRequired) {
 		t.Fatalf("wrong legacy MD5 accepted: %v", err)
 	}
 	p.Assets[0].MD5Ext = ref.MD5Ext
@@ -442,14 +441,14 @@ func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 
 func TestLatePartialObservationUpdatesVersionFirstSeen(t *testing.T) {
 	ctx := t.Context()
-	db := testpostgres.New(t, "../../../../migrations")
-	snapshots := storage.NewSnapshots(db)
+	db := testpostgres.New(t, "../../../migrations")
+	snapshots := NewSnapshots(db)
 	objects, err := openLocalObjects(snapshots, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer objects.Close()
-	service := New(db, objects)
+	service := NewCatalog(db, objects)
 
 	p := sourcePublication()
 	p.ObservedAt = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -503,22 +502,22 @@ WHERE v.project_id=$1 AND v.version_id=$2 AND h.history_id=$3`, sampleProject, p
 }
 
 func TestWriteObservationRequiresTransaction(t *testing.T) {
-	err := New(nil, nil).writeObservation(t.Context(), 1, "sync", "key", archive.ProjectPublication{}, &archive.PublicationReceipt{})
+	err := NewCatalog(nil, nil).writeObservation(t.Context(), 1, "sync", "key", archive.ProjectPublication{}, &archive.PublicationReceipt{})
 	if err == nil {
 		t.Fatal("unscoped observation write succeeded")
 	}
 }
 
-func openLocalObjects(snapshots *storage.Snapshots, dir string) (*storage.Objects, error) {
+func openLocalObjects(snapshots *Snapshots, dir string) (*Objects, error) {
 	backend, err := blob.OpenLocal(dir)
 	if err != nil {
 		return nil, err
 	}
-	return storage.NewObjects(snapshots, backend), nil
+	return NewObjects(snapshots, backend), nil
 }
 
 func TestExecuteValidatesEncodedPublication(t *testing.T) {
-	service := New(nil, nil)
+	service := NewCatalog(nil, nil)
 	p := sourcePublication()
 	body, err := json.Marshal(p)
 	if err != nil {
@@ -534,7 +533,7 @@ func TestExecuteValidatesEncodedPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub.Digest = fmt.Sprintf("%x", sha256.Sum256(pub.Body))
-	if _, _, err = service.Execute(t.Context(), pub); !errors.Is(err, storage.ErrInvalidArgument) {
+	if _, _, err = service.Execute(t.Context(), pub); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("invalid publication: %v", err)
 	}
 }

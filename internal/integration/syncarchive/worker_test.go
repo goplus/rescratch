@@ -20,7 +20,6 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -29,7 +28,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	ctx := t.Context()
 	db := testpostgres.New(t, "../../../migrations")
 	const id = 382035329
-	repo := catalog.RepoID(id)
+	repo := storage.RepoID(id)
 	dir := t.TempDir()
 	backend, err := blob.OpenLocal(dir)
 	if err != nil {
@@ -37,7 +36,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	}
 	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
-	svc := catalog.New(db, objects)
+	svc := storage.NewCatalog(db, objects)
 	const workerToken, importToken = "test-worker", "test-import"
 	git, err := archivehttp.NewHandler(svc, objects, workerToken, importToken, []string{repo})
 	if err != nil {

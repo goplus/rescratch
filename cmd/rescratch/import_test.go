@@ -22,7 +22,6 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	gitcatalog "github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
@@ -40,8 +39,8 @@ func TestImportWithoutSync(t *testing.T) {
 	}
 	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
-	repo := gitcatalog.RepoID(id)
-	private, err := archivehttp.NewHandler(gitcatalog.New(db, objects), objects, "sync-token", "import-token", []string{repo})
+	repo := storage.RepoID(id)
+	private, err := archivehttp.NewHandler(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}

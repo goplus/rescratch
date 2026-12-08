@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"testing"
@@ -25,8 +25,8 @@ func publishProjectObservation(t *testing.T, service *Service, at time.Time, met
 }
 
 func TestLateObservationSplitsCurrentStatusInterval(t *testing.T) {
-	db := testpostgres.New(t, "../../../../migrations")
-	service := New(db, nil)
+	db := testpostgres.New(t, "../../../migrations")
+	service := NewCatalog(db, nil)
 	metadata := &archive.Metadata{ID: sampleProject, Public: new(true)}
 	jan2 := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	jan3, jan4 := jan2.AddDate(0, 0, 1), jan2.AddDate(0, 0, 2)
@@ -54,8 +54,8 @@ func TestLateObservationSplitsCurrentStatusInterval(t *testing.T) {
 }
 
 func TestProjectFirstSeenRequiresMetadata(t *testing.T) {
-	db := testpostgres.New(t, "../../../../migrations")
-	service := New(db, nil)
+	db := testpostgres.New(t, "../../../migrations")
+	service := NewCatalog(db, nil)
 	metadata := &archive.Metadata{ID: sampleProject, Public: new(true)}
 	jan2 := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	jan1 := jan2.AddDate(0, 0, -1)
@@ -79,8 +79,8 @@ func TestProjectFirstSeenRequiresMetadata(t *testing.T) {
 }
 
 func TestLateMetadataKeepsLegacyTitle(t *testing.T) {
-	db := testpostgres.New(t, "../../../../migrations")
-	service := New(db, nil)
+	db := testpostgres.New(t, "../../../migrations")
+	service := NewCatalog(db, nil)
 	jan2 := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	meta := &archive.Metadata{ID: sampleProject, Public: new(true), Title: new("new-title")}
 	publishProjectObservation(t, service, jan2, meta)

@@ -19,7 +19,6 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/syncserver"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
 	"github.com/goplus/rescratch/internal/testpostgres"
@@ -36,7 +35,7 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
 	const token = "test-archive-token"
-	handler, err := archivehttp.NewHandler(catalog.New(db, objects), objects, token, "", nil)
+	handler, err := archivehttp.NewHandler(storage.NewCatalog(db, objects), objects, token, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +112,7 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 		return receipt
 	}
 	for _, id := range []int64{101, 102} {
-		repo := catalog.RepoID(id)
+		repo := storage.RepoID(id)
 		state, err := projects.State(ctx, id)
 		if err != nil || state.Exists || state.Head != nil || state.RepoID != repo {
 			t.Fatalf("initial state of %s: %+v, %v", repo, state, err)
@@ -140,7 +139,7 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	var references, blobs int
 	err = db.QueryRowContext(ctx, `SELECT count(*), count(DISTINCT blob_id)
  FROM mirror.repository_objects WHERE sha256 = $1 AND repo_id IN ($2, $3)`,
-		objectOf(shared).SHA256, catalog.RepoID(101), catalog.RepoID(102)).Scan(&references, &blobs)
+		objectOf(shared).SHA256, storage.RepoID(101), storage.RepoID(102)).Scan(&references, &blobs)
 	if err != nil || references != 2 || blobs != 1 {
 		t.Fatalf("shared asset: repository references=%d, distinct blobs=%d, err=%v", references, blobs, err)
 	}
@@ -148,7 +147,7 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	if receipt.Status != "inaccessible" || receipt.CommitID != nil {
 		t.Fatalf("missing upstream project: %+v", receipt)
 	}
-	if _, err := snapshots.MainHead(ctx, catalog.RepoID(103)); !errors.Is(err, storage.ErrRepoNotFound) {
+	if _, err := snapshots.MainHead(ctx, storage.RepoID(103)); !errors.Is(err, storage.ErrRepoNotFound) {
 		t.Fatalf("missing upstream project created a repository: %v", err)
 	}
 }

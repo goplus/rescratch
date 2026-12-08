@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"bytes"
@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/goplus/rescratch/internal/archive"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -35,15 +34,15 @@ func webpThumbnail(width, height int) []byte {
 }
 
 func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
-	db := testpostgres.New(t, "../../../../migrations")
-	snapshots := storage.NewSnapshots(db)
+	db := testpostgres.New(t, "../../../migrations")
+	snapshots := NewSnapshots(db)
 	objects, err := openLocalObjects(snapshots, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer objects.Close()
 	ctx := t.Context()
-	service := New(db, objects)
+	service := NewCatalog(db, objects)
 	p := sourcePublication()
 	if _, err = snapshots.CreateRepository(ctx, p.RepoID); err != nil {
 		t.Fatal(err)
@@ -68,7 +67,7 @@ func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
 	oversized.Source.SHA256 = source.SHA256
 	oversized.Snapshot.Files[0] = oversized.Source.File
 	oversized.Thumbnail = upload(webpThumbnail(481, 360))
-	if _, _, err = service.Publish(ctx, "sync", "webp-thumbnail-oversized", sampleProject, oversized); !errors.Is(err, storage.ErrInvalidArgument) {
+	if _, _, err = service.Publish(ctx, "sync", "webp-thumbnail-oversized", sampleProject, oversized); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("oversized webp thumbnail: %v", err)
 	}
 }

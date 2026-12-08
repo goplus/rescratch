@@ -1,4 +1,4 @@
-package catalog
+package postgres
 
 import (
 	"context"
@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/lib/pq"
 )
 
@@ -130,7 +129,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 	if provenance.RunID != nil {
 		id, err := uuid.Parse(*provenance.RunID)
 		if err != nil {
-			return publicationResult{}, false, storage.ErrInvalidArgument
+			return publicationResult{}, false, ErrInvalidArgument
 		}
 		runID = &id
 	}
@@ -191,7 +190,7 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 		if p.Provenance.RunID != nil {
 			id, err := uuid.Parse(*p.Provenance.RunID)
 			if err != nil {
-				return storage.ErrInvalidArgument
+				return ErrInvalidArgument
 			}
 			run = &id
 		}
@@ -263,7 +262,7 @@ func (s *Service) writeVersion(ctx context.Context, id int64, p archive.ProjectP
 		return nil, err
 	}
 	if omittedAsset {
-		return nil, storage.ErrInvalidArgument
+		return nil, ErrInvalidArgument
 	}
 	commit, improves, err := s.publishSnapshot(ctx, p, previous, head, late)
 	if err != nil {
