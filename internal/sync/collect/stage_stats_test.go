@@ -119,10 +119,10 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.WithValue(t.Context(), statsKey{}, stats)
 		modified := time.Now()
-		c := Collector{MetadataTTL: time.Minute, Archive: &archiveFixture{}, State: func(context.Context, int64) (ProjectState, error) {
+		c := Collector{MetadataTTL: time.Minute, Archive: &archiveFixture{}, Planner: stateFunc(func(context.Context, int64) (ProjectState, error) {
 			time.Sleep(400 * time.Millisecond)
 			return ProjectState{RepoID: "repo"}, nil
-		},
+		}),
 			Scratch: upstream.Scratch{Client: &http.Client{Transport: stageTransport(func(r *http.Request) (*http.Response, error) {
 				<-r.Context().Done()
 				// 请求退出前可能仍需清理连接，这段时间在预算之外。
@@ -200,7 +200,7 @@ func TestStageCheckpointRollback(t *testing.T) {
 			t.Fatalf("rollback: clean=%v err=%v", clean, err)
 		}
 	}
-	assertRollback(w.publish(ctx, run, workerProject, result))
+	assertRollback(w.Publish(ctx, run, workerProject, result))
 	assertRollback(pg.retryTask(ctx, run, workerProject, "ARCHIVE_UNAVAILABLE", "HTTP_503"))
 	assertRollback(pg.failTask(ctx, run, workerProject, "TASK_REJECTED"))
 	if _, err := db.Exec("DROP TRIGGER reject_stage_commit ON sync.collection_run_results"); err != nil {
@@ -213,7 +213,7 @@ func TestStageCheckpointRollback(t *testing.T) {
 	fresh := new(stageStats)
 	fresh.add("checking", 300*time.Millisecond)
 	w = newTestWorker(db, scratch, archive, remote)
-	if err := w.publish(context.WithValue(t.Context(), statsKey{}, fresh), run, workerProject, result); err != nil {
+	if err := w.Publish(context.WithValue(t.Context(), statsKey{}, fresh), run, workerProject, result); err != nil {
 		t.Fatal(err)
 	}
 	got := readStages(t, db, run, workerProject)
@@ -227,7 +227,7 @@ func TestQueueStageBoundaries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stats := &stageStats{queued: time.Now()}
 		task := ProjectTask{ProjectID: 1, stats: stats, Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: time.Now()}}
-		c := Collector{MetadataTTL: time.Hour, State: func(context.Context, int64) (ProjectState, error) { return ProjectState{RepoID: "repo"}, nil }, assetJobs: make(chan assetJob)}
+		c := Collector{MetadataTTL: time.Hour, Planner: stateFunc(func(context.Context, int64) (ProjectState, error) { return ProjectState{RepoID: "repo"}, nil }), assetJobs: make(chan assetJob)}
 		time.Sleep(100 * time.Millisecond)
 		ready := make(chan readyProject)
 		checked := make(chan error, 1)
@@ -282,7 +282,7 @@ func TestPublishAndSettleStageTimes(t *testing.T) {
 			return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 		}
 		w := newTestWorker(db, scratch, delayedUpload{archive}, remote)
-		if err := w.publish(ctx, run, workerProject, result); err != nil {
+		if err := w.Publish(ctx, run, workerProject, result); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -300,13 +300,13 @@ func TestRoundCancellationStopsCheckingClock(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		c := Collector{MetadataTTL: time.Minute, Archive: &archiveFixture{},
-			Publish: func(context.Context, uuid.UUID, int64, Result) error { return nil },
-			State: func(ctx context.Context, _ int64) (ProjectState, error) {
+			Publisher: publishFunc(func(context.Context, uuid.UUID, int64, Result) error { return nil }),
+			Planner: stateFunc(func(ctx context.Context, _ int64) (ProjectState, error) {
 				time.Sleep(100 * time.Millisecond)
 				cancel()
 				time.Sleep(150 * time.Millisecond)
 				return ProjectState{}, ctx.Err()
-			},
+			}),
 		}
 		if err := c.RunRound(ctx, Postgres{DB: db}, run, 1, 1); !errors.Is(err, context.Canceled) {
 			t.Fatalf("round cancellation: %v", err)
@@ -333,7 +333,7 @@ func TestRolledBackSettlementIsNotCountedOnBudgetRetry(t *testing.T) {
  EXECUTE FUNCTION reject_settlement()`); err != nil {
 		t.Fatal(err)
 	}
-	for _, err := range []error{w.publish(ctx, run, workerProject, result), w.pg.failTask(ctx, run, workerProject, "TASK_REJECTED")} {
+	for _, err := range []error{w.Publish(ctx, run, workerProject, result), w.pg.failTask(ctx, run, workerProject, "TASK_REJECTED")} {
 		if err == nil || !strings.Contains(err.Error(), "settlement rolled back") {
 			t.Fatalf("expected rollback, got %v", err)
 		}

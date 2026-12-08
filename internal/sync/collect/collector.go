@@ -75,12 +75,22 @@ type Result struct {
 	KeepPendingSource bool
 }
 
+type Planner interface {
+	State(context.Context, int64) (ProjectState, error)
+}
+type PhaseSetter interface {
+	SetPhase(context.Context, uuid.UUID, int64, string) error
+}
+type Publisher interface {
+	Publish(context.Context, uuid.UUID, int64, Result) error
+}
+
 type Collector struct {
 	Scratch     upstream.Scratch
 	Archive     Archive
-	State       func(context.Context, int64) (ProjectState, error)
-	SetPhase    func(context.Context, uuid.UUID, int64, string) error
-	Publish     func(context.Context, uuid.UUID, int64, Result) error
+	Planner     Planner
+	PhaseSetter PhaseSetter
+	Publisher   Publisher
 	MetadataTTL time.Duration
 	// ProjectBudget 从首次检查开始，覆盖后续排队、采集和发布。零值表示不限制。
 	ProjectBudget time.Duration
@@ -107,7 +117,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	if capacity <= 0 || workers <= 0 {
 		return errors.New("positive worker count and queue capacity required")
 	}
-	if c.MetadataTTL <= 0 || c.Archive == nil || c.State == nil || c.Publish == nil {
+	if c.MetadataTTL <= 0 || c.Archive == nil || c.Planner == nil || c.Publisher == nil {
 		return errors.New("collection requires positive metadata TTL, Storage and all publication callbacks")
 	}
 	if c.Scratch.RecordThrottle == nil {
@@ -283,7 +293,7 @@ func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task P
 	result, metadata, state, err := c.Process(taskCtx, run, task)
 	if err == nil {
 		if metadata == nil {
-			err = c.Publish(taskCtx, run, task.ProjectID, result)
+			err = c.Publisher.Publish(taskCtx, run, task.ProjectID, result)
 		} else {
 			task.Metadata = metadata
 			task.stats.queued = time.Now()
@@ -328,7 +338,7 @@ func budgetError(ctx context.Context, err error) error {
 func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *upstream.CheckedScratchMetadata, ProjectState, error) {
 	ctx, end := measure(ctx, "checking")
 	defer end()
-	state, err := c.State(ctx, task.ProjectID)
+	state, err := c.Planner.State(ctx, task.ProjectID)
 	if err != nil {
 		return Result{}, nil, state, err
 	}
@@ -424,15 +434,15 @@ func (c Collector) finish(ctx context.Context, run uuid.UUID, id int64, result R
 			return err
 		}
 	}
-	return c.Publish(ctx, run, id, result)
+	return c.Publisher.Publish(ctx, run, id, result)
 }
 
 func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadata *upstream.CheckedScratchMetadata, state ProjectState, r *Result) error {
 	if err := c.Archive.EnsureRepo(ctx, r.RepoID); err != nil {
 		return err
 	}
-	if c.SetPhase != nil {
-		if err := c.SetPhase(ctx, key.Run, key.Project, "downloading"); err != nil {
+	if c.PhaseSetter != nil {
+		if err := c.PhaseSetter.SetPhase(ctx, key.Run, key.Project, "downloading"); err != nil {
 			return err
 		}
 	}
@@ -476,8 +486,8 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		}
 	}
 	endDownload()
-	if c.SetPhase != nil {
-		if err := c.SetPhase(ctx, key.Run, key.Project, "uploading"); err != nil {
+	if c.PhaseSetter != nil {
+		if err := c.PhaseSetter.SetPhase(ctx, key.Run, key.Project, "uploading"); err != nil {
 			return err
 		}
 	}

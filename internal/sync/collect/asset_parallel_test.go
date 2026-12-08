@@ -132,10 +132,10 @@ func (up *parallelUpstream) collector(server *httptest.Server, archive *archiveF
 			Endpoints: (upstream.Endpoints{}).ForFixture(server.URL),
 			Audit:     func(context.Context, upstream.RequestAttempt) error { return nil }},
 		Archive: archive, MetadataTTL: time.Minute,
-		State: func(context.Context, int64) (ProjectState, error) {
+		Planner: stateFunc(func(context.Context, int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", parallelProject)}, nil
-		},
-		Publish: func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { *published = r; return nil },
+		}),
+		Publisher: publishFunc(func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { *published = r; return nil }),
 	}
 }
 

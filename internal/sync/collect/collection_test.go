@@ -333,12 +333,12 @@ func TestCollectorOffline(t *testing.T) {
 						return nil
 					}},
 				Archive: archive, MetadataTTL: time.Minute,
-				State: func(_ context.Context, id int64) (ProjectState, error) {
+				Planner: stateFunc(func(_ context.Context, id int64) (ProjectState, error) {
 					stateCalls++
 					state.RepoID = fmt.Sprintf("scratch-%d", id)
 					return state, nil
-				},
-				Publish: func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { result = r; return nil },
+				}),
+				Publisher: publishFunc(func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { result = r; return nil }),
 			}
 			var lastErr error
 			process := func(id int64) {
@@ -533,4 +533,20 @@ func TestCollectorOffline(t *testing.T) {
 			}
 		})
 	}
+}
+
+type stateFunc func(context.Context, int64) (ProjectState, error)
+
+func (f stateFunc) State(ctx context.Context, id int64) (ProjectState, error) { return f(ctx, id) }
+
+type publishFunc func(context.Context, uuid.UUID, int64, Result) error
+
+func (f publishFunc) Publish(ctx context.Context, run uuid.UUID, id int64, r Result) error {
+	return f(ctx, run, id, r)
+}
+
+type setPhaseFunc func(context.Context, uuid.UUID, int64, string) error
+
+func (f setPhaseFunc) SetPhase(ctx context.Context, run uuid.UUID, id int64, phase string) error {
+	return f(ctx, run, id, phase)
 }

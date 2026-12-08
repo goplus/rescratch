@@ -159,16 +159,16 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Metadata: fixtureServer.URL + "/metadata", Project: fixtureServer.URL + "/project",
 				ProjectHost: "127.0.0.1"}},
 		Archive: &archiveFixture{sha: make(map[string][]byte), md5: make(map[string]Object)},
-		State: func(_ context.Context, id int64) (ProjectState, error) {
+		Planner: stateFunc(func(_ context.Context, id int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil
-		},
+		}),
 		MetadataTTL: time.Minute,
-		SetPhase: func(ctx context.Context, run uuid.UUID, id int64, phase string) error {
+		PhaseSetter: setPhaseFunc(func(ctx context.Context, run uuid.UUID, id int64, phase string) error {
 			_, err := p.DB.ExecContext(ctx, `UPDATE sync.collection_run_results
  SET phase=$3,phase_updated_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, phase)
 			return err
-		},
-		Publish: func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
+		}),
+		Publisher: publishFunc(func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
 			if id == 2 && (result.Status != archiveapi.CollectionResultComplete || !result.FilesComplete ||
 				len(result.Files) != 1 || result.Files[0].Object != objectOf(source)) {
 				return fmt.Errorf("unexpected Worker result: %+v", result)
@@ -198,7 +198,7 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 				close(firstPublished)
 			}
 			return nil
-		},
+		}),
 	}
 	var previousClaims atomic.Int32
 	if scenario == "truncated Storage response" {

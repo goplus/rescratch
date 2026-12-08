@@ -33,14 +33,14 @@ func NewWorker(db *sql.DB, scratch upstream.Scratch, archive Archive, publicatio
 	w := &Worker{pg: Postgres{DB: db, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
 	scratch.Audit = w.pg.Audit
 	scratch.RecordThrottle = w.pg.RecordThrottle
-	w.collector = Collector{Scratch: scratch, Archive: archive, State: w.state, Publish: w.publish, MetadataTTL: metadataTTL, SetPhase: w.setPhase}
+	w.collector = Collector{Scratch: scratch, Archive: archive, Planner: w, Publisher: w, MetadataTTL: metadataTTL, PhaseSetter: w}
 	if archive != nil {
 		w.collector.Archive = measuredArchive{archive}
 	}
 	return w
 }
 
-func (w *Worker) setPhase(ctx context.Context, run uuid.UUID, project int64, phase string) error {
+func (w *Worker) SetPhase(ctx context.Context, run uuid.UUID, project int64, phase string) error {
 	_, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_run_results SET phase=$3,phase_updated_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, project, phase)
 	return err
 }

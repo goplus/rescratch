@@ -208,7 +208,7 @@ func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 	if _, err := db.Exec("UPDATE sync.collection_run_results SET status='collecting',last_failure_reason='HTTP_503' WHERE run_id=$1 AND project_id=$2", run, workerProject); err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.publish(t.Context(), run, workerProject, result); err != nil {
+	if err := worker.Publish(t.Context(), run, workerProject, result); err != nil {
 		t.Fatal(err)
 	}
 	var decision, failure string
