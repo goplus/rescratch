@@ -365,9 +365,6 @@ func (s *Service) publishSnapshot(ctx context.Context, p api.Publication, previo
 	if err != nil {
 		return "", false, err
 	}
-	id, err := archive.ApplyDecision(decision, func(mode archive.CommitMode, t archive.Tree) (string, error) {
-		r, _, err := s.repository.CommitInTx(ctx, s.tx, p.RepoID, "catalog:"+uuid.NewString(), storage.SnapshotRequest{Mode: mode, ParentCommitID: head, Files: t.Files})
-		return r.CommitID, err
-	})
-	return id, improves, err
+	commit, err := s.repository.ApplyInTx(ctx, s.tx, p.RepoID, decision, trees)
+	return commit.CommitID, improves, err
 }

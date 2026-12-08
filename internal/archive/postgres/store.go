@@ -36,11 +36,11 @@ func (s *Snapshots) Files(ctx context.Context, repo, commit string) ([]archive.F
 	return s.ListFiles(ctx, repo, commit)
 }
 
-func (s *Snapshots) Apply(ctx context.Context, repo string, d archive.Decision, current archive.Tree) (archive.Commit, error) {
+func (s *Snapshots) Apply(ctx context.Context, repo string, d archive.Decision, trees archive.Trees) (archive.Commit, error) {
 	var commit archive.Commit
 	err := s.WithTransaction(ctx, func(store archive.SnapshotStore) error {
 		var err error
-		commit, err = store.Apply(ctx, repo, d, current)
+		commit, err = store.Apply(ctx, repo, d, trees)
 		return err
 	})
 	if err != nil {
@@ -71,18 +71,18 @@ func (s snapshotTransaction) Head(ctx context.Context, repo string, lock archive
 func (s snapshotTransaction) Files(ctx context.Context, repo, commit string) ([]archive.File, error) {
 	return listFiles(ctx, s.tx, repo, commit)
 }
-func (s snapshotTransaction) Apply(ctx context.Context, repo string, d archive.Decision, current archive.Tree) (archive.Commit, error) {
+func (s snapshotTransaction) Apply(ctx context.Context, repo string, d archive.Decision, trees archive.Trees) (archive.Commit, error) {
 	tx := s.tx
 	var parent *string
-	if current.CommitID != "" {
-		parent = &current.CommitID
+	if trees.Current != nil {
+		parent = &trees.Current.CommitID
 	}
 	// Recheck the observed head under the same lock as both writes.
 	actual, err := readHead(ctx, tx, repo, true)
 	if err != nil {
 		return archive.Commit{}, err
 	}
-	if err := archive.CheckHead("replace", parent, actual); err != nil {
+	if err := archive.CheckHead(trees.Snapshot.Kind, trees.Snapshot.ExpectedHead, actual); err != nil {
 		return archive.Commit{}, err
 	}
 	id, err := archive.ApplyDecision(d, func(mode archive.CommitMode, tree archive.Tree) (string, error) {

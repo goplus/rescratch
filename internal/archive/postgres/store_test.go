@@ -46,20 +46,21 @@ func TestStoreAppliesBothWritesAtomically(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	tree := archive.Tree{Files: []archive.File{{Path: "file", SHA256: ref.SHA256, Size: ref.Size}}}
-	first, err := snapshots.Apply(ctx, repo, archive.Decision{NewCommit: &tree, Mode: archive.Main}, archive.Tree{})
+	first, err := snapshots.Apply(ctx, repo, archive.Decision{NewCommit: &tree, Mode: archive.Main}, archive.Trees{Snapshot: archive.Tree{Kind: "replace"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	tree.CommitID = first.CommitID
+	trees := archive.Trees{Snapshot: archive.Tree{Kind: "replace", ExpectedHead: &first.CommitID}, Current: &tree}
 	bad := archive.Tree{Files: []archive.File{{Path: "another", Size: 1, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("absent")))}}}
-	_, err = snapshots.Apply(ctx, repo, archive.Decision{RevertMain: &tree, NewCommit: &bad, Mode: archive.Detached}, tree)
+	_, err = snapshots.Apply(ctx, repo, archive.Decision{RevertMain: &tree, NewCommit: &bad, Mode: archive.Detached}, trees)
 	if !errors.Is(err, archive.ErrObjectRequired) {
 		t.Fatal(err)
 	}
 	if head, err := snapshots.Head(ctx, repo, archive.ReadHead); err != nil || head != first.CommitID {
 		t.Fatal(head, err)
 	}
-	detached, err := snapshots.Apply(ctx, repo, archive.Decision{RevertMain: &tree, NewCommit: &tree, Mode: archive.Detached}, tree)
+	detached, err := snapshots.Apply(ctx, repo, archive.Decision{RevertMain: &tree, NewCommit: &tree, Mode: archive.Detached}, trees)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,10 +72,16 @@ func TestStoreAppliesBothWritesAtomically(t *testing.T) {
 	if err != nil || len(files) != 1 || files[0] != tree.Files[0] {
 		t.Fatal(files, err)
 	}
-	_, err = snapshots.Apply(ctx, repo, archive.Decision{CommitID: first.CommitID}, tree)
+	_, err = snapshots.Apply(ctx, repo, archive.Decision{CommitID: first.CommitID}, trees)
 	if !errors.Is(err, archive.ErrStaleHead) {
 		t.Fatal(err)
 	}
+	trees.Snapshot = archive.Tree{Kind: "reuse", CommitID: first.CommitID}
+	reused, err := snapshots.Apply(ctx, repo, archive.Decision{CommitID: first.CommitID}, trees)
+	if err != nil || reused.CommitID != first.CommitID {
+		t.Fatalf("reuse after head moved: %+v, %v", reused, err)
+	}
+
 }
 
 func TestHeadLocksUntilTransactionEnds(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/repository"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/lib/pq"
 )
 
@@ -23,6 +24,11 @@ func (*Objects) FilesInTx(ctx context.Context, tx *sql.Tx, repoID, commitID stri
 // CommitInTx 将快照及引用写入已有事务。事务的提交或回滚由调用方负责。
 func (*Objects) CommitInTx(ctx context.Context, tx *sql.Tx, repoID, operationID string, request SnapshotRequest) (Receipt, bool, error) {
 	return commitInTransaction(ctx, tx, repoID, operationID, request)
+}
+
+// ApplyInTx executes the decision inside the surrounding catalog publication.
+func (*Objects) ApplyInTx(ctx context.Context, tx *sql.Tx, repo string, d archive.Decision, trees archive.Trees) (archive.Commit, error) {
+	return (snapshotTransaction{tx}).Apply(ctx, repo, d, trees)
 }
 
 // VerifiedObjectID 核对当前仓库的对象摘要、长度和可选的 MD5，返回可关联的对象编号。

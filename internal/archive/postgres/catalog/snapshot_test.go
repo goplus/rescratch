@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/goplus/rescratch/internal/archive"
 	"slices"
 	"strings"
 	"testing"
@@ -28,9 +29,16 @@ func (r *snapshotRepository) FilesInTx(_ context.Context, _ *sql.Tx, _, commit s
 	return files, nil
 }
 
-func (r *snapshotRepository) CommitInTx(_ context.Context, _ *sql.Tx, _, _ string, req storage.SnapshotRequest) (storage.Receipt, bool, error) {
-	r.writes = append(r.writes, req)
-	return storage.Receipt{CommitID: "new"}, true, nil
+func (r *snapshotRepository) ApplyInTx(_ context.Context, _ *sql.Tx, _ string, d archive.Decision, trees archive.Trees) (archive.Commit, error) {
+	var parent *string
+	if trees.Current != nil {
+		parent = &trees.Current.CommitID
+	}
+	id, err := archive.ApplyDecision(d, func(mode archive.CommitMode, t archive.Tree) (string, error) {
+		r.writes = append(r.writes, storage.SnapshotRequest{Mode: mode, ParentCommitID: parent, Files: t.Files})
+		return "new", nil
+	})
+	return archive.Commit{CommitID: id}, err
 }
 
 func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {

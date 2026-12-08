@@ -27,7 +27,7 @@ type ObjectRef struct {
 type SnapshotStore interface {
 	Head(context.Context, RepoID, LockMode) (CommitID, error)
 	Files(context.Context, RepoID, CommitID) ([]File, error)
-	Apply(context.Context, RepoID, Decision, Tree) (Commit, error)
+	Apply(context.Context, RepoID, Decision, Trees) (Commit, error)
 }
 
 type ObjectStore interface {

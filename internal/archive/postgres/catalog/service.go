@@ -10,7 +10,7 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/api/repository"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
+	"github.com/goplus/rescratch/internal/archive"
 )
 
 // Repository supplies a snapshot of repository data in the Catalog caller's transaction.
@@ -18,7 +18,7 @@ import (
 type Repository interface {
 	HeadInTx(context.Context, *sql.Tx, string, bool) (*string, error)
 	FilesInTx(context.Context, *sql.Tx, string, string) ([]archiveapi.RepositoryFile, error)
-	CommitInTx(context.Context, *sql.Tx, string, string, storage.SnapshotRequest) (storage.Receipt, bool, error)
+	ApplyInTx(context.Context, *sql.Tx, string, archive.Decision, archive.Trees) (archive.Commit, error)
 	VerifiedObjectID(context.Context, *sql.Tx, string, string, int64, string) (int64, error)
 	VerifiedObjectsByID(context.Context, *sql.Tx, string, []int64) (map[int64]repository.Object, error)
 	OpenObject(context.Context, string, string) (io.ReadCloser, int64, error)
