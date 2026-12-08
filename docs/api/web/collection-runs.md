@@ -99,7 +99,7 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 | 403 | PERMISSION_DENIED | 身份有效但无管理权限 |
 | 404 | COLLECTION_RUN_NOT_FOUND | 指定运行不存在 |
 | 405 | METHOD_NOT_ALLOWED | GET 之外方法，认证通过后判断 |
-| 500 | `INTERNAL_ERROR` | 未归类的服务端错误，响应不含原始错误信息 |
-| 503 | SERVICE_UNAVAILABLE | 查询适配未装配、数据库/认证依赖故障或超时 |
+| 500 | `INTERNAL_ERROR` | 授权器或运行查询返回未归类错误，响应不含原始错误信息 |
+| 503 | SERVICE_UNAVAILABLE | 查询读取器未装配、已确认的查询或认证依赖故障、请求超时 |
 
 Git Server 通过 `-sync-url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询四个运行接口。浏览器使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，已认证的管理查询返回 503，公开归档正常服务。

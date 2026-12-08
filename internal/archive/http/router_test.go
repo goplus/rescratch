@@ -213,7 +213,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	if _, err = db.Exec("RESET ROLE; ALTER TABLE mirror.catalog_publication_operations ADD CHECK (publication_id <> 'first'); SET ROLE " + role); err != nil {
 		t.Fatal(err)
 	}
-	send("PUT", url, "sync-token", body, "application/json", 503)
+	send("PUT", url, "sync-token", body, "application/json", 500)
 	var count int
 	if err = db.QueryRow("SELECT (SELECT count(*) FROM mirror.projects)+(SELECT count(*) FROM mirror.repository_commits)+(SELECT count(*) FROM mirror.observations)+(SELECT count(*) FROM mirror.repositories WHERE main_commit_id IS NOT NULL)").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("partial publication: %d %v", count, err)
