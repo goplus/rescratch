@@ -73,6 +73,8 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --outpu
 
 在 Web 配置中设置 `web.content_listen: 127.0.0.1:8082` 并重启，独立监听器仅提供素材和缩略图预览。将公开内容源转发到该监听器，移除 Cookie 和 Authorization 请求头，并为业务页面来源设置 `Access-Control-Allow-Origin`。构建前端时将 `VITE_CONTENT_ORIGIN` 设为浏览器能访问的内容源，与业务页面使用不同源。留空 `web.content_listen` 可关闭预览监听。
 
+代理与 Web 分属不同容器时，可在两者共用的私有网络内监听 `0.0.0.0:8082`。仅对外发布代理端口，预览端口只允许代理访问。
+
 内容 handler 保留相同的版本/素材引用校验。只有签名匹配扩展名白名单时使用 inline，否则作为 application/octet-stream 下载。缩略图只允许上述四类栅格图片 inline。
 
 MP3 预览同时识别 ID3 标签和文件开头的 MPEG Layer III 帧头，支持 MPEG-1、MPEG-2、MPEG-2.5。帧头校验同步位、版本、音频层、比特率、采样率和保留字段；截断或非法帧头不内联，正文中偶然出现的同步字节也不作为识别依据。此处做格式识别，不执行完整音频解码。

@@ -47,6 +47,7 @@ def verify_old_run(page):
 
 
 def fixed(page, base):
+    missing_run = "00000000-0000-0000-0000-000000000013"
     down = False
     empty = False
     page_error = True
@@ -60,6 +61,8 @@ def fixed(page, base):
         if path == "/collection-runs":
             assert q == {"limit": ["1"]}
             data = dict(items=[run(NEW_RUN, 4, 1, 1, 2)], limit=1)
+        elif path in (f"/collection-runs/{missing_run}", f"/collection-runs/{missing_run}/results"):
+            return route.fulfill(status=404, json={"code": "COLLECTION_RUN_NOT_FOUND"})
         elif path == f"/collection-runs/{OLD_RUN}":
             data = run(OLD_RUN, 2, 0, 1, 1)
         elif path == f"/collection-runs/{OLD_RUN}/results":
@@ -114,6 +117,10 @@ def fixed(page, base):
 
     page.goto(f"{base}/collection-status/runs/{OLD_RUN}")
     verify_old_run(page)
+
+    page.goto(f"{base}/collection-status/runs/{missing_run}")
+    expect(page.get_by_role("alert")).to_have_text(["采集轮次不存在。", "采集轮次不存在。"])
+    expect(page.get_by_role("button", name="重试")).to_have_count(0)
 
 
 def live(page, base):

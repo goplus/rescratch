@@ -194,8 +194,9 @@ function FailuresTable({ items, navigate }: {
 }
 
 function StatusError({ error, retry }: { error: Error; retry?: () => void }) {
-  const status = error instanceof ApiError ? error.status : undefined;
-  const missingRun = status === 404 && error instanceof ApiError && error.code === "COLLECTION_RUN_NOT_FOUND";
+  const api = error instanceof ApiError ? error : undefined;
+  const status = api?.status;
+  const missingRun = status === 404 && api?.code === "COLLECTION_RUN_NOT_FOUND";
   const action = status === 401 || status === 403 || missingRun ? undefined : retry;
   return <p className="banner collection-error" role="alert">
     <span>{status === 401 ? "请登录后查看采集状态。" : status === 403 ? "权限不足。"

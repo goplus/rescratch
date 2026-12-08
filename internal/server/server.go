@@ -47,7 +47,7 @@ func Serve(ctx context.Context, name, address string, handler http.Handler) erro
 	}
 	listener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
-		return fmt.Errorf("HTTP listener failed: %w", err)
+		return fmt.Errorf("%s HTTP listener failed on %s: %w", name, address, err)
 	}
 	defer listener.Close()
 	done := make(chan error, 1)
@@ -56,7 +56,7 @@ func Serve(ctx context.Context, name, address string, handler http.Handler) erro
 	select {
 	case err := <-done:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("HTTP server failed: %w", err)
+			return fmt.Errorf("%s HTTP server failed on %s: %w", name, address, err)
 		}
 		return nil
 	case <-ctx.Done():

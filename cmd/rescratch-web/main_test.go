@@ -241,7 +241,7 @@ func TestContentListenerLifecycle(t *testing.T) {
 	defer content.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := run(ctx, []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "HTTP listener failed") {
+	if err := run(ctx, []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "content HTTP listener failed on "+cfg.Web.ContentListen) {
 		t.Fatalf("occupied content address: %v", err)
 	}
 	content.Close()

@@ -207,6 +207,23 @@ func (d Database) Password() (string, error) {
 	return value, nil
 }
 
+// listenersOverlap compares validated bind addresses without resolving DNS.
+func listenersOverlap(a, b string) bool {
+	ah, ap, _ := net.SplitHostPort(a)
+	bh, bp, _ := net.SplitHostPort(b)
+	port := strings.TrimLeft(ap, "0")
+	if port == "" || port != strings.TrimLeft(bp, "0") {
+		return false
+	}
+	ai, bi := net.ParseIP(ah), net.ParseIP(bh)
+	if ah == "" || bh == "" || ai.IsUnspecified() || bi.IsUnspecified() {
+		return true
+	}
+	return strings.EqualFold(ah, bh) || (ai != nil && ai.Equal(bi)) ||
+		(strings.EqualFold(ah, "localhost") && bi.IsLoopback()) ||
+		(strings.EqualFold(bh, "localhost") && ai.IsLoopback())
+}
+
 func (cfg Config) Validate() error {
 	if err := cfg.Database.Validate(); err != nil {
 		return err
@@ -222,12 +239,19 @@ func (cfg Config) Validate() error {
 	if _, port, err := net.SplitHostPort(cfg.Web.Listen); err != nil || !validPort(port) {
 		return errors.New("invalid web.listen")
 	}
-	if cfg.Archive.Listen == cfg.Web.Listen {
+	if listenersOverlap(cfg.Archive.Listen, cfg.Web.Listen) {
 		return errors.New("archive.listen and web.listen must differ")
 	}
 	if addr := cfg.Web.ContentListen; addr != "" {
-		if _, port, err := net.SplitHostPort(addr); err != nil || !validPort(port) || addr == cfg.Web.Listen || addr == cfg.Archive.Listen {
-			return errors.New("web.content_listen requires a separate listener address")
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return fmt.Errorf("invalid web.content_listen %q: %w", addr, err)
+		}
+		if !validPort(port) || strings.TrimLeft(port, "0") == "" {
+			return fmt.Errorf("invalid web.content_listen port in %q: expected 1 through 65535", addr)
+		}
+		if listenersOverlap(addr, cfg.Web.Listen) || listenersOverlap(addr, cfg.Archive.Listen) {
+			return fmt.Errorf("web.content_listen %q overlaps web.listen or archive.listen", addr)
 		}
 	}
 	archiveURL, err := syncapi.ServiceURL(cfg.Web.ArchiveURL)

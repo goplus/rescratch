@@ -147,3 +147,34 @@ func TestArchiveURL(t *testing.T) {
 		})
 	}
 }
+
+func TestListenerValidation(t *testing.T) {
+	for _, tc := range []struct{ web, content, diagnostic string }{
+		{"localhost:8092", "", "archive.listen and web.listen"},
+		{"[::]:8080", "127.0.0.1:8080", "overlaps"},
+		{"127.0.0.1:8080", ":8092", "overlaps"},
+		{"LOCALHOST:8080", "[::1]:08080", "overlaps"},
+		{"[::1]:8080", "localhost:8080", "overlaps"},
+		{"[::1]:8080", "[0:0:0:0:0:0:0:1]:8080", "overlaps"},
+		{"127.0.0.1:8080", "localhost", "missing port"},
+		{"127.0.0.1:8080", "localhost:65536", "expected 1 through 65535"},
+		{"127.0.0.1:8080", "localhost:0", "expected 1 through 65535"},
+		{"127.0.0.1:8080", "0.0.0.0:8182", ""},
+		{"127.0.0.1:8080", "127.0.0.2:8080", ""},
+	} {
+		t.Run(tc.web+"/"+tc.content, func(t *testing.T) {
+			cfg := Default()
+			cfg.Web.Listen, cfg.Web.ContentListen = tc.web, tc.content
+			err := cfg.Validate()
+			if tc.diagnostic == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || !strings.Contains(err.Error(), tc.content) {
+				t.Fatalf("Validate returned %v", err)
+			}
+		})
+	}
+}

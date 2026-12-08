@@ -77,9 +77,9 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	group, ctx := errgroup.WithContext(ctx)
-	group.Go(func() error { return server.Serve(ctx, "web", cfg.Web.Listen, handler) })
-	group.Go(func() error { return server.Serve(ctx, "content", cfg.Web.ContentListen, content) })
+	group, serveCtx := errgroup.WithContext(ctx)
+	group.Go(func() error { return server.Serve(serveCtx, "web", cfg.Web.Listen, handler) })
+	group.Go(func() error { return server.Serve(serveCtx, "content", cfg.Web.ContentListen, content) })
 	return group.Wait()
 }
 
