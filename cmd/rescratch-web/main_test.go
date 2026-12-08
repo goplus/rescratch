@@ -214,3 +214,67 @@ func TestWebStartup(t *testing.T) {
 	save()
 	startAndCheck()
 }
+
+func TestContentListenerLifecycle(t *testing.T) {
+	reserve := func() net.Listener {
+		t.Helper()
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	business, content := reserve(), reserve()
+	cfg := config.Default()
+	cfg.Web.Fixture = "../../testdata/web/projects.json"
+	cfg.Web.Listen = business.Addr().String()
+	cfg.Web.ContentListen = content.Addr().String()
+	raw, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "web.yaml")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	business.Close()
+	defer content.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := run(ctx, []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "content HTTP listener failed on "+cfg.Web.ContentListen) {
+		t.Fatalf("occupied content address: %v", err)
+	}
+	content.Close()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, []string{"-config", path}) }()
+	for _, probe := range []struct {
+		addr, path string
+		want       int
+	}{
+		{cfg.Web.Listen, "/health/ready", http.StatusOK},
+		{cfg.Web.ContentListen, "/health/ready", http.StatusNotFound},
+		{cfg.Web.ContentListen, "/api/v1/projects/100/thumbnail", http.StatusServiceUnavailable}, // Fixture has no file reader.
+	} {
+		for {
+			resp, err := http.Get("http://" + probe.addr + probe.path)
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode != probe.want {
+					t.Fatalf("%s%s: got %d, want %d", probe.addr, probe.path, resp.StatusCode, probe.want)
+				}
+				break
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("Web exited before request succeeded: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

@@ -47,6 +47,7 @@ def verify_old_run(page):
 
 
 def fixed(page, base):
+    missing_run = "00000000-0000-0000-0000-000000000013"
     down = False
     empty = False
     page_error = True
@@ -60,6 +61,8 @@ def fixed(page, base):
         if path == "/collection-runs":
             assert q == {"limit": ["1"]}
             data = dict(items=[run(NEW_RUN, 4, 1, 1, 2)], limit=1)
+        elif path in (f"/collection-runs/{missing_run}", f"/collection-runs/{missing_run}/results"):
+            return route.fulfill(status=404, json={"code": "COLLECTION_RUN_NOT_FOUND"})
         elif path == f"/collection-runs/{OLD_RUN}":
             data = run(OLD_RUN, 2, 0, 1, 1)
         elif path == f"/collection-runs/{OLD_RUN}/results":
@@ -68,7 +71,9 @@ def fixed(page, base):
         elif path == "/collection-results":
             assert q.get("status") == ["failed"]
             more = q.get("marker") == ["next"]
-            if down or (more and page_error):
+            if down:
+                return route.fulfill(status=404, body="Not Found")
+            if more and page_error:
                 page_error = False
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
             items = [] if empty else (
@@ -92,7 +97,7 @@ def fixed(page, base):
     table = page.get_by_role("table", name="最近失败明细")
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
     page.get_by_role("button", name="加载更多").click()
-    expect(page.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    expect(page.get_by_role("alert")).to_contain_text("采集状态加载失败")
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
     page.get_by_role("button", name="重试").click()
     table.get_by_role("link", name=OLD_RUN).click()
@@ -102,7 +107,7 @@ def fixed(page, base):
 
     down = True
     page.get_by_role("button", name="刷新", exact=True).click()
-    expect(page.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    expect(page.get_by_role("alert")).to_contain_text("采集状态加载失败")
     expect(page.get_by_text("已处理 3 / 4 个作品")).to_be_visible()
     expect(page.get_by_text("过去 24 小时无失败")).to_have_count(0)
     down = False
@@ -112,6 +117,10 @@ def fixed(page, base):
 
     page.goto(f"{base}/collection-status/runs/{OLD_RUN}")
     verify_old_run(page)
+
+    page.goto(f"{base}/collection-status/runs/{missing_run}")
+    expect(page.get_by_role("alert")).to_have_text(["采集轮次不存在。", "采集轮次不存在。"])
+    expect(page.get_by_role("button", name="重试")).to_have_count(0)
 
 
 def live(page, base):

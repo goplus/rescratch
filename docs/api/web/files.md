@@ -71,7 +71,9 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --outpu
 
 ## 独立内容域
 
-`NewContentHandler` 提供仅包含素材和缩略图这两类路径的预览 handler，供同一服务的部署装配使用；它不挂载业务查询、raw、管理和健康接口。业务 API 与内容预览须使用不同源，内容域不得携带业务 Cookie。当前命令入口尚未装配该 handler 或内容域监听。
+在 Web 配置中设置 `web.content_listen: 127.0.0.1:8082` 并重启，独立监听器仅提供素材和缩略图预览。将公开内容源转发到该监听器，移除 Cookie 和 Authorization 请求头，并为业务页面来源设置 `Access-Control-Allow-Origin`。构建前端时将 `VITE_CONTENT_ORIGIN` 设为浏览器能访问的内容源，与业务页面使用不同源。留空 `web.content_listen` 可关闭预览监听。
+
+代理与 Web 分属不同容器时，可在两者共用的私有网络内监听 `0.0.0.0:8082`。仅对外发布代理端口，预览端口只允许代理访问。
 
 内容 handler 保留相同的版本/素材引用校验。只有签名匹配扩展名白名单时使用 inline，否则作为 application/octet-stream 下载。缩略图只允许上述四类栅格图片 inline。
 
