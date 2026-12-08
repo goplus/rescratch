@@ -42,6 +42,7 @@ def open_status(page, base):
     page.goto(base)
     page.get_by_role("link", name="采集状态", exact=True).click()
     expect(page.get_by_role("heading", name="采集状态", exact=True)).to_be_visible()
+    expect(page.get_by_role("banner").get_by_text("采集状态", exact=True)).to_have_count(0)
 
 
 def verify_old_run(page):
@@ -111,17 +112,27 @@ def fixed(page, base):
     first = archives.get_by_role("table", name="首次收录")
     expect(first).to_contain_text("部分缺件")
     expect(first).to_contain_text(str(PROJECT_ID))
-    archives.get_by_role("button", name="加载更多").click()
+    pagination = archives.get_by_role("navigation", name="最近收录分页")
+    expect(pagination.get_by_label("第 1 页", exact=True)).to_have_attribute("aria-current", "page")
+    pagination.get_by_role("link", name="第 2 页", exact=True).click()
     expect(archives.get_by_role("alert")).to_contain_text("状态暂时查不到")
-    expect(first).to_contain_text(str(PROJECT_ID))
     archives.get_by_role("button", name="重试").click()
     expect(first.get_by_role("cell", name="42", exact=True)).to_be_visible()
+    expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_have_count(0)
+    expect(pagination.get_by_label("第 2 页", exact=True)).to_have_attribute("aria-current", "page")
+    first.get_by_role("link", name=VERSION_A[:12]).click()
+    expect(page).to_have_url(re.compile(f"/projects/42/versions/{VERSION_A}\\?"))
+    page.get_by_role("link", name="返回最近收录", exact=True).click()
+    expect(pagination.get_by_label("第 2 页", exact=True)).to_have_attribute("aria-current", "page")
+    expect(first.get_by_role("cell", name="42", exact=True)).to_be_visible()
+    pagination.get_by_role("link", name="上一页").click()
+    expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_be_visible()
     archives.get_by_role("button", name="新版本").click()
     expect(archives.get_by_text("暂无新版本")).to_be_visible()
     archive_empty = False
     archives.get_by_role("button", name="刷新收录").click()
     expect(archives.get_by_role("link", name=VERSION_B[:12])).to_have_attribute(
-        "href", f"/projects/{PROJECT_ID}/versions/{VERSION_B}")
+        "href", f"/projects/{PROJECT_ID}/versions/{VERSION_B}?archiveKind=new_version")
     archives.get_by_role("button", name="首次收录").click()
     expect(first.get_by_role("row")).to_have_count(2)
 
@@ -134,7 +145,7 @@ def fixed(page, base):
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
     page.get_by_role("button", name="重试").click()
     table.get_by_role("link", name=OLD_RUN).click()
-    expect(page).to_have_url(re.compile(f"/collection-status/runs/{OLD_RUN}$"))
+    assert urlsplit(page.url).path == f"/collection-status/runs/{OLD_RUN}"
     verify_old_run(page)
     page.get_by_role("navigation", name="面包屑").get_by_role("link", name="采集状态").click()
 
@@ -169,8 +180,11 @@ def live(page, base):
     versions = archives.get_by_role("table", name="新版本")
     expect(versions.get_by_role("row")).to_have_count(2)
     versions.get_by_role("link", name=VERSION_B[:12]).click()
-    expect(page).to_have_url(re.compile(f"/projects/{PROJECT_ID}/versions/{VERSION_B}$"))
+    expect(page).to_have_url(re.compile(f"/projects/{PROJECT_ID}/versions/{VERSION_B}\\?archiveKind=new_version$"))
     expect(page.get_by_role("heading", name="归档验收作品", exact=True)).to_be_visible()
+    page.get_by_role("link", name="作品信息", exact=True).click()
+    page.get_by_role("link", name="返回最近收录", exact=True).click()
+    expect(versions.get_by_role("link", name=VERSION_B[:12])).to_be_visible()
 
 
 def main():

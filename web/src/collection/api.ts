@@ -73,7 +73,7 @@ type FailurePage = {
 
 export const collectionApi = {
   archiveEvents: async (kind: ArchiveKind, marker: string | undefined, signal: AbortSignal) => {
-    const params = new URLSearchParams({ kind });
+    const params = new URLSearchParams({ kind, limit: "15" });
     if (marker) params.set("marker", marker);
     const { data } = await request(`${prefix}/archive-events?${params}`, archiveEvents, signal);
     return data;

@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode } from "react";
+import { type ComponentProps, type MouseEvent } from "react";
 import { Button } from "../components/ui/button";
 import { ApiError } from "../projects/api";
 
@@ -10,17 +10,16 @@ export function Time({ value }: { value: string }) {
   return <time dateTime={value}>{utc.format(new Date(value))} UTC</time>;
 }
 
-export function StatusLink({ href, navigate, children }: {
+export function StatusLink({ href, navigate, ...props }: Omit<ComponentProps<"a">, "href" | "onClick"> & {
   href: string;
   navigate: (href: string) => void;
-  children: ReactNode;
 }) {
   function follow(event: MouseEvent<HTMLAnchorElement>) {
     if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     navigate(href);
   }
-  return <a href={href} onClick={follow}>{children}</a>;
+  return <a {...props} href={href} onClick={follow} />;
 }
 
 export function StatusError({ error, retry }: { error: Error; retry?: () => void }) {

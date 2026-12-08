@@ -20,7 +20,7 @@ function formatCount(value: string | bigint) {
   return number.format(BigInt(value));
 }
 
-export function CollectionStatus({ runId, navigate }: { runId?: string; navigate: (href: string) => void }) {
+export function CollectionStatus({ runId, search, navigate }: { runId?: string; search: string; navigate: (href: string) => void }) {
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false } },
   }));
@@ -30,16 +30,17 @@ export function CollectionStatus({ runId, navigate }: { runId?: string; navigate
     <>
       <header className="detail-nav-row">
         <SidebarTrigger />
-        <nav className="collection-breadcrumb" aria-label="面包屑">
-          {runId ? <><StatusLink href={statusPath} navigate={navigate}>采集状态</StatusLink><span aria-hidden="true">/</span><span aria-current="page">轮次详情</span></>
-            : <span aria-current="page">采集状态</span>}
-        </nav>
+        {runId && <nav className="collection-breadcrumb" aria-label="面包屑">
+          <StatusLink href={statusPath} navigate={navigate}>采集状态</StatusLink>
+          <span aria-hidden="true">/</span>
+          <span aria-current="page">轮次详情</span>
+        </nav>}
       </header>
       <main id="main-content" className="detail-content collection-page" tabIndex={-1}>
         <h1>{runId ? "采集轮次" : "采集状态"}</h1>
         <QueryClientProvider client={queries}>
           <Reports runId={runId} navigate={navigate} />
-          {!runId && <ArchiveEvents navigate={navigate} />}
+          {!runId && <ArchiveEvents search={search} navigate={navigate} />}
         </QueryClientProvider>
       </main>
     </>

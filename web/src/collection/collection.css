@@ -53,3 +53,4 @@
 .collection-more { justify-self: start; }
 
 .collection-archive-filters { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
+.collection-page a[data-slot="pagination-link"] { text-decoration: none; }
