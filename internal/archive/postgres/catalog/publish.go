@@ -28,22 +28,25 @@ func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, 
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
 	pub := archive.Publication{Key: archive.PublicationKey{Publisher: publisher, ID: key}, ProjectID: id, Digest: digest, Body: body}
-	var raw archive.Receipt
-	var created bool
-	if p.RawMetadata != nil || p.Thumbnail != nil {
-		raw, created, err = archive.Publish(ctx, s, pub)
-	} else {
-		raw, created, err = s.Execute(ctx, pub)
-	}
+	result, created, err := s.execute(ctx, pub, p)
 	if err != nil {
 		return receipt, false, err
 	}
-	err = json.Unmarshal(raw, &receipt)
-	return receipt, created, err
+	if created {
+		return result.receipt, true, nil
+	}
+	err = json.Unmarshal(result.raw, &receipt)
+	return receipt, false, err
+}
+
+// New publications already have a typed receipt. Replays retain the stored JSON.
+type publicationResult struct {
+	receipt api.Receipt
+	raw     archive.Receipt
 }
 
 func (s *Service) Execute(ctx context.Context, pub archive.Publication) (archive.Receipt, bool, error) {
-	id, key, publisher := pub.ProjectID, pub.Key.ID, pub.Key.Publisher
+	id := pub.ProjectID
 	var p api.Publication
 	if err := json.Unmarshal(pub.Body, &p); err != nil {
 		return nil, false, err
@@ -54,47 +57,60 @@ func (s *Service) Execute(ctx context.Context, pub archive.Publication) (archive
 	if fmt.Sprintf("%x", sha256.Sum256(pub.Body)) != pub.Digest {
 		return nil, false, archive.ErrPublicationMismatch
 	}
+	result, created, err := s.execute(ctx, pub, p)
+	return result.raw, created, err
+}
+
+func (s *Service) replay(ctx context.Context, pub archive.Publication) (archive.Receipt, bool, error) {
+	record, found, err := s.Lookup(ctx, pub.Key)
+	return archive.Replay(pub, record, found, err)
+}
+
+func (s *Service) execute(ctx context.Context, pub archive.Publication, p api.Publication) (publicationResult, bool, error) {
+	id, key, publisher := pub.ProjectID, pub.Key.ID, pub.Key.Publisher
 	if p.RawMetadata != nil || p.Thumbnail != nil {
+		if raw, found, err := s.replay(ctx, pub); err != nil || found {
+			return publicationResult{raw: raw}, false, err
+		}
 		if err := s.validateAttachments(ctx, p, id); err != nil {
-			return nil, false, err
+			return publicationResult{}, false, err
 		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, false, err
+		return publicationResult{}, false, err
 	}
 	defer tx.Rollback()
 	// The publication lock also serializes retries against another project using the same key.
 	_, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,11))`, publisher+"/"+key)
 	if err != nil {
-		return nil, false, err
+		return publicationResult{}, false, err
 	}
 	scoped := *s
 	scoped.tx = tx
-	existing, found, err := scoped.Lookup(ctx, pub.Key)
-	replay, found, err := archive.Replay(pub, existing, found, err)
+	replay, found, err := scoped.replay(ctx, pub)
 	if err != nil || found {
-		return replay, false, err
+		return publicationResult{raw: replay}, false, err
 	}
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, id); err != nil {
-		return nil, false, err
+		return publicationResult{}, false, err
 	}
 	receipt := api.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: time.Now().UTC().Truncate(time.Microsecond), MissingAssets: []archiveapi.MissingAsset{}}
 	project, err := scoped.Project(ctx, id)
 	if err != nil && !errors.Is(err, archive.ErrProjectAbsent) {
-		return nil, false, err
+		return publicationResult{}, false, err
 	}
 	if project.RepoID != nil && *project.RepoID != p.RepoID {
-		return nil, false, archive.ErrInvalidArgument
+		return publicationResult{}, false, archive.ErrInvalidArgument
 	}
 	if err == nil || p.Metadata != nil {
 		if err = scoped.writeObservation(ctx, tx, id, publisher, key, p, &receipt); err != nil {
-			return nil, false, err
+			return publicationResult{}, false, err
 		}
 	}
 	raw, err := json.Marshal(receipt)
 	if err != nil {
-		return nil, false, err
+		return publicationResult{}, false, err
 	}
 	var provenance api.Provenance
 	if p.Provenance != nil {
@@ -102,12 +118,12 @@ func (s *Service) Execute(ctx context.Context, pub archive.Publication) (archive
 	}
 	err = scoped.RecordPublication(ctx, archive.PublicationRecord{Key: pub.Key, ProjectID: id, Digest: pub.Digest, Receipt: archive.Receipt(raw), SourceRunID: (*[16]byte)(provenance.RunID), SourceTaskID: provenance.TaskID, ObservationID: receipt.ObservationID, PublishedAt: receipt.PublishedAt})
 	if err != nil {
-		return nil, false, err
+		return publicationResult{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, false, err
+		return publicationResult{}, false, err
 	}
-	return archive.Receipt(raw), true, nil
+	return publicationResult{receipt: receipt, raw: archive.Receipt(raw)}, true, nil
 }
 
 func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, publisher, key string, p api.Publication, r *api.Receipt) error {
