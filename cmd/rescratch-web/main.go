@@ -18,6 +18,7 @@ import (
 	"github.com/goplus/rescratch/internal/server"
 	"github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
+	"golang.org/x/sync/errgroup"
 )
 
 func main() {
@@ -69,7 +70,17 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return server.Serve(ctx, "web", cfg.Web.Listen, handler)
+	if cfg.Web.ContentListen == "" {
+		return server.Serve(ctx, "web", cfg.Web.Listen, handler)
+	}
+	content, err := web.NewContentHandler(reader, cfg.Web.Fixture != "")
+	if err != nil {
+		return err
+	}
+	group, serveCtx := errgroup.WithContext(ctx)
+	group.Go(func() error { return server.Serve(serveCtx, "web", cfg.Web.Listen, handler) })
+	group.Go(func() error { return server.Serve(serveCtx, "content", cfg.Web.ContentListen, content) })
+	return group.Wait()
 }
 
 func openReader(ctx context.Context, cfg config.Config) (web.Ports, func(), error) {
