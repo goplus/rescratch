@@ -11,17 +11,19 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
 func TestStandaloneRepository(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	t.Cleanup(func() { objects.Close() })
 	handler, err := archivehttp.NewStorageHandler(objects, "test-token", []string{"demo"})
 	if err != nil {

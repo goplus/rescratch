@@ -18,8 +18,9 @@ import (
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
@@ -30,10 +31,11 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	db.SetMaxOpenConns(1)
 	snapshots := storage.NewSnapshots(db)
-	objects, err := storage.OpenLocalObjects(snapshots, t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(snapshots, backend)
 	t.Cleanup(func() { objects.Close() })
 	const id int64 = 100
 	repo := catalog.RepoID(id)

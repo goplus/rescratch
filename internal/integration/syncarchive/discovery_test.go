@@ -16,9 +16,10 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	syncapi "github.com/goplus/rescratch/api/sync"
+	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/syncserver"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
 	"github.com/goplus/rescratch/internal/testpostgres"
@@ -28,10 +29,11 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	ctx := t.Context()
 	db := testpostgres.New(t, "../../../migrations")
 	snapshots := storage.NewSnapshots(db)
-	objects, err := storage.OpenLocalObjects(snapshots, t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
 	const token = "test-archive-token"
 	handler, err := archivehttp.NewHandler(catalog.New(db, objects), objects, token, "", nil)

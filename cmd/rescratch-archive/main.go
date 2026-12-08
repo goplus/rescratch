@@ -11,9 +11,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/goplus/rescratch/internal/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/postgres"
 	"github.com/goplus/rescratch/internal/server"
 )
@@ -41,15 +43,16 @@ func run(ctx context.Context, args []string) error {
 	}
 	defer db.Close()
 	snapshots := storage.NewSnapshots(db)
-	var objects *storage.Objects
+	var backend archive.Backend
 	if cfg.Blob.Driver == "local" {
-		objects, err = storage.OpenLocalObjects(snapshots, cfg.Blob.Dir)
+		backend, err = blob.OpenLocal(cfg.Blob.Dir)
 	} else {
-		objects, err = storage.OpenKodoObjects(snapshots, storage.KodoConfig{Bucket: cfg.Blob.Bucket, Region: cfg.Blob.Region, Prefix: cfg.Blob.Prefix}, os.Getenv("QINIU_ACCESS_KEY"), os.Getenv("QINIU_SECRET_KEY"))
+		backend, err = blob.OpenKodo(blob.KodoConfig{Bucket: cfg.Blob.Bucket, Region: cfg.Blob.Region, Prefix: cfg.Blob.Prefix}, os.Getenv("QINIU_ACCESS_KEY"), os.Getenv("QINIU_SECRET_KEY"))
 	}
 	if err != nil {
 		return fmt.Errorf("open archive storage: %w", err)
 	}
+	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
 	handler, err := archivehttp.NewHandlerWithReader(catalog.New(db, objects), objects,
 		os.Getenv(cfg.Archive.PublisherTokenEnv), os.Getenv(cfg.Archive.ImporterTokenEnv), os.Getenv(cfg.Archive.ReaderTokenEnv), cfg.Archive.Repositories)

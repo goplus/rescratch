@@ -17,9 +17,10 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -30,10 +31,11 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	const id = 382035329
 	repo := catalog.RepoID(id)
 	dir := t.TempDir()
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), dir)
+	backend, err := blob.OpenLocal(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
 	svc := catalog.New(db, objects)
 	const workerToken, importToken = "test-worker", "test-import"

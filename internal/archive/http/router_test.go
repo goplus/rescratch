@@ -16,8 +16,9 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	service "github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -209,10 +210,11 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
 	raw, err := os.ReadFile("../../../testdata/project-ids.txt")
 	if err != nil {
@@ -409,10 +411,11 @@ func assertJSONFields(t *testing.T, raw []byte, want map[string]string) {
 
 func TestNumberedRepositoryArchiveAccess(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	t.Cleanup(func() { _ = objects.Close() })
 	h, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", []string{"scratch-1"})
 	if err != nil {

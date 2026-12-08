@@ -19,9 +19,10 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	gitcatalog "github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
@@ -33,10 +34,11 @@ func TestImportWithoutSync(t *testing.T) {
 	const id = 382035329
 	const idText = "382035329"
 	db := testpostgres.New(t, "../../migrations")
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
 	repo := gitcatalog.RepoID(id)
 	private, err := archivehttp.NewHandler(gitcatalog.New(db, objects), objects, "sync-token", "import-token", []string{repo})

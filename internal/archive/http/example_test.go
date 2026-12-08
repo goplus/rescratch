@@ -1,4 +1,4 @@
-package gitserver_test
+package archivehttp_test
 
 import (
 	"bytes"
@@ -11,19 +11,21 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
 // TestExampleArchivePublication runs the integration guide against the real archive.
 func TestExampleArchivePublication(t *testing.T) {
-	db := testpostgres.New(t, "../../migrations")
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	db := testpostgres.New(t, "../../../migrations")
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	t.Cleanup(func() { objects.Close() })
 	handler, err := archivehttp.NewHandlerWithReader(catalog.New(db, objects), objects, "publisher", "", "reader", nil)
 	if err != nil {

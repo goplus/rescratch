@@ -16,8 +16,9 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
@@ -69,10 +70,11 @@ func TestCorruptedLegacyDownloads(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO mirror.project_version_assets(project_id,version_id,md5ext,status,first_seen_at) VALUES(42,$1,$2,'ok',now())`, version, name); err != nil {
 		t.Fatal(err)
 	}
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), dir)
+	backend, err := blob.OpenLocal(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	t.Cleanup(func() { _ = objects.Close() })
 	if _, err := objects.Backfill(t.Context(), false); err != nil {
 		t.Fatal(err)
@@ -144,10 +146,11 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	objects, err := storage.OpenLocalObjects(snapshots, dir)
+	backend, err := blob.OpenLocal(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(snapshots, backend)
 	t.Cleanup(func() { _ = objects.Close() })
 	privateHandler, err := archivehttp.NewStorageHandler(objects, "private-test-token", []string{repo})
 	if err != nil {

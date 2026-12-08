@@ -14,8 +14,9 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/goplus/rescratch/internal/testpostgres"
@@ -45,10 +46,11 @@ func scratchFixture(t *testing.T, name string) []byte {
 
 func TestCollectorWithStorage(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
 	const token = "local-integration-token"
 	handler, err := archivehttp.NewStorageHandler(objects, token, []string{"scratch-1", "scratch-2"})
