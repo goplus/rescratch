@@ -1,4 +1,4 @@
-import { type MouseEvent } from "react";
+import { type MouseEvent, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/ui/button";
 import { Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from "../components/ui/pagination";
@@ -11,20 +11,33 @@ const kinds: ArchiveKind[] = ["first_archive", "new_version"];
 const labels = { first_archive: "首次收录", new_version: "新版本" };
 const statuses = { complete: "完整", partial: "部分缺件", failed: "采集失败" };
 
-export function ArchiveEvents({ search, navigate }: { search: string; navigate: (href: string) => void }) {
+const archiveKey = (kind: ArchiveKind, marker?: string, to?: string) => ["archive-events", kind, marker, to];
+
+export function ArchiveEvents({ search, navigate }: { search: string; navigate: (href: string, replace?: boolean) => void }) {
   const params = new URLSearchParams(search);
   const kind = params.get("archiveKind") === "new_version" ? "new_version" : "first_archive";
   const page = Number(params.get("archivePage"));
   const marker = Number.isSafeInteger(page) && page > 1 ? params.get("archiveMarker") || undefined : undefined;
   const currentPage = marker ? page : 1;
+  const to = params.get("archiveTo") || undefined;
   const client = useQueryClient();
   const events = useQuery({
-    queryKey: ["archive-events", kind, marker],
-    queryFn: ({ signal }) => collectionApi.archiveEvents(kind, marker, signal),
-    staleTime: 60_000,
+    queryKey: archiveKey(kind, marker, to),
+    queryFn: ({ signal }) => collectionApi.archiveEvents(kind, marker, to, signal),
+    staleTime: to ? 60_000 : 0,
   });
+  useEffect(() => {
+    if (to || !events.isSuccess || events.isFetching || search !== window.location.search) return;
+    const pinned = new URLSearchParams(search);
+    pinned.set("archiveTo", events.data.to);
+    client.setQueryData(archiveKey(kind, marker, events.data.to), events.data);
+    navigate(window.location.pathname + "?" + pinned.toString() + window.location.hash, true);
+  }, [client, events.data, events.isFetching, events.isSuccess, kind, marker, navigate, search, to]);
+
+  const windowEnd = to ?? events.data?.to;
   const items = events.data?.items ?? [];
   const nextMarker = events.data?.nextMarker;
+  const errorCode = events.error instanceof ApiError ? events.error.code : undefined;
   const cursorKey = (cursor: string) => "rescratch:archive-previous:" + JSON.stringify([kind, cursor]);
   let previousMarker: string | undefined;
   if (marker && currentPage > 2) {
@@ -33,11 +46,13 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
   }
   const previousPage = previousMarker ? currentPage - 1 : 1;
 
-  function archiveSearch(selected: ArchiveKind, targetPage: number, cursor?: string) {
+  function archiveSearch(selected: ArchiveKind, targetPage: number, cursor?: string, until?: string) {
     const next = new URLSearchParams(search);
     next.set("archiveKind", selected);
     next.delete("archivePage");
     next.delete("archiveMarker");
+    next.delete("archiveTo");
+    if (until) next.set("archiveTo", until);
     if (cursor) {
       next.set("archivePage", String(targetPage));
       next.set("archiveMarker", cursor);
@@ -45,13 +60,13 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
     return "?" + next.toString();
   }
 
-  function statusUrl(selected: ArchiveKind, targetPage: number, cursor?: string) {
-    return "/collection-status" + archiveSearch(selected, targetPage, cursor) + "#archive-events-heading";
+  function statusUrl(selected: ArchiveKind, targetPage: number, cursor?: string, until?: string) {
+    return "/collection-status" + archiveSearch(selected, targetPage, cursor, until) + "#archive-events-heading";
   }
 
   function pageLink(targetPage: number, cursor?: string, disabled = false) {
     if (disabled) return { "aria-disabled": true as const };
-    const href = statusUrl(kind, targetPage, cursor);
+    const href = statusUrl(kind, targetPage, cursor, windowEnd);
     return {
       href,
       onClick: (event: MouseEvent<HTMLAnchorElement>) => {
@@ -67,11 +82,10 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
   }
 
   function refresh() {
-    if (!marker) {
+    if (!marker && !to) {
       void events.refetch();
       return;
     }
-    void client.invalidateQueries({ queryKey: ["archive-events", kind, undefined], exact: true, refetchType: "none" });
     navigate(statusUrl(kind, 1));
   }
 
@@ -102,7 +116,7 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
           <TableRow key={item.projectId + "/" + item.versionId}>
             <TableCell><code>{item.projectId}</code></TableCell>
             <TableCell>
-              <StatusLink href={"/projects/" + item.projectId + "/versions/" + item.versionId + archiveSearch(kind, currentPage, marker)} navigate={navigate}>
+              <StatusLink href={"/projects/" + item.projectId + "/versions/" + item.versionId + archiveSearch(kind, currentPage, marker, windowEnd)} navigate={navigate}>
                 <code title={item.versionId}>{item.versionId.slice(0, 12)}</code>
               </StatusLink>
             </TableCell>
@@ -113,7 +127,7 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
       </Table>
     ) : events.isSuccess && <p className="empty-note">{marker ? "此页暂无记录" : `暂无${labels[kind]}`}</p>}
     {events.error && <StatusError error={events.error} retry={
-      marker && events.error instanceof ApiError && events.error.code === "INVALID_MARKER"
+      (marker || to) && (errorCode === "INVALID_MARKER" || errorCode === "INVALID_ARGUMENT")
         ? refresh : () => void events.refetch()
     } />}
     {(items.length > 0 || currentPage > 1) && <footer className="page-links">

@@ -1,7 +1,7 @@
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "./components/ui/breadcrumb";
 import { Separator } from "./components/ui/separator";
 import { Button } from "./components/ui/button";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SidebarProvider, SidebarTrigger } from "./components/ui/sidebar";
@@ -24,12 +24,13 @@ function App() {
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
-  function navigate(to: string) {
+  const navigate = useCallback((to: string, replace = false) => {
     const href = to.includes("?") ? to : to + window.location.search;
     if (href === window.location.pathname + window.location.search + window.location.hash) return;
-    window.history.pushState(null, "", href);
+    if (replace) window.history.replaceState(window.history.state, "", href);
+    else window.history.pushState(null, "", href);
     setLocation(currentLocation());
-  }
+  }, []);
   const collectionRun = /^\/collection-status\/runs\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/.exec(path);
   const collectionStatus = /^\/collection-status\/?$/.test(path) || Boolean(collectionRun);
   const detail = /^\/projects\/(\d+)\/?$/.exec(path);
@@ -42,7 +43,7 @@ function App() {
   const fromArchive = archiveKind === "first_archive" || archiveKind === "new_version";
   const archiveReturn = `/collection-status${search}#archive-events-heading`;
   if (fromArchive) {
-    for (const name of ["archiveKind", "archivePage", "archiveMarker"]) params.delete(name);
+    for (const name of ["archiveKind", "archivePage", "archiveMarker", "archiveTo"]) params.delete(name);
   }
   const listUrl = fromArchive ? (params.size ? `/?${params}` : "/") : "/" + search;
   const projectId = detail?.[1] ?? parent;

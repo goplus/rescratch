@@ -21,6 +21,7 @@ NEW_RUN = "00000000-0000-0000-0000-000000000012"
 PROJECT_ID = 9007199254740993
 FROM = "2026-12-06T08:00:00Z"
 TO = "2026-12-07T08:00:00Z"
+LATER_TO = "2026-12-07T09:00:00Z"
 PREFIX = "/api/v1"
 VERSION_A, VERSION_B = (hashlib.sha256(raw).hexdigest() for raw in (b"{}", b"{ }"))
 
@@ -58,6 +59,7 @@ def fixed(page, base):
     page_error = True
     archive_error = True
     archive_empty = True
+    latest_to = TO
 
     def serve(route):
         nonlocal page_error, archive_error
@@ -93,9 +95,11 @@ def fixed(page, base):
             if more and archive_error:
                 archive_error = False
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
-            data = {"from": None, "to": TO, "limit": 1, "items": []}
+            until = q.get("to", [latest_to])[0]
+            data = {"from": None, "to": until, "limit": 1, "items": []}
             if kind == "first_archive" or not archive_empty:
-                data["items"] = [dict(kind=kind, projectId=42 if more else PROJECT_ID,
+                project = 42 if more else 99 if kind == "first_archive" and until == LATER_TO else PROJECT_ID
+                data["items"] = [dict(kind=kind, projectId=project,
                                       versionId=VERSION_A if kind == "first_archive" else VERSION_B,
                                       publishedAt=OLD_FAILURE["finishedAt"],
                                       collectionStatus="partial" if kind == "first_archive" else "complete")]
@@ -120,19 +124,29 @@ def fixed(page, base):
     expect(first.get_by_role("cell", name="42", exact=True)).to_be_visible()
     expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_have_count(0)
     expect(pagination.get_by_label("第 2 页", exact=True)).to_have_attribute("aria-current", "page")
+    latest_to = LATER_TO
+    page.go_back()
+    page.reload()
+    expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_be_visible()
+    assert parse_qs(urlsplit(page.url).query)["archiveTo"] == [TO]
+    pagination.get_by_role("link", name="下一页", exact=True).click()
     first.get_by_role("link", name=VERSION_A[:12]).click()
     expect(page).to_have_url(re.compile(f"/projects/42/versions/{VERSION_A}\\?"))
+    assert parse_qs(urlsplit(page.url).query)["archiveTo"] == [TO]
     page.get_by_role("link", name="返回最近收录", exact=True).click()
     expect(pagination.get_by_label("第 2 页", exact=True)).to_have_attribute("aria-current", "page")
     expect(first.get_by_role("cell", name="42", exact=True)).to_be_visible()
+    page.reload()
     pagination.get_by_role("link", name="上一页").click()
     expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_be_visible()
+    archives.get_by_role("button", name="刷新收录").click()
+    expect(first.get_by_role("cell", name="99", exact=True)).to_be_visible()
     archives.get_by_role("button", name="新版本").click()
     expect(archives.get_by_text("暂无新版本")).to_be_visible()
     archive_empty = False
     archives.get_by_role("button", name="刷新收录").click()
     expect(archives.get_by_role("link", name=VERSION_B[:12])).to_have_attribute(
-        "href", f"/projects/{PROJECT_ID}/versions/{VERSION_B}?archiveKind=new_version")
+        "href", re.compile(f"^/projects/{PROJECT_ID}/versions/{VERSION_B}\\?archiveKind=new_version&archiveTo="))
     archives.get_by_role("button", name="首次收录").click()
     expect(first.get_by_role("row")).to_have_count(2)
 
@@ -180,7 +194,7 @@ def live(page, base):
     versions = archives.get_by_role("table", name="新版本")
     expect(versions.get_by_role("row")).to_have_count(2)
     versions.get_by_role("link", name=VERSION_B[:12]).click()
-    expect(page).to_have_url(re.compile(f"/projects/{PROJECT_ID}/versions/{VERSION_B}\\?archiveKind=new_version$"))
+    expect(page).to_have_url(re.compile(f"/projects/{PROJECT_ID}/versions/{VERSION_B}\\?archiveKind=new_version&archiveTo="))
     expect(page.get_by_role("heading", name="归档验收作品", exact=True)).to_be_visible()
     page.get_by_role("link", name="作品信息", exact=True).click()
     page.get_by_role("link", name="返回最近收录", exact=True).click()

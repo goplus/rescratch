@@ -20,7 +20,7 @@ function formatCount(value: string | bigint) {
   return number.format(BigInt(value));
 }
 
-export function CollectionStatus({ runId, search, navigate }: { runId?: string; search: string; navigate: (href: string) => void }) {
+export function CollectionStatus({ runId, search, navigate }: { runId?: string; search: string; navigate: (href: string, replace?: boolean) => void }) {
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false } },
   }));
