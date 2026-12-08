@@ -37,4 +37,18 @@ BEGIN
     IF FOUND THEN
         RAISE EXCEPTION 'unexpected access for % on %.%; check existing grants', unexpected.rolname, unexpected.nspname, unexpected.relname;
     END IF;
+    SELECT n.nspname, c.relname INTO unexpected
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('mirror', 'sync') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND (has_table_privilege('rescratch_web', c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+        OR has_any_column_privilege('rescratch_web', c.oid, 'INSERT, UPDATE, REFERENCES')
+        OR ((n.nspname = 'sync' OR c.relname NOT IN (
+            'projects', 'assets', 'project_versions', 'project_version_assets', 'observations',
+            'version_history', 'project_attribute_history', 'project_metric_history', 'raw_metadata_snapshots',
+            'repository_commits', 'repository_objects', 'blobs'))
+          AND has_any_column_privilege('rescratch_web', c.oid, 'SELECT')))
+    LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'unexpected access for rescratch_web on %.%; check existing grants', unexpected.nspname, unexpected.relname;
+    END IF;
 END $$;

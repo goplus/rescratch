@@ -187,7 +187,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	body, err := s.openFile(ctx, ref)
 	if err != nil {
 		if ref.ByteSize == 0 && archiveapi.IsUnavailable(err) {
-			slog.Error("empty archived file failed verification", "requestId", w.Header().Get("X-Request-ID"), "error", err)
+			slog.Error("empty archived file read failed", "requestId", w.Header().Get("X-Request-ID"), "error", err)
 		}
 		s.readError(w, r, err)
 		return
@@ -207,7 +207,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	}
 	if ref.ByteSize == 0 {
 		if err := reader.Finish(); err != nil {
-			slog.Error("empty archived file failed verification", "requestId", w.Header().Get("X-Request-ID"), "error", err)
+			slog.Error("empty archived file read failed", "requestId", w.Header().Get("X-Request-ID"), "error", err)
 			s.readError(w, r, ErrStorageUnavailable)
 			return
 		}

@@ -183,6 +183,27 @@ func TestWebStartup(t *testing.T) {
 	t.Setenv(cfg.Database.PasswordEnv, password)
 	save()
 	startAndCheck()
+	t.Run("publisher alone cannot start web", func(t *testing.T) {
+		t.Setenv(cfg.Archive.ReaderTokenEnv, "")
+		t.Setenv(cfg.Archive.PublisherTokenEnv, "test-publisher")
+		limited, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := run(limited, nil); err == nil || !strings.Contains(err.Error(), "archive reader token is required") {
+			t.Fatalf("missing reader: %v", err)
+		}
+	})
+	if _, err := db.Exec("GRANT SELECT(run_id) ON sync.collection_runs TO " + role); err != nil {
+		t.Fatal(err)
+	}
+	limited, cancel := context.WithTimeout(ctx, 2*time.Second)
+	err = run(limited, nil)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), "read access to sync") {
+		t.Fatalf("sync reader: %v", err)
+	}
+	if _, err := db.Exec("REVOKE SELECT(run_id) ON sync.collection_runs FROM " + role); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec("GRANT INSERT(project_id) ON mirror.projects TO " + role); err != nil {
 		t.Fatal(err)
 	}

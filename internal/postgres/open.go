@@ -88,22 +88,25 @@ func checkReadOnly(ctx context.Context, db *sql.DB) error {
 	if !errors.As(err, &pg) {
 		return err
 	}
-	if pg.Code == "25006" {
-		return nil
-	} // Physical read-only database.
-	if pg.Code != "42501" {
+	// Check grants even on a read-only replica, where the write probe returns 25006.
+	if pg.Code != "42501" && pg.Code != "25006" {
 		return err
 	}
 	if err = tx.Rollback(); err != nil {
 		return err
 	}
 	// The probe covers projects. Also reject partial write grants on other application tables.
-	var writable bool
+	var writable, syncReadable bool
 	err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname IN ('mirror','sync') AND c.relkind IN ('r','p','v')
-  AND (has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(c.oid, 'INSERT,UPDATE')))`).Scan(&writable)
+  AND (has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(c.oid, 'INSERT,UPDATE'))),
+ EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'sync' AND c.relkind IN ('r','p','v','m','f') AND has_any_column_privilege(c.oid, 'SELECT'))`).Scan(&writable, &syncReadable)
 	if err == nil && writable {
 		return errors.New("web requires a read-only database user: role has application table write privileges")
+	}
+	if err == nil && syncReadable {
+		return errors.New("web database user has read access to sync tables")
 	}
 	return err
 }

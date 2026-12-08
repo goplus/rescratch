@@ -46,7 +46,7 @@ database:
 archive:
   listen: 127.0.0.1:8092
   publisher_token_env: RESCRATCH_STORAGE_TOKEN
-  # 独立读令牌可选，未设置时使用发布令牌。
+  # 生产 Web 必须配置独立读令牌。发布客户端可以使用自己的发布令牌读取。
   reader_token_env: RESCRATCH_READ_TOKEN
   importer_token_env: RESCRATCH_IMPORT_TOKEN
   repositories: []

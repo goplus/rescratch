@@ -30,7 +30,7 @@ blob:
   driver: kodo
   bucket: xscratch
   region: na0
-  prefix: rescratch
+  prefix: "<经确认的对象前缀>"
 ```
 
 对象前缀由字母、数字、连字符、下划线和分隔符 `/` 组成。上传凭证限定到单个对象键，并允许按原摘要修复。协商读取 Kodo 对象元信息，下载通过 SDK 签名的源站地址。归档前缀应保留历史对象，参见 M1 规格的保留规则。
@@ -76,7 +76,7 @@ JSON 请求使用 `Content-Type: application/json`。首次创建空快照时，
 
 CLI 默认连接 `http://127.0.0.1:8092`。可通过 `--git-url` 或 `RESCRATCH_GIT_URL` 指定私有 HTTPS 地址。配置了 `RESCRATCH_READ_TOKEN` 时，读取命令优先使用它。建仓和推送使用 `RESCRATCH_STORAGE_TOKEN`。
 
-安装 `go install ./cmd/rescratch`，设置 `RESCRATCH_GIT_URL` 为 Git Server 的私有 HTTPS 地址，并在环境中设置 `RESCRATCH_STORAGE_TOKEN`。以下示例假定 `demo` 已加入服务的仓库白名单。在空工作目录执行：
+运行 `go install ./cmd/rescratch` 安装命令，并在环境中设置 `RESCRATCH_STORAGE_TOKEN`。以下示例假定 `demo` 已加入服务的仓库白名单。在空工作目录执行：
 
 ```sh
 rescratch repo create demo
@@ -96,7 +96,7 @@ rescratch repo cat hello.txt
 
 进程监听回环地址，跨机调用由私有 HTTPS 反向代理转发。`RESCRATCH_STORAGE_TOKEN` 对应发布方 `sync`，供 Sync 和普通仓库命令共用。可选的 `RESCRATCH_IMPORT_TOKEN` 对应发布方 `scratch-import`，须与前者不同，回执按发布方隔离。导入方只能访问 `archive.repositories` 列出的仓库，可建仓、读写对象、读取快照，通过成果发布接口更新作品。
 
-`RESCRATCH_READ_TOKEN` 是独立读令牌，可查询状态、下载对象、读取 `sync` 发布方的回执。读令牌与其他已配置令牌必须不同。只配置发布令牌时，同一令牌可用于读取。
+`RESCRATCH_READ_TOKEN` 是独立读令牌，可查询状态、下载对象、读取 `sync` 发布方的回执。读令牌与其他已配置令牌必须不同。发布客户端也可使用发布令牌读取。生产 Web 进程必须单独配置读令牌。
 
 Sync 可以直接查询任何合法作品 ID 的归档状态。作品尚未收录时返回 `exists=false`，需要保存文件时再建仓。
 

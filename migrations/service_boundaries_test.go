@@ -108,6 +108,19 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		t.Fatal(err)
 	}
 
+	t.Run("web sync column access", func(t *testing.T) {
+		tx, err := owner.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("GRANT SELECT(run_id) ON sync.collection_runs TO " + pq.QuoteIdentifier(webRole)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), grants); err == nil || !strings.Contains(err.Error(), "unexpected access for "+webRole+" on sync.collection_runs") {
+			t.Fatalf("expected web grant audit to reject sync column access, got %v", err)
+		}
+	})
 	t.Run("web", func(t *testing.T) {
 		u := dbURL
 		u.User = url.UserPassword(webRole, webPassword)

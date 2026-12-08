@@ -50,9 +50,6 @@ func run(ctx context.Context, args []string) error {
 	if cfg.Web.Fixture == "" {
 		token := os.Getenv(cfg.Archive.ReaderTokenEnv)
 		if token == "" {
-			token = os.Getenv(cfg.Archive.PublisherTokenEnv)
-		}
-		if token == "" {
 			return errors.New("archive reader token is required")
 		}
 		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: http.DefaultClient, BaseURL: cfg.Web.ArchiveURL, Token: token}

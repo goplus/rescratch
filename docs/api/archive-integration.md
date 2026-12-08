@@ -22,8 +22,8 @@ set -euo pipefail
 base=${ARCHIVE_URL:-http://127.0.0.1:8092}
 id=${PROJECT_ID:-84001}
 project="$base/internal/v1/catalog/projects/$id"
-reader=(curl -fsS -H "Authorization: Bearer ${RESCRATCH_READ_TOKEN:-${RESCRATCH_STORAGE_TOKEN:?}}")
-publisher=(curl -fsS -H "Authorization: Bearer ${RESCRATCH_STORAGE_TOKEN:?}")
+reader() { curl -fsS -H @- "$@" <<<"Authorization: Bearer ${RESCRATCH_READ_TOKEN:-${RESCRATCH_STORAGE_TOKEN:?}}"; }
+publisher() { curl -fsS -H @- "$@" <<<"Authorization: Bearer ${RESCRATCH_STORAGE_TOKEN:?}"; }
 ```
 
 ## 查询作品状态并建仓
@@ -31,10 +31,10 @@ publisher=(curl -fsS -H "Authorization: Bearer ${RESCRATCH_STORAGE_TOKEN:?}")
 `sync-state` 即使在作品首次发布前也返回 200。保留 `repoId` 和 `headCommitId`，首次发布时后者为 `null`。对象上传前用返回的仓库名建仓，首次返回 201，仓库已存在返回 200。
 
 ```bash
-"${reader[@]}" "$project/sync-state" > state.json
-repo=$(python -c 'import json; print(json.load(open("state.json"))["repoId"])')
+reader "$project/sync-state" > state.json
+repo=$(python3 -c 'import json; print(json.load(open("state.json"))["repoId"])')
 objects="$base/internal/v1/repos/$repo"
-"${publisher[@]}" -X PUT "$objects"
+publisher -X PUT "$objects"
 ```
 
 ## 检查并上传源码
@@ -44,9 +44,9 @@ objects="$base/internal/v1/repos/$repo"
 ```bash
 printf '%s' '{"targets":[]}' > project.json
 sha=$(sha256sum project.json | cut -d' ' -f1)
-"${publisher[@]}" --json "{\"objects\":[{\"algorithm\":\"sha256\",\"digest\":\"$sha\"}]}" "$objects/objects/check" > check.json
-if python -c 'import json,sys; sys.exit(0 if json.load(open("check.json"))["missing"] else 1)'; then
-  "${publisher[@]}" -X PUT -H 'Content-Type: application/octet-stream' --data-binary @project.json "$objects/objects/$sha"
+publisher --json "{\"objects\":[{\"algorithm\":\"sha256\",\"digest\":\"$sha\"}]}" "$objects/objects/check" > check.json
+if python3 -c 'import json,sys; sys.exit(0 if json.load(open("check.json"))["missing"] else 1)'; then
+  publisher -X PUT -H 'Content-Type: application/octet-stream' --data-binary @project.json "$objects/objects/$sha"
 fi
 ```
 
@@ -55,7 +55,7 @@ fi
 为这次观察保存固定的 `publicationId` 和请求文件。文件清单包含刚上传的源码，`expectedHead` 使用第一步读到的值。首次发布返回 201，回执包含 `versionId`、`commitId` 和 `publicationId`。读回执返回 200。
 
 ```bash
-python - "$id" "$sha" <<'PY'
+python3 - "$id" "$sha" <<'PY'
 import json, os, sys
 state = json.load(open("state.json"))
 file = {"path": "project.json", "sha256": sys.argv[2], "size": os.path.getsize("project.json")}
@@ -69,10 +69,10 @@ with open("publication.json", "w") as output:
     json.dump(publication, output)
 PY
 key="$project/publications/guide-1"
-"${publisher[@]}" -X PUT --json @publication.json "$key" > created.json
-"${reader[@]}" "$key" > receipt.json
+publisher -X PUT --json @publication.json "$key" > created.json
+reader "$key" > receipt.json
 cmp created.json receipt.json
-python -c 'import json; r=json.load(open("receipt.json")); print(r["publicationId"], r["commitId"], r["versionId"])'
+python3 -c 'import json; r=json.load(open("receipt.json")); print(r["publicationId"], r["commitId"], r["versionId"])'
 ```
 
 ## 重试和错误处理
