@@ -79,12 +79,14 @@ func TestCorruptedLegacyDownloads(t *testing.T) {
 	if _, err := objects.Backfill(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
-	migration, err := os.ReadFile("../../../migrations/016_repository_file_reads.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(string(migration)); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"016_repository_file_reads.sql", "017_collection_plan_reason.sql", "018_commit_file_paths.sql"} {
+		migration, err := os.ReadFile("../../../migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(string(migration)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	reader, err := query.New(db)
 	if err != nil {

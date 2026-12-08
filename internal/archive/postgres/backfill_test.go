@@ -254,6 +254,28 @@ func TestBackfillMissingAttachmentCanBeRetried(t *testing.T) {
 	if err != nil || got != (BackfillStats{Mappings: 1}) {
 		t.Fatalf("restored attachment: %+v %v", got, err)
 	}
+	// A later observation has a healthy copy of the same bytes after the mapped file disappears.
+	if err = os.Rename(filepath.Join(dir, "meta"), filepath.Join(dir, "healthy")); err != nil {
+		t.Fatal(err)
+	}
+	var healthy int64
+	if err = db.QueryRow(`INSERT INTO mirror.blobs(blob_kind,hash_algorithm,content_hash,object_key,byte_size,first_seen_at,last_seen_at)
+ VALUES('thumbnail','sha256',$1,'healthy',2,now(),now()) RETURNING blob_id`, sha).Scan(&healthy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO mirror.observations(project_id,result,observed_at,thumbnail_blob_id) VALUES(9,'error',now(),$1)`, healthy); err != nil {
+		t.Fatal(err)
+	}
+	got, err = objects.Backfill(ctx, false)
+	if err != nil || got.Mappings != 1 {
+		t.Fatalf("replace missing copy: %+v %v", got, err)
+	}
+	var mapped, linked int64
+	var digest string
+	if err = db.QueryRow(`SELECT r.blob_id,o.metadata_blob_id,d.digest FROM mirror.repository_objects r JOIN mirror.blob_digests d USING(blob_id)
+ JOIN mirror.observations o ON o.metadata_blob_id IS NOT NULL WHERE r.sha256=$1 AND d.algorithm='md5'`, sha).Scan(&mapped, &linked, &digest); err != nil || mapped != healthy || linked != healthy || digest != fmt.Sprintf("%x", md5.Sum(raw)) {
+		t.Fatalf("mapping=%d attachment=%d md5=%s err=%v", mapped, linked, digest, err)
+	}
 	if _, err = db.Exec(string(migration)); err != nil {
 		t.Fatal(err)
 	}

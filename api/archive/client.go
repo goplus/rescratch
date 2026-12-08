@@ -95,7 +95,7 @@ func (a RepositoryClient) send(ctx context.Context, method, path, contentType, m
 	if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return nil, errors.New("invalid Storage base URL")
 	}
-	if base.Scheme != "https" && !(a.AllowLoopbackHTTP && base.Scheme == "http" && (base.Hostname() == "localhost" || net.ParseIP(base.Hostname()).IsLoopback())) {
+	if base.Scheme != "https" && !(a.AllowLoopbackHTTP && base.Scheme == "http" && (strings.EqualFold(base.Hostname(), "localhost") || net.ParseIP(base.Hostname()).IsLoopback())) {
 		return nil, errors.New("Storage requires HTTPS")
 	}
 	endpoint := strings.TrimRight(base.String(), "/") + path

@@ -52,7 +52,10 @@ func run(ctx context.Context, args []string) error {
 		if token == "" {
 			return errors.New("archive reader token is required")
 		}
-		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: http.DefaultClient, BaseURL: cfg.Web.ArchiveURL, Token: token}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.MaxIdleConnsPerHost = 32
+		defer transport.CloseIdleConnections()
+		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: &http.Client{Transport: transport}, BaseURL: cfg.Web.ArchiveURL, Token: token}
 		reader.Objects = objects
 		if cfg.Web.SyncURL != "" {
 			reports, err := web.NewSyncReports(cfg.Web.SyncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))

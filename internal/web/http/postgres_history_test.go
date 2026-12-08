@@ -158,6 +158,13 @@ func historyDatabase(t *testing.T) (*query.Reader, *sql.Tx) {
 	if _, err := tx.ExecContext(ctx, historyTestSchema); err != nil {
 		t.Fatal(err)
 	}
+	migration, err := os.ReadFile("../../../migrations/018_commit_file_paths.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
 	snapshotFixtureVersions(t, tx)
 	return readerInTx(t, tx), tx
 }
@@ -384,6 +391,10 @@ func TestPostgreSQLFileLookups(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `UPDATE mirror.assets SET blob_id=302 WHERE md5ext=repeat('c',32)||'.png'`); err != nil {
 		t.Fatal(err)
 	}
+	pinned, err := reader.GetVersionAsset(ctx, 100, source.VersionID, strings.Repeat("c", 32)+".png", 0)
+	if err != nil || pinned != asset {
+		t.Fatalf("commit asset changed before a new snapshot: %+v, %v", pinned, err)
+	}
 	snapshotFixtureVersions(t, tx)
 	if asset.SHA256 != fmt.Sprintf("%064x", 201) {
 		t.Fatal("fixed file reference changed")
@@ -419,6 +430,12 @@ func TestPostgreSQLFileLookups(t *testing.T) {
 	}
 	if _, err := reader.GetVersionSource(ctx, 100, source.VersionID, 0); err != nil {
 		t.Fatalf("raw/304 must not load the asset manifest or observation history: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mirror.repository_commits SET files='[]'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVersionSource(ctx, 100, source.VersionID, 0); !errors.Is(err, ErrArchivedObjectLost) {
+		t.Fatalf("re-uploaded object absent from the fixed snapshot: %v", err)
 	}
 }
 

@@ -33,7 +33,7 @@ type ProjectReader interface {
 }
 
 type FileMarker interface {
-	FileStatus(context.Context, string, string, string) (string, error)
+	FileStatus(context.Context, string, string) (string, error)
 }
 type Ports struct {
 	ProjectReader

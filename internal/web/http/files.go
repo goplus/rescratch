@@ -67,7 +67,7 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 		if source.File.CommitID != "" {
 			if s.marker != nil {
 				checkCtx, checkCancel := context.WithTimeout(r.Context(), s.queryTimeout)
-				state, checkErr := s.marker.FileStatus(checkCtx, source.File.RepoID, source.File.CommitID, source.File.Path)
+				state, checkErr := s.marker.FileStatus(checkCtx, source.File.RepoID, source.File.SHA256)
 				checkCancel()
 				if checkErr != nil || state != "verified" {
 					s.readError(w, r, ErrStorageUnavailable)
@@ -179,13 +179,16 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	timer := time.AfterFunc(s.streamIdleTimeout, cancel)
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	timer := time.AfterFunc(s.streamIdleTimeout, func() { cancel(context.DeadlineExceeded) })
 	defer timer.Stop()
 	touch := func() { timer.Reset(s.streamIdleTimeout) }
 	body, err := s.openFile(ctx, ref)
 	if err != nil {
+		if context.Cause(ctx) == context.DeadlineExceeded {
+			err = context.DeadlineExceeded
+		}
 		if ref.ByteSize == 0 && archiveapi.IsUnavailable(err) {
 			slog.Error("empty archived file read failed", "requestId", w.Header().Get("X-Request-ID"), "error", err)
 		}

@@ -12,7 +12,6 @@ import (
 	"io/fs"
 
 	"github.com/goplus/rescratch/internal/archive"
-	api "github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
@@ -80,15 +79,16 @@ type legacyVersion struct {
 	reason          *string
 }
 type backfillProject struct {
-	tx      *sql.Tx
-	objects *Objects
-	id      int64
-	repo    string
-	stats   BackfillStats
+	tx       *sql.Tx
+	objects  *Objects
+	id       int64
+	repo     string
+	verified map[int64]verifiedObject
+	stats    BackfillStats
 }
 
 func (s *Objects) backfillProject(ctx context.Context, id int64, dryRun bool) (BackfillStats, error) {
-	p := backfillProject{id: id, objects: s}
+	p := backfillProject{id: id, objects: s, verified: make(map[int64]verifiedObject)}
 	tx, err := s.snapshots.db.BeginTx(ctx, nil)
 	if err != nil {
 		return p.stats, err
@@ -217,7 +217,7 @@ FROM mirror.blobs WHERE blob_id=$1 FOR UPDATE`, id).Scan(&key, &obj.size, &algo,
 	if encoding != "identity" {
 		return obj, fmt.Errorf("object %d uses unsupported storage encoding %q", id, encoding)
 	}
-	sha, md, err := p.hashObject(ctx, key, obj.size)
+	sha, md, err := p.hashObject(ctx, id, key, obj.size)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		obj.status = "lost"
@@ -259,23 +259,46 @@ FROM mirror.blobs WHERE blob_id=$1 FOR UPDATE`, id).Scan(&key, &obj.size, &algo,
 	if n == 1 {
 		p.stats.Mappings++
 	} else {
-		var otherKey, otherEncoding, otherStatus string
-		var otherSize int64
+		var mapped int64
+		var otherKey, encoding, status string
+		var size int64
 		err = p.tx.QueryRowContext(ctx, `SELECT b.blob_id,object_key,byte_size,storage_encoding,verification_status
- FROM mirror.repository_objects r JOIN mirror.blobs b USING(blob_id) WHERE repo_id=$1 AND sha256=$2 FOR UPDATE OF b`, p.repo, sha).Scan(&obj.id, &otherKey, &otherSize, &otherEncoding, &otherStatus)
+ FROM mirror.repository_objects r JOIN mirror.blobs b USING(blob_id) WHERE repo_id=$1 AND sha256=$2 FOR UPDATE OF r,b`, p.repo, sha).Scan(&mapped, &otherKey, &size, &encoding, &status)
 		if err != nil {
 			return obj, err
 		}
-		if obj.id != id {
-			if otherSize != obj.size || otherEncoding != "identity" || otherStatus != "verified" {
-				return obj, fmt.Errorf("existing mapping for %s is unavailable", sha)
+		if mapped != id {
+			if encoding != "identity" {
+				return obj, fmt.Errorf("object %d uses unsupported storage encoding %q", mapped, encoding)
 			}
-			other, _, err := p.hashObject(ctx, otherKey, otherSize)
-			if err != nil {
-				return obj, err
+			other, _, readErr := p.hashObject(ctx, mapped, otherKey, size)
+			switch {
+			case errors.Is(readErr, fs.ErrNotExist):
+				status = "missing"
+			case errors.Is(readErr, errObjectSize):
+				status = "bad_hash"
+			case readErr != nil:
+				return obj, readErr
+			case other != sha || size != obj.size:
+				status = "bad_hash"
+			default:
+				if status == "verified" {
+					obj.id = mapped
+				}
 			}
-			if other != sha {
-				return obj, fmt.Errorf("existing mapping for %s has different bytes", sha)
+			if obj.id == id {
+				if _, err = p.tx.ExecContext(ctx, `UPDATE mirror.blobs SET verification_status=$2 WHERE blob_id=$1`, mapped, status); err != nil {
+					return obj, err
+				}
+				if _, err = p.tx.ExecContext(ctx, `UPDATE mirror.repository_objects SET blob_id=$3 WHERE repo_id=$1 AND sha256=$2`, p.repo, sha, id); err != nil {
+					return obj, err
+				}
+				if err = p.relinkAttachment(ctx, mapped, id); err != nil {
+					return obj, err
+				}
+				// Preserve MD5 lookup when the canonical copy changes.
+				wantMD5 = md
+				p.stats.Mappings++
 			}
 		}
 	}
@@ -287,7 +310,13 @@ FROM mirror.blobs WHERE blob_id=$1 FOR UPDATE`, id).Scan(&key, &obj.size, &algo,
 	return obj, err
 }
 
-func (p *backfillProject) hashObject(ctx context.Context, key string, size int64) (string, string, error) {
+// Successful reads are reusable while the project transaction holds the blob row lock.
+type verifiedObject struct{ sha, md5 string }
+
+func (p *backfillProject) hashObject(ctx context.Context, id int64, key string, size int64) (string, string, error) {
+	if v, ok := p.verified[id]; ok {
+		return v.sha, v.md5, ctx.Err()
+	}
 	body, err := p.objects.backend.Open(ctx, key, size)
 	if err != nil {
 		return "", "", err
@@ -301,11 +330,13 @@ func (p *backfillProject) hashObject(ctx context.Context, key string, size int64
 	if n != size {
 		return "", "", errObjectSize
 	}
-	return hex.EncodeToString(sha.Sum(nil)), hex.EncodeToString(md.Sum(nil)), ctx.Err()
+	v := verifiedObject{hex.EncodeToString(sha.Sum(nil)), hex.EncodeToString(md.Sum(nil))}
+	p.verified[id] = v
+	return v.sha, v.md5, ctx.Err()
 }
 
 func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
-	files := []api.RepositoryFile{}
+	files := []archive.RepositoryFile{}
 	source, err := p.register(ctx, v.source, v.version, "")
 	if err != nil {
 		return err
@@ -315,7 +346,7 @@ func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
 	}
 	p.countStatus(source.status)
 	if source.status == "ok" {
-		files = append(files, api.RepositoryFile{Path: scratch.SourcePath(v.format), SHA256: source.sha, Size: source.size})
+		files = append(files, archive.RepositoryFile{Path: scratch.SourcePath(v.format), SHA256: source.sha, Size: source.size})
 	}
 	rows, err := p.tx.QueryContext(ctx, `SELECT va.md5ext,va.status,a.blob_id,a.content_sha256 FROM mirror.project_version_assets va
  JOIN mirror.assets a USING(md5ext) WHERE va.project_id=$1 AND va.version_id=$2 ORDER BY va.md5ext`, p.id, v.version)
@@ -348,7 +379,7 @@ func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
 			}
 		}
 		if obj.status == "ok" {
-			files = append(files, api.RepositoryFile{Path: a.name, SHA256: obj.sha, Size: obj.size})
+			files = append(files, archive.RepositoryFile{Path: a.name, SHA256: obj.sha, Size: obj.size})
 		} else {
 			missing++
 		}
@@ -367,7 +398,7 @@ func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
 	if previous != "" && previous != digest {
 		key += ":" + digest
 	}
-	receipt, created, err := commitInTransaction(ctx, p.tx, p.repo, key, SnapshotRequest{Mode: api.CommitModeDetached, Files: files})
+	receipt, created, err := commitInTransaction(ctx, p.tx, p.repo, key, SnapshotRequest{Mode: archive.CommitModeDetached, Files: files})
 	if err != nil {
 		return err
 	}
@@ -419,6 +450,9 @@ func (p *backfillProject) registerAsset(ctx context.Context, a legacyAsset) (leg
 			expected = *a.sha
 		}
 		var err error
+		if !scratch.ValidMD5Ext(a.name) {
+			return obj, fmt.Errorf("invalid legacy asset name %q", a.name)
+		}
 		obj, err = p.register(ctx, *a.id, expected, a.name[:32])
 		if err != nil {
 			return obj, err

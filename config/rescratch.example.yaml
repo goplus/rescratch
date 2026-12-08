@@ -54,8 +54,8 @@ archive:
 web:
   listen: 127.0.0.1:8080
   admin_token_env: RESCRATCH_ADMIN_TOKEN
-  # 读取采集报告需设置 RESCRATCH_SYNC_READ_TOKEN，仅浏览作品时可留空。
   archive_url: http://127.0.0.1:8092
+  # 启用采集报告时设置 RESCRATCH_SYNC_READ_TOKEN。仅浏览作品时将 sync_url 设为 ""。
   sync_url: http://127.0.0.1:8091
   fixture: ""
 

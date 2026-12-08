@@ -8,7 +8,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     mirror.projects, mirror.assets, mirror.project_versions, mirror.project_version_assets,
     mirror.observations, mirror.version_history, mirror.project_attribute_history,
     mirror.project_metric_history, mirror.raw_metadata_snapshots, mirror.catalog_publication_operations,
-    mirror.repositories, mirror.repository_commits, mirror.repository_objects, mirror.blobs,
+    mirror.repositories, mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs,
     mirror.blob_digests TO rescratch_git;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO rescratch_git;
 
@@ -18,7 +18,7 @@ GRANT SELECT ON
     mirror.projects, mirror.assets, mirror.project_versions, mirror.project_version_assets,
     mirror.observations, mirror.version_history, mirror.project_attribute_history,
     mirror.project_metric_history, mirror.raw_metadata_snapshots,
-    mirror.repository_commits, mirror.repository_objects, mirror.blobs TO rescratch_web;
+    mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs TO rescratch_web;
 
 -- 已有库可能给 PUBLIC 或账号继承的角色授权。部署时发现越权应回滚整份授权。
 DO $$
@@ -45,7 +45,7 @@ BEGIN
         OR ((n.nspname = 'sync' OR c.relname NOT IN (
             'projects', 'assets', 'project_versions', 'project_version_assets', 'observations',
             'version_history', 'project_attribute_history', 'project_metric_history', 'raw_metadata_snapshots',
-            'repository_commits', 'repository_objects', 'blobs'))
+            'repository_commits', 'commit_file_paths', 'repository_objects', 'blobs'))
           AND has_any_column_privilege('rescratch_web', c.oid, 'SELECT')))
     LIMIT 1;
     IF FOUND THEN

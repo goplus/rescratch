@@ -237,3 +237,21 @@ func TestFileRequestsUseNarrowLookupsAndPrivateCaching(t *testing.T) {
 		t.Fatal("fixture history routes remain registered with 503")
 	}
 }
+
+func TestArchiveOpenIdleTimeout(t *testing.T) {
+	reader, _ := testExportReader(t)
+	blobs := objectReaderFunc(func(ctx context.Context, _ string) (io.ReadCloser, int64, error) {
+		<-ctx.Done()
+		return nil, 0, ctx.Err()
+	})
+	h, err := testHandler(reader, false, testBlobReader(blobs), func(s *server) { s.streamIdleTimeout = 10 * time.Millisecond })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/api/v1/projects/100/versions/" + reader.snapshot.Detail.Version.VersionID + "/raw",
+		"/api/v1/projects/1000/versions/" + reader.plan.Manifest.VersionID + "/export",
+	} {
+		assertError(t, request(t, h, "GET", path), 503, "SERVICE_UNAVAILABLE")
+	}
+}

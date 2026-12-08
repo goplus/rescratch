@@ -85,9 +85,9 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	streamCtx, stop := context.WithCancel(r.Context())
-	defer stop()
-	timer := time.AfterFunc(s.streamIdleTimeout, stop)
+	streamCtx, stop := context.WithCancelCause(r.Context())
+	defer stop(nil)
+	timer := time.AfterFunc(s.streamIdleTimeout, func() { stop(context.DeadlineExceeded) })
 	defer timer.Stop()
 	touch := func() { timer.Reset(s.streamIdleTimeout) }
 	output := &exportResponseWriter{ResponseWriter: w}
@@ -111,6 +111,9 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if output.started {
 			panic(http.ErrAbortHandler)
+		}
+		if context.Cause(streamCtx) == context.DeadlineExceeded {
+			err = context.DeadlineExceeded
 		}
 		w.Header().Del("Content-Disposition")
 		s.readError(w, r, err)

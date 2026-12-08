@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,8 +133,10 @@ func validateScalars(data []byte) error {
 	if err := yaml.Unmarshal(data, &sections); err != nil {
 		return errors.New("decode configuration: invalid mapping")
 	}
-	for section, fields := range sections {
-		for key, value := range fields {
+	for _, section := range slices.Sorted(maps.Keys(sections)) {
+		fields := sections[section]
+		for _, key := range slices.Sorted(maps.Keys(fields)) {
+			value := fields[key]
 			if value.ShortTag() == "!!null" {
 				return fmt.Errorf("%s.%s must not be null", section, key)
 			}

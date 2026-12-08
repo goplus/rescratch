@@ -502,7 +502,7 @@ WHERE v.project_id=$1 AND v.version_id=$2 AND h.history_id=$3`, sampleProject, p
 }
 
 func TestWriteObservationRequiresTransaction(t *testing.T) {
-	err := NewCatalog(nil, nil).writeObservation(t.Context(), 1, "sync", "key", archive.ProjectPublication{}, &archive.PublicationReceipt{})
+	err := NewCatalog(nil, nil).writeObservation(t.Context(), 1, "sync", "key", archive.ProjectPublication{}, nil, &archive.PublicationReceipt{})
 	if err == nil {
 		t.Fatal("unscoped observation write succeeded")
 	}

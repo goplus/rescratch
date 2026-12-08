@@ -17,7 +17,10 @@ func NewHandler(service projectService, objects objectService, token, importToke
 }
 
 func NewHandlerWithReader(service projectService, objects objectService, token, importToken, readToken string, repos []string) (http.Handler, error) {
-	if err := ValidateHandlerConfig(token, repos); err != nil {
+	if err := validateToken("archive.publisher_token_env", token); err != nil {
+		return nil, err
+	}
+	if err := validateRepositories(repos); err != nil {
 		return nil, err
 	}
 	const importer = "scratch-import"
@@ -26,7 +29,7 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 		if token == importToken {
 			return nil, fmt.Errorf("%w: publisher tokens must differ", archive.ErrInvalidArgument)
 		}
-		if err := ValidateHandlerConfig(importToken, repos); err != nil {
+		if err := validateToken("archive.importer_token_env", importToken); err != nil {
 			return nil, err
 		}
 		credentials[importer] = importToken
@@ -35,7 +38,7 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 		if readToken == token || readToken == importToken {
 			return nil, fmt.Errorf("%w: reader and publisher tokens must differ", archive.ErrInvalidArgument)
 		}
-		if err := ValidateHandlerConfig(readToken, repos); err != nil {
+		if err := validateToken("archive.reader_token_env", readToken); err != nil {
 			return nil, err
 		}
 		credentials["reader"] = readToken
@@ -64,10 +67,14 @@ const InternalPrefix = "/internal/v1/repos/"
 const objectIdleTimeout = 30 * time.Second
 const jsonRequestTimeout = 10 * time.Second
 
-func ValidateHandlerConfig(token string, repositories []string) error {
+func validateToken(field, token string) error {
 	if token == "" || strings.ContainsAny(token, " \r\n\t") {
-		return fmt.Errorf("%w: RESCRATCH_STORAGE_TOKEN must be set and contain no whitespace", archive.ErrInvalidArgument)
+		return fmt.Errorf("%w: token configured by %s must be set and contain no whitespace", archive.ErrInvalidArgument, field)
 	}
+	return nil
+}
+
+func validateRepositories(repositories []string) error {
 	for _, repoID := range repositories {
 		if !archive.ValidIdentifier(repoID) {
 			return fmt.Errorf("%w: invalid repository ID %q in archive.repositories", archive.ErrInvalidArgument, repoID)
@@ -77,7 +84,10 @@ func ValidateHandlerConfig(token string, repositories []string) error {
 }
 
 func NewStorageHandler(objects objectService, token string, repositories []string) (http.Handler, error) {
-	if err := ValidateHandlerConfig(token, repositories); err != nil {
+	if err := validateRepositories(repositories); err != nil {
+		return nil, err
+	}
+	if err := validateToken("archive.publisher_token_env", token); err != nil {
 		return nil, err
 	}
 	if len(repositories) == 0 {

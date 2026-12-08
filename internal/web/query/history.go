@@ -196,6 +196,7 @@ func (s *Reader) CheckHistory(ctx context.Context) error {
  JOIN mirror.project_version_assets va ON va.project_id=v.project_id AND va.version_id=v.version_id
  JOIN mirror.assets asset ON asset.md5ext=va.md5ext
  JOIN mirror.repository_commits c ON (c.repo_id,c.commit_id)=(v.repo_id,v.commit_id)
+ JOIN mirror.commit_file_paths paths ON (paths.repo_id,paths.commit_id,paths.path)=(v.repo_id,v.commit_id,va.md5ext)
  JOIN mirror.repository_objects r ON r.repo_id=v.repo_id AND r.sha256=asset.content_sha256
  JOIN mirror.blobs b ON b.blob_id=r.blob_id
  WHERE false`

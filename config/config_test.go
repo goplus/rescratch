@@ -131,7 +131,7 @@ func TestArchiveURL(t *testing.T) {
 		valid bool
 	}{
 		{"https://[", false}, {"127.0.0.1:8092", false}, {"https:///archive", false}, {"ftp://archive.example", false},
-		{"http://localhost:8080", false}, {"http://127.0.0.1:8092", true}, {"http://archive.example", false}, {"https://archive.example", true},
+		{"http://localhost:8080", false}, {"http://LOCALHOST:8092", true}, {"http://127.0.0.1:8092", true}, {"http://archive.example", false}, {"https://archive.example", true},
 	} {
 		t.Run(tc.url, func(t *testing.T) {
 			cfg := Default()

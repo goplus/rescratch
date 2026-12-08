@@ -112,26 +112,26 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 	if project.RepoID != nil && *project.RepoID != p.RepoID {
 		return publicationResult{}, false, archive.ErrInvalidArgument
 	}
-	if err == nil || p.Metadata != nil {
-		if err = scoped.writeObservation(ctx, id, publisher, key, p, &receipt); err != nil {
-			return publicationResult{}, false, err
-		}
-	}
-	raw, err := json.Marshal(receipt)
-	if err != nil {
-		return publicationResult{}, false, err
-	}
 	var runID *uuid.UUID
 	var provenance archive.Provenance
 	if p.Provenance != nil {
 		provenance = *p.Provenance
 	}
 	if provenance.RunID != nil {
-		id, err := uuid.Parse(*provenance.RunID)
+		parsed, err := uuid.Parse(*provenance.RunID)
 		if err != nil {
 			return publicationResult{}, false, ErrInvalidArgument
 		}
-		runID = &id
+		runID = &parsed
+	}
+	if err == nil || p.Metadata != nil {
+		if err = scoped.writeObservation(ctx, id, publisher, key, p, runID, &receipt); err != nil {
+			return publicationResult{}, false, err
+		}
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		return publicationResult{}, false, err
 	}
 	err = scoped.RecordPublication(ctx, archive.PublicationRecord{Key: pub.Key, ProjectID: id, Digest: pub.Digest, Receipt: archive.Receipt(raw), SourceRunID: (*[16]byte)(runID), SourceTaskID: provenance.TaskID, ObservationID: receipt.ObservationID, PublishedAt: receipt.PublishedAt})
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 	return publicationResult{receipt: receipt, raw: archive.Receipt(raw)}, true, nil
 }
 
-func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p archive.ProjectPublication, r *archive.PublicationReceipt) error {
+func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p archive.ProjectPublication, runID *uuid.UUID, r *archive.PublicationReceipt) error {
 	if s.tx == nil {
 		return errors.New("writeObservation requires a scoped transaction")
 	}
@@ -185,23 +185,13 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 		r.MissingAssets = missing
 		r.FilesComplete = new(len(missing) == 0)
 	}
-	var run *uuid.UUID
-	if p.Provenance != nil {
-		if p.Provenance.RunID != nil {
-			id, err := uuid.Parse(*p.Provenance.RunID)
-			if err != nil {
-				return ErrInvalidArgument
-			}
-			run = &id
-		}
-	}
 	var summary archive.RequestSummary
 	if p.RequestSummary != nil {
 		summary = *p.RequestSummary
 	}
 	statusAtCollection := archivebase.ObservationCollectionStatus(p.Status)
 	observation, err := s.Observe(ctx, archive.Observation{
-		ProjectID: id, RunID: (*[16]byte)(run), ObservedAt: p.ObservedAt, Result: p.Result, RawMetadata: p.RawMetadata, Source: source, VersionID: r.VersionID, UpstreamModifiedAt: modified,
+		ProjectID: id, RunID: (*[16]byte)(runID), ObservedAt: p.ObservedAt, Result: p.Result, RawMetadata: p.RawMetadata, Source: source, VersionID: r.VersionID, UpstreamModifiedAt: modified,
 		RequestCount: summary.RequestCount, ResponseBytes: summary.ResponseBytes, DurationMS: summary.DurationMS, ErrorCode: &p.ErrorCode, RepoID: &p.RepoID, CommitID: r.CommitID, CollectionStatus: &statusAtCollection, MissingAssets: &missing, Attributes: meta, Metrics: metrics, Thumbnail: p.Thumbnail, PublisherID: &publisher, PublicationID: &key,
 	})
 	if err != nil {

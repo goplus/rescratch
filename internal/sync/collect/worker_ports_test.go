@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
+	"github.com/goplus/rescratch/internal/sync/plan"
 	"github.com/goplus/rescratch/internal/sync/upstream"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -203,9 +204,18 @@ func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 		KeepPendingSource: true,
 	}
 	worker := newTestWorker(db, scratch, archive, remote)
+	result.Reason = plan.ReasonAssetGap
+	if _, err := db.Exec("UPDATE sync.collection_run_results SET status='collecting',last_failure_reason='HTTP_503' WHERE run_id=$1 AND project_id=$2", run, workerProject); err != nil {
+		t.Fatal(err)
+	}
 	if err := worker.publish(t.Context(), run, workerProject, result); err != nil {
 		t.Fatal(err)
 	}
+	var decision, failure string
+	if err := db.QueryRow("SELECT plan_reason,last_failure_reason FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2", run, workerProject).Scan(&decision, &failure); err != nil || decision != "ASSET_GAP" || failure != "HTTP_503" {
+		t.Fatalf("decision=%q failure=%q err=%v", decision, failure, err)
+	}
+
 	var status, code, localMissing, pendingSource string
 	var receiptMissingCount int
 	var hasPlan bool
