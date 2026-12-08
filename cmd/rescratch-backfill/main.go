@@ -72,6 +72,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer backend.Close()
 	stats, err := postgres.NewObjects(postgres.NewSnapshots(db), backend).Backfill(ctx, *dry)
-	fmt.Fprintf(out, "dry_run=%t new_commits=%d new_mappings=%d lost=%d bad_hash=%d\n", *dry, stats.Versions, stats.Mappings, stats.Lost, stats.BadHash)
+	fmt.Fprintf(out, "dry_run=%t new_commits=%d new_mappings=%d lost=%d bad_hash=%d\n", *dry, stats.Commits, stats.Mappings, stats.Lost, stats.BadHash)
 	return err
 }

@@ -17,7 +17,7 @@ import (
 )
 
 // BackfillStats counts newly created commits and mappings, and unavailable files encountered.
-type BackfillStats struct{ Versions, Mappings, Lost, BadHash int }
+type BackfillStats struct{ Commits, Mappings, Lost, BadHash int }
 
 // Include history-only attachments even when the project has no successful version.
 const attachmentRefs = `
@@ -35,8 +35,10 @@ SELECT DISTINCT project_id FROM (
  SELECT v.project_id FROM mirror.project_versions v
  LEFT JOIN mirror.repository_commits c USING (repo_id,commit_id)
  WHERE v.commit_id IS NULL OR c.operation_id LIKE 'legacy-backfill:%'
+ UNION ALL SELECT va.project_id FROM mirror.project_version_assets va JOIN mirror.assets a USING(md5ext)
+ JOIN mirror.blobs b USING(blob_id) WHERE a.content_sha256 IS NULL AND b.hash_algorithm='md5'
  UNION ALL SELECT a.project_id FROM (`+attachmentRefs+`) a JOIN mirror.projects p USING(project_id)
- WHERE NOT EXISTS(SELECT 1 FROM mirror.repository_objects r WHERE r.repo_id=p.repo_id AND r.blob_id=a.id)
+ WHERE NOT EXISTS(SELECT 1 FROM mirror.repository_objects r WHERE r.repo_id=coalesce(p.repo_id,'scratch-'||p.project_id) AND r.blob_id=a.id)
 ) candidates ORDER BY project_id`)
 	if err != nil {
 		return stats, err
@@ -50,7 +52,7 @@ SELECT DISTINCT project_id FROM (
 		if err != nil {
 			return stats, fmt.Errorf("project %d: %w", id, err)
 		}
-		stats.Versions += delta.Versions
+		stats.Commits += delta.Commits
 		stats.Mappings += delta.Mappings
 		stats.Lost += delta.Lost
 		stats.BadHash += delta.BadHash
@@ -128,6 +130,28 @@ ORDER BY (v.version_id=p.current_version_id) DESC NULLS LAST,v.first_seen_at DES
 			return p.stats, fmt.Errorf("version %s: %w", v.version, err)
 		}
 	}
+	// A shared MD5 asset may only occur in a version already published by Sync.
+	// Fill its object identity without replacing that version's immutable commit.
+	rows, err = tx.QueryContext(ctx, `SELECT DISTINCT a.md5ext,a.status,a.blob_id,a.content_sha256 FROM mirror.project_version_assets va
+ JOIN mirror.assets a USING(md5ext) JOIN mirror.blobs b USING(blob_id)
+ JOIN mirror.project_versions v USING(project_id,version_id)
+ JOIN mirror.repository_commits c ON (c.repo_id,c.commit_id)=(v.repo_id,v.commit_id)
+ WHERE va.project_id=$1 AND a.content_sha256 IS NULL AND b.hash_algorithm='md5' AND c.operation_id NOT LIKE 'legacy-backfill:%'
+ ORDER BY a.md5ext`, id)
+	if err != nil {
+		return p.stats, err
+	}
+	assets, err := scanLegacyAssets(rows)
+	if err != nil {
+		return p.stats, err
+	}
+	for _, a := range assets {
+		o, err := p.registerAsset(ctx, a)
+		if err != nil {
+			return p.stats, err
+		}
+		p.countStatus(o.status)
+	}
 	rows, err = tx.QueryContext(ctx, `SELECT id FROM (`+attachmentRefs+`) a WHERE project_id=$1 AND NOT EXISTS
  (SELECT 1 FROM mirror.repository_objects WHERE repo_id=$2 AND blob_id=a.id) ORDER BY id`, id, p.repo)
 	if err != nil {
@@ -143,7 +167,8 @@ ORDER BY (v.version_id=p.current_version_id) DESC NULLS LAST,v.first_seen_at DES
 			return p.stats, err
 		}
 		if obj.status != "ok" {
-			return p.stats, fmt.Errorf("attachment %d is %s; restore the attachment before migration", ref, obj.status)
+			p.countStatus(obj.status)
+			continue // The migration guard requires this attachment to be restored.
 		}
 		if ref != obj.id {
 			if err = p.relinkAttachment(ctx, ref, obj.id); err != nil {
@@ -254,7 +279,8 @@ FROM mirror.blobs WHERE blob_id=$1 FOR UPDATE`, id).Scan(&key, &obj.size, &algo,
 	}
 	if wantMD5 != "" {
 		_, err = p.tx.ExecContext(ctx, `INSERT INTO mirror.blob_digests(blob_id,algorithm,digest,verified_at)
- VALUES($1,'md5',$2,now()) ON CONFLICT DO NOTHING`, obj.id, md)
+ VALUES($1,'md5',$2,now()) ON CONFLICT (blob_id,algorithm) DO UPDATE
+ SET digest=excluded.digest,verified_at=excluded.verified_at WHERE mirror.blob_digests.digest<>excluded.digest`, obj.id, md)
 	}
 	return obj, err
 }
@@ -294,58 +320,35 @@ func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
 	if err != nil {
 		return err
 	}
-	type asset struct {
-		name, status string
-		id           *int64
-		sha          *string
-	}
-	var assets []asset
-	for rows.Next() {
-		var a asset
-		if err := rows.Scan(&a.name, &a.status, &a.id, &a.sha); err != nil {
-			rows.Close()
-			return err
-		}
-		assets = append(assets, a)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
+	assets, err := scanLegacyAssets(rows)
+	if err != nil {
 		return err
 	}
 	missing := 0
 	for _, a := range assets {
+		if a.id == nil && a.status == "missing" {
+			missing++
+			continue
+		}
+		obj, err := p.registerAsset(ctx, a)
+		if err != nil {
+			return err
+		}
+		p.countStatus(obj.status)
+		// A global copy can become available after this version recorded a missing file.
 		if a.status == "missing" {
 			missing++
 			continue
 		}
-		obj := legacyObject{status: "lost"}
-		if a.id != nil {
-			var expected string
-			if a.sha != nil {
-				expected = *a.sha
-			}
-			obj, err = p.register(ctx, *a.id, expected, a.name[:32])
-			if err != nil {
-				return err
-			}
-		}
-		p.countStatus(obj.status)
 		if a.status != obj.status {
 			if _, err = p.tx.ExecContext(ctx, `UPDATE mirror.project_version_assets SET status=$4 WHERE project_id=$1 AND version_id=$2 AND md5ext=$3`, p.id, v.version, a.name, obj.status); err != nil {
 				return err
 			}
 		}
-		state := obj.status
-		if state == "ok" {
-			state = "verified"
+		if obj.status == "ok" {
 			files = append(files, api.RepositoryFile{Path: a.name, SHA256: obj.sha, Size: obj.size})
 		} else {
 			missing++
-		}
-		_, err = p.tx.ExecContext(ctx, `UPDATE mirror.assets SET status=$2,content_sha256=coalesce(nullif($3,''),content_sha256)
-WHERE md5ext=$1 AND (status<>$2 OR ($3<>'' AND content_sha256 IS DISTINCT FROM $3))`, a.name, state, obj.sha)
-		if err != nil {
-			return err
 		}
 	}
 	key := "legacy-backfill:" + v.version
@@ -367,7 +370,7 @@ WHERE md5ext=$1 AND (status<>$2 OR ($3<>'' AND content_sha256 IS DISTINCT FROM $
 		return err
 	}
 	if created {
-		p.stats.Versions++
+		p.stats.Commits++
 	}
 	complete := missing == 0 && source.status == "ok"
 	_, err = p.tx.ExecContext(ctx, `UPDATE mirror.project_versions SET repo_id=$3,commit_id=$4,missing_asset_count=$5,complete=$6
@@ -377,6 +380,47 @@ WHERE project_id=$1 AND version_id=$2 AND (repo_id,commit_id,missing_asset_count
 	}
 	_, err = p.tx.ExecContext(ctx, `UPDATE mirror.repositories SET main_commit_id=$2 WHERE repo_id=$1 AND main_commit_id IS NULL`, p.repo, receipt.CommitID)
 	return err
+}
+
+type legacyAsset struct {
+	name, status string
+	id           *int64
+	sha          *string
+}
+
+func scanLegacyAssets(rows *sql.Rows) ([]legacyAsset, error) {
+	defer rows.Close()
+	var assets []legacyAsset
+	for rows.Next() {
+		var a legacyAsset
+		if err := rows.Scan(&a.name, &a.status, &a.id, &a.sha); err != nil {
+			return nil, err
+		}
+		assets = append(assets, a)
+	}
+	return assets, rows.Err()
+}
+
+func (p *backfillProject) registerAsset(ctx context.Context, a legacyAsset) (legacyObject, error) {
+	obj := legacyObject{status: "lost"}
+	if a.id != nil {
+		var expected string
+		if a.sha != nil {
+			expected = *a.sha
+		}
+		var err error
+		obj, err = p.register(ctx, *a.id, expected, a.name[:32])
+		if err != nil {
+			return obj, err
+		}
+	}
+	state := obj.status
+	if state == "ok" {
+		state = "verified"
+	}
+	_, err := p.tx.ExecContext(ctx, `UPDATE mirror.assets SET status=$2,content_sha256=coalesce(nullif($3,''),content_sha256)
+ WHERE md5ext=$1 AND (status<>$2 OR ($3<>'' AND content_sha256 IS DISTINCT FROM $3))`, a.name, state, obj.sha)
+	return obj, err
 }
 
 func (p *backfillProject) countStatus(status string) {
