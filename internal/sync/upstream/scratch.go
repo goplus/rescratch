@@ -24,17 +24,16 @@ type RequestGate interface {
 }
 
 type Scratch struct {
-	UserAgent                                                  string
-	Client                                                     *http.Client
-	Gate                                                       RequestGate
-	Audit                                                      func(context.Context, RequestAttempt) error
-	RecordThrottle                                             func(context.Context, uuid.UUID, ControlEvent) error
-	Attempts                                                   int32
-	Backoff                                                    time.Duration
-	MaxBytes                                                   int64
-	MetadataURL, ProjectURL, AssetURL, BackupURL, ThumbnailURL string
-	ProjectHost                                                string
-	ObservePause                                               func(time.Time)
+	UserAgent      string
+	Client         *http.Client
+	Gate           RequestGate
+	Audit          func(context.Context, RequestAttempt) error
+	RecordThrottle func(context.Context, uuid.UUID, ControlEvent) error
+	Attempts       int32
+	Backoff        time.Duration
+	MaxBytes       int64
+	Endpoints      Endpoints
+	ObservePause   func(time.Time)
 }
 
 const maxRetryAfter = 24 * time.Hour
@@ -57,12 +56,6 @@ type RequestKey struct {
 	Project int64
 }
 
-type Response struct {
-	Status int
-	Body   []byte
-	Code   string
-}
-
 // upstreamFailure 表示上游临时故障（连接断开、超时、5xx），只影响当前作品并按任务重试。
 type Failure struct {
 	Code string
@@ -72,18 +65,9 @@ func (e *Failure) Error() string {
 	return "scratch upstream transient failure: " + e.Code
 }
 
-// transientFailure 取出上游临时故障；明确的客户端结论返回 nil，仍按原规则结算。
-func (out Response) TransientFailure() *Failure {
-	switch {
-	case out.Code == "UPSTREAM_NETWORK_ERROR", strings.HasPrefix(out.Code, "UPSTREAM_HTTP_5"):
-		return &Failure{Code: out.Code}
-	}
-	return nil
-}
-
-func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.EndpointKind, target, address string, check func([]byte) string) (Response, error) {
+func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.EndpointKind, target, address string, check func([]byte) Verdict) (Result, error) {
 	if s.Client == nil || s.Gate == nil || s.Audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
-		return Response{}, errors.New("invalid Scratch request configuration")
+		return Result{}, errors.New("invalid Scratch request configuration")
 	}
 	client := *s.Client
 	// 禁止自动重定向，每一次实际尝试都必须经过限速和审计。
@@ -91,7 +75,7 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 	for retry := int32(0); retry < s.Attempts; retry++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 		if err != nil {
-			return Response{}, errors.New("invalid Scratch endpoint")
+			return Result{}, errors.New("invalid Scratch endpoint")
 		}
 		if s.UserAgent != "" {
 			req.Header.Set("User-Agent", s.UserAgent)
@@ -100,7 +84,7 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 		err = s.Gate.Wait(ctx)
 		endGate()
 		if err != nil {
-			return Response{}, err
+			return Result{}, err
 		}
 		start := time.Now()
 		var firstByte atomic.Pointer[int64]
@@ -109,7 +93,7 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 			firstByte.Store(&ms)
 		}}))
 		resp, requestErr := client.Do(req)
-		out := Response{Code: "UPSTREAM_NETWORK_ERROR"}
+		out := Result{}
 		a := RequestAttempt{RunID: key.Run, ProjectID: key.Project, EndpointKind: endpoint,
 			TargetIdentifier: target, RequestedAt: start.UTC(), RetryNumber: retry}
 		var delay time.Duration
@@ -126,23 +110,19 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 			}
 			switch {
 			case err != nil:
-				out.Code = "UPSTREAM_NETWORK_ERROR"
+				out.readFailed = true
 			case size > s.MaxBytes:
-				out.Code = "UPSTREAM_RESPONSE_TOO_LARGE"
-			case out.Status != http.StatusOK:
-				out.Code = fmt.Sprintf("UPSTREAM_HTTP_%d", out.Status)
-			default:
-				out.Code = ""
-				if check != nil {
-					out.Code = check(out.Body)
-				}
+				out.Verdict = VerdictTooLarge
+			case out.Status == http.StatusOK && check != nil:
+				out.Verdict = check(out.Body)
 			}
 		}
 		a.FirstByteMS = firstByte.Load()
 		a.DurationMS = time.Since(start).Milliseconds()
-		a.Succeeded = out.Code == ""
+		a.Succeeded = out.OK()
 		if !a.Succeeded {
-			a.ErrorCode = &out.Code
+			code := out.errorCode()
+			a.ErrorCode = &code
 		}
 		event := s.Gate.Observe(a, delay)
 		var pause *RetryAfterError
@@ -159,13 +139,13 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 		}
 		cancel()
 		if err != nil {
-			return Response{}, fmt.Errorf("record Scratch request audit: %w", err)
+			return Result{}, fmt.Errorf("record Scratch request audit: %w", err)
 		}
 		if err = ctx.Err(); err != nil {
-			return Response{}, err
+			return Result{}, err
 		}
 		if pause != nil {
-			return Response{}, pause
+			return Result{}, pause
 		}
 		if a.Succeeded || retry+1 == s.Attempts || out.Status == http.StatusForbidden ||
 			(out.Status == http.StatusNotFound && endpoint == archiveapi.EndpointMetadata) {
@@ -177,7 +157,7 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 		case <-ctx.Done():
 			timer.Stop()
 			endRetry()
-			return Response{}, ctx.Err()
+			return Result{}, ctx.Err()
 		case <-timer.C:
 			endRetry()
 		}
@@ -202,30 +182,30 @@ func (s Scratch) Metadata(ctx context.Context, key RequestKey) (*CheckedScratchM
 	var Metadata *CheckedScratchMetadata
 	var public bool
 	id := strconv.FormatInt(key.Project, 10)
-	out, err := s.Get(ctx, key, archiveapi.EndpointMetadata, "project:"+id, strings.TrimRight(s.MetadataURL, "/")+"/"+id, func(data []byte) string {
+	out, err := s.Get(ctx, key, archiveapi.EndpointMetadata, "project:"+id, strings.TrimRight(s.Endpoints.Metadata, "/")+"/"+id, func(data []byte) Verdict {
 		var wire struct {
 			MetadataSnapshot
 			Token string `json:"project_token"`
 		}
 		if json.Unmarshal(data, &wire) != nil || wire.ID != key.Project || wire.Public == nil {
-			return "INVALID_METADATA"
+			return VerdictInvalidMetadata
 		}
 		public = *wire.Public
 		// 只保存采集需要的字段。令牌、头像和未识别字段不会进入发布数据。
 		Snapshot, err := json.Marshal(wire.MetadataSnapshot)
 		if err != nil {
-			return "INVALID_METADATA"
+			return VerdictInvalidMetadata
 		}
 		Metadata = &CheckedScratchMetadata{wire.ID, time.Now().UTC(), wire.History.Modified, Snapshot, wire.Token}
-		return ""
+		return VerdictOK
 	})
 	if err != nil {
 		return nil, "", err
 	}
-	if out.Status == http.StatusNotFound || (out.Code == "" && !public) {
+	if out.Status == http.StatusNotFound || (out.OK() && !public) {
 		return nil, archiveapi.CollectionResultInaccessible, nil
 	}
-	if out.Code != "" {
+	if !out.OK() {
 		if transient := out.TransientFailure(); transient != nil {
 			return nil, "", transient
 		}
@@ -234,24 +214,24 @@ func (s Scratch) Metadata(ctx context.Context, key RequestKey) (*CheckedScratchM
 	return Metadata, "", nil
 }
 
-func (s Scratch) Project(ctx context.Context, key RequestKey, metadata *CheckedScratchMetadata) (Response, error) {
-	base, err := url.Parse(s.ProjectURL)
-	host := s.ProjectHost
+func (s Scratch) Project(ctx context.Context, key RequestKey, metadata *CheckedScratchMetadata) (Result, error) {
+	base, err := url.Parse(s.Endpoints.Project)
+	host := s.Endpoints.ProjectHost
 	if host == "" {
 		host = "projects.scratch.mit.edu"
 	}
 	if err != nil || base.Scheme != "https" || !strings.EqualFold(base.Hostname(), host) ||
 		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
-		return Response{}, errors.New("invalid Scratch project endpoint: expected HTTPS on the trusted project host")
+		return Result{}, errors.New("invalid Scratch project endpoint: expected HTTPS on the trusted project host")
 	}
 	id := strconv.FormatInt(key.Project, 10)
 	endpoint := base.JoinPath(id)
 	endpoint.RawQuery = url.Values{"token": {metadata.Token}}.Encode()
-	return s.Get(ctx, key, archiveapi.EndpointProjectFile, "project:"+id, endpoint.String(), func(data []byte) string {
+	return s.Get(ctx, key, archiveapi.EndpointProjectFile, "project:"+id, endpoint.String(), func(data []byte) Verdict {
 		if len(data) == 0 {
-			return "EMPTY_PROJECT_FILE"
+			return VerdictEmpty
 		}
-		return ""
+		return VerdictOK
 	})
 }
 

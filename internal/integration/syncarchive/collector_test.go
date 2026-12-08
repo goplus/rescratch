@@ -84,8 +84,8 @@ func TestCollectorWithStorage(t *testing.T) {
 	var result collect.Result
 	collector := collect.Collector{
 		Scratch: upstream.Scratch{
-			Client: fixtureServer.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, ProjectHost: "127.0.0.1",
-			MetadataURL: fixtureServer.URL + "/metadata", ProjectURL: fixtureServer.URL + "/project", AssetURL: fixtureServer.URL + "/asset",
+			Client: fixtureServer.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1",
+				Metadata: fixtureServer.URL + "/metadata", Project: fixtureServer.URL + "/project", Asset: fixtureServer.URL + "/asset"},
 			Audit: func(_ context.Context, attempt upstream.RequestAttempt) error {
 				if attempt.EndpointKind == archiveapi.EndpointAsset {
 					assetRequests++

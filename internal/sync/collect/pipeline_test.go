@@ -46,9 +46,7 @@ func pipelineCollector(t *testing.T, db *sql.DB, fixtureServer *httptest.Server,
 	}
 	return Collector{
 		Scratch: upstream.Scratch{Client: fixtureServer.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20,
-			MetadataURL: fixtureServer.URL + "/metadata", ProjectURL: fixtureServer.URL + "/project",
-			AssetURL: fixtureServer.URL + "/asset", BackupURL: fixtureServer.URL + "/backup", ThumbnailURL: fixtureServer.URL + "/thumbnail",
-			ProjectHost: "127.0.0.1", Audit: func(context.Context, upstream.RequestAttempt) error { return nil }},
+			Endpoints: (upstream.Endpoints{}).ForFixture(fixtureServer.URL), Audit: func(context.Context, upstream.RequestAttempt) error { return nil }},
 		Archive: archive, MetadataTTL: time.Minute,
 		State: func(_ context.Context, id int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("thumb")), ThumbnailModified: &modified}, nil

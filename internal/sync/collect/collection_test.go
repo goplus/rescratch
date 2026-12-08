@@ -325,9 +325,7 @@ func TestCollectorOffline(t *testing.T) {
 			gate := &testGate{}
 			collector := Collector{
 				Scratch: upstream.Scratch{Client: server.Client(), Gate: gate, Attempts: 2, MaxBytes: 1 << 20,
-					MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
-					ProjectHost: "127.0.0.1",
-					BackupURL:   server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
+					Endpoints: (upstream.Endpoints{}).ForFixture(server.URL),
 					Audit: func(_ context.Context, a upstream.RequestAttempt) error {
 						auditMu.Lock()
 						defer auditMu.Unlock()

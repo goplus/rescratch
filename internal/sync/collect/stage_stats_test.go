@@ -51,7 +51,7 @@ func TestParallelAssetStageTimes(t *testing.T) {
 			name := strings.Split(r.URL.Path, "/")[1]
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(up.data[name])))}, nil
 		})
-		c := Collector{Scratch: upstream.Scratch{Client: &http.Client{Transport: transport}, Gate: &testGate{}, AssetURL: "https://scratch.invalid", Attempts: 1, MaxBytes: 1024, Audit: func(context.Context, upstream.RequestAttempt) error { return nil }},
+		c := Collector{Scratch: upstream.Scratch{Client: &http.Client{Transport: transport}, Gate: &testGate{}, Endpoints: upstream.Endpoints{Asset: "https://scratch.invalid"}, Attempts: 1, MaxBytes: 1024, Audit: func(context.Context, upstream.RequestAttempt) error { return nil }},
 			Archive: measuredArchive{delayedUpload{&archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}}}, assetJobs: make(chan assetJob, 2)}
 		var workers sync.WaitGroup
 		for range 2 {
@@ -88,7 +88,7 @@ func TestRequestRetryStageTimes(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(up.data[up.names[0]])))}, nil
 		})
-		c := Collector{Scratch: upstream.Scratch{Client: &http.Client{Transport: transport}, Gate: &delayedGate{}, AssetURL: "https://scratch.invalid", Attempts: 2, MaxBytes: 1024, Backoff: 500 * time.Millisecond, Audit: func(context.Context, upstream.RequestAttempt) error { audits++; return nil }},
+		c := Collector{Scratch: upstream.Scratch{Client: &http.Client{Transport: transport}, Gate: &delayedGate{}, Endpoints: upstream.Endpoints{Asset: "https://scratch.invalid"}, Attempts: 2, MaxBytes: 1024, Backoff: 500 * time.Millisecond, Audit: func(context.Context, upstream.RequestAttempt) error { audits++; return nil }},
 			Archive: measuredArchive{&archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}}}
 		if _, _, err := c.asset(ctx, upstream.RequestKey{}, "repo", up.names[0], nil); err != nil || audits != 2 {
 			t.Fatalf("audit=%d err=%v", audits, err)
@@ -128,7 +128,7 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 				// 请求退出前可能仍需清理连接，这段时间在预算之外。
 				time.Sleep(150 * time.Millisecond)
 				return nil, r.Context().Err()
-			})}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, ProjectURL: "https://scratch.invalid/project", ProjectHost: "scratch.invalid", Audit: func(context.Context, upstream.RequestAttempt) error { return nil }}}
+			})}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Project: "https://scratch.invalid/project", ProjectHost: "scratch.invalid"}, Audit: func(context.Context, upstream.RequestAttempt) error { return nil }}}
 		task := ProjectTask{ProjectID: 1, deadline: time.Now().Add(time.Second), Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: modified, Modified: &modified}}
 		if err := c.Process(ctx, run, task); !errors.Is(err, errProjectBudgetExceeded) {
 			t.Fatalf("budget error: %v", err)

@@ -156,8 +156,8 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 	publishErr := errors.New("publish unavailable")
 	collector := Collector{
 		Scratch: upstream.Scratch{Client: fixtureServer.Client(), Gate: gate, Audit: p.Audit,
-			Attempts: 1, MaxBytes: 1024, MetadataURL: fixtureServer.URL + "/metadata", ProjectURL: fixtureServer.URL + "/project",
-			ProjectHost: "127.0.0.1"},
+			Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Metadata: fixtureServer.URL + "/metadata", Project: fixtureServer.URL + "/project",
+				ProjectHost: "127.0.0.1"}},
 		Archive: &archiveFixture{sha: make(map[string][]byte), md5: make(map[string]Object)},
 		State: func(_ context.Context, id int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil

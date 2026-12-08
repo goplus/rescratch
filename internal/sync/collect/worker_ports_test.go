@@ -78,7 +78,7 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Scratch, *archi
 	if err != nil {
 		t.Fatal(err)
 	}
-	scratch := upstream.Scratch{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, MetadataURL: "https://scratch.invalid/meta"}
+	scratch := upstream.Scratch{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Metadata: "https://scratch.invalid/meta"}}
 	source := []byte(`{"targets":[]}`)
 	sourceObject := objectOf(source)
 	thumb := []byte("existing thumbnail")

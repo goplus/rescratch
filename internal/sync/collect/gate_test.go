@@ -96,7 +96,7 @@ func TestScratchProjectRejectsUntrustedEndpoint(t *testing.T) {
 		{plaintext.URL, "127.0.0.1"},
 		{tls.URL, ""},
 	} {
-		scratch := upstream.Scratch{ProjectURL: tc.address, ProjectHost: tc.allowedHost, Client: tls.Client(),
+		scratch := upstream.Scratch{Endpoints: upstream.Endpoints{Project: tc.address, ProjectHost: tc.allowedHost}, Client: tls.Client(),
 			Gate: &testGate{}, Attempts: 1, MaxBytes: 100,
 			Audit: func(context.Context, upstream.RequestAttempt) error { return nil },
 		}

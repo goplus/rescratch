@@ -523,10 +523,10 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		id := strconv.FormatInt(key.Project, 10)
 		thumbCtx, endThumb := measure(ctx, "downloading")
 		out, err := c.Scratch.Get(upstream.WithMeasure(thumbCtx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
-			strings.TrimRight(c.Scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", func(data []byte) string {
+			strings.TrimRight(c.Scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", func(data []byte) upstream.Verdict {
 				// 上游按内容而不是扩展名返回，PNG 与 WebP 都要接受。
 				if _, err := scratch.CheckThumbnail(data); err != nil {
-					return "INVALID_THUMBNAIL"
+					return upstream.VerdictInvalidFormat
 				}
 				return ""
 			})
@@ -534,7 +534,7 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		if err != nil {
 			return err
 		}
-		if out.Code != "" {
+		if !out.OK() {
 			if transient := out.TransientFailure(); transient != nil {
 				return transient
 			}
@@ -610,7 +610,7 @@ func (c Collector) source(ctx context.Context, key upstream.RequestKey, metadata
 			return nil, File{}, nil, err
 		}
 	}
-	if out.Code != "" {
+	if !out.OK() {
 		if transient := out.TransientFailure(); transient != nil {
 			return nil, File{}, nil, transient
 		}
@@ -749,10 +749,10 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 	var confirmed int
 	var transient error
 	reason := archiveapi.MissingAssetReasonMissing
-	for _, loc := range []location{{archiveapi.EndpointAsset, c.Scratch.AssetURL}, {archiveapi.EndpointAssetBackup, c.Scratch.BackupURL}} {
-		out, err := c.Scratch.Get(upstream.WithMeasure(ctx, measure), key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) string {
+	for _, loc := range []location{{archiveapi.EndpointAsset, c.Scratch.Endpoints.Asset}, {archiveapi.EndpointAssetBackup, c.Scratch.Endpoints.Backup}} {
+		out, err := c.Scratch.Get(upstream.WithMeasure(ctx, measure), key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) upstream.Verdict {
 			if fmt.Sprintf("%x", md5.Sum(data)) != digest || expected != nil && objectOf(data) != *expected {
-				return "ASSET_HASH_MISMATCH"
+				return upstream.VerdictHashMismatch
 			}
 			return ""
 		})
@@ -765,13 +765,13 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 			continue
 		}
 		switch {
-		case out.Code == "":
+		case out.OK():
 			object = objectOf(out.Body)
 			return object, "", c.Archive.Put(ctx, repo, object, digest, out.Body)
-		case out.Code == "ASSET_HASH_MISMATCH":
+		case out.Verdict == upstream.VerdictHashMismatch:
 			confirmed++
 			reason = archiveapi.MissingAssetReasonBadHash
-		case out.Code == "UPSTREAM_HTTP_404":
+		case out.Status == http.StatusNotFound && out.Verdict == upstream.VerdictOK:
 			confirmed++
 		}
 	}
