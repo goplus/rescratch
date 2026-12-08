@@ -6,12 +6,41 @@ import (
 	"testing"
 )
 
+// A trailing slash forbids the package and its descendants.
+var kernelImportRules = []string{"database/sql/", "net/http/", "github.com/lib/pq/"}
+
+func forbiddenImport(pkg string, rules []string) bool {
+	for _, path := range rules {
+		if pkg == strings.TrimSuffix(path, "/") || strings.HasSuffix(path, "/") && strings.HasPrefix(pkg, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestKernelImportRules(t *testing.T) {
+	for root, subpackage := range map[string]string{
+		"database/sql":      "database/sql/driver",
+		"net/http":          "net/http/httptest",
+		"github.com/lib/pq": "github.com/lib/pq/oid",
+	} {
+		for _, pkg := range []string{root, subpackage} {
+			if !forbiddenImport(pkg, kernelImportRules) {
+				t.Errorf("kernel allows %s", pkg)
+			}
+		}
+		if forbiddenImport(root+"test", kernelImportRules) {
+			t.Errorf("kernel forbids sibling %stest", root)
+		}
+	}
+}
+
 func TestArchiveImports(t *testing.T) {
 	for _, tc := range []struct {
 		pattern   string
 		forbidden []string
 	}{
-		{"./internal/archive", []string{"database/sql", "net/http", "github.com/lib/pq"}},
+		{"./internal/archive", kernelImportRules},
 		{"./api/archive", []string{"github.com/goplus/rescratch/"}},
 		{"./api/...", []string{"github.com/goplus/rescratch/internal/", "database/sql"}},
 		{"./internal/archive/blob", []string{"database/sql"}},
@@ -25,10 +54,8 @@ func TestArchiveImports(t *testing.T) {
 			}
 			for line := range strings.Lines(string(output)) {
 				pkg := strings.TrimSpace(line)
-				for _, path := range tc.forbidden {
-					if pkg == path || strings.HasSuffix(path, "/") && strings.HasPrefix(pkg, path) {
-						t.Errorf("%s imports %s", tc.pattern, pkg)
-					}
+				if forbiddenImport(pkg, tc.forbidden) {
+					t.Errorf("%s imports %s", tc.pattern, pkg)
 				}
 			}
 		})

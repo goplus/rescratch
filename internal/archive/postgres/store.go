@@ -50,7 +50,7 @@ func (s *Snapshots) Apply(ctx context.Context, repo string, d archive.Decision, 
 }
 
 // WithTransaction keeps LockHead and subsequent snapshot operations on one connection.
-// Returning an error rolls back both writes and releases the repository lock.
+// A failed snapshot write rolls back the transaction even if fn handles its error.
 func (s *Snapshots) WithTransaction(ctx context.Context, fn func(archive.SnapshotStore) error) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -90,6 +90,10 @@ func (s snapshotTransaction) Apply(ctx context.Context, repo string, d archive.D
 		return r.CommitID, err
 	})
 	if err != nil {
+		// A business error on the second write leaves PostgreSQL able to commit the first.
+		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+			return archive.Commit{}, errors.Join(err, rollbackErr)
+		}
 		return archive.Commit{}, err
 	}
 	return archive.Commit{CommitID: id}, nil

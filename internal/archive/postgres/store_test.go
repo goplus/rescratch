@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -60,6 +61,25 @@ func TestStoreAppliesBothWritesAtomically(t *testing.T) {
 	if head, err := snapshots.Head(ctx, repo, archive.ReadHead); err != nil || head != first.CommitID {
 		t.Fatal(head, err)
 	}
+	t.Run("callback handles missing object", func(t *testing.T) {
+		err := snapshots.WithTransaction(ctx, func(store archive.SnapshotStore) error {
+			_, err := store.Apply(ctx, repo, archive.Decision{RevertMain: &tree, NewCommit: &bad, Mode: archive.Detached}, trees)
+			if !errors.Is(err, archive.ErrObjectRequired) {
+				t.Fatalf("Apply returned %v, want ErrObjectRequired", err)
+			}
+			return nil
+		})
+		if !errors.Is(err, sql.ErrTxDone) {
+			t.Errorf("WithTransaction returned %v, want ErrTxDone", err)
+		}
+		if head, err := snapshots.Head(ctx, repo, archive.ReadHead); err != nil || head != first.CommitID {
+			t.Fatalf("head = %q, want %q, error = %v", head, first.CommitID, err)
+		}
+		var commits int
+		if err := snapshots.db.QueryRowContext(ctx, "SELECT count(*) FROM mirror.repository_commits WHERE repo_id=$1", repo).Scan(&commits); err != nil || commits != 1 {
+			t.Fatalf("commits = %d, want 1, error = %v", commits, err)
+		}
+	})
 	detached, err := snapshots.Apply(ctx, repo, archive.Decision{RevertMain: &tree, NewCommit: &tree, Mode: archive.Detached}, trees)
 	if err != nil {
 		t.Fatal(err)
