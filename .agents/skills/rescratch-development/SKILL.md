@@ -10,4 +10,6 @@ description: 开发或审查 rescratch 的 Go 模型、同步逻辑、HTTP 接�
 - 改 HTTP 接口时，对照 [M1 接口文档设计](../../../docs/M1接口文档设计.md) 检查请求、响应和错误码，并同步 [已实现 API 文档](../../../docs/api/README.md) 的入口、参数、示例与错误码；设计中未实现的路由不写入实现清单。
 - 改 `config/` 或 `compose.yaml` 时，按 [PostgreSQL 配置说明](../../../docs/开发说明.md#8-postgresql-yaml-配置) 核对默认值、配置示例和启动方式。
 
+- 检查进程边界时运行 `go list -deps ./cmd/rescratch-web ./internal/web/...`，确认 Web 未依赖 `internal/archive`。归档协议示例使用 PostgreSQL 测试库运行 `go test -run Example ./internal/gitserver/`。
+
 文档放置位置、验证命令和提交约定见 [开发说明](../../../docs/开发说明.md)。

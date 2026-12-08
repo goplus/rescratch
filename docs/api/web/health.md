@@ -1,6 +1,6 @@
 # Web Server 健康检查 API
 
-实现依据：[handler](../../../internal/gitserver/web/project.go)、[启动装配](../../../cmd/rescratch-server/main.go)。通用响应头和错误格式见 [API 入口](../README.md)。健康接口无 `/api/v1` 前缀，不要求认证。
+实现依据：[handler](../../../internal/web/http/project.go)、[启动装配](../../../cmd/rescratch-web/main.go)。通用响应头和错误格式见 [API 入口](../README.md)。健康接口无 `/api/v1` 前缀，不要求认证。
 
 ## 存活检查（GetLiveness）
 
@@ -59,7 +59,7 @@ readiness 不检查全部十四张表、Git 发布、Kodo 文件、采集任务�
 
 公开查询就绪仅依赖 Git Server 侧。Sync 不可用时仍可查询归档、下载文件和导出。内容预览 handler 不挂载健康检查和业务查询路由。
 
-在 `-fixture` 模式，阶段二路由已注册，合法历史/版本/文件请求因没有 HistoryReader 返回 503；readiness 可同时返回 200。这个组合表示基础离线样例可用、阶段二依赖未装配，不是数据库故障。
+在 `web.fixture` 模式，阶段二路由已注册，合法历史/版本/文件请求因没有 HistoryReader 返回 503；readiness 可同时返回 200。这个组合表示基础离线样例可用、阶段二依赖未装配，不是数据库故障。
 
 ```bash
 curl -i 'http://127.0.0.1:8080/health/ready'

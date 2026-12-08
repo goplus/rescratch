@@ -1,6 +1,6 @@
 # 单版本导出 API
 
-供 CLI 或页面下载一个固定源码版本的 ZIP。实现：[请求处理](../../../internal/gitserver/web/export.go)、[清单查询](../../../internal/gitserver/catalog/read/export.go)、[打包与摘要](../../../internal/archive/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
+供 CLI 或页面下载一个固定源码版本的 ZIP。实现：[请求处理](../../../internal/web/http/export.go)、[清单查询](../../../internal/web/query/export.go)、[打包与摘要](../../../internal/web/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
 
 ```text
 GET /api/v1/projects/{projectId}/versions/{versionId}/export
@@ -27,7 +27,7 @@ curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaa
 curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaaaaa/export?allowIncomplete=true' --output partial.zip
 ```
 
-示例仅展示调用形式，不表示样例服务中有对应归档。现有 `-fixture` 没有 ExportReader，合法导出请求返回 503。
+示例仅展示调用形式，不表示样例服务中有对应归档。现有 `web.fixture` 没有 ExportReader，合法导出请求返回 503。
 
 | 条件 | HTTP / code | 行为 |
 | --- | --- | --- |
