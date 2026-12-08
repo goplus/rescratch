@@ -6,20 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
 )
 
 // Reader 读取已有 mirror 业务表，不建表、不迁移、不写入。
 // 项目查询使用一条 SQL 完成关联，避免一个响应混读多个数据库快照。
 type Reader struct {
-	db      projectDB
-	storage interface {
-		Describe(context.Context, []int64) (map[int64]storage.BlobInfo, error)
-		Sizes(context.Context, []int64) (map[int64]int64, error)
-		ListFiles(context.Context, string, string) ([]archiveapi.RepositoryFile, error)
-	}
+	db projectDB
 }
 
 type projectDB interface {
@@ -31,7 +24,7 @@ func New(db projectDB) (*Reader, error) {
 	if db == nil {
 		return nil, errors.New("database is required")
 	}
-	return &Reader{db: db, storage: storage.NewReadIndex(db)}, nil
+	return &Reader{db: db}, nil
 }
 
 // 列表与详情仅复用当前源码版本的投影和关联，各自选择消费所需字段。

@@ -3,13 +3,9 @@ package web
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"log/slog"
 	"mime"
@@ -19,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
@@ -27,7 +24,7 @@ import (
 // 响应上下文取消；对象已丢失时返回 ErrArchivedObjectLost，不得转读最新 refs。
 // 读取校验失败须由 Read 返回（可同时返回数据）；只有校验成功才返回 EOF。
 type BlobReader interface {
-	OpenBlob(context.Context, int64) (io.ReadCloser, error)
+	OpenObject(context.Context, string, string) (io.ReadCloser, int64, error)
 }
 
 type FileReference = read.FileReference
@@ -147,41 +144,19 @@ func checkFile(ref FileReference) error {
 	if ref.VerificationStatus == "missing" {
 		return ErrArchivedObjectLost
 	}
-	if (ref.BlobID <= 0 && (ref.RepoID == "" || ref.CommitID == "" || ref.Path == "")) || ref.ByteSize < 0 || ref.VerificationStatus != "verified" {
+	if ref.RepoID == "" || ref.SHA256 == "" || ref.ByteSize < 0 || ref.VerificationStatus != "verified" {
 		return ErrStorageUnavailable
 	}
 	return nil
 }
 
 func (s *server) openFile(ctx context.Context, ref FileReference) (io.ReadCloser, error) {
-	if ref.CommitID == "" {
-		return s.archive.OpenBlob(ctx, ref.BlobID)
-	}
-	// 清单已给出内容摘要时按摘要打开，避免为定位路径再读一次提交清单。
-	if ref.HashAlgorithm == "sha256" && ref.ContentHash != "" {
-		if repository, ok := s.archive.(interface {
-			OpenObject(context.Context, string, string) (io.ReadCloser, int64, error)
-		}); ok {
-			body, size, err := repository.OpenObject(ctx, ref.RepoID, ref.ContentHash)
-			if err != nil {
-				return nil, err
-			}
-			if size != ref.ByteSize {
-				body.Close()
-				return nil, ErrStorageUnavailable
-			}
-			return body, nil
-		}
-	}
-	repository, ok := s.archive.(interface {
-		OpenFile(context.Context, string, string, string) (io.ReadCloser, int64, error)
-	})
-	if !ok {
-		return nil, ErrStorageUnavailable
-	}
-	body, size, err := repository.OpenFile(ctx, ref.RepoID, ref.CommitID, ref.Path)
+	body, size, err := s.archive.OpenObject(ctx, ref.RepoID, ref.SHA256)
 	if err != nil {
 		return nil, err
+	}
+	if body == nil {
+		return nil, ErrStorageUnavailable
 	}
 	if size != ref.ByteSize {
 		body.Close()
@@ -212,11 +187,10 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	touch := func() { timer.Reset(s.streamIdleTimeout) }
 	body, err := s.openFile(ctx, ref)
 	if err != nil {
+		if ref.ByteSize == 0 && errors.Is(err, archive.ErrObjectUnverified) {
+			slog.Error("empty archived file failed verification", "requestId", w.Header().Get("X-Request-ID"), "error", err)
+		}
 		s.readError(w, r, err)
-		return
-	}
-	if body == nil {
-		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
 	touch()
@@ -228,26 +202,6 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	reader := &validatedFileReader{
 		reader:    &progressReader{reader: body, ctx: ctx, touch: touch},
 		remaining: ref.ByteSize,
-	}
-	if object, ok := body.(interface{ MarkCorrupt(context.Context) error }); ok {
-		reader.markCorrupt = func() {
-			markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			defer cancel()
-			_ = object.MarkCorrupt(markCtx)
-		}
-	}
-	if ref.ContentHash != "" {
-		switch ref.HashAlgorithm {
-		case "md5":
-			reader.digest = md5.New()
-		case "sha256":
-			reader.digest = sha256.New()
-		default:
-			s.readError(w, r, ErrStorageUnavailable)
-			return
-		}
-		reader.expected = ref.ContentHash
-		reader.reader = io.TeeReader(reader.reader, reader.digest)
 	}
 	// 只预读少量字节用于签名识别，并在发送响应头前捕获首段读取失败。
 	prefix := make([]byte, min(ref.ByteSize, 512))
@@ -314,12 +268,9 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 // validatedFileReader 在确认末段的校验与 EOF 前不交出该段字节。
 // io.ReadFull/CopyN 会忽略“读够字节时的错误”，因此不能直接读取 Storage 流。
 type validatedFileReader struct {
-	digest      hash.Hash
-	expected    string
-	reader      io.Reader
-	remaining   int64
-	done        bool
-	markCorrupt func()
+	reader    io.Reader
+	remaining int64
+	done      bool
 }
 
 func (r *validatedFileReader) Read(p []byte) (int, error) {
@@ -344,9 +295,6 @@ func (r *validatedFileReader) Read(p []byte) (int, error) {
 		if r.remaining != 0 {
 			return 0, io.ErrUnexpectedEOF
 		}
-		if err := r.checkDigest(); err != nil {
-			return 0, err
-		}
 		r.done = true
 		return n, io.EOF
 	}
@@ -368,21 +316,7 @@ func (r *validatedFileReader) finish() error {
 	if err != io.EOF {
 		return err
 	}
-	if err := r.checkDigest(); err != nil {
-		return err
-	}
 	r.done = true
-	return nil
-}
-
-func (r *validatedFileReader) checkDigest() error {
-	if r.digest != nil && hex.EncodeToString(r.digest.Sum(nil)) != r.expected {
-		// Writer errors and timeouts never reach digest verification.
-		if r.markCorrupt != nil {
-			r.markCorrupt()
-		}
-		return ErrStorageUnavailable
-	}
 	return nil
 }
 

@@ -16,10 +16,13 @@ import (
 	api "github.com/goplus/rescratch/api/web"
 )
 
-type blobReaderFunc func(context.Context, int64) (io.ReadCloser, error)
+type objectReaderFunc func(context.Context, string) (io.ReadCloser, int64, error)
 
-func (f blobReaderFunc) OpenBlob(ctx context.Context, id int64) (io.ReadCloser, error) {
-	return f(ctx, id)
+func (f objectReaderFunc) OpenObject(ctx context.Context, repo, digest string) (io.ReadCloser, int64, error) {
+	if repo == "" {
+		return nil, 0, ErrArchivedObjectLost
+	}
+	return f(ctx, digest)
 }
 
 type delayedBody struct {
@@ -69,11 +72,11 @@ func TestDownloadOutlivesQueryAndServerWriteTimeout(t *testing.T) {
 		}
 		return base.GetVersionSource(ctx, id, prefix, 0)
 	}}
-	blobs := blobReaderFunc(func(ctx context.Context, _ int64) (io.ReadCloser, error) {
+	blobs := objectReaderFunc(func(ctx context.Context, _ string) (io.ReadCloser, int64, error) {
 		if _, ok := ctx.Deadline(); ok {
-			return nil, errors.New("query deadline leaked into file stream")
+			return nil, 0, errors.New("query deadline leaked into file stream")
 		}
-		return &delayedBody{ctx: ctx, reader: bytes.NewReader(data), delay: 40 * time.Millisecond}, nil
+		return &delayedBody{ctx: ctx, reader: bytes.NewReader(data), delay: 40 * time.Millisecond}, int64(len(data)), nil
 	})
 	h, err := NewHandler(reader, false, WithBlobReader(blobs), func(s *server) { s.queryTimeout = queryTimeout; s.streamIdleTimeout = time.Second })
 	if err != nil {
@@ -113,11 +116,11 @@ func TestFileLookupTimeoutAndClientCancellation(t *testing.T) {
 	assertError(t, request(t, h, "GET", "/api/v1/projects/100/versions/"+base.snapshot.Detail.Version.VersionID+"/raw"), 503, "SERVICE_UNAVAILABLE")
 	entered := make(chan struct{})
 	cancelled := make(chan struct{})
-	blobs := blobReaderFunc(func(ctx context.Context, _ int64) (io.ReadCloser, error) {
+	blobs := objectReaderFunc(func(ctx context.Context, _ string) (io.ReadCloser, int64, error) {
 		close(entered)
 		<-ctx.Done()
 		close(cancelled)
-		return nil, ctx.Err()
+		return nil, 0, ctx.Err()
 	})
 	h, _ = NewHandler(base, false, WithBlobReader(blobs))
 	srv := httptest.NewServer(h)
@@ -152,8 +155,8 @@ func TestFileIdleTimeout(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 1024)
 	reader.snapshot.Source.ByteSize = int64(len(data))
 	reader.snapshot.Detail.Version.ByteSize = int64(len(data))
-	blobs := blobReaderFunc(func(ctx context.Context, _ int64) (io.ReadCloser, error) {
-		return &delayedBody{ctx: ctx, reader: bytes.NewReader(data), delay: time.Second}, nil
+	blobs := objectReaderFunc(func(ctx context.Context, _ string) (io.ReadCloser, int64, error) {
+		return &delayedBody{ctx: ctx, reader: bytes.NewReader(data), delay: time.Second}, int64(len(data)), nil
 	})
 	h, _ := NewHandler(reader, false, WithBlobReader(blobs), func(s *server) { s.streamIdleTimeout = 20 * time.Millisecond })
 	w := request(t, h, "GET", "/api/v1/projects/100/versions/"+reader.snapshot.Detail.Version.VersionID+"/raw")
@@ -172,8 +175,8 @@ func TestSlowClientWriteTimeout(t *testing.T) {
 	const size = 64 << 20
 	reader.snapshot.Source.ByteSize = size
 	reader.snapshot.Detail.Version.ByteSize = size
-	blobs := blobReaderFunc(func(context.Context, int64) (io.ReadCloser, error) {
-		return io.NopCloser(io.LimitReader(zeroReader{}, size)), nil
+	blobs := objectReaderFunc(func(context.Context, string) (io.ReadCloser, int64, error) {
+		return io.NopCloser(io.LimitReader(zeroReader{}, size)), size, nil
 	})
 	h, _ := NewHandler(reader, false, WithBlobReader(blobs), func(s *server) { s.streamIdleTimeout = 50 * time.Millisecond })
 	done := make(chan struct{})

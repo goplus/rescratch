@@ -31,7 +31,7 @@ func (s *exportTestReader) GetExportPlan(ctx context.Context, _ int64, _ string,
 }
 func (s *exportTestReader) CheckExport(context.Context) error { return s.err }
 
-func testExportReader(t *testing.T) (*exportTestReader, map[int64][]byte) {
+func testExportReader(t *testing.T) (*exportTestReader, map[string][]byte) {
 	t.Helper()
 	base, _ := historyFixture(t)
 	source := make([]byte, 128<<10)
@@ -45,31 +45,31 @@ func testExportReader(t *testing.T) (*exportTestReader, map[int64][]byte) {
 	return &exportTestReader{historyTestReader: base, plan: pack.Plan{
 		Manifest: api.ExportManifest{LayoutVersion: 1, ProjectID: 1000, VersionID: hex.EncodeToString(hash[:]), Format: "scratch3_json", FirstObservedAt: base.events[0].ObservedAt, Assets: []string{}, MissingAssets: []api.MissingAssetResponse{}},
 		Files: []pack.File{
-			{Path: "project.json", HashAlgorithm: "sha256", ContentHash: hex.EncodeToString(hash[:]), BlobID: 1, ByteSize: int64(len(source)), VerificationStatus: "verified"},
-			{Path: "source/project.json", HashAlgorithm: "sha256", ContentHash: hex.EncodeToString(mh[:]), BlobID: 2, ByteSize: int64(len(meta)), VerificationStatus: "verified"},
+			{Path: "project.json", HashAlgorithm: "sha256", ContentHash: hex.EncodeToString(hash[:]), RepoID: "scratch-1000", SHA256: testDigest(source), ByteSize: int64(len(source)), VerificationStatus: "verified"},
+			{Path: "source/project.json", HashAlgorithm: "sha256", ContentHash: hex.EncodeToString(mh[:]), RepoID: "scratch-1000", SHA256: testDigest(meta), ByteSize: int64(len(meta)), VerificationStatus: "verified"},
 		},
-	}}, map[int64][]byte{1: source, 2: meta}
+	}}, map[string][]byte{testDigest(source): source, testDigest(meta): meta}
 }
 
 func TestExportHTTPFailureDoesNotFinishArchive(t *testing.T) {
 	for _, kind := range []string{"first object lost", "later object lost", "later object checksum error", "later object wrong hash"} {
 		t.Run(kind, func(t *testing.T) {
 			reader, data := testExportReader(t)
-			blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
-				if id == 1 && kind == "first object lost" {
-					return nil, ErrArchivedObjectLost
+			blobs := objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
+				if id == reader.plan.Files[0].SHA256 && kind == "first object lost" {
+					return nil, 0, ErrArchivedObjectLost
 				}
-				if id == 2 {
+				if id == reader.plan.Files[1].SHA256 {
 					switch kind {
 					case "later object lost":
-						return nil, ErrArchivedObjectLost
+						return nil, 0, ErrArchivedObjectLost
 					case "later object checksum error":
-						return &terminalReader{data: data[id], err: errors.New("secret checksum error")}, nil
+						return &terminalReader{data: data[id], err: errors.New("secret checksum error")}, int64(len(data[id])), nil
 					case "later object wrong hash":
-						return io.NopCloser(strings.NewReader(strings.Repeat("x", len(data[id])))), nil
+						return io.NopCloser(strings.NewReader(strings.Repeat("x", len(data[id])))), int64(len(data[id])), nil
 					}
 				}
-				return io.NopCloser(bytes.NewReader(data[id])), nil
+				return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
 			})
 			h, err := NewHandler(reader, false, WithBlobReader(blobs))
 			if err != nil {
@@ -106,9 +106,9 @@ func TestExportETagVariantsAndMissingDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	opened := 0
-	blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
+	blobs := objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
 		opened++
-		return io.NopCloser(bytes.NewReader(data[id])), nil
+		return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
 	})
 	h, err := NewHandler(reader, false, WithBlobReader(blobs))
 	if err != nil {
@@ -150,8 +150,8 @@ func TestExportETagVariantsAndMissingDependencies(t *testing.T) {
 func TestExportRejectsMismatchedProjectPlan(t *testing.T) {
 	reader, data := testExportReader(t)
 	reader.plan.Manifest.ProjectID = 999
-	blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(data[id])), nil
+	blobs := objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
+		return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
 	})
 	h, _ := NewHandler(reader, false, WithBlobReader(blobs))
 	assertError(t, request(t, h, "GET", "/api/v1/projects/1000/versions/"+reader.plan.Manifest.VersionID+"/export"), 503, "SERVICE_UNAVAILABLE")
@@ -186,9 +186,9 @@ func TestExportMissingReaderPrecedesIncompleteAndCacheChecks(t *testing.T) {
 func TestExportRejectsMismatchedVersionPlan(t *testing.T) {
 	reader, data := testExportReader(t)
 	opened := false
-	blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
+	blobs := objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
 		opened = true
-		return io.NopCloser(bytes.NewReader(data[id])), nil
+		return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
 	})
 	h, err := NewHandler(reader, false, WithBlobReader(blobs))
 	if err != nil {

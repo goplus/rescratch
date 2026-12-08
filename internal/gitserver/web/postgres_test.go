@@ -28,11 +28,16 @@ UPDATE mirror.projects SET description = 'Project details', instructions = '',
 INSERT INTO mirror.blobs (blob_kind,hash_algorithm,content_hash,object_key,byte_size,first_seen_at,last_seen_at) VALUES
  ('project','sha256',repeat('a',64),'project/a',2147483648,now(),now()),
  ('project','sha256',repeat('b',64),'project/b',12,now(),now());
+INSERT INTO mirror.repositories(repo_id) VALUES ('scratch-100'),('scratch-200');
+UPDATE mirror.projects SET repo_id='scratch-'||project_id WHERE project_id IN (100,200);
+INSERT INTO mirror.repository_commits(repo_id,commit_id,operation_id,mode,tree_digest,files)
+ SELECT r, v, v, 'detached', repeat(v,64), jsonb_build_array(jsonb_build_object('path','project.json','sha256',repeat(v,64),'size',n))
+ FROM (VALUES ('scratch-100','a',2147483648),('scratch-100','b',12),('scratch-200','a',12)) AS versions(r,v,n);
 INSERT INTO mirror.project_versions
- (project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete) VALUES
- (100,repeat('a',64),'scratch3_json',2147483648,1,'2026-12-02T00:00:00Z',2,0,true),
- (100,repeat('b',64),'scratch3_json',12,2,'2026-12-02T01:00:00Z',2,1,false),
- (200,repeat('a',64),'scratch2_json',12,1,'2026-12-02T01:00:00Z',2,1,false);
+ (project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete,repo_id,commit_id) VALUES
+ (100,repeat('a',64),'scratch3_json',2147483648,1,'2026-12-02T00:00:00Z',2,0,true,'scratch-100','a'),
+ (100,repeat('b',64),'scratch3_json',12,2,'2026-12-02T01:00:00Z',2,1,false,'scratch-100','b'),
+ (200,repeat('a',64),'scratch2_json',12,1,'2026-12-02T01:00:00Z',2,1,false,'scratch-200','a');
 INSERT INTO mirror.collection_runs (run_id,config_path,config_sha256,configured_project_count,status,started_at,requested_rps,worker_count)
 SELECT md5(n::text)::uuid,'fixture',repeat('a',64),1,'succeeded',now(),1,1 FROM generate_series(1,6) n;
 INSERT INTO mirror.observations (run_id,project_id,version_id,result,observed_at,upstream_modified_at) VALUES

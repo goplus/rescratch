@@ -37,7 +37,7 @@ func (r *attachmentRepository) VerifiedObjectsByID(_ context.Context, _ *sql.Tx,
 }
 
 func TestStateReadsLatestVerifiedAttachmentsWithoutStorageTables(t *testing.T) {
-	db := testpostgres.New(t, "../../../../migrations")
+	db := testpostgres.NewThrough(t, "../../../../migrations", "015_collection_results_cursor.sql")
 	// Seed a legacy version with both snapshot identifiers NULL. Many observations
 	// share a timestamp so the fallback must page by observation ID as well.
 	_, err := db.Exec(`INSERT INTO mirror.blobs(blob_id,blob_kind,hash_algorithm,content_hash,object_key,byte_size,first_seen_at,last_seen_at)

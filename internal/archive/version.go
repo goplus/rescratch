@@ -10,13 +10,12 @@ import (
 // Version 对应 project_versions，复合主键为 ProjectID、VersionID。
 // 源码内容身份不可变；Complete 等完整性字段可因素材补齐或丢失而变化。
 type Version struct {
-	RepoID            *string
-	CommitID          *string
+	RepoID            string
+	CommitID          string
 	ProjectID         int64                    // 所属项目 ID。
 	VersionID         string                   // 原始项目文件字节的 SHA-256。
 	Format            archiveapi.ProjectFormat // 原始文件格式。
 	ByteSize          int64                    // 原始项目文件字节数。
-	ProjectBlobID     int64                    // 项目文件对应的 blob。
 	FirstSeenAt       time.Time                // 首次观察到本内容的时间。
 	AssetCount        int32                    // 引用的不同素材数量。
 	MissingAssetCount int32                    // 当前缺失或损坏的素材数。
@@ -45,7 +44,7 @@ type Observation struct {
 	MissingAssets      *[]archiveapi.MissingAsset              // NULL 表示未记录，空数组表示已确认无缺件。
 	Attributes         json.RawMessage
 	Metrics            json.RawMessage
-	ThumbnailBlobID    *int64
+	Thumbnail          *archiveapi.Object
 	RepoID             *string
 	CommitID           *string
 	ObservationID      int64                        // 内部观察 ID，主键。
@@ -53,8 +52,8 @@ type Observation struct {
 	RunID              *[16]byte                    // 所属运行。
 	ObservedAt         time.Time                    // 本次观察时间。
 	Result             archiveapi.ObservationResult // 观察结果。
-	MetadataBlobID     *int64                       // 本次脱敏元数据 blob，可为空。
-	ProjectBlobID      *int64                       // 本次下载的源码 blob，跳过下载时为空。
+	RawMetadata        *archiveapi.Object           // 本次脱敏元数据 blob，可为空。
+	Source             *archiveapi.Object           // 本次下载的源码 blob，跳过下载时为空。
 	VersionID          *string                      // 本次有效源码版本；跳过下载仍记录，失败时可为空。
 	UpstreamModifiedAt *time.Time                   // Scratch history.modified。
 	RequestCount       *int32                       // 本项目本轮上游请求总数。

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -69,7 +70,7 @@ CREATE TABLE mirror.version_history(history_id bigint PRIMARY KEY,project_id big
  previous_version_id char(64),observed_at timestamptz,upstream_modified_at timestamptz,reason text,observation_id bigint);
 
 CREATE TABLE mirror.blobs(blob_id bigint PRIMARY KEY,byte_size bigint,verification_status text,hash_algorithm text,content_hash text);
-CREATE TABLE mirror.assets(md5ext text PRIMARY KEY,blob_id bigint);
+CREATE TABLE mirror.assets(md5ext text PRIMARY KEY,blob_id bigint,content_sha256 text);
 CREATE TABLE mirror.project_version_assets(project_id bigint,version_id char(64),md5ext text,status text,PRIMARY KEY(project_id,version_id,md5ext));
 INSERT INTO mirror.observations VALUES
  (1001,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z','00000000-0000-0000-0000-000000000001'),
@@ -101,7 +102,36 @@ INSERT INTO mirror.project_version_assets VALUES
  (100,repeat('a',64),repeat('c',32)||'.png','ok'),
  (100,repeat('a',64),repeat('d',32)||'.wav','ok'),
  (100,repeat('b',64),repeat('e',32)||'.svg','bad_hash');
+ALTER TABLE mirror.projects ADD COLUMN repo_id text;
+UPDATE mirror.projects SET repo_id='scratch-'||project_id;
+CREATE TABLE mirror.repository_objects(repo_id text,sha256 text,blob_id bigint,PRIMARY KEY(repo_id,sha256));
+CREATE TABLE mirror.repository_commits(repo_id text,commit_id text,operation_id text,files jsonb,PRIMARY KEY(repo_id,commit_id));
+INSERT INTO mirror.repository_objects
+SELECT 'scratch-'||p.project_id, CASE b.blob_id WHEN 101 THEN repeat('a',64) WHEN 102 THEN repeat('b',64)
+ ELSE lpad(to_hex(b.blob_id),64,'0') END,b.blob_id FROM mirror.blobs b CROSS JOIN mirror.projects p;
+
 `
+
+// The reader sees actual immutable manifests. Publish a new fixture commit when a repair changes its tree.
+func snapshotFixtureVersions(t *testing.T, tx *sql.Tx) {
+	t.Helper()
+	_, err := tx.Exec(`UPDATE mirror.assets a SET content_sha256=r.sha256 FROM mirror.repository_objects r WHERE r.blob_id=a.blob_id;
+ WITH trees AS (
+ SELECT v.project_id,v.version_id,p.repo_id,
+ jsonb_build_array(jsonb_build_object('path','project.json','sha256',v.version_id,'size',v.byte_size)) ||
+ coalesce((SELECT jsonb_agg(jsonb_build_object('path',va.md5ext,'sha256',r.sha256,'size',b.byte_size) ORDER BY va.md5ext)
+ FROM mirror.project_version_assets va JOIN mirror.assets a USING(md5ext)
+ JOIN mirror.repository_objects r ON r.repo_id=p.repo_id AND r.blob_id=a.blob_id JOIN mirror.blobs b ON b.blob_id=r.blob_id
+ WHERE va.project_id=v.project_id AND va.version_id=v.version_id AND va.status='ok'),'[]') AS files
+ FROM mirror.project_versions v JOIN mirror.projects p USING(project_id)
+ ), inserted AS (
+ INSERT INTO mirror.repository_commits(repo_id,commit_id,files) SELECT repo_id,md5(files::text),files FROM trees ON CONFLICT DO NOTHING
+ ) UPDATE mirror.project_versions v SET repo_id=t.repo_id,commit_id=md5(t.files::text) FROM trees t
+ WHERE (v.project_id,v.version_id)=(t.project_id,t.version_id)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func historyDatabase(t *testing.T) (*read.Reader, *sql.Tx) {
 	t.Helper()
@@ -128,6 +158,7 @@ func historyDatabase(t *testing.T) (*read.Reader, *sql.Tx) {
 	if _, err := tx.ExecContext(ctx, historyTestSchema); err != nil {
 		t.Fatal(err)
 	}
+	snapshotFixtureVersions(t, tx)
 	return readerInTx(t, tx), tx
 }
 
@@ -206,11 +237,11 @@ func TestPostgreSQLHistoryQueries(t *testing.T) {
 	}
 	historyID := int64(300)
 	ref, err := reader.GetThumbnail(ctx, 100, &historyID)
-	if err != nil || ref.BlobID != 301 {
+	if err != nil || ref.SHA256 != fmt.Sprintf("%064x", 301) {
 		t.Fatal("historical thumbnail must use old attributes")
 	}
 	ref, err = reader.GetThumbnail(ctx, 100, nil)
-	if err != nil || ref.BlobID != 303 {
+	if err != nil || ref.SHA256 != fmt.Sprintf("%064x", 303) {
 		t.Fatal("current thumbnail did not use the current interval")
 	}
 	// 素材对象映射更新不改变已查询的版本公开详情。
@@ -328,11 +359,11 @@ func TestPostgreSQLFileLookups(t *testing.T) {
 	reader, tx := historyDatabase(t)
 	ctx := context.Background()
 	source, err := reader.GetVersionSource(ctx, 100, "aaaaaaaa", 0)
-	if err != nil || source.VersionID != strings.Repeat("a", 64) || source.File == nil || source.File.BlobID != 101 || source.ByteSize != 2147483648 {
+	if err != nil || source.VersionID != strings.Repeat("a", 64) || source.File == nil || source.File.SHA256 != source.VersionID || source.ByteSize != 2147483648 {
 		t.Fatalf("narrow source lookup failed: %+v %v", source, err)
 	}
 	asset, err := reader.GetVersionAsset(ctx, 100, source.VersionID, strings.Repeat("c", 32)+".png", 0)
-	if err != nil || asset.BlobID != 201 || asset.ByteSize != 24 {
+	if err != nil || asset.SHA256 != fmt.Sprintf("%064x", 201) || asset.ByteSize != 24 {
 		t.Fatalf("narrow asset lookup failed: %+v %v", asset, err)
 	}
 	for _, tc := range []struct {
@@ -353,14 +384,15 @@ func TestPostgreSQLFileLookups(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `UPDATE mirror.assets SET blob_id=302 WHERE md5ext=repeat('c',32)||'.png'`); err != nil {
 		t.Fatal(err)
 	}
-	if asset.BlobID != 201 {
+	snapshotFixtureVersions(t, tx)
+	if asset.SHA256 != fmt.Sprintf("%064x", 201) {
 		t.Fatal("fixed file reference changed")
 	}
 	updated, err := reader.GetVersionAsset(ctx, 100, source.VersionID, strings.Repeat("c", 32)+".png", 0)
-	if err != nil || updated.BlobID != 302 {
+	if err != nil || updated.SHA256 != fmt.Sprintf("%064x", 302) {
 		t.Fatal("a new request must resolve the updated file mapping")
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE mirror.assets SET blob_id=NULL WHERE md5ext=repeat('c',32)||'.png'`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mirror.repository_objects WHERE repo_id='scratch-100' AND blob_id=302`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := reader.GetVersionAsset(ctx, 100, source.VersionID, strings.Repeat("c", 32)+".png", 0); !errors.Is(err, ErrArchivedObjectLost) {
@@ -409,6 +441,38 @@ func TestPostgreSQLVersionDetailProjection(t *testing.T) {
 	w := request(t, h, "GET", "/api/v1/projects/100/versions/aaaaaaaa")
 	if w.Code != 200 || strings.Contains(w.Body.String(), "blobId") || strings.Contains(w.Body.String(), `"files"`) || strings.Contains(w.Body.String(), `"source"`) {
 		t.Fatalf("version HTTP response exposed unused object maps: %s", w.Body.String())
+	}
+}
+
+func TestBackfilledHistoryUsesRecordedAvailability(t *testing.T) {
+	reader, tx := historyDatabase(t)
+	ctx := t.Context()
+	version := strings.Repeat("a", 64)
+	name := strings.Repeat("c", 32) + ".png"
+	if _, err := tx.Exec(`UPDATE mirror.project_version_assets SET status='missing' WHERE version_id=$1 AND md5ext=$2`, version, name); err != nil {
+		t.Fatal(err)
+	}
+	snapshotFixtureVersions(t, tx)
+	if _, err := tx.Exec(`UPDATE mirror.repository_commits SET operation_id='legacy-backfill:'||$1`, version); err != nil {
+		t.Fatal(err)
+	}
+	current, err := reader.GetVersion(ctx, 100, version, 0)
+	if err != nil || current.Version.Complete || current.Assets[0].Status != "missing" || current.Assets[0].ByteSize == nil || *current.Assets[0].ByteSize != 24 || current.Assets[0].DownloadPath != "" {
+		t.Fatalf("current missing reference: %+v %v", current, err)
+	}
+	ref, err := reader.GetVersionAsset(ctx, 100, version, name, 100)
+	if err != nil || ref.SHA256 != fmt.Sprintf("%064x", 201) || ref.ByteSize != 24 {
+		t.Fatalf("previously observed file: %+v %v", ref, err)
+	}
+	if _, err = tx.Exec(`UPDATE mirror.observations SET missing_assets=NULL,files_complete=NULL WHERE observation_id=1003`); err != nil {
+		t.Fatal(err)
+	}
+	event, err := reader.GetHistoryEvent(ctx, 100, 100)
+	if err != nil || event.MissingAssets != nil || event.Event.ObservedComplete != nil {
+		t.Fatalf("unknown facts: %+v %v", event, err)
+	}
+	if _, err = reader.GetVersionAsset(ctx, 100, version, name, 100); !errors.Is(err, read.ErrHistorySnapshotUnavailable) {
+		t.Fatalf("unknown historical asset: %v", err)
 	}
 }
 

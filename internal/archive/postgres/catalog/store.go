@@ -76,10 +76,26 @@ func (s *Service) Observe(ctx context.Context, o archive.Observation) (archive.O
 			missing = raw
 		}
 	}
+	repo := archive.ProjectRepoID(o.ProjectID)
+	if o.RepoID != nil {
+		repo = *o.RepoID
+	}
+	raw, err := s.objectID(ctx, repo, o.RawMetadata, "")
+	if err != nil {
+		return 0, err
+	}
+	source, err := s.objectID(ctx, repo, o.Source, "")
+	if err != nil {
+		return 0, err
+	}
+	thumb, err := s.objectID(ctx, repo, o.Thumbnail, "")
+	if err != nil {
+		return 0, err
+	}
 	var id archive.ObservationID
-	err := s.publicationDB().QueryRowContext(ctx, `INSERT INTO mirror.observations(project_id,run_id,observed_at,result,metadata_blob_id,project_blob_id,version_id,upstream_modified_at,
+	err = s.publicationDB().QueryRowContext(ctx, `INSERT INTO mirror.observations(project_id,run_id,observed_at,result,metadata_blob_id,project_blob_id,version_id,upstream_modified_at,
  request_count,response_bytes,duration_ms,error_code,repo_id,commit_id,collection_status,missing_assets,attributes,metrics,thumbnail_blob_id,files_complete,publisher_id,publication_id)
  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,nullif($12,''),CASE WHEN $14::text IS NULL THEN NULL ELSE $13 END,$14,$15,$16,$17,$18,$19,CASE WHEN $7::char(64) IS NULL THEN NULL ELSE jsonb_array_length($16::jsonb)=0 END,$20,$21)
- RETURNING observation_id`, o.ProjectID, (*uuid.UUID)(o.RunID), o.ObservedAt, o.Result, o.MetadataBlobID, o.ProjectBlobID, o.VersionID, o.UpstreamModifiedAt, o.RequestCount, o.ResponseBytes, o.DurationMS, o.ErrorCode, o.RepoID, o.CommitID, o.CollectionStatus, jsonColumn(missing), jsonColumn(o.Attributes), jsonColumn(o.Metrics), o.ThumbnailBlobID, o.PublisherID, o.PublicationID).Scan(&id)
+ RETURNING observation_id`, o.ProjectID, (*uuid.UUID)(o.RunID), o.ObservedAt, o.Result, raw, source, o.VersionID, o.UpstreamModifiedAt, o.RequestCount, o.ResponseBytes, o.DurationMS, o.ErrorCode, o.RepoID, o.CommitID, o.CollectionStatus, jsonColumn(missing), jsonColumn(o.Attributes), jsonColumn(o.Metrics), thumb, o.PublisherID, o.PublicationID).Scan(&id)
 	return id, err
 }

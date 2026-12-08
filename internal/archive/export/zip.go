@@ -31,12 +31,11 @@ const MaxMetadataBytes = 8 << 20
 
 // File 固定包内路径、内容身份及本地对象引用；不输出到客户端。
 type File struct {
-	RepoID, CommitID   string `json:"-"`
+	RepoID, SHA256     string `json:"-"`
 	Path               string `json:"path"`
 	HashAlgorithm      string `json:"hashAlgorithm"`
 	ContentHash        string `json:"contentHash"`
 	ByteSize           int64  `json:"byteSize"`
-	BlobID             int64  `json:"blobId"`
 	VerificationStatus string `json:"verificationStatus"`
 }
 
@@ -87,7 +86,7 @@ func Prepare(plan Plan) (*Archive, error) {
 	seen := map[string]bool{}
 	source := scratch.SourcePath(m.Format)
 	for _, f := range files {
-		if seen[f.Path] || (f.BlobID <= 0 && (f.RepoID == "" || f.CommitID == "")) || f.ByteSize < 0 || f.VerificationStatus != "verified" {
+		if seen[f.Path] || f.RepoID == "" || !hex256.MatchString(f.SHA256) || f.ByteSize < 0 || f.VerificationStatus != "verified" {
 			return nil, errors.New("unavailable or duplicate export file")
 		}
 		seen[f.Path] = true

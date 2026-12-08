@@ -517,7 +517,7 @@ WHERE repo.repo_id = $1`, repoID, digest).Scan(&id, &key, &size, &encoding, &sta
 		}
 		return nil, 0, ErrObjectUnverified
 	}
-	return &objectRead{ReadCloser: file, objects: s, object: object}, object.size, nil
+	return s.verifiedReader(ctx, object, digest, file)
 }
 
 func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename string) (io.ReadCloser, int64, error) {
