@@ -76,12 +76,18 @@ func TestStoreAppliesBothWritesAtomically(t *testing.T) {
 	if !errors.Is(err, archive.ErrStaleHead) {
 		t.Fatal(err)
 	}
+	// A replace must check ExpectedHead even when Current matches the locked head.
+	trees.Current = &archive.Tree{CommitID: head}
+	_, err = snapshots.Apply(ctx, repo, archive.Decision{CommitID: first.CommitID}, trees)
+	if !errors.Is(err, archive.ErrStaleHead) {
+		t.Fatalf("replace ignored expected head: %v", err)
+	}
+	trees.Current = &tree
 	trees.Snapshot = archive.Tree{Kind: "reuse", CommitID: first.CommitID}
 	reused, err := snapshots.Apply(ctx, repo, archive.Decision{CommitID: first.CommitID}, trees)
 	if err != nil || reused.CommitID != first.CommitID {
 		t.Fatalf("reuse after head moved: %+v, %v", reused, err)
 	}
-
 }
 
 func TestHeadLocksUntilTransactionEnds(t *testing.T) {

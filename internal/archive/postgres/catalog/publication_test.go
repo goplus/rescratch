@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/catalog"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
@@ -509,4 +510,26 @@ func openLocalObjects(snapshots *storage.Snapshots, dir string) (*storage.Object
 		return nil, err
 	}
 	return storage.NewObjects(snapshots, backend), nil
+}
+
+func TestExecuteValidatesEncodedPublication(t *testing.T) {
+	service := New(nil, nil)
+	p := sourcePublication()
+	body, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := archive.Publication{ProjectID: sampleProject, Body: body, Digest: "wrong"}
+	if _, _, err = service.Execute(t.Context(), pub); !errors.Is(err, ErrPublicationMismatch) {
+		t.Fatalf("digest mismatch: %v", err)
+	}
+	p.RepoID = "other"
+	pub.Body, err = json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub.Digest = fmt.Sprintf("%x", sha256.Sum256(pub.Body))
+	if _, _, err = service.Execute(t.Context(), pub); !errors.Is(err, storage.ErrInvalidArgument) {
+		t.Fatalf("invalid publication: %v", err)
+	}
 }

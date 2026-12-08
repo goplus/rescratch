@@ -28,6 +28,15 @@ func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, 
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
 	pub := archive.Publication{Key: archive.PublicationKey{Publisher: publisher, ID: key}, ProjectID: id, Digest: digest, Body: body}
+	if p.RawMetadata != nil || p.Thumbnail != nil {
+		raw, found, err := s.replay(ctx, pub)
+		if err != nil {
+			return receipt, false, err
+		}
+		if found {
+			return decodeReplay(raw)
+		}
+	}
 	result, created, err := s.execute(ctx, pub, p)
 	if err != nil {
 		return receipt, false, err
@@ -35,7 +44,12 @@ func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, 
 	if created {
 		return result.receipt, true, nil
 	}
-	err = json.Unmarshal(result.raw, &receipt)
+	return decodeReplay(result.raw)
+}
+
+func decodeReplay(raw archive.Receipt) (api.Receipt, bool, error) {
+	var receipt api.Receipt
+	err := json.Unmarshal(raw, &receipt)
 	return receipt, false, err
 }
 
@@ -69,9 +83,6 @@ func (s *Service) replay(ctx context.Context, pub archive.Publication) (archive.
 func (s *Service) execute(ctx context.Context, pub archive.Publication, p api.Publication) (publicationResult, bool, error) {
 	id, key, publisher := pub.ProjectID, pub.Key.ID, pub.Key.Publisher
 	if p.RawMetadata != nil || p.Thumbnail != nil {
-		if raw, found, err := s.replay(ctx, pub); err != nil || found {
-			return publicationResult{raw: raw}, false, err
-		}
 		if err := s.validateAttachments(ctx, p, id); err != nil {
 			return publicationResult{}, false, err
 		}
