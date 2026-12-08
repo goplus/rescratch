@@ -1,6 +1,6 @@
 # 管理端采集运行 API
 
-用于运行列表、采集报告、失败/缺件排查和请求成本统计。Web 验证管理员身份后，携带只读令牌向 Sync 查询。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/web/http/admin.go)、[Web 代理](../../../internal/web/http/sync_admin.go)、[Sync 查询](../../../internal/syncserver/reports.go)。
+用于运行列表、采集报告、失败/缺件排查和请求成本统计。Web 验证管理员身份后，携带只读令牌向 Sync 查询。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/web/http/admin.go)、[Web 代理](../../../internal/web/http/sync_admin.go)、[Sync 查询](../../../internal/sync/http/reports.go)。
 
 ## 管理认证
 

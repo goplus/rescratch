@@ -7,7 +7,7 @@
 应用数据库迁移和服务授权后，在 Sync 的环境里设置 `RESCRATCH_SYNC_DATABASE_URL`（使用 `rescratch_sync` 数据库账号）、`RESCRATCH_STORAGE_TOKEN`（Git Server 给 Sync 的发布令牌）和 `RESCRATCH_SCHEDULE_TOKEN`（调度令牌）。令牌长度须在 16～4096 字节之间且不含空格、制表符、回车或换行；启用 Web 管理查询时，两边都要配置独立的 `RESCRATCH_SYNC_READ_TOKEN`，约束相同。真实上游请求使用固定 User-Agent `rescratch`。令牌仅从环境变量读取。
 
 ```sh
-go run ./cmd/rescratch-sync-server -listen 127.0.0.1:8091 -git-url https://git.example.net
+go run ./cmd/rescratch-sync -listen 127.0.0.1:8091 -git-url https://git.example.net
 ```
 
 上例的 `-git-url` 使用部署处 Git Server 的私有 HTTPS 地址。Sync 监听回环 HTTP，远程部署由网关提供 TLS。离线联调可用 `-scratch-fixture-url` 指向受信的本机 HTTPS 测试源。

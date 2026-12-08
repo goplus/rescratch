@@ -148,6 +148,8 @@ rescratch import 382035329 --publication publication.json --publication-id local
 
 ## 错误响应
 
+归档内核只依赖标准库和 `api/archivebase` 的枚举。私有 HTTP 层负责授权、请求转换及错误码映射，调用方通过 `api/archive` 读取服务响应。
+
 错误正文含 `code`、`message`、`requestId`。引用竞争时另有 `details.currentHead`。本地对象丢失时可通过同一摘要重新上传来修复。[完整契约](../M1%20Sync%20与%20Storage%20Spec.md#3-sync--storage)
 
 认证失败返回 401 `UNAUTHENTICATED`，仓库授权失败返回 403 `PERMISSION_DENIED`。响应头 `X-Request-ID` 与正文中的 `requestId` 相同。

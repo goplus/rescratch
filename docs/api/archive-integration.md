@@ -90,4 +90,4 @@ python -c 'import json; r=json.load(open("receipt.json")); print(r["publicationI
 | 409 | `PUBLICATION_MISMATCH`、`OPERATION_MISMATCH` | 核对原请求和重放键 |
 | 500 / 503 | `INTERNAL_ERROR` / `STORAGE_UNAVAILABLE` | 保存 `requestId`，查回执后按原键重试 |
 
-[完整接口契约](archive.md#错误响应) · [可直接运行的独立客户端](../../examples/archive/publish.sh) · [使用 PostgreSQL 的 HTTP 示例测试](../../internal/gitserver/example_test.go)
+[完整接口契约](archive.md#错误响应) · [可直接运行的独立客户端](../../examples/archive/publish.sh) · [使用 PostgreSQL 的 HTTP 示例测试](../../internal/archive/http/example_test.go)
