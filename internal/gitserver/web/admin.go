@@ -65,6 +65,7 @@ type AdminReader interface {
 
 func (s *server) adminHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/admin/archive-events", s.archiveEvents(false))
 	mux.HandleFunc("/api/v1/admin/collection-results", s.collectionResults(false))
 	mux.HandleFunc("/api/v1/admin/collection-runs", s.runList(false))
 	mux.HandleFunc("/api/v1/admin/collection-runs/{runId}", s.runDetail(false))

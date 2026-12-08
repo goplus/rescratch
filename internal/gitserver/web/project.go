@@ -55,6 +55,7 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 	}
 	s.history, _ = reader.(HistoryReader)
 	s.exports, _ = reader.(ExportReader)
+	s.archiveReports, _ = reader.(archiveEventsReader)
 
 	for _, option := range options {
 		option(s)
@@ -69,6 +70,7 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 	if !preview {
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/export", s.exportVersion)
 		mux.Handle("/api/v1/admin/", s.adminHandler())
+		mux.HandleFunc("/api/v1/archive-events", s.query(s.archiveEvents(true)))
 		mux.HandleFunc("/api/v1/collection-results", s.query(s.collectionResults(true)))
 		mux.HandleFunc("/api/v1/collection-runs", s.query(s.runList(true)))
 		mux.HandleFunc("/api/v1/collection-runs/{runId}", s.query(s.runDetail(true)))
@@ -108,6 +110,7 @@ type server struct {
 	archive           BlobReader
 	exports           ExportReader
 	admin             AdminReader
+	archiveReports    archiveEventsReader
 	authorizer        AdminAuthorizer
 	preview           bool
 	queryTimeout      time.Duration

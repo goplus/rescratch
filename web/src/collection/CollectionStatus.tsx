@@ -1,10 +1,12 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { SidebarTrigger } from "../components/ui/sidebar";
 import { ApiError } from "../projects/api";
 import { collectionApi, type CollectionRun, type FailedResult } from "./api";
+import { ArchiveEvents } from "./ArchiveEvents";
+import { StatusError, StatusLink, Time } from "./reportPresentation";
 import "./collection.css";
 
 const statusPath = "/collection-status";
@@ -14,29 +16,8 @@ const phases: Partial<Record<string, string>> = {
   checking: "检查", downloading: "下载", uploading: "上传", publishing: "发布",
 };
 const number = new Intl.NumberFormat("zh-CN");
-const utc = new Intl.DateTimeFormat("sv-SE", {
-  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "UTC",
-});
-
 function formatCount(value: string | bigint) {
   return number.format(BigInt(value));
-}
-
-function Time({ value }: { value: string }) {
-  return <time dateTime={value}>{utc.format(new Date(value))} UTC</time>;
-}
-
-function StatusLink({ href, navigate, children }: {
-  href: string;
-  navigate: (href: string) => void;
-  children: ReactNode;
-}) {
-  function follow(event: MouseEvent<HTMLAnchorElement>) {
-    if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    event.preventDefault();
-    navigate(href);
-  }
-  return <a href={href} onClick={follow}>{children}</a>;
 }
 
 export function CollectionStatus({ runId, navigate }: { runId?: string; navigate: (href: string) => void }) {
@@ -58,6 +39,7 @@ export function CollectionStatus({ runId, navigate }: { runId?: string; navigate
         <h1>{runId ? "采集轮次" : "采集状态"}</h1>
         <QueryClientProvider client={queries}>
           <Reports runId={runId} navigate={navigate} />
+          {!runId && <ArchiveEvents navigate={navigate} />}
         </QueryClientProvider>
       </main>
     </>
@@ -191,14 +173,4 @@ function FailuresTable({ items, navigate }: {
       ))}</TableBody>
     </Table>
   );
-}
-
-function StatusError({ error, retry }: { error: Error; retry?: () => void }) {
-  const status = error instanceof ApiError ? error.status : undefined;
-  const action = status === 401 || status === 403 || status === 404 ? undefined : retry;
-  return <p className="banner collection-error" role="alert">
-    <span>{status === 401 ? "请登录后查看采集状态。" : status === 403 ? "权限不足。"
-      : status === 404 ? "采集轮次不存在。" : "状态暂时查不到。"}</span>
-    {action && <Button variant="outline" size="sm" onClick={action}>重试</Button>}
-  </p>;
 }
