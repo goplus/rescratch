@@ -1,4 +1,4 @@
-package repository
+package client
 
 import (
 	"encoding/json"
@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	repositorytest "github.com/goplus/rescratch/api/repository/testdata"
+	repositorytest "github.com/goplus/rescratch/api/archive/testdata"
 )
 
 func snapshotClient(t *testing.T, h http.HandlerFunc) RepositoryClient {
@@ -180,7 +180,7 @@ func TestRepositoryProtocolExamples(t *testing.T) {
 			switch sample.Path {
 			case "/objects/check":
 				got, found, err := client.Check(t.Context(), "r", "sha256", repositorytest.EmptySHA)
-				if err != nil || !found || got != (Object{SHA256: repositorytest.EmptySHA, Size: 0}) {
+				if err != nil || !found || got != (archiveapi.Object{SHA256: repositorytest.EmptySHA, Size: 0}) {
 					t.Fatalf("check: object=%+v, found=%t, err=%v", got, found, err)
 				}
 			case "/operations/invalid", "/operations/stale":

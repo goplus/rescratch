@@ -1,4 +1,4 @@
-package storage
+package archivehttp
 
 import (
 	"bytes"
@@ -14,7 +14,6 @@ import (
 
 	"github.com/goplus/rescratch/internal/archive/blob"
 	"github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 )
 
 const transferChunkDelay = 50 * time.Millisecond
@@ -65,7 +64,7 @@ func (b pacedBackend) Open(ctx context.Context, _ string, _ int64) (io.ReadClose
 }
 
 func TestStorageTransfersOutliveServerDeadlines(t *testing.T) {
-	snapshots := NewSnapshots(newSnapshotTestDB(t))
+	snapshots := postgres.NewSnapshots(newSnapshotTestDB(t))
 	if _, err := snapshots.CreateRepository(t.Context(), "demo"); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +77,7 @@ func TestStorageTransfersOutliveServerDeadlines(t *testing.T) {
 	objects := postgres.NewObjects(snapshots, pacedBackend{objectBackend: backend, content: content})
 	const token = "test-service-token"
 	handler := &storageHTTP{
-		objects: objects, access: repohttp.NewAccess(map[string]string{"repository": token}, []string{"demo"}, nil),
+		objects: objects, access: NewAccess(map[string]string{"repository": token}, []string{"demo"}, nil),
 		idleTimeout: 2 * time.Second,
 	}
 	server := httptest.NewUnstartedServer(handler.routes())

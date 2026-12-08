@@ -14,15 +14,16 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/repository"
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
-func objectOf(data []byte) repository.Object {
-	return repository.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
+func objectOf(data []byte) archiveapi.Object {
+	return archiveapi.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
 }
 
 func upstreamGate(t *testing.T) *collection.RateGate {
@@ -51,13 +52,13 @@ func TestCollectorWithStorage(t *testing.T) {
 	}
 	defer objects.Close()
 	const token = "local-integration-token"
-	handler, err := storage.NewHandler(objects, token, []string{"scratch-1", "scratch-2"})
+	handler, err := archivehttp.NewStorageHandler(objects, token, []string{"scratch-1", "scratch-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	archiveServer := httptest.NewTLSServer(handler)
 	defer archiveServer.Close()
-	archive := repository.RepositoryClient{Client: archiveServer.Client(), BaseURL: archiveServer.URL, Token: token, MaxObjectBytes: 1 << 20}
+	archive := archiveclient.RepositoryClient{Client: archiveServer.Client(), BaseURL: archiveServer.URL, Token: token, MaxObjectBytes: 1 << 20}
 
 	source := scratchFixture(t, "project-a.json")
 	const assetName = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"

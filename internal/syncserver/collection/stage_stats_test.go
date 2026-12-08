@@ -15,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/catalog"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -208,8 +207,8 @@ func TestStageCheckpointRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	// After restart, only the new attempt's observations are available.
-	remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
-		return catalog.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: archiveapi.CollectionResultInaccessible, PublishedAt: result.ObservedAt}, nil
+	remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
+		return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: archiveapi.CollectionResultInaccessible, PublishedAt: result.ObservedAt}, nil
 	}
 	fresh := new(stageStats)
 	fresh.add("checking", 300*time.Millisecond)
@@ -272,15 +271,15 @@ func TestPublishAndSettleStageTimes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.WithValue(t.Context(), statsKey{}, new(stageStats))
 		result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now(), Metadata: json.RawMessage(`{}`)}
-		remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
+		remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
 			time.Sleep(200 * time.Millisecond)
 			// Hold the connection needed by settlement for another 300 virtual milliseconds.
 			conn, err := db.Conn(ctx)
 			if err != nil {
-				return catalog.Receipt{}, err
+				return archiveapi.Receipt{}, err
 			}
 			go func() { time.Sleep(300 * time.Millisecond); conn.Close() }()
-			return catalog.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
+			return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 		}
 		w := newTestWorker(db, scratch, delayedUpload{archive}, remote)
 		if err := w.publish(ctx, run, workerProject, result); err != nil {
@@ -324,8 +323,8 @@ func TestRolledBackSettlementIsNotCountedOnBudgetRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}
-	remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
-		return catalog.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
+	remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
+		return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 	}
 	if _, err := db.Exec(`CREATE FUNCTION reject_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN RAISE EXCEPTION 'settlement rolled back'; END $$;

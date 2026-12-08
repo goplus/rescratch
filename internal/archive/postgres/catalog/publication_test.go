@@ -19,7 +19,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
@@ -29,44 +28,47 @@ import (
 
 const sampleProject int64 = 382035329
 
-func sourcePublication() catalog.Publication {
+func sourcePublication() archiveapi.Publication {
 	file := archiveapi.RepositoryFile{Path: "project.json", SHA256: strings.Repeat("a", 64), Size: 2}
-	return catalog.Publication{ObservedAt: time.Now().UTC(), RepoID: RepoID(sampleProject), Result: "ok", Status: "complete",
-		Metadata: &catalog.Metadata{ID: sampleProject, Public: new(true)}, Source: &catalog.Source{Format: "scratch3_json", RepositoryFile: file},
-		Snapshot: &catalog.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{file}}}
+	return archiveapi.Publication{ObservedAt: time.Now().UTC(), RepoID: RepoID(sampleProject), Result: "ok", Status: "complete",
+		Metadata: &archiveapi.Metadata{ID: sampleProject, Public: new(true)}, Source: &archiveapi.Source{Format: "scratch3_json", RepositoryFile: file},
+		Snapshot: &archiveapi.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{file}}}
 }
 
 func TestInvalidPublicationFacts(t *testing.T) {
-	missing := catalog.Asset{MD5Ext: strings.Repeat("b", 32) + ".svg", Status: "missing"}
+	missing := archiveapi.Asset{MD5Ext: strings.Repeat("b", 32) + ".svg", Status: "missing"}
 	for _, tc := range []struct {
 		name   string
-		change func(*catalog.Publication)
+		change func(*archiveapi.Publication)
 	}{
-		{"missing observation time", func(p *catalog.Publication) { p.ObservedAt = time.Time{} }},
-		{"wrong repository", func(p *catalog.Publication) { p.RepoID = "other" }},
-		{"metadata for another project", func(p *catalog.Publication) { p.Metadata.ID++ }},
-		{"unknown visibility", func(p *catalog.Publication) { p.Metadata.Public = nil }},
-		{"negative metric", func(p *catalog.Publication) { p.Metrics = &catalog.Metrics{Views: new(int64(-1))} }},
-		{"negative byte count", func(p *catalog.Publication) {
-			p.RequestSummary = &catalog.RequestSummary{ResponseBytes: new(int64(-1))}
+		{"missing observation time", func(p *archiveapi.Publication) { p.ObservedAt = time.Time{} }},
+		{"wrong repository", func(p *archiveapi.Publication) { p.RepoID = "other" }},
+		{"metadata for another project", func(p *archiveapi.Publication) { p.Metadata.ID++ }},
+		{"unknown visibility", func(p *archiveapi.Publication) { p.Metadata.Public = nil }},
+		{"negative metric", func(p *archiveapi.Publication) { p.Metrics = &archiveapi.Metrics{Views: new(int64(-1))} }},
+		{"negative byte count", func(p *archiveapi.Publication) {
+			p.RequestSummary = &archiveapi.RequestSummary{ResponseBytes: new(int64(-1))}
 		}},
-		{"gone with complete status", func(p *catalog.Publication) { p.Result = "gone" }},
-		{"gone with source", func(p *catalog.Publication) { p.Result = "gone"; p.Status = "inaccessible" }},
-		{"success without source", func(p *catalog.Publication) { p.Source = nil }},
-		{"unknown format", func(p *catalog.Publication) { p.Source.Format = "zip" }},
-		{"wrong source path", func(p *catalog.Publication) { p.Source.Path = "project.sb2" }},
-		{"reuse with file list", func(p *catalog.Publication) { p.Snapshot.Kind = "reuse"; p.Snapshot.CommitID = "old" }},
-		{"replace with commit ID", func(p *catalog.Publication) { p.Snapshot.CommitID = "old" }},
-		{"duplicate file", func(p *catalog.Publication) { p.Snapshot.Files = append(p.Snapshot.Files, p.Source.RepositoryFile) }},
-		{"unknown snapshot kind", func(p *catalog.Publication) { p.Snapshot.Kind = "merge" }},
-		{"duplicate reference", func(p *catalog.Publication) { p.Assets = []catalog.Asset{missing, missing} }},
-		{"available asset without object", func(p *catalog.Publication) { p.Assets = []catalog.Asset{missing}; p.Assets[0].Status = "ok" }},
-		{"missing asset with object", func(p *catalog.Publication) {
-			p.Assets = []catalog.Asset{missing}
-			p.Assets[0].Object = &catalog.Object{}
+		{"gone with complete status", func(p *archiveapi.Publication) { p.Result = "gone" }},
+		{"gone with source", func(p *archiveapi.Publication) { p.Result = "gone"; p.Status = "inaccessible" }},
+		{"success without source", func(p *archiveapi.Publication) { p.Source = nil }},
+		{"unknown format", func(p *archiveapi.Publication) { p.Source.Format = "zip" }},
+		{"wrong source path", func(p *archiveapi.Publication) { p.Source.Path = "project.sb2" }},
+		{"reuse with file list", func(p *archiveapi.Publication) { p.Snapshot.Kind = "reuse"; p.Snapshot.CommitID = "old" }},
+		{"replace with commit ID", func(p *archiveapi.Publication) { p.Snapshot.CommitID = "old" }},
+		{"duplicate file", func(p *archiveapi.Publication) { p.Snapshot.Files = append(p.Snapshot.Files, p.Source.RepositoryFile) }},
+		{"unknown snapshot kind", func(p *archiveapi.Publication) { p.Snapshot.Kind = "merge" }},
+		{"duplicate reference", func(p *archiveapi.Publication) { p.Assets = []archiveapi.Asset{missing, missing} }},
+		{"available asset without object", func(p *archiveapi.Publication) { p.Assets = []archiveapi.Asset{missing}; p.Assets[0].Status = "ok" }},
+		{"missing asset with object", func(p *archiveapi.Publication) {
+			p.Assets = []archiveapi.Asset{missing}
+			p.Assets[0].Object = &archiveapi.Object{}
 		}},
-		{"unknown asset status", func(p *catalog.Publication) { p.Assets = []catalog.Asset{missing}; p.Assets[0].Status = "pending" }},
-		{"claimed complete with missing asset", func(p *catalog.Publication) { p.Assets = []catalog.Asset{missing} }},
+		{"unknown asset status", func(p *archiveapi.Publication) {
+			p.Assets = []archiveapi.Asset{missing}
+			p.Assets[0].Status = "pending"
+		}},
+		{"claimed complete with missing asset", func(p *archiveapi.Publication) { p.Assets = []archiveapi.Asset{missing} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := sourcePublication()
@@ -79,7 +81,7 @@ func TestInvalidPublicationFacts(t *testing.T) {
 }
 
 // 回执按对外 JSON 比较，检查可选字段和实际时刻，忽略 Go 时间对象内部的时区名称。
-func sameReceipt(t *testing.T, a, b catalog.Receipt) bool {
+func sameReceipt(t *testing.T, a, b archiveapi.Receipt) bool {
 	t.Helper()
 	first, err := json.Marshal(a)
 	if err != nil {
@@ -119,9 +121,9 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 	if _, err = snapshots.CreateRepository(ctx, p.RepoID); err != nil {
 		t.Fatal(err)
 	}
-	upload := func(data []byte) *catalog.Object {
+	upload := func(data []byte) *archiveapi.Object {
 		t.Helper()
-		ref := &catalog.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
+		ref := &archiveapi.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
 		if _, err := objects.Upload(ctx, p.RepoID, ref.SHA256, "", ref.Size, bytes.NewReader(data)); err != nil {
 			t.Fatal(err)
 		}
@@ -144,12 +146,12 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 	badMeta := upload([]byte(fmt.Sprintf(`{"id":%d,"public":true,"unexpected":"extra"}`, sampleProject)))
 	for _, tc := range []struct {
 		name       string
-		thumb, raw *catalog.Object
+		thumb, raw *archiveapi.Object
 		want       error
 	}{
-		{"unknown thumbnail", &catalog.Object{SHA256: strings.Repeat("f", 64), Size: 1}, nil, storage.ErrObjectRequired},
-		{"incorrect object size", &catalog.Object{SHA256: thumbnail.SHA256, Size: thumbnail.Size + 1}, nil, storage.ErrInvalidArgument},
-		{"oversized reference", &catalog.Object{SHA256: thumbnail.SHA256, Size: 17 << 20}, nil, storage.ErrInvalidArgument},
+		{"unknown thumbnail", &archiveapi.Object{SHA256: strings.Repeat("f", 64), Size: 1}, nil, storage.ErrObjectRequired},
+		{"incorrect object size", &archiveapi.Object{SHA256: thumbnail.SHA256, Size: thumbnail.Size + 1}, nil, storage.ErrInvalidArgument},
+		{"oversized reference", &archiveapi.Object{SHA256: thumbnail.SHA256, Size: 17 << 20}, nil, storage.ErrInvalidArgument},
 		{"not PNG", metadata, nil, storage.ErrInvalidArgument},
 		{"oversized dimensions", upload(imageBytes(481)), nil, storage.ErrInvalidArgument},
 		{"truncated PNG", upload(smallPNG[:len(smallPNG)-12]), nil, storage.ErrInvalidArgument},
@@ -170,8 +172,8 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 	}
 	p.Thumbnail, p.RawMetadata = thumbnail, metadata
 	run := uuid.New()
-	p.Provenance = &catalog.Provenance{RunID: &run, TaskID: "task"}
-	p.RequestSummary = &catalog.RequestSummary{RequestCount: new(int32(3))}
+	p.Provenance = &archiveapi.Provenance{RunID: &run, TaskID: "task"}
+	p.RequestSummary = &archiveapi.RequestSummary{RequestCount: new(int32(3))}
 	first, created, err := service.Publish(ctx, "sync", "attachments", sampleProject, p)
 	if err != nil || !created || first.ObservationID == nil {
 		t.Fatalf("first publication: %+v %v", first, err)
@@ -198,13 +200,13 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 	p.RawMetadata = metadata
 	p.Thumbnail = nil
 	p.Status, p.ErrorCode = "failed", "THUMBNAIL_UNAVAILABLE"
-	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *first.CommitID}
+	p.Snapshot = &archiveapi.Snapshot{Kind: "reuse", CommitID: *first.CommitID}
 	originalTime := p.ObservedAt
 	other := upload([]byte(fmt.Sprintf(`{"id":%d,"public":true,"title":"changed"}`, sampleProject)))
 	for _, entry := range []struct {
 		key   string
 		hours int
-		raw   *catalog.Object
+		raw   *archiveapi.Object
 	}{
 		{"later", 48, metadata}, {"between", 24, other}, {"same-time", 48, other},
 	} {
@@ -242,7 +244,7 @@ func TestNonSourcePublicationRetries(t *testing.T) {
 	defer objects.Close()
 	service := New(db, objects)
 	ctx := t.Context()
-	p := catalog.Publication{RepoID: RepoID(sampleProject), ObservedAt: time.Now().UTC(), Result: "gone", Status: "inaccessible"}
+	p := archiveapi.Publication{RepoID: RepoID(sampleProject), ObservedAt: time.Now().UTC(), Result: "gone", Status: "inaccessible"}
 	receipt, created, err := service.Publish(ctx, "sync", "gone", sampleProject, p)
 	if err != nil || !created || receipt.ObservationID != nil || receipt.SourceObservedAt != nil {
 		t.Fatalf("unknown gone project: %+v %v", receipt, err)
@@ -258,10 +260,10 @@ func TestNonSourcePublicationRetries(t *testing.T) {
 	if err != nil || !created || receipt.ObservationID != nil || receipt.Status != p.Status {
 		t.Fatalf("unknown project without metadata: %+v %v", receipt, err)
 	}
-	p.Metadata = &catalog.Metadata{ID: sampleProject, Public: new(true)}
+	p.Metadata = &archiveapi.Metadata{ID: sampleProject, Public: new(true)}
 	p.ErrorCode = "PROJECT_FILE_UNAVAILABLE"
 	type result struct {
-		receipt catalog.Receipt
+		receipt archiveapi.Receipt
 		created bool
 		err     error
 	}
@@ -315,9 +317,9 @@ func TestPublicationRollbackAtCatalogWrites(t *testing.T) {
 	if _, err = objects.Upload(ctx, p.RepoID, p.Source.SHA256, "", p.Source.Size, bytes.NewReader(source)); err != nil {
 		t.Fatal(err)
 	}
-	p.Assets = []catalog.Asset{{MD5Ext: strings.Repeat("1", 32) + ".svg", Status: "missing"}}
+	p.Assets = []archiveapi.Asset{{MD5Ext: strings.Repeat("1", 32) + ".svg", Status: "missing"}}
 	p.Status = "partial"
-	p.Metrics = &catalog.Metrics{Views: new(int64(0))}
+	p.Metrics = &archiveapi.Metrics{Views: new(int64(0))}
 	// Interrupt separate stages after earlier writes succeeded. Every retry uses the same request.
 	for _, table := range []string{"project_versions", "project_version_assets", "observations", "version_history", "project_metric_history"} {
 		t.Run(table, func(t *testing.T) {
@@ -394,8 +396,8 @@ func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := catalog.Asset{MD5Ext: md + ".svg", Status: "ok", Object: &catalog.Object{SHA256: sha, Size: int64(len(raw))}}
-	p.Assets = []catalog.Asset{ref}
+	ref := archiveapi.Asset{MD5Ext: md + ".svg", Status: "ok", Object: &archiveapi.Object{SHA256: sha, Size: int64(len(raw))}}
+	p.Assets = []archiveapi.Asset{ref}
 	p.Snapshot.Files = append(p.Snapshot.Files, archiveapi.RepositoryFile{Path: ref.MD5Ext, SHA256: sha, Size: ref.Size})
 	queries := []storage.ObjectQuery{{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md}}
 	check, err := objects.Check(ctx, p.RepoID, queries, nil)
@@ -451,9 +453,9 @@ func TestLatePartialObservationUpdatesVersionFirstSeen(t *testing.T) {
 	if _, err := snapshots.CreateRepository(ctx, p.RepoID); err != nil {
 		t.Fatal(err)
 	}
-	upload := func(data, md5Digest string) *catalog.Object {
+	upload := func(data, md5Digest string) *archiveapi.Object {
 		t.Helper()
-		ref := &catalog.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(data))), Size: int64(len(data))}
+		ref := &archiveapi.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(data))), Size: int64(len(data))}
 		if _, err := objects.Upload(ctx, p.RepoID, ref.SHA256, md5Digest, ref.Size, strings.NewReader(data)); err != nil {
 			t.Fatal(err)
 		}
@@ -462,8 +464,8 @@ func TestLatePartialObservationUpdatesVersionFirstSeen(t *testing.T) {
 	p.Source.SHA256 = upload("{}", "").SHA256
 	const assetData = "<svg/>"
 	md := fmt.Sprintf("%x", md5.Sum([]byte(assetData)))
-	asset := catalog.Asset{MD5Ext: md + ".svg", Status: "ok", Object: upload(assetData, md)}
-	p.Assets = []catalog.Asset{asset}
+	asset := archiveapi.Asset{MD5Ext: md + ".svg", Status: "ok", Object: upload(assetData, md)}
+	p.Assets = []archiveapi.Asset{asset}
 	p.Snapshot.Files = []archiveapi.RepositoryFile{p.Source.RepositoryFile, {Path: asset.MD5Ext, SHA256: asset.SHA256, Size: asset.Size}}
 	full, _, err := service.Publish(ctx, "sync", "complete", sampleProject, p)
 	if err != nil || full.CommitID == nil {
@@ -472,8 +474,8 @@ func TestLatePartialObservationUpdatesVersionFirstSeen(t *testing.T) {
 
 	p.ObservedAt = p.ObservedAt.AddDate(0, 0, -1)
 	p.Status = "partial"
-	p.Assets = []catalog.Asset{{MD5Ext: asset.MD5Ext, Status: "missing"}}
-	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: full.CommitID, Files: []archiveapi.RepositoryFile{p.Source.RepositoryFile}}
+	p.Assets = []archiveapi.Asset{{MD5Ext: asset.MD5Ext, Status: "missing"}}
+	p.Snapshot = &archiveapi.Snapshot{Kind: "replace", ExpectedHead: full.CommitID, Files: []archiveapi.RepositoryFile{p.Source.RepositoryFile}}
 	partial, _, err := service.Publish(ctx, "sync", "earlier", sampleProject, p)
 	if err != nil || partial.HistoryID == nil || partial.FilesComplete == nil || *partial.FilesComplete {
 		t.Fatalf("earlier partial publication: %+v, %v", partial, err)
@@ -498,7 +500,7 @@ WHERE v.project_id=$1 AND v.version_id=$2 AND h.history_id=$3`, sampleProject, p
 }
 
 func TestWriteObservationRequiresTransaction(t *testing.T) {
-	err := New(nil, nil).writeObservation(t.Context(), 1, "sync", "key", catalog.Publication{}, &catalog.Receipt{})
+	err := New(nil, nil).writeObservation(t.Context(), 1, "sync", "key", archiveapi.Publication{}, &archiveapi.Receipt{})
 	if err == nil {
 		t.Fatal("unscoped observation write succeeded")
 	}

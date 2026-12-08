@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	api "github.com/goplus/rescratch/api/catalog"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 )
@@ -47,20 +46,20 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 	full := []archiveapi.RepositoryFile{asset, source}
 	partial := []archiveapi.RepositoryFile{source}
 	current := "partial"
-	p := api.Publication{RepoID: RepoID(54), Source: &api.Source{RepositoryFile: source}}
+	p := archiveapi.Publication{RepoID: RepoID(54), Source: &archiveapi.Source{RepositoryFile: source}}
 	cases := []struct {
 		name           string
 		head, previous string
-		snapshot       api.Snapshot
+		snapshot       archiveapi.Snapshot
 		hasAsset, late bool
 		id             string
 		mode           archiveapi.CommitMode
 		improves       bool
 	}{
-		{"complete missing asset", current, current, api.Snapshot{Kind: "replace", ExpectedHead: &current, Files: full}, true, false, "new", archiveapi.CommitModeMain, true},
-		{"reuse unchanged head", "full", "full", api.Snapshot{Kind: "reuse", CommitID: "full"}, true, false, "full", "", true},
-		{"poorer snapshot does not move head", "full", "full", api.Snapshot{Kind: "replace", ExpectedHead: new("full"), Files: partial}, false, false, "new", archiveapi.CommitModeDetached, false},
-		{"late observation reuses old commit", "full", "full", api.Snapshot{Kind: "reuse", CommitID: "partial"}, false, true, "partial", "", false},
+		{"complete missing asset", current, current, archiveapi.Snapshot{Kind: "replace", ExpectedHead: &current, Files: full}, true, false, "new", archiveapi.CommitModeMain, true},
+		{"reuse unchanged head", "full", "full", archiveapi.Snapshot{Kind: "reuse", CommitID: "full"}, true, false, "full", "", true},
+		{"poorer snapshot does not move head", "full", "full", archiveapi.Snapshot{Kind: "replace", ExpectedHead: new("full"), Files: partial}, false, false, "new", archiveapi.CommitModeDetached, false},
+		{"late observation reuses old commit", "full", "full", archiveapi.Snapshot{Kind: "reuse", CommitID: "partial"}, false, true, "partial", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,7 +67,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 			req := p
 			req.Snapshot = &tc.snapshot
 			if tc.hasAsset {
-				req.Assets = []api.Asset{{MD5Ext: asset.Path, Status: "ok", Object: &api.Object{SHA256: asset.SHA256, Size: asset.Size}}}
+				req.Assets = []archiveapi.Asset{{MD5Ext: asset.Path, Status: "ok", Object: &archiveapi.Object{SHA256: asset.SHA256, Size: asset.Size}}}
 			}
 			id, improves, err := New(nil, repo).publishSnapshot(t.Context(), req, &tc.previous, &tc.head, tc.late)
 			if err != nil || id != tc.id || improves != tc.improves {
@@ -92,7 +91,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 	t.Run("return to previously complete version", func(t *testing.T) {
 		repo := &snapshotRepository{commits: map[string][]archiveapi.RepositoryFile{"other": {{Path: "project.json", SHA256: strings.Repeat("d", 64), Size: 1}}, "full": full, "partial": partial}}
 		req := p
-		req.Snapshot = &api.Snapshot{Kind: "reuse", CommitID: "partial"}
+		req.Snapshot = &archiveapi.Snapshot{Kind: "reuse", CommitID: "partial"}
 		observation, improves, err := New(nil, repo).publishSnapshot(t.Context(), req, new("full"), new("other"), false)
 		if err != nil || observation != "partial" || improves || len(repo.writes) != 1 {
 			t.Fatalf("revert: %s %v %+v %v", observation, improves, repo.writes, err)
@@ -104,7 +103,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 	})
 	t.Run("stale head", func(t *testing.T) {
 		repo := &snapshotRepository{}
-		p.Snapshot = &api.Snapshot{Kind: "replace", ExpectedHead: new("old"), Files: partial}
+		p.Snapshot = &archiveapi.Snapshot{Kind: "replace", ExpectedHead: new("old"), Files: partial}
 		_, _, err := New(nil, repo).publishSnapshot(t.Context(), p, nil, &current, false)
 		var conflict *storage.RefConflict
 		if !errors.As(err, &conflict) || !sameString(conflict.CurrentHead, &current) || len(repo.writes) != 0 {

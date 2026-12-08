@@ -1,4 +1,4 @@
-package gitserver
+package archivehttp
 
 import (
 	"bytes"
@@ -15,8 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/catalog"
-	service "github.com/goplus/rescratch/internal/gitserver/catalog"
+	service "github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -41,8 +40,8 @@ func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 		{"GET", CatalogPrefix + "2/sync-state", "import", "PERMISSION_DENIED", 403},
 		{"GET", CatalogPrefix + "1/publications/bad.id", "import", "INVALID_ARGUMENT", 400},
 		{"PUT", CatalogPrefix + "1/publications/first", "sync", "INVALID_ARGUMENT", 400},
-		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "import", "PERMISSION_DENIED", 403},
-		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "sync", "INVALID_ARGUMENT", 400},
+		{"PUT", InternalPrefix + "scratch-1/operations/direct", "import", "PERMISSION_DENIED", 403},
+		{"PUT", InternalPrefix + "scratch-1/operations/direct", "sync", "INVALID_ARGUMENT", 400},
 	} {
 		t.Run(tc.path+"/"+tc.token, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
@@ -75,19 +74,19 @@ func TestArchiveScopeOnlyGrantsCollectionOperations(t *testing.T) {
 	}{
 		{"PUT", CatalogPrefix + "2/publications/first", "sync", 400},
 		{"PUT", CatalogPrefix + "2/publications/first", "import", 403},
-		{"POST", storage.InternalPrefix + "scratch-2/objects/check", "sync", 400},
-		{"POST", storage.InternalPrefix + "scratch-2/objects/check", "import", 403},
-		{"PUT", storage.InternalPrefix + "scratch-2/operations/direct", "sync", 403},
-		{"GET", storage.InternalPrefix + "scratch-2/refs/heads/main", "sync", 403},
-		{"PUT", storage.InternalPrefix + "scratch-1/operations/direct", "sync", 400},
-		{"PUT", storage.InternalPrefix + "demo/operations/direct", "sync", 400},
-		{"PUT", storage.InternalPrefix + "demo/operations/direct", "import", 403},
-		{"POST", storage.InternalPrefix + "other/objects/check", "sync", 403},
-		{"POST", storage.InternalPrefix + "scratch-02/objects/check", "sync", 403},
-		{"POST", storage.InternalPrefix + "scratch-0/objects/check", "sync", 403},
-		{"POST", storage.InternalPrefix + "scratch-draft/objects/check", "sync", 403},
-		{"POST", storage.InternalPrefix + "scratch-9223372036854775807/objects/check", "sync", 400},
-		{"POST", storage.InternalPrefix + "scratch-9223372036854775808/objects/check", "sync", 403},
+		{"POST", InternalPrefix + "scratch-2/objects/check", "sync", 400},
+		{"POST", InternalPrefix + "scratch-2/objects/check", "import", 403},
+		{"PUT", InternalPrefix + "scratch-2/operations/direct", "sync", 403},
+		{"GET", InternalPrefix + "scratch-2/refs/heads/main", "sync", 403},
+		{"PUT", InternalPrefix + "scratch-1/operations/direct", "sync", 400},
+		{"PUT", InternalPrefix + "demo/operations/direct", "sync", 400},
+		{"PUT", InternalPrefix + "demo/operations/direct", "import", 403},
+		{"POST", InternalPrefix + "other/objects/check", "sync", 403},
+		{"POST", InternalPrefix + "scratch-02/objects/check", "sync", 403},
+		{"POST", InternalPrefix + "scratch-0/objects/check", "sync", 403},
+		{"POST", InternalPrefix + "scratch-draft/objects/check", "sync", 403},
+		{"POST", InternalPrefix + "scratch-9223372036854775807/objects/check", "sync", 400},
+		{"POST", InternalPrefix + "scratch-9223372036854775808/objects/check", "sync", 403},
 	} {
 		t.Run(tc.path+"/"+tc.token, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
@@ -102,7 +101,7 @@ func TestArchiveScopeOnlyGrantsCollectionOperations(t *testing.T) {
 }
 
 func TestCatalogReplaysReceiptsFrom2491f18(t *testing.T) {
-	db := testpostgres.New(t, "../../migrations")
+	db := testpostgres.New(t, "../../../migrations")
 	h, err := NewHandler(service.New(db, nil), nil, "sync-token", "", []string{"scratch-7"})
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +120,7 @@ func TestCatalogReplaysReceiptsFrom2491f18(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			body, err := os.ReadFile("../../api/catalog/testdata/" + tc.name + ".json")
+			body, err := os.ReadFile("../../../api/archive/testdata/" + tc.name + ".json")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -141,7 +140,7 @@ func TestCatalogReplaysReceiptsFrom2491f18(t *testing.T) {
 }
 
 func TestCatalogPublicationHTTP(t *testing.T) {
-	db := testpostgres.New(t, "../../migrations")
+	db := testpostgres.New(t, "../../../migrations")
 	db.SetMaxOpenConns(1)
 	role := "archive_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA mirror TO " + role + "; GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON mirror.collection_run_results,mirror.collection_runs,mirror.request_attempts,mirror.crawl_state,mirror.pending_source_retries,mirror.sync_commit_plans FROM " + role + "; SET ROLE " + role); err != nil {
@@ -157,7 +156,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer objects.Close()
-	raw, err := os.ReadFile("../../testdata/project-ids.txt")
+	raw, err := os.ReadFile("../../../testdata/project-ids.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,20 +195,20 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	url := base + "/publications/first"
 	source := []byte(`{"targets":[]}`)
 	file := archiveapi.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(source)), Size: int64(len(source))}
-	meta := catalog.Metadata{ID: id, Public: new(true), Title: new("initial")}
-	p := catalog.Publication{ObservedAt: time.Now().UTC().Truncate(time.Microsecond), Result: "ok", Status: "complete", RepoID: repo, Metadata: &meta, Metrics: &catalog.Metrics{Views: new(int64(12))}, Source: &catalog.Source{RepositoryFile: file, Format: "scratch3_json"}, Snapshot: &catalog.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{file}}}
+	meta := archiveapi.Metadata{ID: id, Public: new(true), Title: new("initial")}
+	p := archiveapi.Publication{ObservedAt: time.Now().UTC().Truncate(time.Microsecond), Result: "ok", Status: "complete", RepoID: repo, Metadata: &meta, Metrics: &archiveapi.Metrics{Views: new(int64(12))}, Source: &archiveapi.Source{RepositoryFile: file, Format: "scratch3_json"}, Snapshot: &archiveapi.Snapshot{Kind: "replace", Files: []archiveapi.RepositoryFile{file}}}
 	body, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	send("PUT", storage.InternalPrefix+repo, "import-token", nil, "", 201)
-	denied := send("PUT", storage.InternalPrefix+repo+"/operations/direct", "import-token", []byte(`{"mode":"main","expectedHead":null,"files":[]}`), "application/json", 403)
+	send("PUT", InternalPrefix+repo, "import-token", nil, "", 201)
+	denied := send("PUT", InternalPrefix+repo+"/operations/direct", "import-token", []byte(`{"mode":"main","expectedHead":null,"files":[]}`), "application/json", 403)
 	if !bytes.Contains(denied, []byte("PERMISSION_DENIED")) {
 		t.Fatalf("import commit: %s", denied)
 	}
 	send("PUT", url, "sync-token", body, "application/json", 409)
 	send("GET", url, "sync-token", nil, "", 404)
-	send("PUT", storage.InternalPrefix+repo+"/objects/"+file.SHA256, "import-token", source, "application/octet-stream", 201)
+	send("PUT", InternalPrefix+repo+"/objects/"+file.SHA256, "import-token", source, "application/octet-stream", 201)
 	// Fail after the commit and observation have been written, before publishing the receipt.
 	if _, err = db.Exec("RESET ROLE; ALTER TABLE mirror.catalog_publication_operations ADD CHECK (publication_id <> 'first'); SET ROLE " + role); err != nil {
 		t.Fatal(err)
@@ -234,12 +233,12 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 		}
 	}
 	send("GET", url, "import-token", nil, "", 404)
-	var state catalog.State
+	var state archiveapi.State
 	if err = json.Unmarshal(send("GET", base+"/sync-state", "sync-token", nil, "", 200), &state); err != nil || !state.Exists || state.Current == nil || state.Head == nil || state.Current.CommitID != *state.Head || state.Current.Source.RepositoryFile != file {
 		t.Fatalf("published state: %+v %v", state, err)
 	}
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
-	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *state.Head}
+	p.Snapshot = &archiveapi.Snapshot{Kind: "reuse", CommitID: *state.Head}
 	body, err = json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
@@ -255,15 +254,15 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	original := p.Source
 	next := []byte(`{"targets":[{}]}`)
 	nextFile := archiveapi.RepositoryFile{Path: "project.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(next)), Size: int64(len(next))}
-	send("PUT", storage.InternalPrefix+repo+"/objects/"+nextFile.SHA256, "sync-token", next, "application/octet-stream", 201)
-	publish := func(key string, want int) catalog.Receipt {
+	send("PUT", InternalPrefix+repo+"/objects/"+nextFile.SHA256, "sync-token", next, "application/octet-stream", 201)
+	publish := func(key string, want int) archiveapi.Receipt {
 		t.Helper()
 		data, err := json.Marshal(p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		response := send("PUT", base+"/publications/"+key, "sync-token", data, "application/json", want)
-		var receipt catalog.Receipt
+		var receipt archiveapi.Receipt
 		if want == 201 {
 			if err = json.Unmarshal(response, &receipt); err != nil {
 				t.Fatal(err)
@@ -271,13 +270,13 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 		}
 		return receipt
 	}
-	p.Source = &catalog.Source{RepositoryFile: nextFile, Format: original.Format}
+	p.Source = &archiveapi.Source{RepositoryFile: nextFile, Format: original.Format}
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
-	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{nextFile}}
+	p.Snapshot = &archiveapi.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{nextFile}}
 	second := publish("second", 201)
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
 	p.Source = original
-	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{file}}
+	p.Snapshot = &archiveapi.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{file}}
 	publish("stale-head", 409)
 	p.Snapshot.ExpectedHead = second.CommitID
 	reverted := publish("revert", 201)
@@ -289,8 +288,8 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 		t.Fatal("original receipt changed after head moved")
 	}
 	p.ObservedAt = p.ObservedAt.Add(-4 * time.Second)
-	p.Source = &catalog.Source{RepositoryFile: nextFile, Format: original.Format}
-	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *second.CommitID}
+	p.Source = &archiveapi.Source{RepositoryFile: nextFile, Format: original.Format}
+	p.Snapshot = &archiveapi.Snapshot{Kind: "reuse", CommitID: *second.CommitID}
 	publish("late", 201)
 	if err = json.Unmarshal(send("GET", base+"/sync-state", "sync-token", nil, "", 200), &state); err != nil || state.Head == nil || *state.Head != *reverted.CommitID || state.Current == nil || state.Current.VersionID != file.SHA256 {
 		t.Fatalf("late publication moved current version: %+v %v", state, err)
@@ -304,8 +303,8 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	p.ObservedAt = p.ObservedAt.Add(6 * time.Second)
 	p.Source = original
 	p.Status = "partial"
-	p.Assets = []catalog.Asset{{MD5Ext: assetFile.Path, Status: "missing"}}
-	p.Snapshot = &catalog.Snapshot{Kind: "reuse", CommitID: *state.Head}
+	p.Assets = []archiveapi.Asset{{MD5Ext: assetFile.Path, Status: "missing"}}
+	p.Snapshot = &archiveapi.Snapshot{Kind: "reuse", CommitID: *state.Head}
 	partial := publish("partial", 201)
 	assertJSONFields(t, send("GET", base+"/publications/partial", "sync-token", nil, "", 200), map[string]string{
 		"publicationId": `"partial"`, "collectionStatus": `"partial"`, "filesComplete": "false",
@@ -326,8 +325,8 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	}
 	p.Status = "complete"
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
-	p.Assets = []catalog.Asset{{MD5Ext: assetFile.Path, Status: "ok", Object: &catalog.Object{SHA256: sha, Size: assetFile.Size}}}
-	p.Snapshot = &catalog.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{file, assetFile}}
+	p.Assets = []archiveapi.Asset{{MD5Ext: assetFile.Path, Status: "ok", Object: &archiveapi.Object{SHA256: sha, Size: assetFile.Size}}}
+	p.Snapshot = &archiveapi.Snapshot{Kind: "replace", ExpectedHead: state.Head, Files: []archiveapi.RepositoryFile{file, assetFile}}
 	repaired := publish("repair", 201)
 	if repaired.FilesComplete == nil || !*repaired.FilesComplete || *repaired.VersionID != *partial.VersionID || *repaired.CommitID == *partial.CommitID || repaired.HistoryID != nil {
 		t.Fatalf("repair receipt: %+v", repaired)
@@ -351,7 +350,7 @@ func assertJSONFields(t *testing.T, raw []byte, want map[string]string) {
 }
 
 func TestNumberedRepositoryArchiveAccess(t *testing.T) {
-	db := testpostgres.New(t, "../../migrations")
+	db := testpostgres.New(t, "../../../migrations")
 	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +363,7 @@ func TestNumberedRepositoryArchiveAccess(t *testing.T) {
 	payload := []byte("synthetic archive object")
 	objectPath := "/objects/" + fmt.Sprintf("%x", sha256.Sum256(payload))
 	request := func(method, repo, path, token string, body []byte) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, storage.InternalPrefix+repo+path, bytes.NewReader(body))
+		req := httptest.NewRequest(method, InternalPrefix+repo+path, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		if body != nil {
 			req.Header.Set("Content-Type", "application/octet-stream")

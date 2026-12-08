@@ -250,7 +250,7 @@ func TestArchiveRawAndAssetHTTP(t *testing.T) {
 	}
 	blobs.err = errors.New("secret Kodo credentials")
 	w = request(t, h, "GET", base+"/raw")
-	assertError(t, w, 503, "SERVICE_UNAVAILABLE")
+	assertError(t, w, 500, "INTERNAL_ERROR")
 	if strings.Contains(w.Body.String(), "secret") {
 		t.Fatal("Storage failure leaked")
 	}

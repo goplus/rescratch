@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -22,7 +23,7 @@ func TestStandaloneRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { objects.Close() })
-	handler, err := storage.NewHandler(objects, "test-token", []string{"demo"})
+	handler, err := archivehttp.NewStorageHandler(objects, "test-token", []string{"demo"})
 	if err != nil {
 		t.Fatal(err)
 	}
