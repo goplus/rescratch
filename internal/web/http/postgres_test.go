@@ -173,7 +173,7 @@ VALUES (400,'active','2026-12-03','2026-12-03','2026-12-03')`); err != nil {
 		filter.AfterObserved = items[0].LastObservedAt
 	}
 	// 真实查询适配也能通过相同 HTTP handler 返回消费 DTO。
-	h, err := NewHandler(reader, false)
+	h, err := testHandler(reader, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -81,7 +81,7 @@ func TestCollectionResultsThroughSync(t *testing.T) {
 			return false, ErrUnauthenticated
 		}
 	})
-	handler, err := NewHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports))
+	handler, err := testHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports))
 	if err != nil {
 		t.Fatal(err)
 	}

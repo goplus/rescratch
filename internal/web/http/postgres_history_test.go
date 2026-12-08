@@ -283,7 +283,7 @@ func TestPostgreSQLHistoryQueries(t *testing.T) {
 			t.Fatalf("project/version absence confused: %v", err)
 		}
 	}
-	h, err := NewHandler(reader, false)
+	h, err := testHandler(reader, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestPostgreSQLHistoryTieAndAbsentResults(t *testing.T) {
 	if err != nil || projectErr != nil || current.CurrentVersion == nil || latest.HistoryID != 100 || latest.VersionID != current.CurrentVersion.VersionID {
 		t.Fatal("same-time current revision must agree with the published current source")
 	}
-	h, err := NewHandler(reader, false)
+	h, err := testHandler(reader, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func TestPostgreSQLVersionDetailProjection(t *testing.T) {
 	if err != nil || len(detail.Assets) != 2 || detail.Assets[0].ByteSize == nil || *detail.Assets[0].ByteSize != 24 || len(detail.MissingAssets) != 0 {
 		t.Fatalf("version detail lost its asset list: %+v %v", detail, err)
 	}
-	h, err := NewHandler(reader, false)
+	h, err := testHandler(reader, false)
 	if err != nil {
 		t.Fatal(err)
 	}

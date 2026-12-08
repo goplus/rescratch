@@ -71,7 +71,7 @@ func TestAdminReportsThroughSync(t *testing.T) {
 			return false, ErrUnauthenticated
 		}
 	})
-	h, err := NewHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports), WithStatsCacheTTL(0))
+	h, err := testHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports), WithStatsCacheTTL(0))
 	if err != nil {
 		t.Fatal(err)
 	}

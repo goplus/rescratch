@@ -15,7 +15,7 @@ import (
 
 func TestRawConditionalRequestRequiresBlobReader(t *testing.T) {
 	reader, _ := historyFixture(t)
-	h, err := NewHandler(reader, false)
+	h, err := testHandler(reader, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,9 +88,9 @@ func TestFileTerminalReadValidation(t *testing.T) {
 						blobs := objectReaderFunc(func(context.Context, string) (io.ReadCloser, int64, error) {
 							return &terminalReader{data: data, err: tc.terminal, deferred: tc.deferred}, int64(len(data)), nil
 						})
-						h, err := NewHandler(reader, false, WithBlobReader(blobs))
+						h, err := testHandler(reader, false, testBlobReader(blobs))
 						if kind == "SVG preview" {
-							h, err = NewContentHandler(reader, false, blobs)
+							h, err = newHandler(testPorts(reader, blobs), false, true)
 						}
 						if err != nil {
 							t.Fatal(err)

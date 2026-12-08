@@ -132,7 +132,7 @@ func TestExportColumnPrivilegesAndReadiness(t *testing.T) {
 		}
 		return io.NopCloser(bytes.NewReader(source)), int64(len(source)), nil
 	})
-	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	h, err := testHandler(reader, false, testBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestPostgreSQLExportHTTPAndConcurrentRepair(t *testing.T) {
 		}
 		return io.NopCloser(bytes.NewReader(payload)), int64(len(payload)), nil
 	})
-	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	h, err := testHandler(reader, false, testBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestPostgreSQLExportHTTPAndConcurrentRepair(t *testing.T) {
 	if !bytes.Equal(files[f.asset2], f.data[1003]) {
 		t.Fatal("repaired asset missing from new ZIP")
 	}
-	withoutStorage, _ := NewHandler(reader, false)
+	withoutStorage, _ := testHandler(reader, false)
 	r = httptest.NewRequest("GET", base, nil)
 	r.Header.Set("If-None-Match", "*")
 	w = httptest.NewRecorder()
@@ -441,7 +441,7 @@ func TestPostgreSQLLegacyHistoryFiles(t *testing.T) {
 	repairStage3(t, tx, f)
 	exec(`UPDATE mirror.blobs SET blob_kind='repository',hash_algorithm='sha256',content_hash=$1 WHERE blob_id=1002`, fmt.Sprintf("%x", sha256.Sum256(f.data[1002])))
 
-	h, err := NewHandler(reader, false, WithBlobReader(objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
+	h, err := testHandler(reader, false, testBlobReader(objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
 		body, ok := f.byDigest(id)
 		if !ok {
 			return nil, 0, ErrArchivedObjectLost

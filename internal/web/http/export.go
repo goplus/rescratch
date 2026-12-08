@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goplus/rescratch/internal/web/blobstream"
 	pack "github.com/goplus/rescratch/internal/web/export"
 )
 
@@ -90,12 +91,7 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	defer timer.Stop()
 	touch := func() { timer.Reset(s.streamIdleTimeout) }
 	output := &exportResponseWriter{ResponseWriter: w}
-	writer := &progressWriter{
-		writer:     output,
-		controller: controller,
-		timeout:    s.streamIdleTimeout,
-		touch:      touch,
-	}
+	writer := blobstream.Writer(output, controller, s.streamIdleTimeout, touch)
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fmt.Sprintf("%d-%s.zip", id, plan.Manifest.VersionID[:12])}))
 	err = archive.Write(streamCtx, writer, func(ctx context.Context, file pack.File) (io.ReadCloser, error) {
@@ -106,11 +102,7 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		touch()
 		wrapped := &exportBody{body: body}
 		wrapped.stop = context.AfterFunc(ctx, func() { _ = wrapped.Close() })
-		var reader io.Reader = &progressReader{
-			reader: body,
-			ctx:    ctx,
-			touch:  touch,
-		}
+		var reader io.Reader = blobstream.Reader(ctx, body, touch)
 		return &exportProgressBody{
 			exportBody: wrapped,
 			reader:     reader,

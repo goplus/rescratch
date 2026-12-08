@@ -91,7 +91,7 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := web.NewHandler(reader, false, web.WithBlobReader(privateClient(t, objects, repo)))
+	h, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, Objects: privateClient(t, objects, repo)}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

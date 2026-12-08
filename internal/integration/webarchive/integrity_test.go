@@ -90,7 +90,7 @@ func TestCorruptedLegacyDownloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := web.NewHandler(reader, false, web.WithBlobReader(privateClient(t, objects, "scratch-42")))
+	h, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, Objects: privateClient(t, objects, "scratch-42")}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := web.NewHandler(reader, false, web.WithBlobReader(client))
+	handler, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, Objects: client}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

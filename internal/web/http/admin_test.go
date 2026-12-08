@@ -24,7 +24,7 @@ func TestAdminAuthenticationAndParameterBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(reader, false, WithAdminAuthorizer(auth))
+	h, err := testHandler(reader, false, WithAdminAuthorizer(auth))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,14 +71,14 @@ func TestAdminAuthenticationAndParameterBoundary(t *testing.T) {
 		{authorizerFunc(func(context.Context, string) (bool, error) { return false, nil }), 403, "PERMISSION_DENIED"},
 		{authorizerFunc(func(context.Context, string) (bool, error) { return false, errors.New("internal secret") }), 500, "INTERNAL_ERROR"},
 	} {
-		h, _ := NewHandler(reader, false, WithAdminAuthorizer(tc.auth))
+		h, _ := testHandler(reader, false, WithAdminAuthorizer(tc.auth))
 		r := httptest.NewRequest("GET", "/api/v1/admin/collection-runs", nil)
 		r.Header.Set("Authorization", "Bearer x")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		assertError(t, w, tc.status, tc.code)
 	}
-	content, _ := NewContentHandler(reader, false, nil)
+	content, _ := newHandler(testPorts(reader, nil), false, true)
 	assertError(t, request(t, content, "GET", "/api/v1/admin/collection-runs"), 404, "ROUTE_NOT_FOUND")
 }
 
@@ -98,7 +98,7 @@ func TestAdminTokenLengthLimits(t *testing.T) {
 			t.Fatal("boundary-length token rejected")
 		}
 		reader, _ := historyFixture(t)
-		h, err := NewHandler(reader, false, WithAdminAuthorizer(auth))
+		h, err := testHandler(reader, false, WithAdminAuthorizer(auth))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +135,7 @@ func TestSyncReportsProxyAndOutage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports))
+	h, err := testHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestPublicCollectionStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(reader, false, WithSyncReports(reports), WithAdminAuthorizer(auth))
+	h, err := testHandler(reader, false, WithSyncReports(reports), WithAdminAuthorizer(auth))
 	if err != nil {
 		t.Fatal(err)
 	}

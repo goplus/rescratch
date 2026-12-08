@@ -77,11 +77,11 @@ func assertAssetPreview(t *testing.T, ext string, data []byte, inline bool) {
 	reader.snapshot.Detail.Assets = []api.VersionAssetResponse{{MD5Ext: name, Status: "ok"}}
 	reader.snapshot.Files = map[string]FileReference{name: {RepoID: "scratch-100", SHA256: testDigest(data), ByteSize: int64(len(data)), VerificationStatus: "verified"}}
 	blobs.data[testDigest(data)] = data
-	preview, err := NewContentHandler(reader, false, blobs)
+	preview, err := newHandler(testPorts(reader, blobs), false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	download, err := NewHandler(reader, false, WithBlobReader(blobs))
+	download, err := testHandler(reader, false, testBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
 	}

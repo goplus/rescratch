@@ -71,7 +71,7 @@ func TestExportHTTPFailureDoesNotFinishArchive(t *testing.T) {
 				}
 				return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
 			})
-			h, err := NewHandler(reader, false, WithBlobReader(blobs))
+			h, err := testHandler(reader, false, testBlobReader(blobs))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +110,7 @@ func TestExportETagVariantsAndMissingDependencies(t *testing.T) {
 		opened++
 		return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
 	})
-	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	h, err := testHandler(reader, false, testBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,14 +136,14 @@ func TestExportETagVariantsAndMissingDependencies(t *testing.T) {
 			t.Fatalf("nonmatching tag %s did not return a complete ZIP: %v", tag, err)
 		}
 	}
-	withoutStorage, _ := NewHandler(reader, false)
+	withoutStorage, _ := testHandler(reader, false)
 	r := httptest.NewRequest("GET", path, nil)
 	r.Header.Set("If-None-Match", "*")
 	w := httptest.NewRecorder()
 	withoutStorage.ServeHTTP(w, r)
 	assertError(t, w, 503, "SERVICE_UNAVAILABLE")
 	assertError(t, request(t, fixtureHandler(t), "GET", path), 503, "SERVICE_UNAVAILABLE")
-	content, _ := NewContentHandler(reader, false, blobs)
+	content, _ := newHandler(testPorts(reader, blobs), false, true)
 	assertError(t, request(t, content, "GET", path), 404, "ROUTE_NOT_FOUND")
 }
 
@@ -153,7 +153,7 @@ func TestExportRejectsMismatchedProjectPlan(t *testing.T) {
 	blobs := objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
 		return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
 	})
-	h, _ := NewHandler(reader, false, WithBlobReader(blobs))
+	h, _ := testHandler(reader, false, testBlobReader(blobs))
 	assertError(t, request(t, h, "GET", "/api/v1/projects/1000/versions/"+reader.plan.Manifest.VersionID+"/export"), 503, "SERVICE_UNAVAILABLE")
 }
 
@@ -162,7 +162,7 @@ func TestExportMissingReaderPrecedesIncompleteAndCacheChecks(t *testing.T) {
 	name := strings.Repeat("d", 32) + ".svg"
 	reader.plan.Manifest.Assets = []string{name}
 	reader.plan.Manifest.MissingAssets = []api.MissingAssetResponse{{MD5Ext: name, Reason: "missing"}}
-	h, err := NewHandler(reader, false)
+	h, err := testHandler(reader, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestExportRejectsMismatchedVersionPlan(t *testing.T) {
 		opened = true
 		return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
 	})
-	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	h, err := testHandler(reader, false, testBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
 	}

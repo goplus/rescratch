@@ -135,7 +135,7 @@ func TestServerQueryTimeoutsAreBrieflyCached(t *testing.T) {
 		t.Fatal(err)
 	}
 	var s *server
-	handler, err := NewHandler(reader, false, WithAdminAuthorizer(authorizer), WithSyncReports(reader), func(value *server) {
+	handler, err := testHandler(reader, false, WithAdminAuthorizer(authorizer), WithSyncReports(reader), func(value *server) {
 		s = value
 		s.queryTimeout = 10 * time.Millisecond
 	})
@@ -231,7 +231,7 @@ func (r *readinessReader) CheckExport(context.Context) error  { r.calls[2]++; re
 func TestReadinessCacheIncludesAllDependencies(t *testing.T) {
 	r := &readinessReader{}
 	var s *server
-	h, err := NewHandler(r, false, func(value *server) { s = value })
+	h, err := testHandler(r, false, func(value *server) { s = value })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -32,29 +32,56 @@ type ProjectReader interface {
 	Check(context.Context) error
 }
 
-// NewHandler 要求显式装配查询依赖；fixture 为明确的离线模式标志，不自动回退。
-func NewHandler(reader ProjectReader, fixture bool, options ...HandlerOption) (http.Handler, error) {
-	return newHandler(reader, fixture, false, options...)
+type FileMarker interface {
+	FileStatus(context.Context, string, string, string) (string, error)
+}
+type Ports struct {
+	ProjectReader
+	Objects BlobReader
+	Files   HistoryReader
+	Marker  FileMarker
+	Exports ExportReader
 }
 
-// NewContentHandler 仅挂载素材与缩略图预览，须部署在独立无 Cookie 的内容域。
-func NewContentHandler(reader ProjectReader, fixture bool, archive BlobReader) (http.Handler, error) {
-	return newHandler(reader, fixture, true, WithBlobReader(archive))
+func absent(p any) bool {
+	return p == nil || (reflect.ValueOf(p).Kind() == reflect.Pointer && reflect.ValueOf(p).IsNil())
 }
-
-func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerOption) (http.Handler, error) {
-	if reader == nil || (reflect.ValueOf(reader).Kind() == reflect.Pointer && reflect.ValueOf(reader).IsNil()) {
-		return nil, errors.New("project reader is required")
+func (p Ports) validate(fixture bool) error {
+	if absent(p.ProjectReader) {
+		return errors.New("project reader is required")
 	}
+	if !fixture {
+		for _, port := range []struct {
+			name  string
+			value any
+		}{{"objects", p.Objects}, {"files", p.Files}, {"marker", p.Marker}, {"exports", p.Exports}} {
+			if absent(port.value) {
+				return fmt.Errorf("web %s port is required", port.name)
+			}
+		}
+	}
+	return nil
+}
+func NewHandler(ports Ports, fixture bool, options ...HandlerOption) (http.Handler, error) {
+	if err := ports.validate(fixture); err != nil {
+		return nil, err
+	}
+	return newHandler(ports, fixture, false, options...)
+}
+func NewContentHandler(ports Ports, fixture bool) (http.Handler, error) {
+	if err := ports.validate(fixture); err != nil {
+		return nil, err
+	}
+	return newHandler(ports, fixture, true)
+}
+func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (http.Handler, error) {
 	s := &server{
-		reader:            reader,
+		reader: ports.ProjectReader, history: ports.Files, marker: ports.Marker, exports: ports.Exports, archive: ports.Objects,
 		preview:           preview,
 		queryTimeout:      10 * time.Second,
 		streamIdleTimeout: 30 * time.Second,
 		statsTTL:          5 * time.Second,
 	}
-	s.history, _ = reader.(HistoryReader)
-	s.exports, _ = reader.(ExportReader)
 
 	for _, option := range options {
 		option(s)
@@ -103,6 +130,7 @@ func newHandler(reader ProjectReader, fixture, preview bool, options ...HandlerO
 }
 
 type server struct {
+	marker            FileMarker
 	reader            ProjectReader
 	history           HistoryReader
 	archive           BlobReader
@@ -128,9 +156,6 @@ func (s *server) query(next http.HandlerFunc) http.HandlerFunc {
 
 // HandlerOption 装配只读依赖，不改变业务协议。
 type HandlerOption func(*server)
-
-// WithBlobReader 注入 Storage 提供的不可变对象读取器；未装配时文件请求返回 503。
-func WithBlobReader(reader BlobReader) HandlerOption { return func(s *server) { s.archive = reader } }
 
 type projectCursor struct {
 	Version  int        `json:"v"`

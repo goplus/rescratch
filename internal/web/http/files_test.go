@@ -78,7 +78,7 @@ func TestDownloadOutlivesQueryAndServerWriteTimeout(t *testing.T) {
 		}
 		return &delayedBody{ctx: ctx, reader: bytes.NewReader(data), delay: 40 * time.Millisecond}, int64(len(data)), nil
 	})
-	h, err := NewHandler(reader, false, WithBlobReader(blobs), func(s *server) { s.queryTimeout = queryTimeout; s.streamIdleTimeout = time.Second })
+	h, err := testHandler(reader, false, testBlobReader(blobs), func(s *server) { s.queryTimeout = queryTimeout; s.streamIdleTimeout = time.Second })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestFileLookupTimeoutAndClientCancellation(t *testing.T) {
 		<-ctx.Done()
 		return SourceReference{}, ctx.Err()
 	}}
-	h, _ := NewHandler(reader, false, func(s *server) { s.queryTimeout = 20 * time.Millisecond })
+	h, _ := testHandler(reader, false, func(s *server) { s.queryTimeout = 20 * time.Millisecond })
 	assertError(t, request(t, h, "GET", "/api/v1/projects/100/versions/"+base.snapshot.Detail.Version.VersionID+"/raw"), 503, "SERVICE_UNAVAILABLE")
 	entered := make(chan struct{})
 	cancelled := make(chan struct{})
@@ -122,7 +122,7 @@ func TestFileLookupTimeoutAndClientCancellation(t *testing.T) {
 		close(cancelled)
 		return nil, 0, ctx.Err()
 	})
-	h, _ = NewHandler(base, false, WithBlobReader(blobs))
+	h, _ = testHandler(base, false, testBlobReader(blobs))
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -158,7 +158,7 @@ func TestFileIdleTimeout(t *testing.T) {
 	blobs := objectReaderFunc(func(ctx context.Context, _ string) (io.ReadCloser, int64, error) {
 		return &delayedBody{ctx: ctx, reader: bytes.NewReader(data), delay: time.Second}, int64(len(data)), nil
 	})
-	h, _ := NewHandler(reader, false, WithBlobReader(blobs), func(s *server) { s.streamIdleTimeout = 20 * time.Millisecond })
+	h, _ := testHandler(reader, false, testBlobReader(blobs), func(s *server) { s.streamIdleTimeout = 20 * time.Millisecond })
 	w := request(t, h, "GET", "/api/v1/projects/100/versions/"+reader.snapshot.Detail.Version.VersionID+"/raw")
 	assertError(t, w, 503, "SERVICE_UNAVAILABLE")
 	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("ETag") != "" {
@@ -178,7 +178,7 @@ func TestSlowClientWriteTimeout(t *testing.T) {
 	blobs := objectReaderFunc(func(context.Context, string) (io.ReadCloser, int64, error) {
 		return io.NopCloser(io.LimitReader(zeroReader{}, size)), size, nil
 	})
-	h, _ := NewHandler(reader, false, WithBlobReader(blobs), func(s *server) { s.streamIdleTimeout = 50 * time.Millisecond })
+	h, _ := testHandler(reader, false, testBlobReader(blobs), func(s *server) { s.streamIdleTimeout = 50 * time.Millisecond })
 	done := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { defer close(done); h.ServeHTTP(w, r) }))
 	defer srv.Close()
@@ -209,7 +209,7 @@ func TestSlowClientWriteTimeout(t *testing.T) {
 func TestFileRequestsUseNarrowLookupsAndPrivateCaching(t *testing.T) {
 	base, blobs := historyFixture(t)
 	reader := &sourceReaderFunc{historyTestReader: base, getSource: base.GetVersionSource}
-	h, _ := NewHandler(reader, false, WithBlobReader(blobs))
+	h, _ := testHandler(reader, false, testBlobReader(blobs))
 	root := "/api/v1/projects/100/versions/" + base.snapshot.Detail.Version.VersionID
 	for _, route := range []string{root + "/raw", root + "/assets/" + base.snapshot.Detail.Assets[0].MD5Ext, "/api/v1/projects/100/thumbnail"} {
 		w := httptest.NewRecorder()

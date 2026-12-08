@@ -17,6 +17,7 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/source/scratch"
+	"github.com/goplus/rescratch/internal/web/blobstream"
 	"github.com/goplus/rescratch/internal/web/query"
 )
 
@@ -64,11 +65,9 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	if matchesETag(r.Header.Values("If-None-Match"), etag) {
 		// 304 不能只看清单里的摘要：对象可能已被标记损坏，此时按不可用处理。
 		if source.File.CommitID != "" {
-			if status, ok := s.history.(interface {
-				FileStatus(context.Context, string, string, string) (string, error)
-			}); ok {
+			if s.marker != nil {
 				checkCtx, checkCancel := context.WithTimeout(r.Context(), s.queryTimeout)
-				state, checkErr := status.FileStatus(checkCtx, source.File.RepoID, source.File.CommitID, source.File.Path)
+				state, checkErr := s.marker.FileStatus(checkCtx, source.File.RepoID, source.File.CommitID, source.File.Path)
 				checkCancel()
 				if checkErr != nil || state != "verified" {
 					s.readError(w, r, ErrStorageUnavailable)
@@ -199,10 +198,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	defer closeBody()
 	stopClose := context.AfterFunc(ctx, closeBody)
 	defer stopClose()
-	reader := &validatedFileReader{
-		reader:    &progressReader{reader: body, ctx: ctx, touch: touch},
-		remaining: ref.ByteSize,
-	}
+	reader := blobstream.Validate(blobstream.Reader(ctx, body, touch), ref.ByteSize)
 	// 只预读少量字节用于签名识别，并在发送响应头前捕获首段读取失败。
 	prefix := make([]byte, min(ref.ByteSize, 512))
 	if _, err := io.ReadFull(reader, prefix); err != nil {
@@ -210,7 +206,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 		return
 	}
 	if ref.ByteSize == 0 {
-		if err := reader.finish(); err != nil {
+		if err := reader.Finish(); err != nil {
 			slog.Error("empty archived file failed verification", "requestId", w.Header().Get("X-Request-ID"), "error", err)
 			s.readError(w, r, ErrStorageUnavailable)
 			return
@@ -253,115 +249,11 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	}
 	w.WriteHeader(http.StatusOK)
-	writer := &progressWriter{
-		writer:     w,
-		controller: controller,
-		timeout:    s.streamIdleTimeout,
-		touch:      touch,
-	}
+	writer := blobstream.Writer(w, controller, s.streamIdleTimeout, touch)
 	if _, err := io.CopyN(writer, source, ref.ByteSize); err != nil {
 		// 已输出 200 后不能追加 JSON，也不能让客户端误以为短文件已完整返回。
 		panic(http.ErrAbortHandler)
 	}
-}
-
-// validatedFileReader 在确认末段的校验与 EOF 前不交出该段字节。
-// io.ReadFull/CopyN 会忽略“读够字节时的错误”，因此不能直接读取 Storage 流。
-type validatedFileReader struct {
-	reader    io.Reader
-	remaining int64
-	done      bool
-}
-
-func (r *validatedFileReader) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	if r.done {
-		return 0, io.EOF
-	}
-	if r.remaining == 0 {
-		if err := r.finish(); err != nil {
-			return 0, err
-		}
-		return 0, io.EOF
-	}
-	n, err := r.reader.Read(p[:min(int64(len(p)), r.remaining)])
-	if err != nil && err != io.EOF {
-		return 0, err
-	}
-	r.remaining -= int64(n)
-	if err == io.EOF {
-		if r.remaining != 0 {
-			return 0, io.ErrUnexpectedEOF
-		}
-		r.done = true
-		return n, io.EOF
-	}
-	if r.remaining == 0 {
-		if err := r.finish(); err != nil {
-			return 0, err
-		}
-		return n, io.EOF
-	}
-	return n, nil
-}
-
-func (r *validatedFileReader) finish() error {
-	var extra [1]byte
-	n, err := io.ReadFull(r.reader, extra[:])
-	if n > 0 {
-		return errors.New("archived object exceeds declared size")
-	}
-	if err != io.EOF {
-		return err
-	}
-	r.done = true
-	return nil
-}
-
-type progressReader struct {
-	reader io.Reader
-	ctx    context.Context
-	touch  func()
-}
-
-func (r *progressReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	n, err := r.reader.Read(p)
-	if n > 0 {
-		r.touch()
-	}
-	return n, err
-}
-
-type progressWriter struct {
-	writer     io.Writer
-	controller *http.ResponseController
-	timeout    time.Duration
-	touch      func()
-}
-
-func (w *progressWriter) Write(p []byte) (int, error) {
-	if err := w.controller.SetWriteDeadline(time.Now().Add(w.timeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return 0, err
-	}
-	n, err := w.writer.Write(p)
-	if err != nil {
-		return n, err
-	}
-	if err := w.controller.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return n, err
-	}
-	if err := w.controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return n, err
-	}
-	if n > 0 {
-		w.touch()
-	}
-	return n, err
 }
 
 func sourceFile(format string) (string, string) {

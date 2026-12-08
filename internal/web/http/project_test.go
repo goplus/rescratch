@@ -19,7 +19,7 @@ func fixtureHandler(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewHandler(reader, true)
+	handler, err := testHandler(reader, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func (*failingReader) GetProject(context.Context, int64) (api.ProjectResponse, e
 func (*failingReader) Check(context.Context) error { return errors.New("not ready") }
 
 func TestUnavailableAndHealth(t *testing.T) {
-	h, err := NewHandler(&failingReader{}, false)
+	h, err := testHandler(&failingReader{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,10 +158,10 @@ func TestUnavailableAndHealth(t *testing.T) {
 		t.Fatal("explicit fixture reader is ready")
 	}
 	var missing *failingReader
-	if _, err := NewHandler(missing, false); err == nil {
+	if _, err := testHandler(missing, false); err == nil {
 		t.Fatal("typed nil dependency was accepted")
 	}
-	if _, err := NewHandler(nil, false); err == nil {
+	if _, err := testHandler(nil, false); err == nil {
 		t.Fatal("nil dependency was accepted")
 	}
 }

@@ -182,7 +182,7 @@ func historyFixture(t *testing.T) (*historyTestReader, *blobTestReader) {
 
 func TestHistoryHTTPPaginationAndValidation(t *testing.T) {
 	reader, blobs := historyFixture(t)
-	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	h, err := testHandler(reader, false, testBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestHistoryHTTPPaginationAndValidation(t *testing.T) {
 func TestRawUnverifiedObject(t *testing.T) {
 	reader, blobs := historyFixture(t)
 	blobs.err = archiveapi.ErrUnavailable
-	h, err := NewHandler(reader, false, WithBlobReader(blobs))
+	h, err := testHandler(reader, false, testBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestArchiveDownloadErrorStatus(t *testing.T) {
 			}))
 			t.Cleanup(archive.Close)
 			objects := archiveapi.RepositoryClient{BaseURL: archive.URL, Token: "reader", Client: archive.Client()}
-			h, err := NewHandler(reader, false, WithBlobReader(objects))
+			h, err := testHandler(reader, false, testBlobReader(objects))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -265,7 +265,7 @@ func TestArchiveDownloadErrorStatus(t *testing.T) {
 
 func TestArchiveRawAndAssetHTTP(t *testing.T) {
 	reader, blobs := historyFixture(t)
-	h, _ := NewHandler(reader, false, WithBlobReader(blobs))
+	h, _ := testHandler(reader, false, testBlobReader(blobs))
 	version := reader.snapshot.Detail.Version.VersionID
 	base := "/api/v1/projects/100/versions/" + version
 	w := httptest.NewRecorder()
@@ -311,7 +311,7 @@ func TestArchiveRawAndAssetHTTP(t *testing.T) {
 
 func TestIndependentContentHandler(t *testing.T) {
 	reader, blobs := historyFixture(t)
-	h, _ := NewContentHandler(reader, false, blobs)
+	h, _ := newHandler(testPorts(reader, blobs), false, true)
 	assertError(t, request(t, h, "GET", "/api/v1/projects/100"), 404, "ROUTE_NOT_FOUND")
 	assertError(t, request(t, h, "GET", "/health/live"), 404, "ROUTE_NOT_FOUND")
 	for _, route := range []string{"/api/v1/projects/100/thumbnail", "/api/v1/projects/100/versions/" + reader.snapshot.Detail.Version.VersionID + "/assets/" + reader.snapshot.Detail.Assets[0].MD5Ext} {
@@ -342,7 +342,7 @@ func TestArchiveUsesPinnedObjectAndAbortsTruncation(t *testing.T) {
 	blobs.declaredSize = 2048
 	reader.snapshot.Source.ByteSize = 2048
 	reader.snapshot.Detail.Version.ByteSize = 2048
-	h, _ := NewHandler(reader, false, WithBlobReader(blobs))
+	h, _ := testHandler(reader, false, testBlobReader(blobs))
 	defer func() {
 		if v := recover(); v != http.ErrAbortHandler {
 			t.Fatalf("truncated stream must abort, got %v", v)
@@ -356,7 +356,7 @@ func TestArchiveUsesPinnedObjectAndAbortsTruncation(t *testing.T) {
 
 func TestStageTwoUnavailableAndMethods(t *testing.T) {
 	reader, blobs := historyFixture(t)
-	h, _ := NewHandler(reader, false, WithBlobReader(blobs))
+	h, _ := testHandler(reader, false, testBlobReader(blobs))
 	reader.err = ErrStorageUnavailable
 	version := reader.snapshot.Detail.Version.VersionID
 	for _, route := range []string{"versions", "resolve", "history/10", "versions/" + version, "versions/" + version + "/raw", "versions/" + version + "/assets/" + strings.Repeat("c", 32) + ".svg", "thumbnail"} {

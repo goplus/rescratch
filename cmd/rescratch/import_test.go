@@ -55,7 +55,7 @@ func TestImportWithoutSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	public, err := web.NewHandler(reader, false, web.WithBlobReader(objects))
+	public, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, Objects: objects}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

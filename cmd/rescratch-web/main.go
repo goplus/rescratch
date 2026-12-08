@@ -56,7 +56,7 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("archive reader token is required")
 		}
 		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: http.DefaultClient, BaseURL: "http://" + cfg.Archive.Listen, Token: token}
-		opts = append(opts, web.WithBlobReader(objects))
+		reader.Objects = objects
 		if cfg.Web.SyncURL != "" {
 			reports, err := web.NewSyncReports(cfg.Web.SyncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
 			if err != nil {
@@ -72,18 +72,18 @@ func run(ctx context.Context, args []string) error {
 	return server.Serve(ctx, "web", cfg.Web.Listen, handler)
 }
 
-func openReader(ctx context.Context, cfg config.Config) (web.ProjectReader, func(), error) {
+func openReader(ctx context.Context, cfg config.Config) (web.Ports, func(), error) {
 	if cfg.Web.Fixture != "" {
 		reader, err := web.LoadFixture(cfg.Web.Fixture)
 		if err != nil {
-			return nil, nil, err
+			return web.Ports{}, nil, err
 		}
 		slog.Warn("offline fixture mode: responses are not live archive data")
-		return reader, func() {}, nil
+		return web.Ports{ProjectReader: reader}, func() {}, nil
 	}
 	db, err := postgres.Open(cfg.Database, true)
 	if err != nil {
-		return nil, nil, err
+		return web.Ports{}, nil, err
 	}
 	reader, err := query.New(db)
 	if err == nil {
@@ -99,9 +99,9 @@ func openReader(ctx context.Context, cfg config.Config) (web.ProjectReader, func
 	}
 	if err != nil {
 		_ = db.Close()
-		return nil, nil, fmt.Errorf("project database is unavailable or mirror schema is not ready: %w", err)
+		return web.Ports{}, nil, fmt.Errorf("project database is unavailable or mirror schema is not ready: %w", err)
 	}
-	return reader, func() { _ = db.Close() }, nil
+	return web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader}, func() { _ = db.Close() }, nil
 }
 
 func administratorAuthorizer(env string) (web.AdminAuthorizer, error) {
