@@ -13,6 +13,10 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 		return archive.ErrInvalidArgument
 	}
 	if r.Method != http.MethodPut {
+		// Receipts are keyed by publisher identity. The reader reads sync publications.
+		if caller == "reader" {
+			caller = "sync"
+		}
 		receipt, err := h.service.Receipt(r.Context(), caller, key, id)
 		if err == nil {
 			WriteJSON(w, http.StatusOK, receipt)

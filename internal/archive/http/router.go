@@ -13,6 +13,10 @@ import (
 const CatalogPrefix = "/internal/v1/catalog/projects/"
 
 func NewHandler(service projectService, objects objectService, token, importToken string, repos []string) (http.Handler, error) {
+	return NewHandlerWithReader(service, objects, token, importToken, "", repos)
+}
+
+func NewHandlerWithReader(service projectService, objects objectService, token, importToken, readToken string, repos []string) (http.Handler, error) {
 	if err := ValidateHandlerConfig(token, repos); err != nil {
 		return nil, err
 	}
@@ -27,12 +31,24 @@ func NewHandler(service projectService, objects objectService, token, importToke
 		}
 		credentials[importer] = importToken
 	}
+	if readToken != "" {
+		if readToken == token || readToken == importToken {
+			return nil, fmt.Errorf("%w: reader and publisher tokens must differ", archive.ErrInvalidArgument)
+		}
+		if err := ValidateHandlerConfig(readToken, repos); err != nil {
+			return nil, err
+		}
+		credentials["reader"] = readToken
+	}
 	access := NewAccess(credentials, repos, func(r *http.Request, caller string) string {
+		if caller == "reader" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			return "reader credentials only permit reads"
+		}
 		if caller == importer && r.PathValue("operationId") != "" {
 			return "use a catalog publication to commit imported projects"
 		}
 		return ""
-	}).WithNumberedRepositories("sync", archive.ProjectRepoPrefix)
+	}).WithNumberedRepositories("sync", archive.ProjectRepoPrefix).WithNumberedRepositories("reader", archive.ProjectRepoPrefix)
 	h := catalogHTTP{service: service, access: access}
 	mux := http.NewServeMux()
 	mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
