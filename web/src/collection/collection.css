@@ -62,7 +62,6 @@
   margin-block: .75rem;
 }
 
-.schedule-controls input,
 .schedule-controls select {
   max-inline-size: 100%;
   padding: .3rem .5rem;

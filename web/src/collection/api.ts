@@ -66,7 +66,6 @@ export type FailedResult = v.InferOutput<typeof result>;
 
 const submissionStatus = v.picklist(["submitting", "accepted", "failed", "unknown"]);
 const submission = v.object({
-  clientRequestId: v.string(),
   status: submissionStatus,
   runId: v.nullable(runId),
   attemptCount: v.pipe(v.number(), v.integer(), v.minValue(1)),
@@ -84,12 +83,12 @@ const submissionsPage = v.object({
 export type Submission = v.InferOutput<typeof submission>;
 export type SubmissionStatus = v.InferOutput<typeof submissionStatus>;
 
-export async function listScheduleSubmissions(token: string, size: number, status: SubmissionStatus | "",
+export async function listScheduleSubmissions(size: number, status: SubmissionStatus | "",
   marker: string | null, signal: AbortSignal) {
   const params = new URLSearchParams({ limit: String(size) });
   if (status) params.set("status", status);
   if (marker) params.set("marker", marker);
-  const { data } = await request(`${prefix}/admin/schedule/submissions?${params}`, submissionsPage, signal, `Bearer ${token}`);
+  const { data } = await request(`${prefix}/schedule/submissions?${params}`, submissionsPage, signal);
   return data;
 }
 

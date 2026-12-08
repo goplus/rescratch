@@ -115,7 +115,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 
 ## 采集状态页
 
-「采集状态」与作品页共享访问权限，打开后直接加载最新轮次和最近失败。点击失败记录的轮次编号可查看该轮的失败列表。`503 SERVICE_UNAVAILABLE` 在页面上显示为「状态暂时查不到」。
+「采集状态」与作品页共享访问权限，打开后直接加载最新轮次、最近失败和调度提交。页面在前台时默认每 5 分钟更新最近失败，并在返回页面时刷新。每次刷新按服务端当前时间重新查询过去 24 小时并沿用该次查询的分页窗口，页面用浏览器所在时区展示窗口。`503 SERVICE_UNAVAILABLE` 在页面上显示为「状态暂时查不到」。
 
 | GET 路径 | 返回内容 |
 | --- | --- |
@@ -124,14 +124,15 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 | `/api/v1/collection-runs/{runId}/results` | 单轮失败列表，含作品 ID、阶段、尝试次数、完成时间和错误码 |
 | `/api/v1/collection-results` | 最近 24 小时的终态计数和失败列表，分页沿用首屏时间窗口 |
 | `/api/v1/archive-events` | 最近 24 小时的首次收录和新版本，按归档发布时间分页 |
+| `/api/v1/schedule/submissions` | 最新调度提交及可筛选的历史，含状态、时间、尝试次数、错误码和采集轮次链接 |
 
 列表支持 `limit` 和 `marker`。两个结果列表的 `status` 默认为 `failed`，且只接受该值。请求审计、控制事件和发布回执通过管理接口查询。
-
-页面的「调度提交」区使用管理令牌查询，令牌保存在页面内存中。查询成功后显示最新发起的提交和可展开的历史列表。
 
 ## 调度提交状态
 
 `GET /api/v1/admin/schedule/submissions` 使用现有管理端 Bearer 认证。按 `startedAt` 从新到旧排序，同一时刻按内部提交 ID 倒序。每条记录按调用方和 `clientRequestId` 去重。重试更新 `attemptCount`、`updatedAt` 和未确认的结果，保留首次的 `startedAt` 和已确认的轮次。
+
+`GET /api/v1/schedule/submissions` 与其他公开采集状态查询共用访问权限，支持同一组查询参数。内部请求标识 `clientRequestId` 仅由管理接口返回。
 
 | 参数 | 含义 |
 | --- | --- |

@@ -53,7 +53,8 @@ func TestScheduleSubmissionsThroughSync(t *testing.T) {
 	assertError(t, do(public, "GET", path, "", ""), 401, "UNAUTHENTICATED")
 	assertError(t, do(public, "POST", path, adminToken, body), 405, "METHOD_NOT_ALLOWED")
 	assertError(t, do(handler, "POST", syncapi.ScheduleSubmissionsPath, readToken, body), 403, "PERMISSION_DENIED")
-	assertError(t, do(public, "GET", "/api/v1/schedule/submissions", "", ""), 404, "ROUTE_NOT_FOUND")
+	const publicPath = "/api/v1/schedule/submissions"
+	assertError(t, do(public, "POST", publicPath, "", body), 405, "METHOD_NOT_ALLOWED")
 	assertError(t, do(public, "GET", path+"?status=other", adminToken, ""), 400, "INVALID_ARGUMENT")
 
 	list := func(q url.Values) syncapi.SubmissionsPage {
@@ -109,6 +110,16 @@ func TestScheduleSubmissionsThroughSync(t *testing.T) {
 		t.Fatalf("unknown filter retained an accepted row: %+v", page)
 	}
 
+	resPublic := do(public, "GET", publicPath+"?status=accepted&limit=1", "", "")
+	var publicPage struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(resPublic.Body.Bytes(), &publicPage); resPublic.Code != 200 || err != nil ||
+		len(publicPage.Items) != 1 || string(publicPage.Items[0]["runId"]) != `"`+runID+`"` ||
+		string(publicPage.Items[0]["status"]) != `"accepted"` || publicPage.Items[0]["clientRequestId"] != nil {
+		t.Fatalf("public submission list = %d %s (%v)", resPublic.Code, resPublic.Body, err)
+	}
+
 	for _, id := range []string{"interrupted", "unconfirmed"} {
 		res := do(handler, "POST", syncapi.ScheduleSubmissionsPath, writeToken,
 			`{"clientRequestId":"`+id+`","action":"start"}`)
@@ -143,4 +154,5 @@ func TestScheduleSubmissionsThroughSync(t *testing.T) {
 
 	private.Close()
 	assertError(t, do(public, "GET", path, adminToken, ""), 503, "SERVICE_UNAVAILABLE")
+	assertError(t, do(public, "GET", publicPath, "", ""), 503, "SERVICE_UNAVAILABLE")
 }

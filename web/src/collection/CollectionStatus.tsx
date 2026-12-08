@@ -7,7 +7,7 @@ import { ApiError } from "../projects/api";
 import { collectionApi, type CollectionRun, type FailedResult } from "./api";
 import { ArchiveEvents } from "./ArchiveEvents";
 import { ScheduleSubmissions } from "./ScheduleSubmissions";
-import { StatusError, StatusLink, Time } from "./reportPresentation";
+import { LocalTime, StatusError, StatusLink, Time } from "./reportPresentation";
 import "./collection.css";
 
 const statusPath = "/collection-status";
@@ -67,6 +67,9 @@ function Reports({ runId, navigate }: {
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => collectionApi.failures(pageParam, signal, runId),
     getNextPageParam: last => last.nextMarker,
+    refetchInterval: !runId && 5 * 60_000,
+    refetchOnWindowFocus: !runId,
+    refetchOnReconnect: !runId,
   });
   const first = failures.data?.pages[0];
   const window = first?.window;
@@ -98,7 +101,7 @@ function Reports({ runId, navigate }: {
           <>
             {window && <div className="collection-window">
               <p>过去 24 小时失败 <strong>{formatCount(window.counts.failed)}</strong> 次</p>
-              <p><Time value={window.from} /> 至 <Time value={window.to} /></p>
+              <p><LocalTime value={window.from} /> 至 <LocalTime value={window.to} /></p>
             </div>}
             {items.length > 0 && <FailuresTable items={items} navigate={navigate} />}
             {first && !items.length && <p className="empty-note">{runId ? "本轮暂无失败" : "过去 24 小时无失败"}</p>}

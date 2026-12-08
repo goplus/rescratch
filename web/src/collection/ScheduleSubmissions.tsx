@@ -10,74 +10,32 @@ const labels = { submitting: "提交中", accepted: "已受理", failed: "提交
 const queryRoot = ["schedule-submissions"];
 
 export function ScheduleSubmissions({ navigate }: { navigate: (href: string) => void }) {
-  const [token, setToken] = useState("");
-  const [session, setSession] = useState(0);
-  const client = useQueryClient();
-
-  function setCredentials(next: string) {
-    client.removeQueries({ queryKey: queryRoot });
-    setSession(value => value + 1);
-    setToken(next);
-  }
-
-  return <section aria-labelledby="schedule-submissions-heading">
-    <h2 id="schedule-submissions-heading">调度提交</h2>
-    {token ? <SubmissionReports key={session} token={token} session={session} navigate={navigate}
-      clearCredentials={() => setCredentials("")} /> :
-      <form className="schedule-controls" onSubmit={event => {
-        event.preventDefault();
-        const input = event.currentTarget.elements.namedItem("adminToken");
-        if (input instanceof HTMLInputElement && input.value.trim()) {
-          setCredentials(input.value.trim());
-          input.value = "";
-        }
-      }}>
-        <label>管理令牌 <input name="adminToken" type="password" autoComplete="off" required /></label>
-        <Button type="submit" variant="outline" size="sm">查看调度提交</Button>
-      </form>}
-  </section>;
-}
-
-function SubmissionReports({ token, session, navigate, clearCredentials }: {
-  token: string;
-  session: number;
-  navigate: (href: string) => void;
-  clearCredentials: () => void;
-}) {
   const [expanded, setExpanded] = useState(false);
   const [status, setStatus] = useState<SubmissionStatus | "">("");
   const client = useQueryClient();
-  const latestKey = [...queryRoot, session, "latest"];
-  const historyKey = [...queryRoot, session, "history", status];
+  const latestKey = [...queryRoot, "latest"];
+  const historyKey = [...queryRoot, "history", status];
   const latest = useQuery({
     queryKey: latestKey,
-    queryFn: ({ signal }) => listScheduleSubmissions(token, 1, "", null, signal),
+    queryFn: ({ signal }) => listScheduleSubmissions(1, "", null, signal),
   });
   const history = useInfiniteQuery({
     queryKey: historyKey,
     enabled: expanded && latest.isSuccess,
     initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => listScheduleSubmissions(token, 15, status, pageParam, signal),
+    queryFn: ({ pageParam, signal }) => listScheduleSubmissions(15, status, pageParam, signal),
     getNextPageParam: page => page.nextMarker,
   });
   const items = history.data?.pages.flatMap(page => page.items) ?? [];
   const newest = latest.data?.items[0];
   const resetHistory = () => void client.resetQueries({ queryKey: historyKey, exact: true });
-  const authError = [latest.error, expanded ? history.error : null].find(error =>
-    error instanceof ApiError && (error.status === 401 || error.status === 403));
-
-  if (authError instanceof ApiError) return <>
-    <p className="banner collection-error" role="alert">{authError.status === 401 ? "管理令牌无效，请重新输入。" : "权限不足。"}</p>
-    <Button type="button" variant="outline" size="sm" onClick={clearCredentials}>重新输入令牌</Button>
-  </>;
-
-  return <>
-    <div className="schedule-controls">
+  return <section aria-labelledby="schedule-submissions-heading">
+    <div className="collection-heading">
+      <h2 id="schedule-submissions-heading">调度提交</h2>
       <Button variant="outline" size="sm" disabled={latest.isFetching || history.isFetching} onClick={() => {
         void latest.refetch();
         if (expanded) resetHistory();
       }}>刷新调度</Button>
-      <Button variant="outline" size="sm" onClick={clearCredentials}>清除令牌</Button>
     </div>
     {latest.error ? <StatusError error={latest.error} retry={() => void latest.refetch()} />
       : latest.isPending ? <p role="status">正在读取调度提交…</p>
@@ -93,7 +51,7 @@ function SubmissionReports({ token, session, navigate, clearCredentials }: {
         <div className="schedule-controls">
           <label>提交状态 <select value={status} onChange={event => {
             const selected = event.target.value;
-            client.removeQueries({ queryKey: [...queryRoot, session, "history", selected], exact: true });
+            client.removeQueries({ queryKey: [...queryRoot, "history", selected], exact: true });
             setStatus(selected === "submitting" || selected === "accepted" || selected === "failed" || selected === "unknown" ? selected : "");
           }}>
             <option value="">全部</option>
@@ -113,7 +71,7 @@ function SubmissionReports({ token, session, navigate, clearCredentials }: {
         </Button>}
       </>}
     </div>
-  </>;
+  </section>;
 }
 
 function SubmissionTable({ name, items, navigate }: {
@@ -123,7 +81,6 @@ function SubmissionTable({ name, items, navigate }: {
 }) {
   return <Table aria-label={name}>
     <TableHeader><TableRow>
-      <TableHead scope="col">请求 ID</TableHead>
       <TableHead scope="col">状态</TableHead>
       <TableHead scope="col">发起时间</TableHead>
       <TableHead scope="col">更新时间</TableHead>
@@ -131,8 +88,7 @@ function SubmissionTable({ name, items, navigate }: {
       <TableHead scope="col">错误码</TableHead>
       <TableHead scope="col">采集轮次</TableHead>
     </TableRow></TableHeader>
-    <TableBody>{items.map(item => <TableRow key={item.clientRequestId}>
-      <TableCell><code>{item.clientRequestId}</code></TableCell>
+    <TableBody>{items.map((item, index) => <TableRow key={index}>
       <TableCell>{labels[item.status]}</TableCell>
       <TableCell><Time value={item.startedAt} /></TableCell>
       <TableCell><Time value={item.updatedAt} /></TableCell>
