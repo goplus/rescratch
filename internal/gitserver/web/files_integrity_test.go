@@ -15,12 +15,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goplus/rescratch/api/repository"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
 	api "github.com/goplus/rescratch/api/web"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 func TestRawConditionalRequestRequiresBlobReader(t *testing.T) {
@@ -250,25 +251,25 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = objects.Close() })
-	privateHandler, err := storage.NewHandler(objects, "private-test-token", []string{repo})
+	privateHandler, err := archivehttp.NewStorageHandler(objects, "private-test-token", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
 	private := httptest.NewTLSServer(privateHandler)
 	t.Cleanup(private.Close)
-	client := repository.RepositoryClient{BaseURL: private.URL, Token: "private-test-token", Client: private.Client(), MaxObjectBytes: 1 << 20}
+	client := archiveclient.RepositoryClient{BaseURL: private.URL, Token: "private-test-token", Client: private.Client(), MaxObjectBytes: 1 << 20}
 	raw := []byte(`{"targets":[],"padding":"` + strings.Repeat("x", 128<<10) + `"}`)
 	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
 	size := int64(len(raw))
 	upload := func() {
 		t.Helper()
-		if err := client.Upload(ctx, repo, repository.Object{SHA256: digest, Size: size}, "", bytes.NewReader(raw)); err != nil {
+		if err := client.Upload(ctx, repo, archiveapi.Object{SHA256: digest, Size: size}, "", bytes.NewReader(raw)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	upload()
 	commit, _, err := snapshots.Commit(ctx, repo, "first", storage.SnapshotRequest{
-		Mode: model.CommitModeMain, Files: []model.RepositoryFile{{Path: file, SHA256: digest, Size: size}},
+		Mode: archiveapi.CommitModeMain, Files: []archiveapi.RepositoryFile{{Path: file, SHA256: digest, Size: size}},
 	})
 	if err != nil {
 		t.Fatal(err)

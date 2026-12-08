@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goplus/rescratch/model"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 func TestRateGateSharesRetryAfterAcrossWorkers(t *testing.T) {
@@ -26,7 +27,7 @@ func TestRateGateSharesRetryAfterAcrossWorkers(t *testing.T) {
 		t.Fatalf("Retry-After date parsed as %s", delay)
 	}
 	status := int16(http.StatusTooManyRequests)
-	attempt := model.RequestAttempt{HTTPStatus: &status, RequestedAt: time.Now()}
+	attempt := runmodel.RequestAttempt{HTTPStatus: &status, RequestedAt: time.Now()}
 	event := gate.Observe(attempt, delay)
 	gate.Observe(attempt, delay)
 	if gate.interval != 200*time.Millisecond || event == nil || event.NewRPS != 5 {
@@ -67,7 +68,7 @@ func TestScratchIgnoresInvalidRetryAfter(t *testing.T) {
 		}
 		var audited int
 		scratch := Scratch{Client: server.Client(), Gate: gate, Attempts: 1, MaxBytes: 100,
-			Audit: func(_ context.Context, a model.RequestAttempt) error {
+			Audit: func(_ context.Context, a runmodel.RequestAttempt) error {
 				if a.HTTPStatus == nil || int(*a.HTTPStatus) != tc.status || a.Succeeded {
 					t.Errorf("unexpected audit: %+v", a)
 				}
@@ -75,7 +76,7 @@ func TestScratchIgnoresInvalidRetryAfter(t *testing.T) {
 				return nil
 			},
 		}
-		reply, err := scratch.get(t.Context(), requestKey{}, model.EndpointMetadata, "project:1", server.URL, nil)
+		reply, err := scratch.get(t.Context(), requestKey{}, archiveapi.EndpointMetadata, "project:1", server.URL, nil)
 		server.Close()
 		if err != nil || reply.status != tc.status || audited != 1 || !gate.blockedUntil.IsZero() {
 			t.Fatalf("status %d with Retry-After %q: reply = %v, audited = %d, blocked until = %v, err = %v",
@@ -97,7 +98,7 @@ func TestScratchProjectRejectsUntrustedEndpoint(t *testing.T) {
 	} {
 		scratch := Scratch{ProjectURL: tc.address, ProjectHost: tc.allowedHost, Client: tls.Client(),
 			Gate: &testGate{}, Attempts: 1, MaxBytes: 100,
-			Audit: func(context.Context, model.RequestAttempt) error { return nil },
+			Audit: func(context.Context, runmodel.RequestAttempt) error { return nil },
 		}
 		_, err := scratch.project(t.Context(), requestKey{project: 1}, &CheckedScratchMetadata{token: "test-token"})
 		if err == nil || requests.Load() != 0 {
@@ -116,16 +117,16 @@ func TestScratchLongRetryAfterStopsAfterAudit(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	defer server.Close()
-	var attempts []model.RequestAttempt
+	var attempts []runmodel.RequestAttempt
 	scratch := Scratch{Client: server.Client(), Gate: gate, Attempts: 2, MaxBytes: 100,
-		Audit: func(_ context.Context, attempt model.RequestAttempt) error {
+		Audit: func(_ context.Context, attempt runmodel.RequestAttempt) error {
 			attempts = append(attempts, attempt)
 			return nil
 		},
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	_, err = scratch.get(ctx, requestKey{}, model.EndpointMetadata, "project:1", server.URL, nil)
+	_, err = scratch.get(ctx, requestKey{}, archiveapi.EndpointMetadata, "project:1", server.URL, nil)
 	var retry *RetryAfterError
 	if !errors.As(err, &retry) || time.Until(retry.ResumeAt) < 59*time.Minute ||
 		len(attempts) != 1 || attempts[0].ErrorCode == nil || *attempts[0].ErrorCode != "UPSTREAM_HTTP_429" {

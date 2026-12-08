@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	api "github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/api/repository"
-	"github.com/goplus/rescratch/internal/gitserver"
-	"github.com/goplus/rescratch/internal/gitserver/catalog"
+	api "github.com/goplus/rescratch/api/archive"
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
 	"github.com/goplus/rescratch/internal/testpostgres"
@@ -38,7 +38,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	defer objects.Close()
 	svc := catalog.New(db, objects)
 	const workerToken, importToken = "test-worker", "test-import"
-	git, err := gitserver.NewHandler(svc, objects, workerToken, importToken, []string{repo})
+	git, err := archivehttp.NewHandler(svc, objects, workerToken, importToken, []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,9 +105,9 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	}))
 	defer scratch.Close()
 	newWorker := func(token string) *collection.Worker {
-		client := repository.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
+		client := archiveclient.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
 		return collection.NewWorker(db, collection.Scratch{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
-			MetadataURL: scratch.URL + "/meta", ProjectURL: scratch.URL + "/source", ProjectHost: "127.0.0.1", AssetURL: scratch.URL + "/asset", BackupURL: scratch.URL + "/backup", ThumbnailURL: scratch.URL + "/thumb"}, client, api.Client{Repository: client}, time.Minute)
+			MetadataURL: scratch.URL + "/meta", ProjectURL: scratch.URL + "/source", ProjectHost: "127.0.0.1", AssetURL: scratch.URL + "/asset", BackupURL: scratch.URL + "/backup", ThumbnailURL: scratch.URL + "/thumb"}, client, archiveclient.Client{Repository: client}, time.Minute)
 	}
 	submit := func() uuid.UUID {
 		t.Helper()

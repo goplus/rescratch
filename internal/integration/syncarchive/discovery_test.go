@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	catalogapi "github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/api/repository"
+	catalogapi "github.com/goplus/rescratch/api/archive"
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
 	syncapi "github.com/goplus/rescratch/api/sync"
-	"github.com/goplus/rescratch/internal/gitserver"
-	"github.com/goplus/rescratch/internal/gitserver/catalog"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/syncserver"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
@@ -35,14 +35,14 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	}
 	defer objects.Close()
 	const token = "test-archive-token"
-	handler, err := gitserver.NewHandler(catalog.New(db, objects), objects, token, "", nil)
+	handler, err := archivehttp.NewHandler(catalog.New(db, objects), objects, token, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	archive := httptest.NewTLSServer(handler)
 	defer archive.Close()
-	repos := repository.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
-	projects := catalogapi.Client{Repository: repos}
+	repos := archiveclient.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
+	projects := archiveclient.Client{Repository: repos}
 
 	const sharedName = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
 	const extraName = "06a600e3d8e11ec87866a9ef6ed58479.svg"

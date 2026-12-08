@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/api/catalog"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 type stageTransport func(*http.Request) (*http.Response, error)
@@ -51,7 +51,7 @@ func TestParallelAssetStageTimes(t *testing.T) {
 			name := strings.Split(r.URL.Path, "/")[1]
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(up.data[name])))}, nil
 		})
-		c := Collector{Scratch: Scratch{Client: &http.Client{Transport: transport}, Gate: &testGate{}, AssetURL: "https://scratch.invalid", Attempts: 1, MaxBytes: 1024, Audit: func(context.Context, model.RequestAttempt) error { return nil }},
+		c := Collector{Scratch: Scratch{Client: &http.Client{Transport: transport}, Gate: &testGate{}, AssetURL: "https://scratch.invalid", Attempts: 1, MaxBytes: 1024, Audit: func(context.Context, runmodel.RequestAttempt) error { return nil }},
 			Archive: measuredArchive{delayedUpload{&archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}}}, assetJobs: make(chan assetJob, 2)}
 		var workers sync.WaitGroup
 		for range 2 {
@@ -88,7 +88,7 @@ func TestRequestRetryStageTimes(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(up.data[up.names[0]])))}, nil
 		})
-		c := Collector{Scratch: Scratch{Client: &http.Client{Transport: transport}, Gate: &delayedGate{}, AssetURL: "https://scratch.invalid", Attempts: 2, MaxBytes: 1024, Backoff: 500 * time.Millisecond, Audit: func(context.Context, model.RequestAttempt) error { audits++; return nil }},
+		c := Collector{Scratch: Scratch{Client: &http.Client{Transport: transport}, Gate: &delayedGate{}, AssetURL: "https://scratch.invalid", Attempts: 2, MaxBytes: 1024, Backoff: 500 * time.Millisecond, Audit: func(context.Context, runmodel.RequestAttempt) error { audits++; return nil }},
 			Archive: measuredArchive{&archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}}}
 		if _, _, err := c.asset(ctx, requestKey{}, "repo", up.names[0], nil); err != nil || audits != 2 {
 			t.Fatalf("audit=%d err=%v", audits, err)
@@ -128,7 +128,7 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 				// 请求退出前可能仍需清理连接，这段时间在预算之外。
 				time.Sleep(150 * time.Millisecond)
 				return nil, r.Context().Err()
-			})}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, ProjectURL: "https://scratch.invalid/project", ProjectHost: "scratch.invalid", Audit: func(context.Context, model.RequestAttempt) error { return nil }}}
+			})}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, ProjectURL: "https://scratch.invalid/project", ProjectHost: "scratch.invalid", Audit: func(context.Context, runmodel.RequestAttempt) error { return nil }}}
 		task := ProjectTask{ProjectID: 1, deadline: time.Now().Add(time.Second), Metadata: &CheckedScratchMetadata{projectID: 1, observedAt: modified, modified: &modified}}
 		if err := c.Process(ctx, run, task); !errors.Is(err, errProjectBudgetExceeded) {
 			t.Fatalf("budget error: %v", err)
@@ -183,7 +183,7 @@ func TestStageCheckpointRollback(t *testing.T) {
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_stage_commit()`); err != nil {
 		t.Fatal(err)
 	}
-	result := Result{RepoID: "repo", Status: model.CollectionResultInaccessible, ObservedAt: time.Now()}
+	result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}
 	w := newTestWorker(db, scratch, archive, remote)
 	stats := new(stageStats)
 	stats.add("checking", 100*time.Millisecond)
@@ -207,8 +207,8 @@ func TestStageCheckpointRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	// After restart, only the new attempt's observations are available.
-	remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
-		return catalog.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: model.CollectionResultInaccessible, PublishedAt: result.ObservedAt}, nil
+	remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
+		return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: archiveapi.CollectionResultInaccessible, PublishedAt: result.ObservedAt}, nil
 	}
 	fresh := new(stageStats)
 	fresh.add("checking", 300*time.Millisecond)
@@ -270,16 +270,16 @@ func TestPublishAndSettleStageTimes(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.WithValue(t.Context(), statsKey{}, new(stageStats))
-		result := Result{RepoID: "repo", Status: model.CollectionResultInaccessible, ObservedAt: time.Now(), Metadata: json.RawMessage(`{}`)}
-		remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
+		result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now(), Metadata: json.RawMessage(`{}`)}
+		remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
 			time.Sleep(200 * time.Millisecond)
 			// Hold the connection needed by settlement for another 300 virtual milliseconds.
 			conn, err := db.Conn(ctx)
 			if err != nil {
-				return catalog.Receipt{}, err
+				return archiveapi.Receipt{}, err
 			}
 			go func() { time.Sleep(300 * time.Millisecond); conn.Close() }()
-			return catalog.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
+			return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 		}
 		w := newTestWorker(db, scratch, delayedUpload{archive}, remote)
 		if err := w.publish(ctx, run, workerProject, result); err != nil {
@@ -322,9 +322,9 @@ func TestRolledBackSettlementIsNotCountedOnBudgetRetry(t *testing.T) {
 	if _, err := w.pg.Claim(ctx, run, 1); err != nil {
 		t.Fatal(err)
 	}
-	result := Result{RepoID: "repo", Status: model.CollectionResultInaccessible, ObservedAt: time.Now()}
-	remote.publish = func(id int64, key string, _ json.RawMessage) (catalog.Receipt, error) {
-		return catalog.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
+	result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}
+	remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
+		return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 	}
 	if _, err := db.Exec(`CREATE FUNCTION reject_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN RAISE EXCEPTION 'settlement rolled back'; END $$;

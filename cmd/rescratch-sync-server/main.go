@@ -14,8 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/api/repository"
+	catalog "github.com/goplus/rescratch/api/archive/client"
 	api "github.com/goplus/rescratch/api/sync"
 	"github.com/goplus/rescratch/internal/syncserver"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
@@ -103,7 +102,7 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	if err != nil {
 		return err
 	}
-	archive := repository.RepositoryClient{Client: client, BaseURL: *gitURL, Token: gitToken, MaxObjectBytes: maxBytes}
+	archive := catalog.RepositoryClient{Client: client, BaseURL: *gitURL, Token: gitToken, MaxObjectBytes: maxBytes}
 	worker := collection.NewWorker(db, scratch, archive, catalog.Client{Repository: archive}, 5*time.Minute)
 	worker.ProjectBudget = *budget
 	worker.Checkers = *metadataWorkers

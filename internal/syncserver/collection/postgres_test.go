@@ -12,8 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 func TestPostgresRoundLifecycle(t *testing.T) {
@@ -21,7 +22,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	p := Postgres{DB: db}
 	run := seedCollectionRound(t, ctx, db, 1, 2)
-	if err := p.RecordThrottle(ctx, run, model.ControlEvent{At: time.Now(), Action: model.ControlActionThrottle,
+	if err := p.RecordThrottle(ctx, run, runmodel.ControlEvent{At: time.Now(), Action: archiveapi.ControlActionThrottle,
 		Reason: "UPSTREAM_HTTP_429", PreviousRPS: 1, NewRPS: 0.5}); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 		t.Fatalf("first claim: %v %v", tasks, err)
 	}
 	statuses, err := p.Statuses(ctx, run, []int64{1, 2, 1001})
-	if err != nil || len(statuses) != 2 || statuses[1] != model.CollectionResultCollecting || statuses[2] != model.CollectionResultPending {
+	if err != nil || len(statuses) != 2 || statuses[1] != archiveapi.CollectionResultCollecting || statuses[2] != archiveapi.CollectionResultPending {
 		t.Fatalf("batch statuses: %v %v", statuses, err)
 	}
 	tasks, err = p.Claim(ctx, run, 1)
@@ -45,7 +46,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 		t.Fatalf("unfinished round: %t %v", done, err)
 	}
 	httpStatus := int16(200)
-	err = p.Audit(ctx, model.RequestAttempt{RunID: run, ProjectID: 1, EndpointKind: model.EndpointMetadata,
+	err = p.Audit(ctx, runmodel.RequestAttempt{RunID: run, ProjectID: 1, EndpointKind: archiveapi.EndpointMetadata,
 		TargetIdentifier: "project:1", RequestedAt: time.Now(), HTTPStatus: &httpStatus, Succeeded: true})
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +169,7 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			return err
 		},
 		Publish: func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
-			if id == 2 && (result.Status != model.CollectionResultComplete || !result.FilesComplete ||
+			if id == 2 && (result.Status != archiveapi.CollectionResultComplete || !result.FilesComplete ||
 				len(result.Files) != 1 || result.Files[0].Object != objectOf(source)) {
 				return fmt.Errorf("unexpected Worker result: %+v", result)
 			}
@@ -257,24 +258,24 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			t.Fatalf("exhausted storage retries: code=%s reason=%s err=%v", code, reason, readErr)
 		}
 	}
-	wantRun, wantTask := model.CollectionRunStatusSucceeded, model.CollectionResultComplete
-	wantFirst, wantAttempts := model.CollectionResultInaccessible, 3
+	wantRun, wantTask := archiveapi.CollectionRunStatusSucceeded, archiveapi.CollectionResultComplete
+	wantFirst, wantAttempts := archiveapi.CollectionResultInaccessible, 3
 	var pause *RetryAfterError
 	switch scenario {
 	case "publication failure":
-		wantRun, wantTask = model.CollectionRunStatusRunning, model.CollectionResultCollecting
+		wantRun, wantTask = archiveapi.CollectionRunStatusRunning, archiveapi.CollectionResultCollecting
 		if !errors.Is(err, publishErr) {
 			t.Fatalf("RunRound error = %v, want %v", err, publishErr)
 		}
 	case "upstream pause":
 		// 两个作品同时检查：一个收到 429 后本轮中止，两个都退回可重领状态。
-		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultPending, model.CollectionResultPending
+		wantRun, wantFirst, wantTask = archiveapi.CollectionRunStatusRunning, archiveapi.CollectionResultPending, archiveapi.CollectionResultPending
 		wantAttempts = 2
 		if !errors.As(err, &pause) {
 			t.Fatalf("RunRound pause = %v", err)
 		}
 	case "invalid configuration", "negative capacity":
-		wantRun, wantFirst, wantTask = model.CollectionRunStatusRunning, model.CollectionResultPending, model.CollectionResultPending
+		wantRun, wantFirst, wantTask = archiveapi.CollectionRunStatusRunning, archiveapi.CollectionResultPending, archiveapi.CollectionResultPending
 		wantAttempts = 0
 		if err == nil {
 			t.Fatal("RunRound accepted invalid configuration")
@@ -284,15 +285,15 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 			t.Fatal(err)
 		}
 		if scenario == "truncated Storage response" {
-			wantFirst = model.CollectionResultFailed
+			wantFirst = archiveapi.CollectionResultFailed
 			wantAttempts = 8
 		}
 	}
 	statuses, err := p.Statuses(ctx, run, []int64{1, 2, 3})
-	if err != nil || statuses[1] != wantFirst || statuses[2] != wantTask || statuses[3] != model.CollectionResultComplete {
+	if err != nil || statuses[1] != wantFirst || statuses[2] != wantTask || statuses[3] != archiveapi.CollectionResultComplete {
 		t.Fatalf("project statuses = %v, error = %v", statuses, err)
 	}
-	var runStatus model.CollectionRunStatus
+	var runStatus archiveapi.CollectionRunStatus
 	var attempts, pauses int
 	var resumeAt sql.NullTime
 	err = p.DB.QueryRowContext(ctx, `

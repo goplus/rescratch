@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
-	"github.com/goplus/rescratch/model"
 )
 
 // Reader 读取已有 mirror 业务表，不建表、不迁移、不写入。
@@ -18,7 +18,7 @@ type Reader struct {
 	storage interface {
 		Describe(context.Context, []int64) (map[int64]storage.BlobInfo, error)
 		Sizes(context.Context, []int64) (map[int64]int64, error)
-		ListFiles(context.Context, string, string) ([]model.RepositoryFile, error)
+		ListFiles(context.Context, string, string) ([]archiveapi.RepositoryFile, error)
 	}
 }
 

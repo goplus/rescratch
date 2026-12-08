@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/goplus/rescratch/api/repository"
-	"github.com/goplus/rescratch/model"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	repository "github.com/goplus/rescratch/api/archive/client"
 )
 
 func localRepoPath(path string) (string, error) {
@@ -43,7 +43,7 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 	return installRepositorySnapshot(ctx, client, w, *head, files)
 }
 
-func installRepositorySnapshot(ctx context.Context, client repository.RepositoryClient, w *repoWorktree, head string, files []model.RepositoryFile) error {
+func installRepositorySnapshot(ctx context.Context, client repository.RepositoryClient, w *repoWorktree, head string, files []archiveapi.RepositoryFile) error {
 	local, err := workingFiles()
 	if err != nil {
 		return err

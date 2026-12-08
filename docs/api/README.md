@@ -13,12 +13,11 @@
 | Web Server | [采集状态与运行管理](web/collection-runs.md) | 采集状态公开查询、Bearer 管理鉴权、跨轮次结果和真实请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Sync | [私有任务接口](sync.md) | 接收调度端提交的作品 ID，查询任务进度、发布回执、请求统计和[采集阶段耗时](sync.md#采集阶段耗时) |
-| Catalog | [归档成果交接](catalog.md) | 查询作品状态、发布观察、重放和查询固定回执 |
-| Storage | [私有归档接口](storage.md) | 本地或 Kodo 对象、快照提交、固定版本读取 |
+| Archive | [私有归档接口](archive.md) | 对象上传、快照提交与读取、作品状态、成果发布和回执 |
 
 调度端通过 [Sync 任务接口](sync.md) 提交作品 ID。Sync 通过 [Storage](storage.md) 上传对象，通过 [Catalog](catalog.md) 发布作品并取得回执。Git Server 启用对象存储后可直接提供 Web 文件和 ZIP 导出。管理端通过 Sync 的只读接口查询采集轮次及跨轮次结果，公开作品读取可以在 Sync 停机期间继续使用。独立内容域的部署约定见[开发说明](../开发说明.md#11-web-server-第三阶段)。
 
-下述通用约定适用于 Web 接口。Storage 私有路由使用 [归档接口专题](storage.md) 中的约定。
+下述通用约定适用于 Web 接口。Storage 私有路由使用 [归档接口专题](archive.md) 中的约定。
 
 ## 通用约定
 

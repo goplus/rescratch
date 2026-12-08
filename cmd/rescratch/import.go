@@ -10,8 +10,8 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/api/repository"
+	catalog "github.com/goplus/rescratch/api/archive"
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
 	"github.com/spf13/pflag"
 )
 
@@ -55,8 +55,8 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 	if p.Provenance != nil && p.Provenance.RunID != nil {
 		return invalid("直接导入不能指定 Sync 轮次")
 	}
-	repo := repository.RepositoryClient{BaseURL: *url, Token: os.Getenv("RESCRATCH_IMPORT_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
-	client := catalog.Client{Repository: repo}
+	repo := archiveclient.RepositoryClient{BaseURL: *url, Token: os.Getenv("RESCRATCH_IMPORT_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	client := archiveclient.Client{Repository: repo}
 	state, err := client.State(ctx, id)
 	if err != nil {
 		return err
@@ -103,7 +103,7 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 			if !info.Mode().IsRegular() || info.Size() != o.Size {
 				return invalid("导入文件与发布清单不符")
 			}
-			return repo.Upload(ctx, p.RepoID, repository.Object{SHA256: o.SHA256, Size: o.Size}, md5, file)
+			return repo.Upload(ctx, p.RepoID, catalog.Object{SHA256: o.SHA256, Size: o.Size}, md5, file)
 		}
 		if p.Source != nil {
 			if err := upload(&catalog.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, ""); err != nil {

@@ -12,7 +12,7 @@
 
 ## 1. 首版范围
 
-调度端向 Sync 提交作品 ID。Sync 管采集任务和重试，Git Server 管作品成果。Git Server 内的 Catalog 决定作品版本、观察和历史，Storage 管仓库、对象、快照和文件。两组接口和返回码见[归档成果交接](api/catalog.md)与[通用仓库接口](api/storage.md)。下图为目标调用关系；独立 Sync 入口和 Web 读取切换由 [#53 的 PR3](https://github.com/goplus/rescratch/issues/53) 接入。
+调度端向 Sync 提交作品 ID。Sync 管采集任务和重试，Git Server 管作品成果。Git Server 内的 Catalog 决定作品版本、观察和历史，Storage 管仓库、对象、快照和文件。两组接口和返回码见[归档成果交接](api/archive.md#归档成果交接)与[通用仓库接口](api/archive.md)。下图为目标调用关系；独立 Sync 入口和 Web 读取切换由 [#53 的 PR3](https://github.com/goplus/rescratch/issues/53) 接入。
 
 ```mermaid
 flowchart LR
@@ -224,7 +224,8 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 | 404 | `REPO_NOT_FOUND`、`OBJECT_NOT_FOUND`、`COMMIT_NOT_FOUND`、`FILE_NOT_FOUND` | 区分缺少的仓库、对象、提交或路径。 |
 | 409 | `OBJECT_REQUIRED` | 补齐或登记对象后重放原请求。 |
 | 409 | `REF_CONFLICT`、`OPERATION_MISMATCH` | ref 冲突在 `details.currentHead` 返回当前提交 ID，空引用为 `null`。同键异参记录冲突原因。 |
-| 503 | `STORAGE_UNAVAILABLE` | 对象物理丢失或后端暂时不可用时重试，必要时按摘要修复。 |
+| 500 | `INTERNAL_ERROR` | 未归类的内部错误，保留请求编号供排查。 |
+| 503 | `STORAGE_UNAVAILABLE` | 数据库连接失败、请求超时或后端暂时不可用时重试；对象丢失时可按摘要修复。 |
 
 ## 4. 写入顺序和恢复
 

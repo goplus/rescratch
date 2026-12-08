@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path"
@@ -256,7 +257,8 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	}
 	if ref.ByteSize == 0 {
 		if err := reader.finish(); err != nil {
-			s.readError(w, r, err)
+			slog.Error("empty archived file failed verification", "requestId", w.Header().Get("X-Request-ID"), "error", err)
+			s.readError(w, r, ErrStorageUnavailable)
 			return
 		}
 	}

@@ -6,19 +6,18 @@ import (
 	"strconv"
 	"strings"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/model"
 )
 
 // repairObjects restores references from the saved publication. Upstream may have
 // changed since collection, so both the size and SHA-256 must still match.
 func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte) (bool, error) {
-	var p catalog.Publication
+	var p archiveapi.Publication
 	if err := json.Unmarshal(body, &p); err != nil {
 		return false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "INVALID_PUBLICATION_PLAN", Cause: err}
 	}
-	restore := func(archive Archive, want *catalog.Object, load func() ([]byte, error)) (bool, error) {
+	restore := func(archive Archive, want *archiveapi.Object, load func() ([]byte, error)) (bool, error) {
 		got, ok, err := archive.Check(ctx, p.RepoID, "sha256", want.SHA256)
 		if err != nil || ok && got == Object(*want) {
 			return ok, err
@@ -43,7 +42,7 @@ func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte)
 	}
 	scratch := w.collector.Scratch
 	if p.Source != nil {
-		obj := catalog.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}
+		obj := archiveapi.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}
 		ok, err := restore(w.collector.Archive, &obj, func() ([]byte, error) {
 			meta, _, err := scratch.metadata(ctx, key)
 			if err != nil || meta == nil {
@@ -77,7 +76,7 @@ func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte)
 	}
 	return restore(w.collector.Archive, p.Thumbnail, func() ([]byte, error) {
 		id := strconv.FormatInt(key.project, 10)
-		out, err := scratch.get(ctx, key, model.EndpointThumbnail, "project:"+id,
+		out, err := scratch.get(ctx, key, archiveapi.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", nil)
 		if out.code != "" {
 			return nil, err
