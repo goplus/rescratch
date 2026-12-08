@@ -1,8 +1,10 @@
 package archive
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 )
 
 var (
@@ -21,3 +23,12 @@ var (
 	ErrPublicationMismatch = errors.New("publication ID already has a different request")
 	ErrPublicationAbsent   = errors.New("publication not found")
 )
+
+// IsUnavailable identifies a known dependency failure, including a failed outbound connection.
+func IsUnavailable(err error) bool {
+	if errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.Canceled)
+}

@@ -13,12 +13,7 @@ import (
 	"github.com/goplus/rescratch/internal/archive"
 )
 
-var (
-	sha256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-)
-
-// ValidIdentifier 检查仓库或提交编号是否可以作为路径的一段。
-func ValidIdentifier(id string) bool { return archive.ValidIdentifier(id) }
+var sha256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // ValidateManifest 使用与提交快照相同的文件清单规则。
 func ValidateManifest(files []archiveapi.RepositoryFile) error {

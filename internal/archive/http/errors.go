@@ -1,7 +1,6 @@
 package archivehttp
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -41,7 +40,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		status, code, message = 409, "PUBLICATION_MISMATCH", archive.ErrPublicationMismatch.Error()
 	case errors.Is(err, archive.ErrPublicationAbsent):
 		status, code, message = 404, "PUBLICATION_NOT_FOUND", archive.ErrPublicationAbsent.Error()
-	case errors.Is(err, archive.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
+	case archive.IsUnavailable(err):
 		status, code, message = 503, "STORAGE_UNAVAILABLE", archive.ErrUnavailable.Error()
 	}
 	if status >= 500 {

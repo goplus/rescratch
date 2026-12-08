@@ -61,7 +61,7 @@ func validatePublication(id int64, p *archiveapi.Publication) error {
 		return storage.ErrInvalidArgument
 	}
 	if p.Snapshot.Kind == archiveapi.SnapshotKindReuse {
-		if !storage.ValidIdentifier(p.Snapshot.CommitID) || p.Snapshot.ExpectedHead != nil || len(p.Snapshot.Files) > 0 {
+		if !archive.ValidIdentifier(p.Snapshot.CommitID) || p.Snapshot.ExpectedHead != nil || len(p.Snapshot.Files) > 0 {
 			return storage.ErrInvalidArgument
 		}
 	} else if p.Snapshot.Kind == archiveapi.SnapshotKindReplace {

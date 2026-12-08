@@ -1,3 +1,4 @@
+// Package storage 为 Git Server 装配 PostgreSQL 归档索引及本地或 Kodo 对象后端。
 package storage
 
 import (

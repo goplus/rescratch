@@ -8,7 +8,7 @@ import (
 	api "github.com/goplus/rescratch/api/web"
 )
 
-// ErrProjectNotFound 由查询适配层表示项目不存在；其他错误映射为 503。
+// ErrProjectNotFound 表示查询的项目不存在。
 var ErrProjectNotFound = errors.New("project not found")
 
 // ProjectFilter 是已验证且去掉传输游标的查询条件。

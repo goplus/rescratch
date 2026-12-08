@@ -1,3 +1,4 @@
+// Package archive 定义归档接口共用的数据类型，以及 Sync 与 Git Server 之间的私有发布与回执格式。
 package archive
 
 import (
