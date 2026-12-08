@@ -45,24 +45,27 @@ func pipelineCollector(t *testing.T, db *sql.DB, fixtureServer *httptest.Server,
 		t.Fatal(err)
 	}
 	return Collector{
-		Scratch: upstream.Scratch{Client: fixtureServer.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20,
-			MetadataURL: fixtureServer.URL + "/metadata", ProjectURL: fixtureServer.URL + "/project",
-			AssetURL: fixtureServer.URL + "/asset", BackupURL: fixtureServer.URL + "/backup", ThumbnailURL: fixtureServer.URL + "/thumbnail",
-			ProjectHost: "127.0.0.1", Audit: func(context.Context, upstream.RequestAttempt) error { return nil }},
+		Scratch: upstream.New(upstream.Config{
+			Client:    fixtureServer.Client(),
+			Gate:      gate,
+			Attempts:  1,
+			MaxBytes:  1 << 20,
+			Endpoints: (upstream.Endpoints{}).ForFixture(fixtureServer.URL),
+		}, func(context.Context, upstream.RequestAttempt) error { return nil }),
 		Archive: archive, MetadataTTL: time.Minute,
-		State: func(_ context.Context, id int64) (ProjectState, error) {
+		Planner: stateFunc(func(_ context.Context, id int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("thumb")), ThumbnailModified: &modified}, nil
-		},
-		SetPhase: func(ctx context.Context, run uuid.UUID, id int64, phase string) error {
+		}),
+		PhaseSetter: setPhaseFunc(func(ctx context.Context, run uuid.UUID, id int64, phase string) error {
 			_, err := db.ExecContext(ctx, `UPDATE sync.collection_run_results
  SET phase=$3,phase_updated_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, phase)
 			return err
-		},
-		Publish: func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
+		}),
+		Publisher: publishFunc(func(ctx context.Context, run uuid.UUID, id int64, result Result) error {
 			_, err := db.ExecContext(ctx, `UPDATE sync.collection_run_results
  SET status=$3,finished_at=now() WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, result.Status)
 			return err
-		},
+		}),
 	}
 }
 
@@ -133,10 +136,10 @@ func TestAbortReleasesWholeClaimedBatch(t *testing.T) {
 	defer fixtureServer.Close()
 	c := pipelineCollector(t, db, fixtureServer, &archiveFixture{})
 	c.Checkers = 2
-	c.State = func(ctx context.Context, _ int64) (ProjectState, error) {
+	c.Planner = stateFunc(func(ctx context.Context, _ int64) (ProjectState, error) {
 		<-ctx.Done()
 		return ProjectState{}, ctx.Err()
-	}
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)

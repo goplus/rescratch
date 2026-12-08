@@ -83,24 +83,27 @@ func TestCollectorWithStorage(t *testing.T) {
 	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var result collect.Result
 	collector := collect.Collector{
-		Scratch: upstream.Scratch{
-			Client: fixtureServer.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, ProjectHost: "127.0.0.1",
-			MetadataURL: fixtureServer.URL + "/metadata", ProjectURL: fixtureServer.URL + "/project", AssetURL: fixtureServer.URL + "/asset",
-			Audit: func(_ context.Context, attempt upstream.RequestAttempt) error {
-				if attempt.EndpointKind == archiveapi.EndpointAsset {
-					assetRequests++
-				}
-				return nil
-			},
-		},
+		Scratch: upstream.New(upstream.Config{
+			Client:   fixtureServer.Client(),
+			Gate:     gate,
+			Attempts: 1,
+			MaxBytes: 1 << 20,
+			Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1",
+				Metadata: fixtureServer.URL + "/metadata", Project: fixtureServer.URL + "/project", Asset: fixtureServer.URL + "/asset"},
+		}, func(_ context.Context, attempt upstream.RequestAttempt) error {
+			if attempt.EndpointKind == archiveapi.EndpointAsset {
+				assetRequests++
+			}
+			return nil
+		}),
 		Archive: archive,
-		State: func(_ context.Context, id int64) (collect.ProjectState, error) {
+		Planner: stateFunc(func(_ context.Context, id int64) (collect.ProjectState, error) {
 			return collect.ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("stored thumbnail")), ThumbnailModified: &modified}, nil
-		},
-		Publish: func(_ context.Context, _ uuid.UUID, _ int64, r collect.Result) error {
+		}),
+		Publisher: publishFunc(func(_ context.Context, _ uuid.UUID, _ int64, r collect.Result) error {
 			result = r
 			return nil
-		},
+		}),
 		MetadataTTL: time.Minute,
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -123,4 +126,16 @@ func TestCollectorWithStorage(t *testing.T) {
 			t.Fatalf("after project %d: Scratch asset requests = %d, want 1", id, assetRequests)
 		}
 	}
+}
+
+type stateFunc func(context.Context, int64) (collect.ProjectState, error)
+
+func (f stateFunc) State(ctx context.Context, id int64) (collect.ProjectState, error) {
+	return f(ctx, id)
+}
+
+type publishFunc func(context.Context, uuid.UUID, int64, collect.Result) error
+
+func (f publishFunc) Publish(ctx context.Context, run uuid.UUID, id int64, r collect.Result) error {
+	return f(ctx, run, id, r)
 }

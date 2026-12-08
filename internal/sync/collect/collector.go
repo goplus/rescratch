@@ -53,34 +53,48 @@ type ProjectState struct {
 	Pending           *PendingSourceRetry
 }
 
-type Result struct {
+// Verdict 保存本次检查的结论及用于发布的观测数据。
+type Verdict struct {
 	Reason            plan.Reason
-	Head              *string
-	CommitID          string
-	Format            archivebase.ProjectFormat
 	Status            archiveapi.CollectionResultStatus
 	ErrorCode         string
 	Metadata          json.RawMessage
 	ObservedAt        time.Time
-	Modified          *time.Time
 	Gone              bool
-	RepoID            string
-	Source            File
-	Assets            []string
-	Files             []File
-	Missing           []archiveapi.MissingAsset
-	Thumbnail         Object
-	FilesComplete     bool
-	ReuseSnapshot     bool
 	KeepPendingSource bool
+}
+
+type Result struct {
+	ProjectState
+	Verdict
+	Modified      *time.Time
+	Missing       []archiveapi.MissingAsset
+	FilesComplete bool
+	ReuseSnapshot bool
+}
+
+// publicationBase 只继承仓库和版本标识。源码、素材与缩略图经本轮核验后再填入，避免发布旧对象。
+// 新增需要直接继承的发布字段时，在这里同步添加。
+func (s ProjectState) publicationBase() ProjectState {
+	return ProjectState{RepoID: s.RepoID, Head: s.Head, CommitID: s.CommitID, Format: s.Format}
+}
+
+type Planner interface {
+	State(context.Context, int64) (ProjectState, error)
+}
+type PhaseSetter interface {
+	SetPhase(context.Context, uuid.UUID, int64, string) error
+}
+type Publisher interface {
+	Publish(context.Context, uuid.UUID, int64, Result) error
 }
 
 type Collector struct {
 	Scratch     upstream.Scratch
 	Archive     Archive
-	State       func(context.Context, int64) (ProjectState, error)
-	SetPhase    func(context.Context, uuid.UUID, int64, string) error
-	Publish     func(context.Context, uuid.UUID, int64, Result) error
+	Planner     Planner
+	PhaseSetter PhaseSetter
+	Publisher   Publisher
 	MetadataTTL time.Duration
 	// ProjectBudget 从首次检查开始，覆盖后续排队、采集和发布。零值表示不限制。
 	ProjectBudget time.Duration
@@ -107,7 +121,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	if capacity <= 0 || workers <= 0 {
 		return errors.New("positive worker count and queue capacity required")
 	}
-	if c.MetadataTTL <= 0 || c.Archive == nil || c.State == nil || c.Publish == nil {
+	if c.MetadataTTL <= 0 || c.Archive == nil || c.Planner == nil || c.Publisher == nil {
 		return errors.New("collection requires positive metadata TTL, Storage and all publication callbacks")
 	}
 	if c.Scratch.RecordThrottle == nil {
@@ -137,7 +151,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 
 	// 检查队列：领取后逐条并发检查，结果立即交接，不等待整批返回。
 	claimed := make(chan ProjectTask)
-	ready := make(chan ProjectTask)
+	ready := make(chan readyProject)
 	var checkers sync.WaitGroup
 	for range c.checkerCount() {
 		checkers.Go(func() {
@@ -185,13 +199,13 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 		close(ready)
 	}()
 
-	queue := NewQueue(capacity, pg.Statuses)
-	err := queue.Run(roundCtx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
+	queue := newProjectQueue(capacity, pg.Statuses)
+	err := queue.run(roundCtx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]readyProject, error) {
 		return c.nextTasks(ctx, ready, n)
-	}, func(ctx context.Context, run uuid.UUID, task ProjectTask) error {
+	}, func(ctx context.Context, run uuid.UUID, task readyProject) error {
 		ctx = context.WithValue(ctx, statsKey{}, task.stats)
 		task.stats.finishQueue(stageEnd(ctx))
-		err := pg.settleTaskFailure(ctx, run, task.ProjectID, c.Process(ctx, run, task))
+		err := pg.settleTaskFailure(ctx, run, task.ProjectID, c.resume(ctx, run, task))
 		if err != nil {
 			cancelRound(err)
 		}
@@ -249,13 +263,13 @@ func (c Collector) assetWorkerCount() int {
 }
 
 // nextTasks 从已检查队列取出最多 n 个作品交给作品 Worker，队列关闭时返回空批次。
-func (c Collector) nextTasks(ctx context.Context, ready <-chan ProjectTask, n int) ([]ProjectTask, error) {
+func (c Collector) nextTasks(ctx context.Context, ready <-chan readyProject, n int) ([]readyProject, error) {
 	select {
 	case task, ok := <-ready:
 		if !ok {
 			return nil, nil
 		}
-		batch := []ProjectTask{task}
+		batch := []readyProject{task}
 		for len(batch) < n {
 			select {
 			case task, ok := <-ready:
@@ -274,22 +288,22 @@ func (c Collector) nextTasks(ctx context.Context, ready <-chan ProjectTask, n in
 }
 
 // check 检查一个已领取的作品：能直接结算的当场结算，其余交给作品队列继续采集。
-func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task ProjectTask, ready chan<- ProjectTask) error {
+func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task ProjectTask, ready chan<- readyProject) error {
 	ctx = context.WithValue(ctx, statsKey{}, task.stats)
 	task.stats.finishQueue(stageEnd(ctx))
 	task.deadline = c.projectDeadline()
 	taskCtx, cancel := withBudget(ctx, task.deadline)
 	defer cancel()
-	result, metadata, state, err := c.inspect(taskCtx, run, task)
+	result, metadata, state, err := c.Check(taskCtx, run, task)
 	if err == nil {
 		if metadata == nil {
-			err = c.Publish(taskCtx, run, task.ProjectID, result)
+			err = c.Publisher.Publish(taskCtx, run, task.ProjectID, result)
 		} else {
-			task.Metadata, task.checkedState = metadata, &state
+			task.Metadata = metadata
 			task.stats.queued = time.Now()
 			task.stats.queueDeadline = task.deadline
 			select {
-			case ready <- task:
+			case ready <- readyProject{ProjectTask: task, state: state, reason: result.Reason}:
 				return nil
 			case <-taskCtx.Done():
 				task.stats.finishQueue(stageEnd(ctx))
@@ -324,17 +338,18 @@ func budgetError(ctx context.Context, err error) error {
 	return err
 }
 
-func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *upstream.CheckedScratchMetadata, ProjectState, error) {
+// Check 根据当前元数据决定直接发布或交给下载队列。
+func (c Collector) Check(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *upstream.CheckedScratchMetadata, ProjectState, error) {
 	ctx, end := measure(ctx, "checking")
 	defer end()
-	state, err := c.State(ctx, task.ProjectID)
+	state, err := c.Planner.State(ctx, task.ProjectID)
 	if err != nil {
 		return Result{}, nil, state, err
 	}
 	if state.RepoID == "" {
 		return Result{}, nil, state, &archiveapi.Error{Kind: archiveapi.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("catalog returned an empty repository ID")}
 	}
-	result := Result{RepoID: state.RepoID, Head: state.Head, CommitID: state.CommitID, Format: state.Format, ObservedAt: time.Now().UTC()}
+	result := Result{ProjectState: state.publicationBase(), Verdict: Verdict{ObservedAt: time.Now().UTC()}}
 	metadata := task.Metadata
 	if !c.metadataFresh(task) {
 		var status archiveapi.CollectionResultStatus
@@ -391,46 +406,47 @@ func (c Collector) metadataFresh(task ProjectTask) bool {
 		time.Since(task.Metadata.ObservedAt) < c.MetadataTTL
 }
 
-// Process 在单作品预算内完成检查、下载、素材、上传和发布。
+// Process 直接采集单个作品，不经过队列。
 func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask) error {
-	taskCtx, cancel := withBudget(ctx, task.deadline)
+	ctx, cancel := withBudget(ctx, task.deadline)
 	defer cancel()
-	return budgetError(taskCtx, c.process(taskCtx, run, task))
+	result, metadata, state, err := c.Check(ctx, run, task)
+	if err == nil {
+		err = c.finish(ctx, run, task.ProjectID, result, metadata, state)
+	}
+	return budgetError(ctx, err)
 }
 
-func (c Collector) process(ctx context.Context, run uuid.UUID, task ProjectTask) error {
-	var result Result
-	var state ProjectState
-	metadata := task.Metadata
-	if task.checkedState != nil && c.metadataFresh(task) {
-		state = *task.checkedState
-		result.RepoID = state.RepoID
-		result.Head, result.CommitID, result.Format = state.Head, state.CommitID, state.Format
-		result.setMetadata(metadata)
-	} else {
-		var err error
-		result, metadata, state, err = c.inspect(ctx, run, task)
-		if err != nil {
-			return err
-		}
+func (c Collector) resume(ctx context.Context, run uuid.UUID, job readyProject) error {
+	if !c.metadataFresh(job.ProjectTask) {
+		return c.Process(ctx, run, job.ProjectTask)
 	}
+	ctx, cancel := withBudget(ctx, job.deadline)
+	defer cancel()
+	state := job.state
+	result := Result{ProjectState: state.publicationBase(), Verdict: Verdict{Reason: job.reason}}
+	result.setMetadata(job.Metadata)
+	return budgetError(ctx, c.finish(ctx, run, job.ProjectID, result, job.Metadata, state))
+}
+
+func (c Collector) finish(ctx context.Context, run uuid.UUID, id int64, result Result, metadata *upstream.CheckedScratchMetadata, state ProjectState) error {
 	if metadata != nil {
-		if err := c.collect(ctx, upstream.RequestKey{Run: run, Project: task.ProjectID}, metadata, state, &result); err != nil {
+		if err := c.collect(ctx, upstream.RequestKey{Run: run, Project: id}, metadata, state, &result); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return err
 		}
 	}
-	return c.Publish(ctx, run, task.ProjectID, result)
+	return c.Publisher.Publish(ctx, run, id, result)
 }
 
 func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadata *upstream.CheckedScratchMetadata, state ProjectState, r *Result) error {
 	if err := c.Archive.EnsureRepo(ctx, r.RepoID); err != nil {
 		return err
 	}
-	if c.SetPhase != nil {
-		if err := c.SetPhase(ctx, key.Run, key.Project, "downloading"); err != nil {
+	if c.PhaseSetter != nil {
+		if err := c.PhaseSetter.SetPhase(ctx, key.Run, key.Project, "downloading"); err != nil {
 			return err
 		}
 	}
@@ -474,8 +490,8 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		}
 	}
 	endDownload()
-	if c.SetPhase != nil {
-		if err := c.SetPhase(ctx, key.Run, key.Project, "uploading"); err != nil {
+	if c.PhaseSetter != nil {
+		if err := c.PhaseSetter.SetPhase(ctx, key.Run, key.Project, "uploading"); err != nil {
 			return err
 		}
 	}
@@ -523,10 +539,10 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		id := strconv.FormatInt(key.Project, 10)
 		thumbCtx, endThumb := measure(ctx, "downloading")
 		out, err := c.Scratch.Get(upstream.WithMeasure(thumbCtx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
-			strings.TrimRight(c.Scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", func(data []byte) string {
+			strings.TrimRight(c.Scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", func(data []byte) upstream.Verdict {
 				// 上游按内容而不是扩展名返回，PNG 与 WebP 都要接受。
 				if _, err := scratch.CheckThumbnail(data); err != nil {
-					return "INVALID_THUMBNAIL"
+					return upstream.VerdictInvalidFormat
 				}
 				return ""
 			})
@@ -534,7 +550,7 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		if err != nil {
 			return err
 		}
-		if out.Code != "" {
+		if !out.OK() {
 			if transient := out.TransientFailure(); transient != nil {
 				return transient
 			}
@@ -610,7 +626,7 @@ func (c Collector) source(ctx context.Context, key upstream.RequestKey, metadata
 			return nil, File{}, nil, err
 		}
 	}
-	if out.Code != "" {
+	if !out.OK() {
 		if transient := out.TransientFailure(); transient != nil {
 			return nil, File{}, nil, transient
 		}
@@ -749,10 +765,10 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 	var confirmed int
 	var transient error
 	reason := archiveapi.MissingAssetReasonMissing
-	for _, loc := range []location{{archiveapi.EndpointAsset, c.Scratch.AssetURL}, {archiveapi.EndpointAssetBackup, c.Scratch.BackupURL}} {
-		out, err := c.Scratch.Get(upstream.WithMeasure(ctx, measure), key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) string {
+	for _, loc := range []location{{archiveapi.EndpointAsset, c.Scratch.Endpoints.Asset}, {archiveapi.EndpointAssetBackup, c.Scratch.Endpoints.Backup}} {
+		out, err := c.Scratch.Get(upstream.WithMeasure(ctx, measure), key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) upstream.Verdict {
 			if fmt.Sprintf("%x", md5.Sum(data)) != digest || expected != nil && objectOf(data) != *expected {
-				return "ASSET_HASH_MISMATCH"
+				return upstream.VerdictHashMismatch
 			}
 			return ""
 		})
@@ -765,13 +781,13 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 			continue
 		}
 		switch {
-		case out.Code == "":
+		case out.OK():
 			object = objectOf(out.Body)
 			return object, "", c.Archive.Put(ctx, repo, object, digest, out.Body)
-		case out.Code == "ASSET_HASH_MISMATCH":
+		case out.Verdict == upstream.VerdictHashMismatch:
 			confirmed++
 			reason = archiveapi.MissingAssetReasonBadHash
-		case out.Code == "UPSTREAM_HTTP_404":
+		case out.Status == http.StatusNotFound && out.Verdict == upstream.VerdictOK:
 			confirmed++
 		}
 	}

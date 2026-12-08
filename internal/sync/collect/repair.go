@@ -49,7 +49,7 @@ func (w *Worker) repairObjects(ctx context.Context, key upstream.RequestKey, bod
 				return nil, err
 			}
 			out, err := scratch.Project(upstream.WithMeasure(ctx, measure), key, meta)
-			if out.Code != "" {
+			if !out.OK() {
 				return nil, err
 			}
 			return out.Body, err
@@ -77,8 +77,8 @@ func (w *Worker) repairObjects(ctx context.Context, key upstream.RequestKey, bod
 	return restore(w.collector.Archive, p.Thumbnail, func() ([]byte, error) {
 		id := strconv.FormatInt(key.Project, 10)
 		out, err := scratch.Get(upstream.WithMeasure(ctx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
-			strings.TrimRight(scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", nil)
-		if out.Code != "" {
+			strings.TrimRight(scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", nil)
+		if !out.OK() {
 			return nil, err
 		}
 		return out.Body, err

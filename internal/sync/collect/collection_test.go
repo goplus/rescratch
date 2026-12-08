@@ -32,7 +32,7 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 	var mu sync.Mutex
 	completed := map[int64]int{9: 1}
 	queries := 0
-	q := NewQueue(2, func(_ context.Context, _ uuid.UUID, ids []int64) (map[int64]archiveapi.CollectionResultStatus, error) {
+	q := newProjectQueue(2, func(_ context.Context, _ uuid.UUID, ids []int64) (map[int64]archiveapi.CollectionResultStatus, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		queries++
@@ -45,10 +45,10 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 		}
 		return statuses, nil
 	})
-	if err := q.SubmitBatch(ctx, run, []ProjectTask{{ProjectID: 1}, {ProjectID: 2}, {ProjectID: 3}}); !errors.Is(err, ErrQueueFull) || len(q.jobs) != 0 {
+	if err := q.submitBatch(ctx, run, []readyProject{{ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 2}}, {ProjectTask: ProjectTask{ProjectID: 3}}}); !errors.Is(err, errQueueFull) || len(q.jobs) != 0 {
 		t.Fatalf("oversized batch: %v, queued = %d", err, len(q.jobs))
 	}
-	if err := q.SubmitBatch(ctx, run, []ProjectTask{{ProjectID: 1}, {ProjectID: 1}, {ProjectID: 2}, {ProjectID: 9}}); err != nil {
+	if err := q.submitBatch(ctx, run, []readyProject{{ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 2}}, {ProjectTask: ProjectTask{ProjectID: 9}}}); err != nil {
 		t.Fatal(err)
 	}
 	if queries != 2 {
@@ -60,13 +60,13 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		claimed := false
-		done <- q.Run(ctx, run, 2, func(_ context.Context, _ uuid.UUID, _ int) ([]ProjectTask, error) {
+		done <- q.run(ctx, run, 2, func(_ context.Context, _ uuid.UUID, _ int) ([]readyProject, error) {
 			if claimed {
 				return nil, nil
 			}
 			claimed = true
-			return []ProjectTask{{ProjectID: 1}, {ProjectID: 3}}, nil
-		}, func(ctx context.Context, _ uuid.UUID, task ProjectTask) error {
+			return []readyProject{{ProjectTask: ProjectTask{ProjectID: 1}}, {ProjectTask: ProjectTask{ProjectID: 3}}}, nil
+		}, func(ctx context.Context, _ uuid.UUID, task readyProject) error {
 			n := running.Add(1)
 			defer running.Add(-1)
 			for prev := peak.Load(); n > prev && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
@@ -324,23 +324,25 @@ func TestCollectorOffline(t *testing.T) {
 			stateCalls := 0
 			gate := &testGate{}
 			collector := Collector{
-				Scratch: upstream.Scratch{Client: server.Client(), Gate: gate, Attempts: 2, MaxBytes: 1 << 20,
-					MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
-					ProjectHost: "127.0.0.1",
-					BackupURL:   server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
-					Audit: func(_ context.Context, a upstream.RequestAttempt) error {
-						auditMu.Lock()
-						defer auditMu.Unlock()
-						audit = append(audit, a)
-						return nil
-					}},
+				Scratch: upstream.New(upstream.Config{
+					Client:    server.Client(),
+					Gate:      gate,
+					Attempts:  2,
+					MaxBytes:  1 << 20,
+					Endpoints: (upstream.Endpoints{}).ForFixture(server.URL),
+				}, func(_ context.Context, a upstream.RequestAttempt) error {
+					auditMu.Lock()
+					defer auditMu.Unlock()
+					audit = append(audit, a)
+					return nil
+				}),
 				Archive: archive, MetadataTTL: time.Minute,
-				State: func(_ context.Context, id int64) (ProjectState, error) {
+				Planner: stateFunc(func(_ context.Context, id int64) (ProjectState, error) {
 					stateCalls++
 					state.RepoID = fmt.Sprintf("scratch-%d", id)
 					return state, nil
-				},
-				Publish: func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { result = r; return nil },
+				}),
+				Publisher: publishFunc(func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { result = r; return nil }),
 			}
 			var lastErr error
 			process := func(id int64) {
@@ -348,17 +350,19 @@ func TestCollectorOffline(t *testing.T) {
 				run := uuid.New()
 				task := ProjectTask{ProjectID: id}
 				if scenario == "handoff" || scenario == "expired-handoff" {
-					_, metadata, state, err := collector.inspect(t.Context(), run, task)
+					checked, metadata, state, err := collector.Check(t.Context(), run, task)
 					if err != nil || metadata == nil {
 						t.Fatalf("pre-inspection = %v, %v", metadata, err)
 					}
-					task.Metadata, task.checkedState = metadata, &state
+					task.Metadata = metadata
 					if scenario == "expired-handoff" {
 						task.Metadata.ObservedAt = time.Now().Add(-2 * collector.MetadataTTL)
 					}
+					lastErr = collector.resume(t.Context(), run, readyProject{ProjectTask: task, state: state, reason: checked.Reason})
+				} else {
+					lastErr = collector.Process(t.Context(), run, task)
 				}
-				err := collector.Process(t.Context(), run, task)
-				lastErr = err
+				err := lastErr
 				var transient *upstream.Failure
 				switch {
 				case scenario == "archive-unavailable" || scenario == "asset-upload-unavailable":

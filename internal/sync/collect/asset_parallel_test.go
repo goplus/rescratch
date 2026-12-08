@@ -128,15 +128,19 @@ func (up *parallelUpstream) handler(t *testing.T) http.Handler {
 
 func (up *parallelUpstream) collector(server *httptest.Server, archive *archiveFixture, published *Result) Collector {
 	return Collector{
-		Scratch: upstream.Scratch{Client: server.Client(), Gate: &testGate{}, Attempts: 1, Backoff: time.Millisecond, MaxBytes: 1 << 20,
-			MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
-			BackupURL: server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail", ProjectHost: "127.0.0.1",
-			Audit: func(context.Context, upstream.RequestAttempt) error { return nil }},
+		Scratch: upstream.New(upstream.Config{
+			Client:    server.Client(),
+			Gate:      &testGate{},
+			Attempts:  1,
+			Backoff:   time.Millisecond,
+			MaxBytes:  1 << 20,
+			Endpoints: (upstream.Endpoints{}).ForFixture(server.URL),
+		}, func(context.Context, upstream.RequestAttempt) error { return nil }),
 		Archive: archive, MetadataTTL: time.Minute,
-		State: func(context.Context, int64) (ProjectState, error) {
+		Planner: stateFunc(func(context.Context, int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", parallelProject)}, nil
-		},
-		Publish: func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { *published = r; return nil },
+		}),
+		Publisher: publishFunc(func(_ context.Context, _ uuid.UUID, _ int64, r Result) error { *published = r; return nil }),
 	}
 }
 

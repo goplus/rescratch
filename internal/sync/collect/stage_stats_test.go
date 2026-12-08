@@ -51,7 +51,13 @@ func TestParallelAssetStageTimes(t *testing.T) {
 			name := strings.Split(r.URL.Path, "/")[1]
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(up.data[name])))}, nil
 		})
-		c := Collector{Scratch: upstream.Scratch{Client: &http.Client{Transport: transport}, Gate: &testGate{}, AssetURL: "https://scratch.invalid", Attempts: 1, MaxBytes: 1024, Audit: func(context.Context, upstream.RequestAttempt) error { return nil }},
+		c := Collector{Scratch: upstream.New(upstream.Config{
+			Client:    &http.Client{Transport: transport},
+			Gate:      &testGate{},
+			Endpoints: upstream.Endpoints{Asset: "https://scratch.invalid"},
+			Attempts:  1,
+			MaxBytes:  1024,
+		}, func(context.Context, upstream.RequestAttempt) error { return nil }),
 			Archive: measuredArchive{delayedUpload{&archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}}}, assetJobs: make(chan assetJob, 2)}
 		var workers sync.WaitGroup
 		for range 2 {
@@ -88,7 +94,14 @@ func TestRequestRetryStageTimes(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(up.data[up.names[0]])))}, nil
 		})
-		c := Collector{Scratch: upstream.Scratch{Client: &http.Client{Transport: transport}, Gate: &delayedGate{}, AssetURL: "https://scratch.invalid", Attempts: 2, MaxBytes: 1024, Backoff: 500 * time.Millisecond, Audit: func(context.Context, upstream.RequestAttempt) error { audits++; return nil }},
+		c := Collector{Scratch: upstream.New(upstream.Config{
+			Client:    &http.Client{Transport: transport},
+			Gate:      &delayedGate{},
+			Endpoints: upstream.Endpoints{Asset: "https://scratch.invalid"},
+			Attempts:  2,
+			MaxBytes:  1024,
+			Backoff:   500 * time.Millisecond,
+		}, func(context.Context, upstream.RequestAttempt) error { audits++; return nil }),
 			Archive: measuredArchive{&archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}}}
 		if _, _, err := c.asset(ctx, upstream.RequestKey{}, "repo", up.names[0], nil); err != nil || audits != 2 {
 			t.Fatalf("audit=%d err=%v", audits, err)
@@ -119,16 +132,22 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.WithValue(t.Context(), statsKey{}, stats)
 		modified := time.Now()
-		c := Collector{MetadataTTL: time.Minute, Archive: &archiveFixture{}, State: func(context.Context, int64) (ProjectState, error) {
+		c := Collector{MetadataTTL: time.Minute, Archive: &archiveFixture{}, Planner: stateFunc(func(context.Context, int64) (ProjectState, error) {
 			time.Sleep(400 * time.Millisecond)
 			return ProjectState{RepoID: "repo"}, nil
-		},
-			Scratch: upstream.Scratch{Client: &http.Client{Transport: stageTransport(func(r *http.Request) (*http.Response, error) {
-				<-r.Context().Done()
-				// 请求退出前可能仍需清理连接，这段时间在预算之外。
-				time.Sleep(150 * time.Millisecond)
-				return nil, r.Context().Err()
-			})}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, ProjectURL: "https://scratch.invalid/project", ProjectHost: "scratch.invalid", Audit: func(context.Context, upstream.RequestAttempt) error { return nil }}}
+		}),
+			Scratch: upstream.New(upstream.Config{
+				Client: &http.Client{Transport: stageTransport(func(r *http.Request) (*http.Response, error) {
+					<-r.Context().Done()
+					// 请求退出前可能仍需清理连接，这段时间在预算之外。
+					time.Sleep(150 * time.Millisecond)
+					return nil, r.Context().Err()
+				})},
+				Gate:      &testGate{},
+				Attempts:  1,
+				MaxBytes:  1024,
+				Endpoints: upstream.Endpoints{Project: "https://scratch.invalid/project", ProjectHost: "scratch.invalid"},
+			}, func(context.Context, upstream.RequestAttempt) error { return nil })}
 		task := ProjectTask{ProjectID: 1, deadline: time.Now().Add(time.Second), Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: modified, Modified: &modified}}
 		if err := c.Process(ctx, run, task); !errors.Is(err, errProjectBudgetExceeded) {
 			t.Fatalf("budget error: %v", err)
@@ -183,7 +202,7 @@ func TestStageCheckpointRollback(t *testing.T) {
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_stage_commit()`); err != nil {
 		t.Fatal(err)
 	}
-	result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}
+	result := Result{ProjectState: ProjectState{RepoID: "repo"}, Verdict: Verdict{Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}}
 	w := newTestWorker(db, scratch, archive, remote)
 	stats := new(stageStats)
 	stats.add("checking", 100*time.Millisecond)
@@ -200,7 +219,7 @@ func TestStageCheckpointRollback(t *testing.T) {
 			t.Fatalf("rollback: clean=%v err=%v", clean, err)
 		}
 	}
-	assertRollback(w.publish(ctx, run, workerProject, result))
+	assertRollback(w.Publish(ctx, run, workerProject, result))
 	assertRollback(pg.retryTask(ctx, run, workerProject, "ARCHIVE_UNAVAILABLE", "HTTP_503"))
 	assertRollback(pg.failTask(ctx, run, workerProject, "TASK_REJECTED"))
 	if _, err := db.Exec("DROP TRIGGER reject_stage_commit ON sync.collection_run_results"); err != nil {
@@ -213,7 +232,7 @@ func TestStageCheckpointRollback(t *testing.T) {
 	fresh := new(stageStats)
 	fresh.add("checking", 300*time.Millisecond)
 	w = newTestWorker(db, scratch, archive, remote)
-	if err := w.publish(context.WithValue(t.Context(), statsKey{}, fresh), run, workerProject, result); err != nil {
+	if err := w.Publish(context.WithValue(t.Context(), statsKey{}, fresh), run, workerProject, result); err != nil {
 		t.Fatal(err)
 	}
 	got := readStages(t, db, run, workerProject)
@@ -227,9 +246,9 @@ func TestQueueStageBoundaries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stats := &stageStats{queued: time.Now()}
 		task := ProjectTask{ProjectID: 1, stats: stats, Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: time.Now()}}
-		c := Collector{MetadataTTL: time.Hour, State: func(context.Context, int64) (ProjectState, error) { return ProjectState{RepoID: "repo"}, nil }, assetJobs: make(chan assetJob)}
+		c := Collector{MetadataTTL: time.Hour, Planner: stateFunc(func(context.Context, int64) (ProjectState, error) { return ProjectState{RepoID: "repo"}, nil }), assetJobs: make(chan assetJob)}
 		time.Sleep(100 * time.Millisecond)
-		ready := make(chan ProjectTask)
+		ready := make(chan readyProject)
 		checked := make(chan error, 1)
 		go func() { checked <- c.check(t.Context(), Postgres{}, uuid.Nil, task, ready) }()
 		time.Sleep(200 * time.Millisecond)
@@ -270,7 +289,7 @@ func TestPublishAndSettleStageTimes(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.WithValue(t.Context(), statsKey{}, new(stageStats))
-		result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now(), Metadata: json.RawMessage(`{}`)}
+		result := Result{ProjectState: ProjectState{RepoID: "repo"}, Verdict: Verdict{Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now(), Metadata: json.RawMessage(`{}`)}}
 		remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
 			time.Sleep(200 * time.Millisecond)
 			// Hold the connection needed by settlement for another 300 virtual milliseconds.
@@ -282,7 +301,7 @@ func TestPublishAndSettleStageTimes(t *testing.T) {
 			return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 		}
 		w := newTestWorker(db, scratch, delayedUpload{archive}, remote)
-		if err := w.publish(ctx, run, workerProject, result); err != nil {
+		if err := w.Publish(ctx, run, workerProject, result); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -300,13 +319,13 @@ func TestRoundCancellationStopsCheckingClock(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		c := Collector{MetadataTTL: time.Minute, Archive: &archiveFixture{},
-			Publish: func(context.Context, uuid.UUID, int64, Result) error { return nil },
-			State: func(ctx context.Context, _ int64) (ProjectState, error) {
+			Publisher: publishFunc(func(context.Context, uuid.UUID, int64, Result) error { return nil }),
+			Planner: stateFunc(func(ctx context.Context, _ int64) (ProjectState, error) {
 				time.Sleep(100 * time.Millisecond)
 				cancel()
 				time.Sleep(150 * time.Millisecond)
 				return ProjectState{}, ctx.Err()
-			},
+			}),
 		}
 		if err := c.RunRound(ctx, Postgres{DB: db}, run, 1, 1); !errors.Is(err, context.Canceled) {
 			t.Fatalf("round cancellation: %v", err)
@@ -322,7 +341,7 @@ func TestRolledBackSettlementIsNotCountedOnBudgetRetry(t *testing.T) {
 	if _, err := w.pg.Claim(ctx, run, 1); err != nil {
 		t.Fatal(err)
 	}
-	result := Result{RepoID: "repo", Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}
+	result := Result{ProjectState: ProjectState{RepoID: "repo"}, Verdict: Verdict{Status: archiveapi.CollectionResultInaccessible, ObservedAt: time.Now()}}
 	remote.publish = func(id int64, key string, _ json.RawMessage) (archiveapi.Receipt, error) {
 		return archiveapi.Receipt{ProjectID: id, RepoID: "repo", PublicationID: key, Status: result.Status, PublishedAt: result.ObservedAt}, nil
 	}
@@ -333,7 +352,7 @@ func TestRolledBackSettlementIsNotCountedOnBudgetRetry(t *testing.T) {
  EXECUTE FUNCTION reject_settlement()`); err != nil {
 		t.Fatal(err)
 	}
-	for _, err := range []error{w.publish(ctx, run, workerProject, result), w.pg.failTask(ctx, run, workerProject, "TASK_REJECTED")} {
+	for _, err := range []error{w.Publish(ctx, run, workerProject, result), w.pg.failTask(ctx, run, workerProject, "TASK_REJECTED")} {
 		if err == nil || !strings.Contains(err.Error(), "settlement rolled back") {
 			t.Fatalf("expected rollback, got %v", err)
 		}

@@ -24,7 +24,7 @@ import (
 
 const workerProject int64 = 382035329
 
-func newTestWorker(db *sql.DB, scratch upstream.Scratch, archive Archive, remote Catalog) *Worker {
+func newTestWorker(db *sql.DB, scratch upstream.Config, archive Archive, remote Catalog) *Worker {
 	return NewWorker(db, scratch, archive, remote, time.Hour)
 }
 
@@ -65,7 +65,7 @@ func (workerMetadataTransport) RoundTrip(req *http.Request) (*http.Response, err
 }
 
 // Only the Sync ledger is real. Neither Scratch nor Git Server listens on a socket.
-func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Scratch, *archiveFixture, *workerCatalog) {
+func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Config, *archiveFixture, *workerCatalog) {
 	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
 	run := uuid.New()
@@ -78,7 +78,7 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Scratch, *archi
 	if err != nil {
 		t.Fatal(err)
 	}
-	scratch := upstream.Scratch{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, MetadataURL: "https://scratch.invalid/meta"}
+	scratch := upstream.Config{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Metadata: "https://scratch.invalid/meta"}}
 	source := []byte(`{"targets":[]}`)
 	sourceObject := objectOf(source)
 	thumb := []byte("existing thumbnail")
@@ -93,6 +93,53 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Scratch, *archi
 	}
 	archive := &archiveFixture{sha: map[string][]byte{file.SHA256: source, thumbObject.SHA256: thumb}}
 	return db, run, scratch, archive, &workerCatalog{state: state}
+}
+
+func TestWorkerPersistsQueuedPlanReason(t *testing.T) {
+	for _, reason := range []plan.Reason{plan.ReasonModified, plan.ReasonPendingRetry, plan.ReasonThumbnailMissing, plan.ReasonAssetGap} {
+		t.Run(string(reason), func(t *testing.T) {
+			db, run, scratch, archive, remote := workerWithPorts(t)
+			server := httptest.NewTLSServer(newParallelUpstream(t, 0, 0).handler(t))
+			defer server.Close()
+			scratch.Client = server.Client()
+			scratch.Endpoints = scratch.Endpoints.ForFixture(server.URL)
+			modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			remote.state.Current.Modified = &modified
+			remote.state.ThumbnailModified = &modified
+			switch reason {
+			case plan.ReasonModified:
+				remote.state.Current.Modified = nil
+			case plan.ReasonPendingRetry:
+				_, err := db.Exec(`INSERT INTO sync.pending_source_retries(project_id,repo_id,source_sha256,observed_at,modified) VALUES($1,$2,$3,now(),$4)`, workerProject, remote.state.RepoID, remote.state.Current.Source.SHA256, modified)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case plan.ReasonThumbnailMissing:
+				remote.state.Thumbnail = nil
+			case plan.ReasonAssetGap:
+				remote.state.Current.Files = nil
+			}
+			remote.publish = func(id int64, key string, body json.RawMessage) (archiveapi.Receipt, error) {
+				var p archiveapi.Publication
+				if err := json.Unmarshal(body, &p); err != nil {
+					return archiveapi.Receipt{}, err
+				}
+				if p.Source == nil {
+					return archiveapi.Receipt{}, errors.New("queued collection omitted source")
+				}
+				return archiveapi.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: p.ObservedAt, ObservationID: new(int64(1)), CommitID: new("commit-1"), VersionID: &p.Source.SHA256, SourceModifiedAt: &modified, SourceObservedAt: &p.ObservedAt}, nil
+			}
+			if err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			var got sql.NullString
+			var status string
+			err := db.QueryRow("SELECT status,plan_reason FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2", run, workerProject).Scan(&status, &got)
+			if err != nil || status != "complete" || !got.Valid || got.String != string(reason) {
+				t.Fatalf("status=%s plan_reason=%+v want=%s err=%v", status, got, reason, err)
+			}
+		})
+	}
 }
 
 func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
@@ -194,21 +241,17 @@ func TestWorkerSettlesUnconfirmedAssetAfterKnownMissingAsset(t *testing.T) {
 	source := remote.state.Current.Source
 	missing := archiveapi.MissingAsset{MD5Ext: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg", Reason: archiveapi.MissingAssetReasonMissing}
 	result := Result{
-		RepoID:            remote.state.RepoID,
-		Status:            archiveapi.CollectionResultFailed,
-		ErrorCode:         "ASSET_UNCONFIRMED",
-		ObservedAt:        time.Now().UTC(),
-		Modified:          remote.state.Current.Modified,
-		Source:            File{Path: source.Path, Object: Object{SHA256: source.SHA256, Size: source.Size}},
-		Missing:           []archiveapi.MissingAsset{missing},
-		KeepPendingSource: true,
+		ProjectState: ProjectState{RepoID: remote.state.RepoID, Source: File{Path: source.Path, Object: Object{SHA256: source.SHA256, Size: source.Size}}},
+		Verdict:      Verdict{Status: archiveapi.CollectionResultFailed, ErrorCode: "ASSET_UNCONFIRMED", ObservedAt: time.Now().UTC(), KeepPendingSource: true},
+		Modified:     remote.state.Current.Modified,
+		Missing:      []archiveapi.MissingAsset{missing},
 	}
 	worker := newTestWorker(db, scratch, archive, remote)
 	result.Reason = plan.ReasonAssetGap
 	if _, err := db.Exec("UPDATE sync.collection_run_results SET status='collecting',last_failure_reason='HTTP_503' WHERE run_id=$1 AND project_id=$2", run, workerProject); err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.publish(t.Context(), run, workerProject, result); err != nil {
+	if err := worker.Publish(t.Context(), run, workerProject, result); err != nil {
 		t.Fatal(err)
 	}
 	var decision, failure string

@@ -21,13 +21,13 @@ func TestDirectPublishUsesProjectBudget(t *testing.T) {
 	defer upstream.Close()
 	c := pipelineCollector(t, db, upstream, &archiveFixture{})
 	c.ProjectBudget = time.Second
-	c.Publish = func(ctx context.Context, _ uuid.UUID, _ int64, _ Result) error {
+	c.Publisher = publishFunc(func(ctx context.Context, _ uuid.UUID, _ int64, _ Result) error {
 		if _, ok := ctx.Deadline(); !ok {
 			return errors.New("publish missing project deadline")
 		}
 		<-ctx.Done()
 		return ctx.Err()
-	}
+	})
 	if err := c.RunRound(t.Context(), Postgres{DB: db}, run, 1, 1); err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
+
 	"syscall"
 	"time"
 
@@ -83,17 +83,15 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	db.SetMaxOpenConns(*workers + *metadataWorkers + *assetWorkers + 8)
 	client := &http.Client{Timeout: 45 * time.Second}
 	const maxBytes = 64 << 20
-	scratch := upstream.Scratch{Client: client, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes,
-		MetadataURL: "https://api.scratch.mit.edu/projects", ProjectURL: "https://projects.scratch.mit.edu", AssetURL: "https://assets.scratch.mit.edu/internalapi/asset",
-		BackupURL: "https://cdn.assets.scratch.mit.edu/internalapi/asset", ThumbnailURL: "https://uploads.scratch.mit.edu/get_image/project"}
+	scratch := upstream.Config{Client: client, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes,
+		Endpoints: upstream.Endpoints{Metadata: "https://api.scratch.mit.edu/projects", Project: "https://projects.scratch.mit.edu", Asset: "https://assets.scratch.mit.edu/internalapi/asset",
+			Backup: "https://cdn.assets.scratch.mit.edu/internalapi/asset", Thumbnail: "https://uploads.scratch.mit.edu/get_image/project"}}
 	if *fixture != "" {
 		u, err := api.ServiceURL(*fixture)
 		if err != nil || u.Scheme != "https" || (u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
 			return errors.New("Scratch fixture must be a loopback HTTPS origin")
 		}
-		base := strings.TrimRight(*fixture, "/")
-		scratch.MetadataURL, scratch.ProjectURL, scratch.AssetURL, scratch.BackupURL, scratch.ThumbnailURL = base+"/metadata", base+"/project", base+"/asset", base+"/backup", base+"/thumbnail"
-		scratch.ProjectHost = u.Hostname()
+		scratch.Endpoints = scratch.Endpoints.ForFixture(*fixture)
 	} else {
 		// 固定 User-Agent，避免退化为 Go 默认的 Go-http-client/1.1。
 		scratch.UserAgent = "rescratch"

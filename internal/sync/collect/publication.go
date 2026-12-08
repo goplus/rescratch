@@ -15,7 +15,7 @@ import (
 	"github.com/goplus/rescratch/internal/sync/upstream"
 )
 
-func (s *Worker) state(ctx context.Context, id int64) (ProjectState, error) {
+func (s *Worker) State(ctx context.Context, id int64) (ProjectState, error) {
 	v, err := s.catalog.State(ctx, id)
 	if err != nil {
 		return ProjectState{}, err
@@ -45,7 +45,7 @@ func (s *Worker) state(ctx context.Context, id int64) (ProjectState, error) {
 	return state, nil
 }
 
-func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Result) error {
+func (s *Worker) Publish(ctx context.Context, run uuid.UUID, id int64, result Result) error {
 	ctx, endPublish := measure(ctx, "publishing")
 	defer endPublish()
 	p := archiveapi.Publication{RepoID: result.RepoID, ObservedAt: result.ObservedAt, Status: result.Status, Result: "error", ErrorCode: result.ErrorCode,

@@ -79,10 +79,10 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 		}
 	}))
 	defer fixtureServer.Close()
-	worker := collect.NewWorker(db, upstream.Scratch{
+	worker := collect.NewWorker(db, upstream.Config{
 		Client: fixtureServer.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
-		ProjectHost: "127.0.0.1", MetadataURL: fixtureServer.URL + "/meta", ProjectURL: fixtureServer.URL + "/source",
-		AssetURL: fixtureServer.URL + "/asset", BackupURL: fixtureServer.URL + "/backup", ThumbnailURL: fixtureServer.URL + "/thumb",
+		Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1", Metadata: fixtureServer.URL + "/meta", Project: fixtureServer.URL + "/source",
+			Asset: fixtureServer.URL + "/asset", Backup: fixtureServer.URL + "/backup", Thumbnail: fixtureServer.URL + "/thumb"},
 	}, repos, projects, time.Minute)
 	const schedulerToken = "test-scheduler-token"
 	syncHandler, err := synchttp.NewHandler(synchttp.Service{DB: db, Workers: 1, MaxProjects: 1, RPS: 1000}, schedulerToken, "")

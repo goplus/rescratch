@@ -84,8 +84,8 @@ func TestRecoverOrphansResetsStaleAndFailsExhausted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	worker := newTestWorker(db, upstream.Scratch{}, nil, nil)
-	if err := worker.setPhase(t.Context(), run, 6, "downloading"); err != nil {
+	worker := newTestWorker(db, upstream.Config{}, nil, nil)
+	if err := worker.SetPhase(t.Context(), run, 6, "downloading"); err != nil {
 		t.Fatal(err)
 	}
 	if err := worker.recoverOrphans(t.Context(), run); err != nil {

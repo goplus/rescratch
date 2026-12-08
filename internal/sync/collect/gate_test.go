@@ -67,15 +67,18 @@ func TestScratchIgnoresInvalidRetryAfter(t *testing.T) {
 			t.Fatal(err)
 		}
 		var audited int
-		scratch := upstream.Scratch{Client: server.Client(), Gate: gate, Attempts: 1, MaxBytes: 100,
-			Audit: func(_ context.Context, a upstream.RequestAttempt) error {
-				if a.HTTPStatus == nil || int(*a.HTTPStatus) != tc.status || a.Succeeded {
-					t.Errorf("unexpected audit: %+v", a)
-				}
-				audited++
-				return nil
-			},
-		}
+		scratch := upstream.New(upstream.Config{
+			Client:   server.Client(),
+			Gate:     gate,
+			Attempts: 1,
+			MaxBytes: 100,
+		}, func(_ context.Context, a upstream.RequestAttempt) error {
+			if a.HTTPStatus == nil || int(*a.HTTPStatus) != tc.status || a.Succeeded {
+				t.Errorf("unexpected audit: %+v", a)
+			}
+			audited++
+			return nil
+		})
 		reply, err := scratch.Get(t.Context(), upstream.RequestKey{}, archiveapi.EndpointMetadata, "project:1", server.URL, nil)
 		server.Close()
 		if err != nil || reply.Status != tc.status || audited != 1 || !gate.blockedUntil.IsZero() {
@@ -96,10 +99,13 @@ func TestScratchProjectRejectsUntrustedEndpoint(t *testing.T) {
 		{plaintext.URL, "127.0.0.1"},
 		{tls.URL, ""},
 	} {
-		scratch := upstream.Scratch{ProjectURL: tc.address, ProjectHost: tc.allowedHost, Client: tls.Client(),
-			Gate: &testGate{}, Attempts: 1, MaxBytes: 100,
-			Audit: func(context.Context, upstream.RequestAttempt) error { return nil },
-		}
+		scratch := upstream.New(upstream.Config{
+			Endpoints: upstream.Endpoints{Project: tc.address, ProjectHost: tc.allowedHost},
+			Client:    tls.Client(),
+			Gate:      &testGate{},
+			Attempts:  1,
+			MaxBytes:  100,
+		}, func(context.Context, upstream.RequestAttempt) error { return nil })
 		_, err := scratch.Project(t.Context(), upstream.RequestKey{Project: 1}, &upstream.CheckedScratchMetadata{Token: "test-token"})
 		if err == nil || requests.Load() != 0 {
 			t.Fatalf("untrusted project URL issued %d requests, err = %v", requests.Load(), err)
@@ -118,12 +124,15 @@ func TestScratchLongRetryAfterStopsAfterAudit(t *testing.T) {
 	}))
 	defer server.Close()
 	var attempts []upstream.RequestAttempt
-	scratch := upstream.Scratch{Client: server.Client(), Gate: gate, Attempts: 2, MaxBytes: 100,
-		Audit: func(_ context.Context, attempt upstream.RequestAttempt) error {
-			attempts = append(attempts, attempt)
-			return nil
-		},
-	}
+	scratch := upstream.New(upstream.Config{
+		Client:   server.Client(),
+		Gate:     gate,
+		Attempts: 2,
+		MaxBytes: 100,
+	}, func(_ context.Context, attempt upstream.RequestAttempt) error {
+		attempts = append(attempts, attempt)
+		return nil
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	_, err = scratch.Get(upstream.WithMeasure(ctx, measure), upstream.RequestKey{}, archiveapi.EndpointMetadata, "project:1", server.URL, nil)

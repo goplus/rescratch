@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -131,5 +132,48 @@ func TestFileTerminalReadValidation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestLargeFileInterruptedAfterHeaders(t *testing.T) {
+	// 存储声明 100 MiB，只交付 64 KiB，随后读取失败。
+	const declared = 100 << 20
+	prefix := bytes.Repeat([]byte("x"), 64<<10)
+	reader, _ := historyFixture(t)
+	reader.snapshot.Source = &FileReference{RepoID: "scratch-100", SHA256: testDigest(prefix), ByteSize: declared, VerificationStatus: "verified"}
+	reader.snapshot.Detail.Version.ByteSize = declared
+	blobs := objectReaderFunc(func(context.Context, string) (io.ReadCloser, int64, error) {
+		return &terminalReader{data: prefix, err: io.ErrUnexpectedEOF, deferred: true}, declared, nil
+	})
+	h, err := testHandler(reader, false, testBlobReader(blobs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan any, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			v := recover()
+			stopped <- v
+			if v != nil {
+				panic(v)
+			}
+		}()
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	resp, err := srv.Client().Get(srv.URL + "/api/v1/projects/100/versions/" + reader.snapshot.Detail.Version.VersionID + "/raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength != declared {
+		t.Fatalf("status=%d declared=%d", resp.StatusCode, resp.ContentLength)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || len(body) == 0 || len(body) > len(prefix) || !bytes.Equal(body, prefix[:len(body)]) {
+		t.Fatalf("received %d of %d bytes, read error=%v", len(body), declared, err)
+	}
+	if v := <-stopped; v != http.ErrAbortHandler {
+		t.Fatalf("handler ended with %v", v)
 	}
 }

@@ -12,26 +12,19 @@ import (
 // 只有连接断开、超时和 5xx 属于上游临时故障；明确的客户端结论不重试。
 func TestTransientFailureClassification(t *testing.T) {
 	for _, tc := range []struct {
-		code      string
-		transient bool
+		status  int
+		verdict upstream.Verdict
+		want    string
 	}{
-		{"", false},
-		{"UPSTREAM_NETWORK_ERROR", true},
-		{"UPSTREAM_HTTP_500", true},
-		{"UPSTREAM_HTTP_503", true},
-		{"UPSTREAM_HTTP_404", false},
-		{"UPSTREAM_HTTP_403", false},
-		{"UPSTREAM_RESPONSE_TOO_LARGE", false},
-		{"INVALID_METADATA", false},
-		{"EMPTY_PROJECT_FILE", false},
-		{"ASSET_HASH_MISMATCH", false},
+		{200, upstream.VerdictOK, ""}, {0, upstream.VerdictOK, ""},
+		{500, upstream.VerdictOK, "UPSTREAM_HTTP_500"}, {503, upstream.VerdictOK, "UPSTREAM_HTTP_503"},
+		{404, upstream.VerdictOK, ""}, {429, upstream.VerdictOK, ""}, {403, upstream.VerdictOK, ""},
+		{503, upstream.VerdictTooLarge, ""}, {200, upstream.VerdictInvalidMetadata, ""},
+		{200, upstream.VerdictEmpty, ""}, {200, upstream.VerdictHashMismatch, ""},
 	} {
-		failure := upstream.Response{Code: tc.code}.TransientFailure()
-		if (failure != nil) != tc.transient {
-			t.Fatalf("code %q: classified transient = %t", tc.code, failure != nil)
-		}
-		if failure != nil && failure.Code != tc.code {
-			t.Fatalf("code %q: carried %q", tc.code, failure.Code)
+		failure := (upstream.Result{Status: tc.status, Verdict: tc.verdict}).TransientFailure()
+		if (failure == nil) != (tc.want == "") || failure != nil && failure.Code != tc.want {
+			t.Fatalf("status %d verdict %q: %v", tc.status, tc.verdict, failure)
 		}
 	}
 }
