@@ -109,7 +109,7 @@ func TestCollectorWithStorage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	for _, id := range []int64{1, 2} {
-		if err := collector.CollectProject(ctx, uuid.New(), collect.ProjectTask{ProjectID: id}); err != nil {
+		if err := collector.Process(ctx, uuid.New(), collect.ProjectTask{ProjectID: id}); err != nil {
 			t.Fatalf("collect project %d: %v", id, err)
 		}
 		if result.Status != archiveapi.CollectionResultComplete || !result.FilesComplete || result.RepoID != fmt.Sprintf("scratch-%d", id) ||

@@ -149,7 +149,7 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 				Endpoints: upstream.Endpoints{Project: "https://scratch.invalid/project", ProjectHost: "scratch.invalid"},
 			}, func(context.Context, upstream.RequestAttempt) error { return nil })}
 		task := ProjectTask{ProjectID: 1, deadline: time.Now().Add(time.Second), Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: modified, Modified: &modified}}
-		if err := c.CollectProject(ctx, run, task); !errors.Is(err, errProjectBudgetExceeded) {
+		if err := c.Process(ctx, run, task); !errors.Is(err, errProjectBudgetExceeded) {
 			t.Fatalf("budget error: %v", err)
 		}
 	})

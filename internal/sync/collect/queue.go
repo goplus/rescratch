@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/sync/plan"
 	"github.com/goplus/rescratch/internal/sync/upstream"
 )
 
@@ -24,7 +25,8 @@ type ProjectTask struct {
 // readyProject 在检查和下载队列之间按值传递状态。
 type readyProject struct {
 	ProjectTask
-	state ProjectState
+	state  ProjectState
+	reason plan.Reason
 }
 
 type taskKey struct {
@@ -47,6 +49,7 @@ type Queue struct {
 	taskStatuses func(context.Context, uuid.UUID, []int64) (map[int64]archiveapi.CollectionResultStatus, error)
 }
 
+// NewQueue 的容量按作品数计算。排队期间每个作品仍引用 Files 和 Assets 切片，内存占用随文件和素材数量增加。
 func NewQueue(capacity int, statuses func(context.Context, uuid.UUID, []int64) (map[int64]archiveapi.CollectionResultStatus, error)) *Queue {
 	return &Queue{active: make(map[taskKey]struct{}), jobs: make(chan queuedTask, capacity), space: make(chan struct{}, 1), taskStatuses: statuses}
 }

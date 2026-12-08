@@ -95,6 +95,53 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Config, *archiv
 	return db, run, scratch, archive, &workerCatalog{state: state}
 }
 
+func TestWorkerPersistsQueuedPlanReason(t *testing.T) {
+	for _, reason := range []plan.Reason{plan.ReasonModified, plan.ReasonPendingRetry, plan.ReasonThumbnailMissing, plan.ReasonAssetGap} {
+		t.Run(string(reason), func(t *testing.T) {
+			db, run, scratch, archive, remote := workerWithPorts(t)
+			server := httptest.NewTLSServer(newParallelUpstream(t, 0, 0).handler(t))
+			defer server.Close()
+			scratch.Client = server.Client()
+			scratch.Endpoints = scratch.Endpoints.ForFixture(server.URL)
+			modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			remote.state.Current.Modified = &modified
+			remote.state.ThumbnailModified = &modified
+			switch reason {
+			case plan.ReasonModified:
+				remote.state.Current.Modified = nil
+			case plan.ReasonPendingRetry:
+				_, err := db.Exec(`INSERT INTO sync.pending_source_retries(project_id,repo_id,source_sha256,observed_at,modified) VALUES($1,$2,$3,now(),$4)`, workerProject, remote.state.RepoID, remote.state.Current.Source.SHA256, modified)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case plan.ReasonThumbnailMissing:
+				remote.state.Thumbnail = nil
+			case plan.ReasonAssetGap:
+				remote.state.Current.Files = nil
+			}
+			remote.publish = func(id int64, key string, body json.RawMessage) (archiveapi.Receipt, error) {
+				var p archiveapi.Publication
+				if err := json.Unmarshal(body, &p); err != nil {
+					return archiveapi.Receipt{}, err
+				}
+				if p.Source == nil {
+					return archiveapi.Receipt{}, errors.New("queued collection omitted source")
+				}
+				return archiveapi.Receipt{ProjectID: id, RepoID: p.RepoID, PublicationID: key, Status: p.Status, PublishedAt: p.ObservedAt, ObservationID: new(int64(1)), CommitID: new("commit-1"), VersionID: &p.Source.SHA256, SourceModifiedAt: &modified, SourceObservedAt: &p.ObservedAt}, nil
+			}
+			if err := newTestWorker(db, scratch, archive, remote).Run(t.Context(), run, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			var got sql.NullString
+			var status string
+			err := db.QueryRow("SELECT status,plan_reason FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2", run, workerProject).Scan(&status, &got)
+			if err != nil || status != "complete" || !got.Valid || got.String != string(reason) {
+				t.Fatalf("status=%s plan_reason=%+v want=%s err=%v", status, got, reason, err)
+			}
+		})
+	}
+}
+
 func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 	db, run, scratch, archive, remote := workerWithPorts(t)
 	var accepted archiveapi.Receipt

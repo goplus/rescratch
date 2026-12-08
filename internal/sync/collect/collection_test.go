@@ -350,7 +350,7 @@ func TestCollectorOffline(t *testing.T) {
 				run := uuid.New()
 				task := ProjectTask{ProjectID: id}
 				if scenario == "handoff" || scenario == "expired-handoff" {
-					_, metadata, state, err := collector.Process(t.Context(), run, task)
+					checked, metadata, state, err := collector.Check(t.Context(), run, task)
 					if err != nil || metadata == nil {
 						t.Fatalf("pre-inspection = %v, %v", metadata, err)
 					}
@@ -358,9 +358,9 @@ func TestCollectorOffline(t *testing.T) {
 					if scenario == "expired-handoff" {
 						task.Metadata.ObservedAt = time.Now().Add(-2 * collector.MetadataTTL)
 					}
-					lastErr = collector.resume(t.Context(), run, readyProject{task, state})
+					lastErr = collector.resume(t.Context(), run, readyProject{ProjectTask: task, state: state, reason: checked.Reason})
 				} else {
-					lastErr = collector.CollectProject(t.Context(), run, task)
+					lastErr = collector.Process(t.Context(), run, task)
 				}
 				err := lastErr
 				var transient *upstream.Failure
@@ -537,20 +537,4 @@ func TestCollectorOffline(t *testing.T) {
 			}
 		})
 	}
-}
-
-type stateFunc func(context.Context, int64) (ProjectState, error)
-
-func (f stateFunc) State(ctx context.Context, id int64) (ProjectState, error) { return f(ctx, id) }
-
-type publishFunc func(context.Context, uuid.UUID, int64, Result) error
-
-func (f publishFunc) Publish(ctx context.Context, run uuid.UUID, id int64, r Result) error {
-	return f(ctx, run, id, r)
-}
-
-type setPhaseFunc func(context.Context, uuid.UUID, int64, string) error
-
-func (f setPhaseFunc) SetPhase(ctx context.Context, run uuid.UUID, id int64, phase string) error {
-	return f(ctx, run, id, phase)
 }
