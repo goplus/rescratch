@@ -4,13 +4,16 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	archiveapi "github.com/goplus/rescratch/api/archive"
 )
 
 func TestDecide(t *testing.T) {
 	a, b, c := File{Path: "a"}, File{Path: "b"}, File{Path: "c"}
 	previous := &Tree{CommitID: "previous", Files: []File{a, b}}
 	for _, tc := range []struct {
-		name, kind  string
+		name        string
+		kind        archiveapi.SnapshotKind
 		late        bool
 		files, head []File
 		revert      bool

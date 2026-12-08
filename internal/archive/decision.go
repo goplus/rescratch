@@ -18,7 +18,7 @@ const (
 type File = archiveapi.RepositoryFile
 
 type Tree struct {
-	Kind         string
+	Kind         archiveapi.SnapshotKind
 	CommitID     CommitID
 	ExpectedHead *CommitID
 	Files        []File
@@ -45,8 +45,8 @@ func (e *RefConflict) Error() string { return ErrStaleHead.Error() }
 func (e *RefConflict) Unwrap() error { return ErrStaleHead }
 
 // CheckHead also lets the adapter reject a stale replace before reading any trees.
-func CheckHead(kind string, expected, current *CommitID) error {
-	if kind == "reuse" {
+func CheckHead(kind archiveapi.SnapshotKind, expected, current *CommitID) error {
+	if kind == archiveapi.SnapshotKindReuse {
 		return nil
 	}
 	if (expected == nil) != (current == nil) {
@@ -95,7 +95,7 @@ func (t Trees) Decision(late bool) (Decision, bool, error) {
 		d.RevertMain = t.Previous
 	}
 	switch {
-	case t.Snapshot.Kind == "reuse" && (late || !improves || sameHead):
+	case t.Snapshot.Kind == archiveapi.SnapshotKindReuse && (late || !improves || sameHead):
 		d.CommitID = t.Snapshot.CommitID
 	case sameHead:
 		d.CommitID = t.Current.CommitID

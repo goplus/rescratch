@@ -62,11 +62,11 @@ func validatePublication(id int64, p *api.Publication) error {
 	if scratch.SourcePath(string(p.Source.Format)) != p.Source.Path {
 		return storage.ErrInvalidArgument
 	}
-	if p.Snapshot.Kind == "reuse" {
+	if p.Snapshot.Kind == archiveapi.SnapshotKindReuse {
 		if !storage.ValidIdentifier(p.Snapshot.CommitID) || p.Snapshot.ExpectedHead != nil || len(p.Snapshot.Files) > 0 {
 			return storage.ErrInvalidArgument
 		}
-	} else if p.Snapshot.Kind == "replace" {
+	} else if p.Snapshot.Kind == archiveapi.SnapshotKindReplace {
 		if p.Snapshot.CommitID != "" {
 			return storage.ErrInvalidArgument
 		}

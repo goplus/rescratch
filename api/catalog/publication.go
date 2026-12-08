@@ -51,7 +51,7 @@ type Provenance struct {
 	TaskID string     `json:"taskId,omitempty"`
 }
 type Snapshot struct {
-	Kind         string                      `json:"kind"`
+	Kind         archiveapi.SnapshotKind     `json:"kind"`
 	ExpectedHead *string                     `json:"expectedHead,omitempty"`
 	CommitID     string                      `json:"commitId,omitempty"`
 	Files        []archiveapi.RepositoryFile `json:"files,omitempty"`
@@ -82,7 +82,7 @@ type Publication struct {
 // always carries expectedHead, including null for the first commit. Git Server
 // uses the ordinary Publication encoding for its persisted idempotency digest.
 func MarshalPublication(p Publication) ([]byte, error) {
-	if p.Snapshot == nil || p.Snapshot.Kind != "replace" {
+	if p.Snapshot == nil || p.Snapshot.Kind != archiveapi.SnapshotKindReplace {
 		return json.Marshal(p)
 	}
 	snapshot := struct {

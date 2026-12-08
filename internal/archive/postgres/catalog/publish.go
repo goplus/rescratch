@@ -323,7 +323,7 @@ func (s *Service) publishSnapshot(ctx context.Context, p api.Publication, previo
 	}
 
 	files := p.Snapshot.Files
-	if p.Snapshot.Kind == "reuse" {
+	if p.Snapshot.Kind == archiveapi.SnapshotKindReuse {
 		var err error
 		files, err = filesAt(p.Snapshot.CommitID)
 		if err != nil {
