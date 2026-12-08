@@ -146,7 +146,7 @@ func TestAssetsRunConcurrentlyAndKeepOrder(t *testing.T) {
 	var result Result
 	archive := &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}
 	collector := up.collector(server, archive, &result)
-	if err := collector.Process(t.Context(), uuid.New(), ProjectTask{ProjectID: parallelProject}); err != nil {
+	if err := collector.CollectProject(t.Context(), uuid.New(), ProjectTask{ProjectID: parallelProject}); err != nil {
 		t.Fatal(err)
 	}
 	if result.Status != archiveapi.CollectionResultComplete || len(result.Files) != len(up.names)+1 {
@@ -180,7 +180,7 @@ func TestAssetFailureKeepsProcessingOtherAssets(t *testing.T) {
 	defer server.Close()
 	var result Result
 	collector := up.collector(server, &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}, &result)
-	if err := collector.Process(t.Context(), uuid.New(), ProjectTask{ProjectID: parallelProject}); err != nil {
+	if err := collector.CollectProject(t.Context(), uuid.New(), ProjectTask{ProjectID: parallelProject}); err != nil {
 		t.Fatal(err)
 	}
 	// 主源与备用源都确认过缺件，才允许记为 partial；未确认的素材让整个作品失败。
@@ -209,14 +209,14 @@ func TestProjectBudgetOnlySettlesCurrentProject(t *testing.T) {
 	collector := up.collector(server, &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}, &result)
 	collector.ProjectBudget = 40 * time.Millisecond
 	task := ProjectTask{ProjectID: parallelProject, deadline: collector.projectDeadline()}
-	err := collector.Process(t.Context(), uuid.New(), task)
+	err := collector.CollectProject(t.Context(), uuid.New(), task)
 	if !errors.Is(err, errProjectBudgetExceeded) {
 		t.Fatalf("budget error = %v", err)
 	}
 
 	collector.ProjectBudget = 5 * time.Second
 	task.deadline = collector.projectDeadline()
-	if err := collector.Process(t.Context(), uuid.New(), task); err != nil {
+	if err := collector.CollectProject(t.Context(), uuid.New(), task); err != nil {
 		t.Fatal(err)
 	}
 	if result.Status != archiveapi.CollectionResultComplete {

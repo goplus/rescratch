@@ -14,12 +14,17 @@ import (
 var ErrQueueFull = errors.New("collection queue full")
 
 type ProjectTask struct {
-	ProjectID    int64
-	Metadata     *upstream.CheckedScratchMetadata
-	checkedState *ProjectState
+	ProjectID int64
+	Metadata  *upstream.CheckedScratchMetadata
 	// deadline 是单作品时间预算的截止时间，零值表示不限制。
 	deadline time.Time
 	stats    *stageStats
+}
+
+// readyProject 在检查和下载队列之间按值传递状态。
+type readyProject struct {
+	ProjectTask
+	state ProjectState
 }
 
 type taskKey struct {
@@ -29,7 +34,7 @@ type taskKey struct {
 
 type queuedTask struct {
 	key  taskKey
-	task ProjectTask
+	task readyProject
 }
 
 type Queue struct {
@@ -46,7 +51,7 @@ func NewQueue(capacity int, statuses func(context.Context, uuid.UUID, []int64) (
 	return &Queue{active: make(map[taskKey]struct{}), jobs: make(chan queuedTask, capacity), space: make(chan struct{}, 1), taskStatuses: statuses}
 }
 
-func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []ProjectTask) error {
+func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []readyProject) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -107,8 +112,8 @@ func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []ProjectT
 
 // Run 由单轮采集入口调用，分别通过回调领取和处理任务。业务发布由处理回调负责。
 func (q *Queue) Run(ctx context.Context, run uuid.UUID, workers int,
-	claim func(context.Context, uuid.UUID, int) ([]ProjectTask, error),
-	process func(context.Context, uuid.UUID, ProjectTask) error,
+	claim func(context.Context, uuid.UUID, int) ([]readyProject, error),
+	process func(context.Context, uuid.UUID, readyProject) error,
 ) error {
 	if workers <= 0 || cap(q.jobs) == 0 {
 		return errors.New("positive worker count and queue capacity required")
@@ -156,7 +161,7 @@ func (q *Queue) Run(ctx context.Context, run uuid.UUID, workers int,
 	return context.Cause(ctx)
 }
 
-func (q *Queue) dispatch(ctx context.Context, run uuid.UUID, claim func(context.Context, uuid.UUID, int) ([]ProjectTask, error)) error {
+func (q *Queue) dispatch(ctx context.Context, run uuid.UUID, claim func(context.Context, uuid.UUID, int) ([]readyProject, error)) error {
 	for ctx.Err() == nil {
 		free := cap(q.jobs) - len(q.jobs)
 		if free == 0 {

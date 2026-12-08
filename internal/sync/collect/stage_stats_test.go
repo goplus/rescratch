@@ -130,7 +130,7 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 				return nil, r.Context().Err()
 			})}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Project: "https://scratch.invalid/project", ProjectHost: "scratch.invalid"}, Audit: func(context.Context, upstream.RequestAttempt) error { return nil }}}
 		task := ProjectTask{ProjectID: 1, deadline: time.Now().Add(time.Second), Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: modified, Modified: &modified}}
-		if err := c.Process(ctx, run, task); !errors.Is(err, errProjectBudgetExceeded) {
+		if err := c.CollectProject(ctx, run, task); !errors.Is(err, errProjectBudgetExceeded) {
 			t.Fatalf("budget error: %v", err)
 		}
 	})
@@ -229,7 +229,7 @@ func TestQueueStageBoundaries(t *testing.T) {
 		task := ProjectTask{ProjectID: 1, stats: stats, Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: time.Now()}}
 		c := Collector{MetadataTTL: time.Hour, State: func(context.Context, int64) (ProjectState, error) { return ProjectState{RepoID: "repo"}, nil }, assetJobs: make(chan assetJob)}
 		time.Sleep(100 * time.Millisecond)
-		ready := make(chan ProjectTask)
+		ready := make(chan readyProject)
 		checked := make(chan error, 1)
 		go func() { checked <- c.check(t.Context(), Postgres{}, uuid.Nil, task, ready) }()
 		time.Sleep(200 * time.Millisecond)

@@ -88,11 +88,11 @@ type Collector struct {
 	// 两者都只影响本机调度，所有上游请求仍逐个经过共享 RateGate。
 	Checkers     int
 	AssetWorkers int
-	// assetJobs 由 RunRound 在单轮内建立，直接调用 Process 时为空并退回作品内并发。
+	// assetJobs 由 RunRound 在单轮内建立，直接调用 CollectProject 时为空并退回作品内并发。
 	assetJobs chan assetJob
 }
 
-// assetConcurrency 是单个作品内部同时处理的素材数，仅在直接调用 Process 时使用。
+// assetConcurrency 是单个作品内部同时处理的素材数，仅在直接调用 CollectProject 时使用。
 const assetConcurrency = 4
 
 // assetQueueFactor 决定共享素材池的排队深度，避免慢归档时无上限领取任务。
@@ -137,7 +137,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 
 	// 检查队列：领取后逐条并发检查，结果立即交接，不等待整批返回。
 	claimed := make(chan ProjectTask)
-	ready := make(chan ProjectTask)
+	ready := make(chan readyProject)
 	var checkers sync.WaitGroup
 	for range c.checkerCount() {
 		checkers.Go(func() {
@@ -186,12 +186,12 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	}()
 
 	queue := NewQueue(capacity, pg.Statuses)
-	err := queue.Run(roundCtx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]ProjectTask, error) {
+	err := queue.Run(roundCtx, run, workers, func(ctx context.Context, run uuid.UUID, n int) ([]readyProject, error) {
 		return c.nextTasks(ctx, ready, n)
-	}, func(ctx context.Context, run uuid.UUID, task ProjectTask) error {
+	}, func(ctx context.Context, run uuid.UUID, task readyProject) error {
 		ctx = context.WithValue(ctx, statsKey{}, task.stats)
 		task.stats.finishQueue(stageEnd(ctx))
-		err := pg.settleTaskFailure(ctx, run, task.ProjectID, c.Process(ctx, run, task))
+		err := pg.settleTaskFailure(ctx, run, task.ProjectID, c.resume(ctx, run, task))
 		if err != nil {
 			cancelRound(err)
 		}
@@ -249,13 +249,13 @@ func (c Collector) assetWorkerCount() int {
 }
 
 // nextTasks 从已检查队列取出最多 n 个作品交给作品 Worker，队列关闭时返回空批次。
-func (c Collector) nextTasks(ctx context.Context, ready <-chan ProjectTask, n int) ([]ProjectTask, error) {
+func (c Collector) nextTasks(ctx context.Context, ready <-chan readyProject, n int) ([]readyProject, error) {
 	select {
 	case task, ok := <-ready:
 		if !ok {
 			return nil, nil
 		}
-		batch := []ProjectTask{task}
+		batch := []readyProject{task}
 		for len(batch) < n {
 			select {
 			case task, ok := <-ready:
@@ -274,22 +274,22 @@ func (c Collector) nextTasks(ctx context.Context, ready <-chan ProjectTask, n in
 }
 
 // check 检查一个已领取的作品：能直接结算的当场结算，其余交给作品队列继续采集。
-func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task ProjectTask, ready chan<- ProjectTask) error {
+func (c Collector) check(ctx context.Context, pg Postgres, run uuid.UUID, task ProjectTask, ready chan<- readyProject) error {
 	ctx = context.WithValue(ctx, statsKey{}, task.stats)
 	task.stats.finishQueue(stageEnd(ctx))
 	task.deadline = c.projectDeadline()
 	taskCtx, cancel := withBudget(ctx, task.deadline)
 	defer cancel()
-	result, metadata, state, err := c.inspect(taskCtx, run, task)
+	result, metadata, state, err := c.Process(taskCtx, run, task)
 	if err == nil {
 		if metadata == nil {
 			err = c.Publish(taskCtx, run, task.ProjectID, result)
 		} else {
-			task.Metadata, task.checkedState = metadata, &state
+			task.Metadata = metadata
 			task.stats.queued = time.Now()
 			task.stats.queueDeadline = task.deadline
 			select {
-			case ready <- task:
+			case ready <- readyProject{task, state}:
 				return nil
 			case <-taskCtx.Done():
 				task.stats.finishQueue(stageEnd(ctx))
@@ -324,7 +324,8 @@ func budgetError(ctx context.Context, err error) error {
 	return err
 }
 
-func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *upstream.CheckedScratchMetadata, ProjectState, error) {
+// Process 根据当前元数据决定直接发布或交给下载队列。
+func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *upstream.CheckedScratchMetadata, ProjectState, error) {
 	ctx, end := measure(ctx, "checking")
 	defer end()
 	state, err := c.State(ctx, task.ProjectID)
@@ -391,38 +392,39 @@ func (c Collector) metadataFresh(task ProjectTask) bool {
 		time.Since(task.Metadata.ObservedAt) < c.MetadataTTL
 }
 
-// Process 在单作品预算内完成检查、下载、素材、上传和发布。
-func (c Collector) Process(ctx context.Context, run uuid.UUID, task ProjectTask) error {
-	taskCtx, cancel := withBudget(ctx, task.deadline)
+// CollectProject 直接采集单个作品，不经过队列。
+func (c Collector) CollectProject(ctx context.Context, run uuid.UUID, task ProjectTask) error {
+	ctx, cancel := withBudget(ctx, task.deadline)
 	defer cancel()
-	return budgetError(taskCtx, c.process(taskCtx, run, task))
+	result, metadata, state, err := c.Process(ctx, run, task)
+	if err == nil {
+		err = c.finish(ctx, run, task.ProjectID, result, metadata, state)
+	}
+	return budgetError(ctx, err)
 }
 
-func (c Collector) process(ctx context.Context, run uuid.UUID, task ProjectTask) error {
-	var result Result
-	var state ProjectState
-	metadata := task.Metadata
-	if task.checkedState != nil && c.metadataFresh(task) {
-		state = *task.checkedState
-		result.RepoID = state.RepoID
-		result.Head, result.CommitID, result.Format = state.Head, state.CommitID, state.Format
-		result.setMetadata(metadata)
-	} else {
-		var err error
-		result, metadata, state, err = c.inspect(ctx, run, task)
-		if err != nil {
-			return err
-		}
+func (c Collector) resume(ctx context.Context, run uuid.UUID, job readyProject) error {
+	if !c.metadataFresh(job.ProjectTask) {
+		return c.CollectProject(ctx, run, job.ProjectTask)
 	}
+	ctx, cancel := withBudget(ctx, job.deadline)
+	defer cancel()
+	state := job.state
+	result := Result{RepoID: state.RepoID, Head: state.Head, CommitID: state.CommitID, Format: state.Format}
+	result.setMetadata(job.Metadata)
+	return budgetError(ctx, c.finish(ctx, run, job.ProjectID, result, job.Metadata, state))
+}
+
+func (c Collector) finish(ctx context.Context, run uuid.UUID, id int64, result Result, metadata *upstream.CheckedScratchMetadata, state ProjectState) error {
 	if metadata != nil {
-		if err := c.collect(ctx, upstream.RequestKey{Run: run, Project: task.ProjectID}, metadata, state, &result); err != nil {
+		if err := c.collect(ctx, upstream.RequestKey{Run: run, Project: id}, metadata, state, &result); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return err
 		}
 	}
-	return c.Publish(ctx, run, task.ProjectID, result)
+	return c.Publish(ctx, run, id, result)
 }
 
 func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadata *upstream.CheckedScratchMetadata, state ProjectState, r *Result) error {
@@ -667,7 +669,7 @@ func (c Collector) assetWorker(jobs <-chan assetJob) {
 }
 
 // assets 处理一个作品的素材，结果按输入顺序返回，便于按原有规则合并缺件。
-// 单轮内素材进全轮共享池；直接调用 Process 时退回作品内固定并发。
+// 单轮内素材进全轮共享池；直接调用 CollectProject 时退回作品内固定并发。
 func (c Collector) assets(ctx context.Context, key upstream.RequestKey, repo string, names []string) ([]assetOutcome, error) {
 	if c.assetJobs != nil {
 		return c.sharedAssets(ctx, key, repo, names)
