@@ -5,7 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"database/sql"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,11 +105,11 @@ func validatePublication(id int64, p *api.Publication) error {
 	}
 	return nil
 }
-func (s *Service) objectID(ctx context.Context, tx *sql.Tx, repo string, o *api.Object, md5 string) (*int64, error) {
+func (s *Service) objectID(ctx context.Context, repo string, o *api.Object, md5 string) (*int64, error) {
 	if o == nil {
 		return nil, nil
 	}
-	id, err := s.repository.VerifiedObjectID(ctx, tx, repo, o.SHA256, o.Size, md5)
+	id, err := s.repository.VerifiedObjectID(ctx, s.tx, repo, o.SHA256, o.Size, md5)
 	if err != nil {
 		return nil, err
 	}

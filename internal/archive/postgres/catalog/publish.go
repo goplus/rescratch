@@ -104,7 +104,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p api.Pu
 		return publicationResult{}, false, archive.ErrInvalidArgument
 	}
 	if err == nil || p.Metadata != nil {
-		if err = scoped.writeObservation(ctx, tx, id, publisher, key, p, &receipt); err != nil {
+		if err = scoped.writeObservation(ctx, id, publisher, key, p, &receipt); err != nil {
 			return publicationResult{}, false, err
 		}
 	}
@@ -126,7 +126,10 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p api.Pu
 	return publicationResult{receipt: receipt, raw: archive.Receipt(raw)}, true, nil
 }
 
-func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, publisher, key string, p api.Publication, r *api.Receipt) error {
+func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p api.Publication, r *api.Receipt) error {
+	if s.tx == nil {
+		return errors.New("writeObservation requires a scoped transaction")
+	}
 	var meta, metrics json.RawMessage
 	var modified *time.Time
 	if p.Metadata != nil {
@@ -143,27 +146,27 @@ func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, pu
 		status = "error"
 	}
 	// A metadata-only failure may precede the first source snapshot.
-	_, err := tx.ExecContext(ctx, `INSERT INTO mirror.projects(project_id,status,status_since,first_seen_at,last_observed_at)
+	_, err := s.tx.ExecContext(ctx, `INSERT INTO mirror.projects(project_id,status,status_since,first_seen_at,last_observed_at)
  VALUES ($1,$2,$3,$3,$3) ON CONFLICT(project_id) DO NOTHING`, id, status, p.ObservedAt)
 	if err != nil {
 		return err
 	}
-	thumb, err := s.objectID(ctx, tx, p.RepoID, p.Thumbnail, "")
+	thumb, err := s.objectID(ctx, p.RepoID, p.Thumbnail, "")
 	if err != nil {
 		return err
 	}
-	raw, err := s.objectID(ctx, tx, p.RepoID, p.RawMetadata, "")
+	raw, err := s.objectID(ctx, p.RepoID, p.RawMetadata, "")
 	if err != nil {
 		return err
 	}
 	var source *int64
 	missing := []archiveapi.MissingAsset{}
 	if p.Source != nil {
-		source, err = s.objectID(ctx, tx, p.RepoID, &api.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, "")
+		source, err = s.objectID(ctx, p.RepoID, &api.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, "")
 		if err != nil {
 			return err
 		}
-		missing, err = s.writeVersion(ctx, tx, id, p, *source, r)
+		missing, err = s.writeVersion(ctx, id, p, *source, r)
 		if err != nil {
 			return err
 		}
@@ -190,7 +193,7 @@ func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, pu
 	}
 	r.ObservationID = &observation
 	// At equal timestamps the new observation sorts last by observation_id.
-	_, err = tx.ExecContext(ctx, `UPDATE mirror.projects p SET status_since=CASE
+	_, err = s.tx.ExecContext(ctx, `UPDATE mirror.projects p SET status_since=CASE
    WHEN $2 >= last_observed_at THEN CASE WHEN status <> $3 THEN $2 ELSE status_since END
    -- A late different status splits the current interval at the next observation.
    WHEN status <> $3 AND $2 >= status_since THEN coalesce((
@@ -212,10 +215,10 @@ func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, pu
 	if err != nil {
 		return err
 	}
-	if err = updateCatalogHistory(ctx, tx, id, p, r); err != nil {
+	if err = updateCatalogHistory(ctx, s.tx, id, p, r); err != nil {
 		return err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT observed_at,upstream_modified_at FROM mirror.observations WHERE project_id=$1 AND result='ok'
+	err = s.tx.QueryRowContext(ctx, `SELECT observed_at,upstream_modified_at FROM mirror.observations WHERE project_id=$1 AND result='ok'
  ORDER BY observed_at DESC,observation_id DESC LIMIT 1`, id).Scan(&r.SourceObservedAt, &r.SourceModifiedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -223,11 +226,11 @@ func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, pu
 	return err
 }
 
-func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.Publication, source int64, r *api.Receipt) ([]archiveapi.MissingAsset, error) {
+func (s *Service) writeVersion(ctx context.Context, id int64, p api.Publication, source int64, r *api.Receipt) ([]archiveapi.MissingAsset, error) {
 	version := p.Source.SHA256
 	var previous *string
 	var late bool
-	head, err := s.repository.HeadInTx(ctx, tx, p.RepoID, true)
+	head, err := s.repository.HeadInTx(ctx, s.tx, p.RepoID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +239,7 @@ func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.
 		assetNames[i] = asset.MD5Ext
 	}
 	var omittedAsset bool
-	err = tx.QueryRowContext(ctx, `SELECT (SELECT commit_id FROM mirror.project_versions WHERE project_id=$1 AND version_id=$2),
+	err = s.tx.QueryRowContext(ctx, `SELECT (SELECT commit_id FROM mirror.project_versions WHERE project_id=$1 AND version_id=$2),
  EXISTS(SELECT 1 FROM mirror.observations WHERE project_id=$1 AND result='ok' AND observed_at>$3),
  EXISTS(SELECT 1 FROM mirror.project_version_assets WHERE project_id=$1 AND version_id=$2 AND md5ext <> ALL($4::text[]))`, id, version, p.ObservedAt, pq.Array(assetNames)).Scan(&previous, &late, &omittedAsset)
 	if err != nil {
@@ -245,13 +248,13 @@ func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.
 	if omittedAsset {
 		return nil, storage.ErrInvalidArgument
 	}
-	commit, improves, err := s.publishSnapshot(ctx, tx, p, previous, head, late)
+	commit, improves, err := s.publishSnapshot(ctx, p, previous, head, late)
 	if err != nil {
 		return nil, err
 	}
 	r.VersionID = &version
 	r.CommitID = &commit
-	_, err = tx.ExecContext(ctx, `UPDATE mirror.projects SET repo_id=$2 WHERE project_id=$1 AND repo_id IS NULL`, id, p.RepoID)
+	_, err = s.tx.ExecContext(ctx, `UPDATE mirror.projects SET repo_id=$2 WHERE project_id=$1 AND repo_id IS NULL`, id, p.RepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -262,19 +265,19 @@ func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.
 		}
 	}
 	if improves {
-		_, err = tx.ExecContext(ctx, `INSERT INTO mirror.project_versions(project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete,repo_id,commit_id)
+		_, err = s.tx.ExecContext(ctx, `INSERT INTO mirror.project_versions(project_id,version_id,format,byte_size,project_blob_id,first_seen_at,asset_count,missing_asset_count,complete,repo_id,commit_id)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8=0,$9,$10) ON CONFLICT(project_id,version_id) DO UPDATE SET first_seen_at=least(project_versions.first_seen_at,excluded.first_seen_at),
  repo_id=excluded.repo_id,commit_id=excluded.commit_id,asset_count=excluded.asset_count,missing_asset_count=excluded.missing_asset_count,complete=excluded.complete`,
 			id, version, p.Source.Format, p.Source.Size, source, p.ObservedAt, len(p.Assets), len(missing), p.RepoID, commit)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE mirror.project_versions SET first_seen_at=$3
+		_, err = s.tx.ExecContext(ctx, `UPDATE mirror.project_versions SET first_seen_at=$3
  WHERE project_id=$1 AND version_id=$2 AND first_seen_at>$3`, id, version, p.ObservedAt)
 	}
 	if err != nil {
 		return nil, err
 	}
 	for _, a := range p.Assets {
-		blob, err := s.objectID(ctx, tx, p.RepoID, a.Object, a.MD5Ext[:32])
+		blob, err := s.objectID(ctx, p.RepoID, a.Object, a.MD5Ext[:32])
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +290,7 @@ func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.
 			sha = &a.SHA256
 			status = "verified"
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO mirror.assets(md5ext,asset_id,data_format,blob_id,content_sha256,status,first_seen_at,last_seen_at,last_checked_at)
+		_, err = s.tx.ExecContext(ctx, `INSERT INTO mirror.assets(md5ext,asset_id,data_format,blob_id,content_sha256,status,first_seen_at,last_seen_at,last_checked_at)
  VALUES($1,split_part($1,'.',1),split_part($1,'.',2),$2,$3,$4,$5,$5,$5) ON CONFLICT(md5ext) DO UPDATE SET
  blob_id=coalesce(excluded.blob_id,assets.blob_id),content_sha256=coalesce(excluded.content_sha256,assets.content_sha256),
  status=CASE WHEN excluded.blob_id IS NULL AND assets.blob_id IS NOT NULL THEN assets.status ELSE excluded.status END,
@@ -295,7 +298,7 @@ func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.
 		if err != nil {
 			return nil, err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO mirror.project_version_assets(project_id,version_id,md5ext,status,first_seen_at,last_checked_at)
+		_, err = s.tx.ExecContext(ctx, `INSERT INTO mirror.project_version_assets(project_id,version_id,md5ext,status,first_seen_at,last_checked_at)
  VALUES($1,$2,$3,$4,$5,$5) ON CONFLICT(project_id,version_id,md5ext) DO UPDATE SET status=excluded.status,last_checked_at=excluded.last_checked_at`, id, version, a.MD5Ext, a.Status, p.ObservedAt)
 		if err != nil {
 			return nil, err
@@ -306,13 +309,13 @@ func (s *Service) writeVersion(ctx context.Context, tx *sql.Tx, id int64, p api.
 
 // publishSnapshot chooses which immutable files describe this observation. A late or
 // less complete observation can have its own snapshot without moving the main ref.
-func (s *Service) publishSnapshot(ctx context.Context, tx *sql.Tx, p api.Publication, previous, head *string, late bool) (string, bool, error) {
+func (s *Service) publishSnapshot(ctx context.Context, p api.Publication, previous, head *string, late bool) (string, bool, error) {
 	cache := make(map[string][]archiveapi.RepositoryFile)
 	filesAt := func(commit string) ([]archiveapi.RepositoryFile, error) {
 		if files, ok := cache[commit]; ok {
 			return files, nil
 		}
-		files, err := s.repository.FilesInTx(ctx, tx, p.RepoID, commit)
+		files, err := s.repository.FilesInTx(ctx, s.tx, p.RepoID, commit)
 		if err == nil {
 			cache[commit] = files
 		}
@@ -363,7 +366,7 @@ func (s *Service) publishSnapshot(ctx context.Context, tx *sql.Tx, p api.Publica
 		return "", false, err
 	}
 	id, err := archive.ApplyDecision(decision, func(mode archive.CommitMode, t archive.Tree) (string, error) {
-		r, _, err := s.repository.CommitInTx(ctx, tx, p.RepoID, "catalog:"+uuid.NewString(), storage.SnapshotRequest{Mode: mode, ParentCommitID: head, Files: t.Files})
+		r, _, err := s.repository.CommitInTx(ctx, s.tx, p.RepoID, "catalog:"+uuid.NewString(), storage.SnapshotRequest{Mode: mode, ParentCommitID: head, Files: t.Files})
 		return r.CommitID, err
 	})
 	return id, improves, err

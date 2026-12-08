@@ -494,3 +494,10 @@ WHERE v.project_id=$1 AND v.version_id=$2 AND h.history_id=$3`, sampleProject, p
 		t.Errorf("version snapshot %s, complete=%t, missing=%d; want complete snapshot %s", commit, complete, missing, *full.CommitID)
 	}
 }
+
+func TestWriteObservationRequiresTransaction(t *testing.T) {
+	err := New(nil, nil).writeObservation(t.Context(), 1, "sync", "key", catalog.Publication{}, &catalog.Receipt{})
+	if err == nil {
+		t.Fatal("unscoped observation write succeeded")
+	}
+}

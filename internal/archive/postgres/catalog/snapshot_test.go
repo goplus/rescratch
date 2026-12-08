@@ -62,7 +62,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 			if tc.hasAsset {
 				req.Assets = []api.Asset{{MD5Ext: asset.Path, Status: "ok", Object: &api.Object{SHA256: asset.SHA256, Size: asset.Size}}}
 			}
-			id, improves, err := New(nil, repo).publishSnapshot(t.Context(), nil, req, &tc.previous, &tc.head, tc.late)
+			id, improves, err := New(nil, repo).publishSnapshot(t.Context(), req, &tc.previous, &tc.head, tc.late)
 			if err != nil || id != tc.id || improves != tc.improves {
 				t.Fatalf("decision = (%q, %t, %v)", id, improves, err)
 			}
@@ -85,7 +85,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 		repo := &snapshotRepository{commits: map[string][]archiveapi.RepositoryFile{"other": {{Path: "project.json", SHA256: strings.Repeat("d", 64), Size: 1}}, "full": full, "partial": partial}}
 		req := p
 		req.Snapshot = &api.Snapshot{Kind: "reuse", CommitID: "partial"}
-		observation, improves, err := New(nil, repo).publishSnapshot(t.Context(), nil, req, new("full"), new("other"), false)
+		observation, improves, err := New(nil, repo).publishSnapshot(t.Context(), req, new("full"), new("other"), false)
 		if err != nil || observation != "partial" || improves || len(repo.writes) != 1 {
 			t.Fatalf("revert: %s %v %+v %v", observation, improves, repo.writes, err)
 		}
@@ -97,7 +97,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 	t.Run("stale head", func(t *testing.T) {
 		repo := &snapshotRepository{}
 		p.Snapshot = &api.Snapshot{Kind: "replace", ExpectedHead: new("old"), Files: partial}
-		_, _, err := New(nil, repo).publishSnapshot(t.Context(), nil, p, nil, &current, false)
+		_, _, err := New(nil, repo).publishSnapshot(t.Context(), p, nil, &current, false)
 		var conflict *storage.RefConflict
 		if !errors.As(err, &conflict) || !sameString(conflict.CurrentHead, &current) || len(repo.writes) != 0 {
 			t.Fatalf("stale request: %v, writes = %d", err, len(repo.writes))
