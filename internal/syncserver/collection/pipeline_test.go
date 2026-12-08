@@ -16,9 +16,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 // seedPipelineRound 建立一轮只有前 count 个作品待处理的轮次。
@@ -48,7 +49,7 @@ func pipelineCollector(t *testing.T, db *sql.DB, upstream *httptest.Server, arch
 		Scratch: Scratch{Client: upstream.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20,
 			MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project",
 			AssetURL: upstream.URL + "/asset", BackupURL: upstream.URL + "/backup", ThumbnailURL: upstream.URL + "/thumbnail",
-			ProjectHost: "127.0.0.1", Audit: func(context.Context, model.RequestAttempt) error { return nil }},
+			ProjectHost: "127.0.0.1", Audit: func(context.Context, runmodel.RequestAttempt) error { return nil }},
 		Archive: archive, MetadataTTL: time.Minute,
 		State: func(_ context.Context, id int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("thumb")), ThumbnailModified: &modified}, nil
@@ -209,9 +210,9 @@ func TestMetadataChecksDoNotWaitForBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []int64{1, 2} {
-		var status model.CollectionResultStatus
+		var status archiveapi.CollectionResultStatus
 		if err := db.QueryRow(`SELECT status FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, id).
-			Scan(&status); err != nil || status != model.CollectionResultComplete {
+			Scan(&status); err != nil || status != archiveapi.CollectionResultComplete {
 			t.Fatalf("project %d: status = %s, %v", id, status, err)
 		}
 	}
@@ -306,10 +307,10 @@ func TestAssetsShareOneRoundPool(t *testing.T) {
 		t.Fatal("assets from both projects were never in flight together")
 	}
 	for _, id := range []int64{1, 2} {
-		var status model.CollectionResultStatus
+		var status archiveapi.CollectionResultStatus
 		var files int
 		if err := db.QueryRow(`SELECT status,missing_asset_count FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, id).
-			Scan(&status, &files); err != nil || status != model.CollectionResultComplete || files != 0 {
+			Scan(&status, &files); err != nil || status != archiveapi.CollectionResultComplete || files != 0 {
 			t.Fatalf("project %d: status = %s missing = %d, %v", id, status, files, err)
 		}
 	}

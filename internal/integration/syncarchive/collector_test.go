@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/repository"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 func objectOf(data []byte) repository.Object {
@@ -83,8 +84,8 @@ func TestCollectorWithStorage(t *testing.T) {
 		Scratch: collection.Scratch{
 			Client: upstream.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, ProjectHost: "127.0.0.1",
 			MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project", AssetURL: upstream.URL + "/asset",
-			Audit: func(_ context.Context, attempt model.RequestAttempt) error {
-				if attempt.EndpointKind == model.EndpointAsset {
+			Audit: func(_ context.Context, attempt runmodel.RequestAttempt) error {
+				if attempt.EndpointKind == archiveapi.EndpointAsset {
 					assetRequests++
 				}
 				return nil
@@ -106,7 +107,7 @@ func TestCollectorWithStorage(t *testing.T) {
 		if err := collector.Process(ctx, uuid.New(), collection.ProjectTask{ProjectID: id}); err != nil {
 			t.Fatalf("collect project %d: %v", id, err)
 		}
-		if result.Status != model.CollectionResultComplete || !result.FilesComplete || result.RepoID != fmt.Sprintf("scratch-%d", id) ||
+		if result.Status != archiveapi.CollectionResultComplete || !result.FilesComplete || result.RepoID != fmt.Sprintf("scratch-%d", id) ||
 			len(result.Files) != 2 || result.Source.Object != objectOf(source) || result.Files[1] != (collection.File{Path: assetName, Object: objectOf(asset)}) {
 			t.Fatalf("project %d archive result: %+v", id, result)
 		}

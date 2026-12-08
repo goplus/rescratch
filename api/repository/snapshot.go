@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/goplus/rescratch/model"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 )
 
 func decodeSnapshotResponse(resp *http.Response, out any) error {
@@ -38,7 +38,7 @@ func (a RepositoryClient) Head(ctx context.Context, repo string) (*string, error
 	return &id, nil
 }
 
-func (a RepositoryClient) Files(ctx context.Context, repo, commit string) ([]model.RepositoryFile, error) {
+func (a RepositoryClient) Files(ctx context.Context, repo, commit string) ([]archiveapi.RepositoryFile, error) {
 	if !repositoryID.MatchString(commit) {
 		return nil, errors.New("invalid commit ID")
 	}
@@ -46,7 +46,7 @@ func (a RepositoryClient) Files(ctx context.Context, repo, commit string) ([]mod
 	if err != nil {
 		return nil, err
 	}
-	var result struct{ Files []model.RepositoryFile }
+	var result struct{ Files []archiveapi.RepositoryFile }
 	if err := decodeSnapshotResponse(resp, &result); err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (a RepositoryClient) OpenFile(ctx context.Context, repo, commit, path strin
 	return resp.Body, nil
 }
 
-func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string, parent *string, files []model.RepositoryFile, message string) (string, error) {
+func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string, parent *string, files []archiveapi.RepositoryFile, message string) (string, error) {
 	if !repositoryID.MatchString(operation) {
 		return "", errors.New("invalid operation ID")
 	}
@@ -79,7 +79,7 @@ func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string
 	if err != nil {
 		return "", err
 	}
-	request := CommitRequest{Mode: model.CommitModeMain, ExpectedHead: head, Message: &message}
+	request := CommitRequest{Mode: archiveapi.CommitModeMain, ExpectedHead: head, Message: &message}
 	if files != nil {
 		request.Files = make([]CommitFile, len(files))
 		for i, file := range files {

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/model"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 )
 
 var ErrQueueFull = errors.New("collection queue full")
@@ -38,10 +38,10 @@ type Queue struct {
 	space        chan struct{}
 	started      bool
 	closed       bool
-	taskStatuses func(context.Context, uuid.UUID, []int64) (map[int64]model.CollectionResultStatus, error)
+	taskStatuses func(context.Context, uuid.UUID, []int64) (map[int64]archiveapi.CollectionResultStatus, error)
 }
 
-func NewQueue(capacity int, statuses func(context.Context, uuid.UUID, []int64) (map[int64]model.CollectionResultStatus, error)) *Queue {
+func NewQueue(capacity int, statuses func(context.Context, uuid.UUID, []int64) (map[int64]archiveapi.CollectionResultStatus, error)) *Queue {
 	return &Queue{active: make(map[taskKey]struct{}), jobs: make(chan queuedTask, capacity), space: make(chan struct{}, 1), taskStatuses: statuses}
 }
 
@@ -82,9 +82,9 @@ func (q *Queue) SubmitBatch(ctx context.Context, run uuid.UUID, tasks []ProjectT
 	ready := batch[:0]
 	for _, job := range batch {
 		switch statuses[job.key.project] {
-		case model.CollectionResultComplete, model.CollectionResultPartial, model.CollectionResultInaccessible, model.CollectionResultFailed:
+		case archiveapi.CollectionResultComplete, archiveapi.CollectionResultPartial, archiveapi.CollectionResultInaccessible, archiveapi.CollectionResultFailed:
 			continue
-		case model.CollectionResultCollecting:
+		case archiveapi.CollectionResultCollecting:
 			ready = append(ready, job)
 		default:
 			return errors.New("project task has not been claimed")

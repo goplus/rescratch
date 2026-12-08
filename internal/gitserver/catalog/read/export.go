@@ -6,7 +6,7 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
-	pack "github.com/goplus/rescratch/internal/gitserver/export"
+	pack "github.com/goplus/rescratch/internal/archive/export"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/source/scratch"
 )

@@ -21,8 +21,8 @@ import (
 
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/web"
+	pack "github.com/goplus/rescratch/internal/archive/export"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
-	pack "github.com/goplus/rescratch/internal/gitserver/export"
 	"github.com/lib/pq"
 )
 

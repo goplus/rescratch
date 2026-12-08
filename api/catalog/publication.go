@@ -6,20 +6,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/model"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 )
 
-type Object struct {
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-}
+type Object = archiveapi.Object
 type Source struct {
-	model.RepositoryFile
-	Format model.ProjectFormat `json:"format"`
+	archiveapi.RepositoryFile
+	Format archiveapi.ProjectFormat `json:"format"`
 }
 type Asset struct {
-	MD5Ext string                   `json:"md5ext"`
-	Status model.VersionAssetStatus `json:"status"`
+	MD5Ext string                        `json:"md5ext"`
+	Status archiveapi.VersionAssetStatus `json:"status"`
 	*Object
 }
 type Metrics struct {
@@ -54,10 +51,10 @@ type Provenance struct {
 	TaskID string     `json:"taskId,omitempty"`
 }
 type Snapshot struct {
-	Kind         string                 `json:"kind"`
-	ExpectedHead *string                `json:"expectedHead,omitempty"`
-	CommitID     string                 `json:"commitId,omitempty"`
-	Files        []model.RepositoryFile `json:"files,omitempty"`
+	Kind         archiveapi.SnapshotKind     `json:"kind"`
+	ExpectedHead *string                     `json:"expectedHead,omitempty"`
+	CommitID     string                      `json:"commitId,omitempty"`
+	Files        []archiveapi.RepositoryFile `json:"files,omitempty"`
 }
 type RequestSummary struct {
 	RequestCount  *int32 `json:"requestCount"`
@@ -65,27 +62,27 @@ type RequestSummary struct {
 	DurationMS    *int64 `json:"durationMs"`
 }
 type Publication struct {
-	ObservedAt     time.Time                    `json:"observedAt"`
-	Result         model.ObservationResult      `json:"result"`
-	Status         model.CollectionResultStatus `json:"collectionStatus"`
-	Provenance     *Provenance                  `json:"provenance,omitempty"`
-	Metadata       *Metadata                    `json:"metadata,omitempty"`
-	Metrics        *Metrics                     `json:"metrics,omitempty"`
-	RepoID         string                       `json:"repoId"`
-	Source         *Source                      `json:"source,omitempty"`
-	Assets         []Asset                      `json:"assets,omitempty"`
-	Snapshot       *Snapshot                    `json:"snapshot,omitempty"`
-	Thumbnail      *Object                      `json:"thumbnail,omitempty"`
-	RawMetadata    *Object                      `json:"rawMetadata,omitempty"`
-	RequestSummary *RequestSummary              `json:"requestSummary,omitempty"`
-	ErrorCode      string                       `json:"errorCode,omitempty"`
+	ObservedAt     time.Time                         `json:"observedAt"`
+	Result         archiveapi.ObservationResult      `json:"result"`
+	Status         archiveapi.CollectionResultStatus `json:"collectionStatus"`
+	Provenance     *Provenance                       `json:"provenance,omitempty"`
+	Metadata       *Metadata                         `json:"metadata,omitempty"`
+	Metrics        *Metrics                          `json:"metrics,omitempty"`
+	RepoID         string                            `json:"repoId"`
+	Source         *Source                           `json:"source,omitempty"`
+	Assets         []Asset                           `json:"assets,omitempty"`
+	Snapshot       *Snapshot                         `json:"snapshot,omitempty"`
+	Thumbnail      *Object                           `json:"thumbnail,omitempty"`
+	RawMetadata    *Object                           `json:"rawMetadata,omitempty"`
+	RequestSummary *RequestSummary                   `json:"requestSummary,omitempty"`
+	ErrorCode      string                            `json:"errorCode,omitempty"`
 }
 
 // MarshalPublication encodes the HTTP request saved by Sync for replay. A replace
 // always carries expectedHead, including null for the first commit. Git Server
 // uses the ordinary Publication encoding for its persisted idempotency digest.
 func MarshalPublication(p Publication) ([]byte, error) {
-	if p.Snapshot == nil || p.Snapshot.Kind != "replace" {
+	if p.Snapshot == nil || p.Snapshot.Kind != archiveapi.SnapshotKindReplace {
 		return json.Marshal(p)
 	}
 	snapshot := struct {
@@ -99,28 +96,28 @@ func MarshalPublication(p Publication) ([]byte, error) {
 }
 
 type Receipt struct {
-	PublishedAt      time.Time                    `json:"publishedAt"`
-	FilesComplete    *bool                        `json:"filesComplete"`
-	MissingAssets    []model.MissingAsset         `json:"missingAssets"`
-	PublicationID    string                       `json:"publicationId"`
-	ProjectID        int64                        `json:"projectId"`
-	ObservationID    *int64                       `json:"observationId"`
-	VersionID        *string                      `json:"versionId"`
-	RepoID           string                       `json:"repoId"`
-	CommitID         *string                      `json:"commitId"`
-	HistoryID        *int64                       `json:"historyId"`
-	Status           model.CollectionResultStatus `json:"collectionStatus"`
-	SourceObservedAt *time.Time                   `json:"sourceObservedAt"`
-	SourceModifiedAt *time.Time                   `json:"sourceModifiedAt"`
+	PublishedAt      time.Time                         `json:"publishedAt"`
+	FilesComplete    *bool                             `json:"filesComplete"`
+	MissingAssets    []archiveapi.MissingAsset         `json:"missingAssets"`
+	PublicationID    string                            `json:"publicationId"`
+	ProjectID        int64                             `json:"projectId"`
+	ObservationID    *int64                            `json:"observationId"`
+	VersionID        *string                           `json:"versionId"`
+	RepoID           string                            `json:"repoId"`
+	CommitID         *string                           `json:"commitId"`
+	HistoryID        *int64                            `json:"historyId"`
+	Status           archiveapi.CollectionResultStatus `json:"collectionStatus"`
+	SourceObservedAt *time.Time                        `json:"sourceObservedAt"`
+	SourceModifiedAt *time.Time                        `json:"sourceModifiedAt"`
 }
 type Version struct {
-	VersionID string                 `json:"versionId"`
-	CommitID  string                 `json:"commitId"`
-	Modified  *time.Time             `json:"upstreamModifiedAt"`
-	Source    Source                 `json:"source"`
-	Complete  bool                   `json:"complete"`
-	Files     []model.RepositoryFile `json:"files"`
-	Assets    []Asset                `json:"assets"`
+	VersionID string                      `json:"versionId"`
+	CommitID  string                      `json:"commitId"`
+	Modified  *time.Time                  `json:"upstreamModifiedAt"`
+	Source    Source                      `json:"source"`
+	Complete  bool                        `json:"complete"`
+	Files     []archiveapi.RepositoryFile `json:"files"`
+	Assets    []Asset                     `json:"assets"`
 }
 type State struct {
 	ProjectID         int64      `json:"projectId"`

@@ -15,12 +15,12 @@ import (
 	"strings"
 	"testing"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/repository"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 func TestRawConditionalRequestRequiresBlobReader(t *testing.T) {
@@ -268,7 +268,7 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	}
 	upload()
 	commit, _, err := snapshots.Commit(ctx, repo, "first", storage.SnapshotRequest{
-		Mode: model.CommitModeMain, Files: []model.RepositoryFile{{Path: file, SHA256: digest, Size: size}},
+		Mode: archiveapi.CommitModeMain, Files: []archiveapi.RepositoryFile{{Path: file, SHA256: digest, Size: size}},
 	})
 	if err != nil {
 		t.Fatal(err)

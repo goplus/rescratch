@@ -19,7 +19,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/model"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 const parallelProject int64 = 382035329
@@ -130,7 +131,7 @@ func (up *parallelUpstream) collector(server *httptest.Server, archive *archiveF
 		Scratch: Scratch{Client: server.Client(), Gate: &testGate{}, Attempts: 1, Backoff: time.Millisecond, MaxBytes: 1 << 20,
 			MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
 			BackupURL: server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail", ProjectHost: "127.0.0.1",
-			Audit: func(context.Context, model.RequestAttempt) error { return nil }},
+			Audit: func(context.Context, runmodel.RequestAttempt) error { return nil }},
 		Archive: archive, MetadataTTL: time.Minute,
 		State: func(context.Context, int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", parallelProject)}, nil
@@ -149,7 +150,7 @@ func TestAssetsRunConcurrentlyAndKeepOrder(t *testing.T) {
 	if err := collector.Process(t.Context(), uuid.New(), ProjectTask{ProjectID: parallelProject}); err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != model.CollectionResultComplete || len(result.Files) != len(up.names)+1 {
+	if result.Status != archiveapi.CollectionResultComplete || len(result.Files) != len(up.names)+1 {
 		t.Fatalf("status = %s, files = %d", result.Status, len(result.Files))
 	}
 	sorted := slices.Clone(up.names)
@@ -184,7 +185,7 @@ func TestAssetFailureKeepsProcessingOtherAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 主源与备用源都确认过缺件，才允许记为 partial；未确认的素材让整个作品失败。
-	if result.Status != model.CollectionResultFailed || result.ErrorCode != "ASSET_UNCONFIRMED" || !result.KeepPendingSource {
+	if result.Status != archiveapi.CollectionResultFailed || result.ErrorCode != "ASSET_UNCONFIRMED" || !result.KeepPendingSource {
 		t.Fatalf("result = %+v", result)
 	}
 	for _, name := range up.names {
@@ -219,7 +220,7 @@ func TestProjectBudgetOnlySettlesCurrentProject(t *testing.T) {
 	if err := collector.Process(t.Context(), uuid.New(), task); err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != model.CollectionResultComplete {
+	if result.Status != archiveapi.CollectionResultComplete {
 		t.Fatalf("status = %s", result.Status)
 	}
 	if zero := (Collector{}).projectDeadline(); !zero.IsZero() {
