@@ -85,6 +85,8 @@ export class ApiError extends Error {
 const int64Fields = new Set([
   "projectId", "historyId", "remixParentId", "remixRootId", "byteSize", "versionCount",
   "views", "loves", "favorites", "remixes", "comments",
+  "configuredProjectCount", "pendingCount", "collectingCount", "completeCount", "partialCount",
+  "inaccessibleCount", "failedCount", "complete", "partial", "inaccessible", "failed",
 ]);
 
 function preserveInt64(key: string, value: unknown, context?: { source?: string }) {
@@ -109,7 +111,7 @@ async function fetchResponse(url: string, accept: string, signal?: AbortSignal) 
   return response;
 }
 
-async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal) {
+export async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal) {
   const response = await fetchResponse(url, "application/json", signal);
   const source = response.headers.get("X-Rescratch-Data-Source");
   const requestId = response.headers.get("X-Request-ID") ?? undefined;

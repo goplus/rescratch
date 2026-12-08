@@ -3,7 +3,10 @@ package syncapi
 
 import "github.com/google/uuid"
 
-const RunsPath = "/internal/v1/sync/runs"
+const (
+	RunsPath              = "/internal/v1/sync/runs"
+	CollectionResultsPath = "/internal/v1/sync/collection-results"
+)
 
 type SubmitRequest struct {
 	ClientRequestID string  `json:"clientRequestId"`

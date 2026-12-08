@@ -23,7 +23,7 @@ function applyTheme(preference: Theme) {
 const initialPreference = savedTheme();
 const initialTheme = applyTheme(initialPreference);
 
-export function AppSidebar({ onList }: { onList: boolean }) {
+export function AppSidebar({ onList, onCollectionStatus }: { onList: boolean; onCollectionStatus: boolean }) {
   const [preference, setPreference] = useState(initialPreference);
   const [theme, setTheme] = useState(initialTheme);
 
@@ -52,11 +52,13 @@ export function AppSidebar({ onList }: { onList: boolean }) {
       <SidebarGroup>
         <SidebarGroupLabel>归档</SidebarGroupLabel>
         <SidebarMenu>
-          <SidebarMenuItem><SidebarMenuButton asChild isActive tooltip="作品">
-            <a href="/" aria-label="作品" aria-current={onList ? "page" : "location"}><Layers /><span>作品</span></a>
+          <SidebarMenuItem><SidebarMenuButton asChild isActive={!onCollectionStatus} tooltip="作品">
+            <a href="/" aria-label="作品" aria-current={onList ? "page" : onCollectionStatus ? undefined : "location"}><Layers /><span>作品</span></a>
           </SidebarMenuButton></SidebarMenuItem>
           <SidebarMenuItem><SidebarMenuButton disabled aria-label="作者，即将上线"><Users /><span>作者</span></SidebarMenuButton></SidebarMenuItem>
-          <SidebarMenuItem><SidebarMenuButton disabled aria-label="采集状态，即将上线"><Activity /><span>采集状态</span></SidebarMenuButton></SidebarMenuItem>
+          <SidebarMenuItem><SidebarMenuButton asChild isActive={onCollectionStatus} tooltip="采集状态">
+            <a href="/collection-status" aria-current={onCollectionStatus ? "page" : undefined}><Activity /><span>采集状态</span></a>
+          </SidebarMenuButton></SidebarMenuItem>
         </SidebarMenu>
       </SidebarGroup>
     </SidebarContent>

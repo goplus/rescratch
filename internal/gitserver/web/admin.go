@@ -56,6 +56,7 @@ func WithAdminAuthorizer(a AdminAuthorizer) HandlerOption {
 
 // AdminReader reads the Sync service through its private reports API.
 type AdminReader interface {
+	ListCollectionResults(context.Context, url.Values) (api.ListCollectionResultsResponse, error)
 	ListCollectionRuns(context.Context, url.Values) (api.ListCollectionRunsResponse, error)
 	GetCollectionRun(context.Context, string) (api.CollectionRunSummaryResponse, error)
 	ListCollectionRunResults(context.Context, string, url.Values) (api.ListCollectionRunResultsResponse, error)
@@ -64,9 +65,10 @@ type AdminReader interface {
 
 func (s *server) adminHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/admin/collection-runs", s.runList)
-	mux.HandleFunc("/api/v1/admin/collection-runs/{runId}", s.runDetail)
-	mux.HandleFunc("/api/v1/admin/collection-runs/{runId}/results", s.runResults)
+	mux.HandleFunc("/api/v1/admin/collection-results", s.collectionResults(false))
+	mux.HandleFunc("/api/v1/admin/collection-runs", s.runList(false))
+	mux.HandleFunc("/api/v1/admin/collection-runs/{runId}", s.runDetail(false))
+	mux.HandleFunc("/api/v1/admin/collection-runs/{runId}/results", s.runResults(false))
 	mux.HandleFunc("/api/v1/admin/collection-runs/{runId}/request-stats", s.runStats)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, 404, "ROUTE_NOT_FOUND", "route not found")
@@ -143,38 +145,82 @@ func validResultStatus(status string) bool {
 	return false
 }
 
-func (s *server) runList(w http.ResponseWriter, r *http.Request) {
-	if !getOnly(w, r) {
-		return
+func (s *server) collectionResults(public bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !getOnly(w, r) {
+			return
+		}
+		params := []string{"status", "limit", "marker"}
+		if !public {
+			params = append(params, "from", "to")
+		}
+		q, err := queryValues(r, params...)
+		if err != nil || normalizePageLimit(q) != nil {
+			s.readError(w, r, errInvalidReportQuery)
+			return
+		}
+		if public {
+			if q.Has("status") && q.Get("status") != "failed" {
+				s.readError(w, r, errInvalidReportQuery)
+				return
+			}
+			q.Set("status", "failed")
+		}
+		if s.admin == nil {
+			s.readError(w, r, ErrStorageUnavailable)
+			return
+		}
+		result, err := s.admin.ListCollectionResults(r.Context(), q)
+		if err != nil {
+			s.readError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 	}
-	q, err := queryValues(r, "limit", "marker")
-	if err != nil {
-		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid query parameters")
-		return
-	}
-	if err := normalizePageLimit(q); err != nil {
-		writeError(w, r, 400, "INVALID_ARGUMENT", "limit must be between 1 and 200")
-		return
-	}
+}
 
-	if raw := q.Get("marker"); raw != "" {
-		c, err := decodeRunCursor(raw)
-		if err != nil || c.Resource != "runs" || c.RunID != "" || c.Status != "" || c.At == nil || c.At.IsZero() || c.At.Year() < 1 || c.AfterID != 0 || !validRunID(c.BeforeID) {
-			writeError(w, r, 400, "INVALID_MARKER", "invalid run marker")
+func (s *server) runList(public bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !getOnly(w, r) {
+			return
+		}
+		q, err := queryValues(r, "limit", "marker")
+		if err != nil {
+			writeError(w, r, 400, "INVALID_ARGUMENT", "invalid query parameters")
+			return
+		}
+		if err := normalizePageLimit(q); err != nil {
+			writeError(w, r, 400, "INVALID_ARGUMENT", "limit must be between 1 and 200")
 			return
 		}
 
+		if raw := q.Get("marker"); raw != "" {
+			c, err := decodeRunCursor(raw)
+			if err != nil || c.Resource != "runs" || c.RunID != "" || c.Status != "" || c.At == nil || c.At.IsZero() || c.At.Year() < 1 || c.AfterID != 0 || !validRunID(c.BeforeID) {
+				writeError(w, r, 400, "INVALID_MARKER", "invalid run marker")
+				return
+			}
+
+		}
+		if s.admin == nil {
+			s.readError(w, r, ErrStorageUnavailable)
+			return
+		}
+		response, err := s.admin.ListCollectionRuns(r.Context(), q)
+		if err != nil {
+			s.readError(w, r, err)
+			return
+		}
+		if public {
+			items := make([]api.CollectionRunStatus, 0, len(response.Items))
+			for _, run := range response.Items {
+				items = append(items, api.PublicRunStatus(run))
+			}
+			writeJSON(w, 200, syncapi.ReportPage[api.CollectionRunStatus]{Items: items, Limit: response.Limit, NextMarker: response.NextMarker})
+			return
+		}
+		writeJSON(w, 200, response)
 	}
-	if s.admin == nil {
-		s.readError(w, r, ErrStorageUnavailable)
-		return
-	}
-	response, err := s.admin.ListCollectionRuns(r.Context(), q)
-	if err != nil {
-		s.readError(w, r, err)
-		return
-	}
-	writeJSON(w, 200, response)
 }
 
 func (s *server) runRequest(w http.ResponseWriter, r *http.Request, allowed ...string) (string, url.Values, bool) {
@@ -193,51 +239,74 @@ func (s *server) runRequest(w http.ResponseWriter, r *http.Request, allowed ...s
 	}
 	return id, values, true
 }
-func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
-	id, _, ok := s.runRequest(w, r)
-	if !ok {
-		return
+func (s *server) runDetail(public bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _, ok := s.runRequest(w, r)
+		if !ok {
+			return
+		}
+		if s.admin == nil {
+			s.readError(w, r, ErrStorageUnavailable)
+			return
+		}
+		result, err := s.admin.GetCollectionRun(r.Context(), id)
+		if err != nil {
+			s.readError(w, r, err)
+			return
+		}
+		if public {
+			writeJSON(w, 200, api.PublicRunStatus(result))
+			return
+		}
+		writeJSON(w, 200, result)
 	}
-	if s.admin == nil {
-		s.readError(w, r, ErrStorageUnavailable)
-		return
-	}
-	result, err := s.admin.GetCollectionRun(r.Context(), id)
-	if err != nil {
-		s.readError(w, r, err)
-		return
-	}
-	writeJSON(w, 200, result)
 }
-func (s *server) runResults(w http.ResponseWriter, r *http.Request) {
-	id, q, ok := s.runRequest(w, r, "limit", "marker", "status")
-	if !ok {
-		return
-	}
-	status := q.Get("status")
-	if err := normalizePageLimit(q); err != nil || !validResultStatus(status) {
-		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid result filter or limit")
-		return
-	}
-
-	if raw := q.Get("marker"); raw != "" {
-		c, err := decodeRunCursor(raw)
-		if err != nil || c.Resource != "results" || c.RunID != id || c.Status != status || c.AfterID <= 0 || c.At != nil || c.BeforeID != "" {
-			writeError(w, r, 400, "INVALID_MARKER", "invalid result marker")
+func (s *server) runResults(public bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, q, ok := s.runRequest(w, r, "limit", "marker", "status")
+		if !ok {
+			return
+		}
+		status := q.Get("status")
+		if public && !q.Has("status") {
+			status = "failed"
+			q.Set("status", status)
+		}
+		if err := normalizePageLimit(q); err != nil || !validResultStatus(status) || (public && status != "failed") {
+			writeError(w, r, 400, "INVALID_ARGUMENT", "invalid result filter or limit")
 			return
 		}
 
+		if raw := q.Get("marker"); raw != "" {
+			c, err := decodeRunCursor(raw)
+			if err != nil || c.Resource != "results" || c.RunID != id || c.Status != status || c.AfterID <= 0 || c.At != nil || c.BeforeID != "" {
+				writeError(w, r, 400, "INVALID_MARKER", "invalid result marker")
+				return
+			}
+
+		}
+		if s.admin == nil {
+			s.readError(w, r, ErrStorageUnavailable)
+			return
+		}
+		response, err := s.admin.ListCollectionRunResults(r.Context(), id, q)
+		if err != nil {
+			s.readError(w, r, err)
+			return
+		}
+		if public {
+			items := make([]api.CollectionFailure, 0, len(response.Items))
+			for _, item := range response.Items {
+				items = append(items, api.CollectionFailure{
+					ProjectID: item.ProjectID, Status: item.Status, Phase: item.Phase,
+					AttemptCount: item.AttemptCount, FinishedAt: item.FinishedAt, ErrorCode: item.ErrorCode,
+				})
+			}
+			writeJSON(w, 200, syncapi.ReportPage[api.CollectionFailure]{Items: items, Limit: response.Limit, NextMarker: response.NextMarker})
+			return
+		}
+		writeJSON(w, 200, response)
 	}
-	if s.admin == nil {
-		s.readError(w, r, ErrStorageUnavailable)
-		return
-	}
-	response, err := s.admin.ListCollectionRunResults(r.Context(), id, q)
-	if err != nil {
-		s.readError(w, r, err)
-		return
-	}
-	writeJSON(w, 200, response)
 }
 
 // WithStatsCacheTTL 调整请求统计的缓存时长；非正值表示不缓存。

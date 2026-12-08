@@ -1,6 +1,10 @@
 package web
 
-import syncapi "github.com/goplus/rescratch/api/sync"
+import (
+	"time"
+
+	syncapi "github.com/goplus/rescratch/api/sync"
+)
 
 type CollectionControlEventResponse = syncapi.CollectionControlEventResponse
 type CollectionRunSummaryResponse = syncapi.CollectionRunSummaryResponse
@@ -10,5 +14,40 @@ type ListCollectionRunsResponse = syncapi.ReportPage[CollectionRunSummaryRespons
 type CollectionRunItemResponse = syncapi.CollectionRunItemResponse
 type ListCollectionRunResultsResponse = syncapi.ReportPage[CollectionRunItemResponse]
 
+type ListCollectionResultsResponse = syncapi.CollectionResultsResponse
+
 type RunRequestStatsItemResponse = syncapi.RunRequestStatsItemResponse
 type GetRunRequestStatsResponse = syncapi.RequestStatsReport[[]RunRequestStatsItemResponse]
+
+type CollectionRunStatus struct {
+	RunID                  string     `json:"runId"`
+	ConfiguredProjectCount int64      `json:"configuredProjectCount"`
+	Status                 string     `json:"status"`
+	StartedAt              time.Time  `json:"startedAt"`
+	FinishedAt             *time.Time `json:"finishedAt,omitempty"`
+	PendingCount           int64      `json:"pendingCount"`
+	CollectingCount        int64      `json:"collectingCount"`
+	CompleteCount          int64      `json:"completeCount"`
+	PartialCount           int64      `json:"partialCount"`
+	InaccessibleCount      int64      `json:"inaccessibleCount"`
+	FailedCount            int64      `json:"failedCount"`
+}
+
+func PublicRunStatus(run CollectionRunSummaryResponse) CollectionRunStatus {
+	return CollectionRunStatus{
+		RunID: run.RunID, ConfiguredProjectCount: run.ConfiguredProjectCount,
+		Status: run.Status, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
+		PendingCount: run.PendingCount, CollectingCount: run.CollectingCount,
+		CompleteCount: run.CompleteCount, PartialCount: run.PartialCount,
+		InaccessibleCount: run.InaccessibleCount, FailedCount: run.FailedCount,
+	}
+}
+
+type CollectionFailure struct {
+	ProjectID    int64      `json:"projectId"`
+	Status       string     `json:"status"`
+	Phase        *string    `json:"phase"`
+	AttemptCount int32      `json:"attemptCount"`
+	FinishedAt   *time.Time `json:"finishedAt"`
+	ErrorCode    string     `json:"errorCode,omitempty"`
+}

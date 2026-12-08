@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SidebarProvider, SidebarTrigger } from "./components/ui/sidebar";
 import { AppSidebar } from "./Navigation";
+import { CollectionStatus } from "./collection/CollectionStatus";
 import { ProjectDetail } from "./projects/ProjectDetail";
 import { ProjectList } from "./projects/ProjectList";
 import "./tokens.css";
@@ -25,6 +26,8 @@ function App() {
     window.history.pushState(null, "", to + window.location.search);
     setPath(to);
   }
+  const collectionRun = /^\/collection-status\/runs\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/.exec(path);
+  const collectionStatus = /^\/collection-status\/?$/.test(path) || Boolean(collectionRun);
   const detail = /^\/projects\/(\d+)\/?$/.exec(path);
   const history = /^\/projects\/(\d+)\/history\/?$/.exec(path);
   const event = /^\/projects\/(\d+)\/history\/(\d+)(?:\/info)?\/?$/.exec(path);
@@ -33,14 +36,17 @@ function App() {
   const listUrl = "/" + window.location.search;
   const projectId = detail?.[1] ?? parent;
   useEffect(() => {
-    if (projectId) document.title = `作品 #${projectId} · Scratch Mirror`;
-  }, [projectId]);
+    document.title = collectionStatus ? "采集状态 · Scratch Mirror"
+      : projectId ? `作品 #${projectId} · Scratch Mirror` : "Scratch Mirror";
+  }, [collectionStatus, projectId]);
   return (
     <SidebarProvider defaultOpen={!document.cookie.split("; ").includes("sidebar_state=false")}>
       <a className="skip-link" href="#main-content">跳到主要内容</a>
-      <AppSidebar onList={path === "/"} />
+      <AppSidebar onList={path === "/"} onCollectionStatus={collectionStatus} />
       <div className={path === "/" ? "route-pane" : "route-pane detail-pane"}>
-        {path === "/" ? <ProjectList /> : (
+        {path === "/" ? <ProjectList /> : collectionStatus ? (
+          <CollectionStatus runId={collectionRun?.[1]} navigate={navigate} />
+        ) : (
           <>
             <header className="detail-nav-row">
               <SidebarTrigger />

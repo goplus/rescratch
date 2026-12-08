@@ -92,6 +92,30 @@ type ReportPage[T any] struct {
 	NextMarker string `json:"nextMarker,omitempty"`
 }
 
+type CollectionResultCounts struct {
+	Complete     int64 `json:"complete"`
+	Partial      int64 `json:"partial"`
+	Inaccessible int64 `json:"inaccessible"`
+	Failed       int64 `json:"failed"`
+}
+
+type FinishedCollectionResult struct {
+	RunID        string    `json:"runId"`
+	ProjectID    int64     `json:"projectId"`
+	Status       string    `json:"status"`
+	Phase        *string   `json:"phase"`
+	AttemptCount int32     `json:"attemptCount"`
+	FinishedAt   time.Time `json:"finishedAt"`
+	ErrorCode    string    `json:"errorCode,omitempty"`
+}
+
+type CollectionResultsResponse struct {
+	From   time.Time              `json:"from"`
+	To     time.Time              `json:"to"`
+	Counts CollectionResultCounts `json:"counts"`
+	ReportPage[FinishedCollectionResult]
+}
+
 type ErrorResponse struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`

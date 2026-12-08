@@ -10,12 +10,12 @@
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 启用 Storage 后读取原始项目文件、素材、当前与历史缩略图 |
 | Web Server | [单版本导出](web/export.md) | 固定清单 ZIP、缺件说明与弱 ETag |
-| Web Server | [采集运行管理](web/collection-runs.md) | Bearer 鉴权、运行列表/详情/结果和真实请求审计统计 |
+| Web Server | [采集状态与运行管理](web/collection-runs.md) | 采集状态公开查询、Bearer 管理鉴权、跨轮次结果和真实请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Sync | [私有任务接口](sync.md) | 接收调度端提交的作品 ID，查询任务进度、发布回执、请求统计和[采集阶段耗时](sync.md#采集阶段耗时) |
 | Archive | [私有归档接口](archive.md) | 对象上传、快照提交与读取、作品状态、成果发布和回执 |
 
-调度端通过 [Sync 任务接口](sync.md) 提交作品 ID。Sync 通过 [Storage](archive.md) 上传对象，通过 [Catalog](archive.md#归档成果交接) 发布作品并取得回执。Git Server 启用对象存储后可直接提供 Web 文件和 ZIP 导出。管理端通过 Sync 的只读接口查询采集轮次，公开作品读取可以在 Sync 停机期间继续使用。独立内容域的部署约定见[开发说明](../开发说明.md#11-web-server-第三阶段)。
+调度端通过 [Sync 任务接口](sync.md) 提交作品 ID。Sync 通过 [Storage](storage.md) 上传对象，通过 [Catalog](catalog.md) 发布作品并取得回执。Git Server 启用对象存储后可直接提供 Web 文件和 ZIP 导出。管理端通过 Sync 的只读接口查询采集轮次及跨轮次结果，公开作品读取可以在 Sync 停机期间继续使用。独立内容域的部署约定见[开发说明](../开发说明.md#11-web-server-第三阶段)。
 
 下述通用约定适用于 Web 接口。Storage 私有路由使用 [归档接口专题](archive.md) 中的约定。
 
@@ -26,7 +26,7 @@
 - ID 和计数为 JSON 整数，客户端须保留 int64 精度，避免 JavaScript Number 对大整数的精度损失。
 - 列表数据放 `items`，空集合为 `[]`。未知可选字段省略，真实 0 和 false 保留。
 - marker 是不透明分页位置，原样回传，不解析或自行构造。
-- 公开项目 GET 不要求认证；`/api/v1/admin/*` 先进行 Bearer 认证，返回 401/403/503 的规则见管理专题。未设置 RESCRATCH_ADMIN_TOKEN 时管理查询拒绝访问。
+- 公开项目和采集状态 GET 均可匿名访问。`/api/v1/admin/*` 先进行 Bearer 认证，返回 401/403/503 的规则见管理专题。未设置 RESCRATCH_ADMIN_TOKEN 时管理查询拒绝访问。
 - 已注册接口使用 GET 以外方法（含 HEAD）返回 `405 METHOD_NOT_ALLOWED`，并带 `Allow: GET`；未注册路径返回 `404 ROUTE_NOT_FOUND`。管理前缀 `/api/v1/admin/*` 先鉴权：未认证时优先返回 401，认证通过后才适用上述 404/405 规则。
 - 业务查询及文件定位查询上限 10 秒，就绪依赖查询上限 3 秒。文件正文使用独立的流上下文，按读写进度刷新 30 秒空闲超时，不受查询的 10 秒或普通响应的 30 秒总写入期限截断；客户端断开仍会取消读取。
 - 不要求请求正文，不触发 Scratch 请求、文件版本写入或自动补件。

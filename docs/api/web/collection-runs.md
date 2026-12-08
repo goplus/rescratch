@@ -67,6 +67,65 @@ GET /api/v1/admin/collection-runs/{runId}/results
 
 结果取当轮事实，后续补件不改写历史 missingAssets，不用当前版本完整性覆盖旧轮次。
 
+## 跨轮次采集结果
+
+`GET /api/v1/admin/collection-results` 按作品任务的 `finishedAt` 查询所有轮次。同一作品在不同轮次分别结算时各计一次。
+
+| 参数 | 规则 |
+| --- | --- |
+| `from`、`to` | RFC 3339 时间，使用 `[from, to)` 且 `from < to`。省略 `to` 时取当前时间，省略 `from` 时取 `to` 前 24 小时。 |
+| `status` | `complete`、`partial`、`inaccessible`、`failed`。空串或省略时返回所有终态。筛选只影响 `items`。 |
+| `limit` | 默认 50，可取 1～200。 |
+| `marker` | 原样传入上一页 `nextMarker`。游标保留首页实际使用的时间窗、状态和分页位置。后续页可以省略窗口和状态，显式更换任一项返回 `400 INVALID_MARKER`。 |
+
+按 `finishedAt`、`runId`、`projectId` 倒序排列。响应以 UTC 返回 `from`、`to` 和 `finishedAt`。`counts` 的四个字段统计整个窗口。无结果时返回 200、各计数为零以及 `items: []`。若筛选后无明细，`counts` 仍保留全窗口计数。`phase` 未记录时是 `null`，`errorCode` 无值时省略，末页省略 `nextMarker`。
+
+以下固定时间窗可用于联调，响应是 PostgreSQL 端到端测试数据的示例。
+
+```sh
+curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
+  'http://127.0.0.1:8080/api/v1/admin/collection-results?from=2026-12-06T08:00:00Z&to=2026-12-07T08:00:00Z&status=failed&limit=1'
+```
+
+```json
+{
+  "from": "2026-12-06T08:00:00Z",
+  "to": "2026-12-07T08:00:00Z",
+  "counts": {
+    "complete": 1,
+    "partial": 1,
+    "inaccessible": 1,
+    "failed": 3
+  },
+  "items": [
+    {
+      "runId": "00000000-0000-0000-0000-000000000012",
+      "projectId": 9007199254740993,
+      "status": "failed",
+      "phase": "publishing",
+      "attemptCount": 2,
+      "finishedAt": "2026-12-07T06:20:10.000123Z",
+      "errorCode": "ARCHIVE_UNAVAILABLE"
+    }
+  ],
+  "limit": 1,
+  "nextMarker": "<使用实际响应中的游标>"
+}
+```
+
+## 采集状态页
+
+「采集状态」与作品页共享访问权限，打开后直接加载最新轮次和最近失败。点击失败记录的轮次编号可查看该轮的失败列表。`503 SERVICE_UNAVAILABLE` 在页面上显示为「状态暂时查不到」。
+
+| GET 路径 | 返回内容 |
+| --- | --- |
+| `/api/v1/collection-runs` | 按开始时间倒序分页的轮次状态、起止时间和进度计数 |
+| `/api/v1/collection-runs/{runId}` | 单轮状态、起止时间和进度计数 |
+| `/api/v1/collection-runs/{runId}/results` | 单轮失败列表，含作品 ID、阶段、尝试次数、完成时间和错误码 |
+| `/api/v1/collection-results` | 最近 24 小时的终态计数和失败列表，分页沿用首屏时间窗口 |
+
+列表支持 `limit` 和 `marker`。两个结果列表的 `status` 默认为 `failed`，且只接受该值。请求审计、控制事件和发布回执通过管理接口查询。
+
 ## 请求审计统计
 
 ```text
@@ -93,7 +152,7 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 
 | HTTP | code | 条件 |
 | --- | --- | --- |
-| 400 | INVALID_ARGUMENT | UUID、状态、limit、未知/重复参数无效 |
+| 400 | INVALID_ARGUMENT | UUID、时间窗、状态、limit、未知/重复参数无效 |
 | 400 | INVALID_MARKER | 游标格式、资源或筛选条件不匹配 |
 | 401 | UNAUTHENTICATED | 无有效认证或未配置鉴权 |
 | 403 | PERMISSION_DENIED | 身份有效但无管理权限 |
@@ -102,4 +161,4 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 | 500 | `INTERNAL_ERROR` | 授权器或运行查询返回未归类错误，响应不含原始错误信息 |
 | 503 | SERVICE_UNAVAILABLE | 查询读取器未装配、已确认的查询或认证依赖故障、请求超时 |
 
-Git Server 通过 `-sync-url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询四个运行接口。浏览器使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，已认证的管理查询返回 503，公开归档正常服务。
+Git Server 通过 `-sync-url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询轮次和跨轮次结果。管理 API 客户端使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，采集状态查询和已认证的管理查询返回 503，公开归档正常服务。
