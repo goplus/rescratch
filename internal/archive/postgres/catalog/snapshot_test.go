@@ -4,13 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/goplus/rescratch/internal/archive"
 	"slices"
 	"strings"
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/catalog"
+	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 )
 
