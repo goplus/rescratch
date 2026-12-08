@@ -54,3 +54,20 @@
 
 .collection-archive-filters { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
 .collection-page a[data-slot="pagination-link"] { text-decoration: none; }
+.schedule-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem;
+  margin-block: .75rem;
+}
+
+.schedule-controls input,
+.schedule-controls select {
+  max-inline-size: 100%;
+  padding: .3rem .5rem;
+  border: 1px solid var(--border);
+  border-radius: .375rem;
+  background: var(--background);
+  color: inherit;
+}

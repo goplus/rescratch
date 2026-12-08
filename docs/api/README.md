@@ -10,7 +10,7 @@
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 启用 Storage 后读取原始项目文件、素材、当前与历史缩略图 |
 | Web Server | [单版本导出](web/export.md) | 固定清单 ZIP、缺件说明与弱 ETag |
-| Web Server | [采集状态与运行管理](web/collection-runs.md) | 采集状态公开查询、Bearer 管理鉴权、跨轮次结果、最近收录和真实请求审计统计 |
+| Web Server | [采集状态与运行管理](web/collection-runs.md) | 采集状态公开查询、Bearer 管理鉴权、跨轮次结果、最近收录、调度提交和请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Sync | [私有任务接口](sync.md) | 接收调度端提交的作品 ID，查询任务进度、发布回执、请求统计和[采集阶段耗时](sync.md#采集阶段耗时) |
 | Archive | [私有归档接口](archive.md) | 对象上传、快照提交与读取、作品状态、成果发布和回执 |

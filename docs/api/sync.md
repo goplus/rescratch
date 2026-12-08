@@ -30,7 +30,7 @@ go run ./cmd/rescratch-sync-server -listen 127.0.0.1:8091 -git-url https://git.e
 go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixed-list-first-pass
 ```
 
-默认使用 `config/m1-project-ids.txt` 并核对同目录的 SHA-256 清单和 1,000 条记录。小样本可用 `-ids testdata/project-ids.txt` 或其他每行一个正整数的文件，`-sha256-file` 可指定预期摘要。首次成功后输出轮次编号和结果路径。超时重试用原请求编号，发起新一轮用新编号。
+默认使用 `config/m1-project-ids.txt` 并核对同目录的 SHA-256 清单和 1,000 条记录。小样本可用 `-ids testdata/project-ids.txt` 或其他每行一个正整数的文件，`-sha256-file` 可指定预期摘要。Schedule 在读清单前向 Sync 登记提交，登记失败时退出。首次成功后输出轮次编号和结果路径。超时重试用原请求编号和原清单，发起新一轮用新编号。
 
 ## 请求与返回
 
@@ -43,6 +43,8 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 | `GET /internal/v1/sync/runs/{runId}` | 返回状态、项目总数、各终态计数、最近阶段计数、控制事件及起止时间，`workerCount` 是本轮实际生效的作品并发，`workerCountPrevious` 只在启动参数替换过旧值时出现。直接提交的列表没有文件摘要，`configSha256` 为 `null`。 |
 | `GET /internal/v1/sync/runs/{runId}/results` | 按作品 ID 升序分页，可按 `status` 筛选。每项包含当轮缺件、最近阶段、适用的错误码及已取得的固定发布回执。 |
 | `GET /internal/v1/sync/collection-results` | 按作品完成时间跨轮次读取四种终态计数和分页明细。参数与响应见[跨轮次采集结果](web/collection-runs.md#跨轮次采集结果)。 |
+| `GET /internal/v1/sync/schedule/submissions` | 按首次发起时间查询调度提交。参数与响应见[调度提交状态](web/collection-runs.md#调度提交状态)。 |
+| `POST /internal/v1/sync/schedule/submissions` | Schedule 登记提交、标记即将发送清单、写入所见的结果。使用调度令牌。 |
 | `GET /internal/v1/sync/runs/{runId}/stage-stats` | 返回六类操作和三类等待已提交的样本数、累计毫秒和最长单次毫秒。 |
 | `GET /internal/v1/sync/runs/{runId}/request-stats` | 按实际上游请求汇总次数、错误、重试、流量及耗时；未观测到的分位数为 `null`。 |
 
@@ -61,6 +63,18 @@ Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号�
 单作品超出 `-project-time-budget` 时结算为 `failed/COLLECTION_BUDGET_EXCEEDED`，`last_failure_reason` 记 `PROJECT_BUDGET_EXCEEDED`；已有发布计划的作品不丢计划，退回 `pending` 等原编号重放。预算从首次元数据检查开始，包含此后的排队和发布时间。
 
 本轮因上游要求长时间暂停或数据库故障中止时，已领取但仍在检查阶段的作品退回 `pending` 并按领取次数延后重领；已进入采集的作品沿用上面的恢复流程。暂停到达前已经结算的作品保持原结果，不回退。
+
+## Schedule 提交登记
+
+使用同一个 `clientRequestId` 完成以下操作。每步成功返回 `200` 和 `{"attempt":1}`，后续操作使用 `start` 返回的编号。
+
+| 操作 | 请求字段 | 时机 |
+| --- | --- | --- |
+| `start` | `action`、`clientRequestId` | 读清单前。保留首次 `startedAt` 并递增尝试次数。 |
+| `send` | 上述字段及 `attempt` | 调用 `POST /internal/v1/sync/runs` 前。 |
+| `finish` | 上述字段及 `status`。受理时附 `runId`，失败或待确认时附 `errorCode`。 | Schedule 取得有效回执或结束尝试后。 |
+
+清单校验失败时直接写 `failed`。关联轮次必须属于同一提交方和请求 ID。过期后标记发送，或更新已被较新尝试替代、与提交不匹配的记录，会返回 `409 SUBMISSION_ATTEMPT_MISMATCH`。如果 Schedule 中断，查询在登记后 5 分钟或标记发送后 1 分钟显示推断结果。未准备发送且之前没有待确认结果时显示 `failed/SCHEDULE_INTERRUPTED`，仍可能已受理时显示 `unknown/SYNC_OUTCOME_UNCONFIRMED`。在新尝试开始前，当前尝试仍可写入迟到的确认结果。
 
 ## 采集阶段耗时
 
@@ -81,6 +95,6 @@ Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号�
 | 403 | `PERMISSION_DENIED` |
 | 404 | `COLLECTION_RUN_NOT_FOUND`、`ROUTE_NOT_FOUND` |
 | 405 | `METHOD_NOT_ALLOWED` |
-| 409 | `REQUEST_MISMATCH`、`RUN_ACTIVE` |
+| 409 | `REQUEST_MISMATCH`、`RUN_ACTIVE`、`SUBMISSION_ATTEMPT_MISMATCH` |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` |
 | 503 | `SYNC_UNAVAILABLE` |

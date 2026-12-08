@@ -56,6 +56,7 @@ func WithAdminAuthorizer(a AdminAuthorizer) HandlerOption {
 
 // AdminReader reads the Sync service through its private reports API.
 type AdminReader interface {
+	ListScheduleSubmissions(context.Context, url.Values) (syncapi.SubmissionsPage, error)
 	ListCollectionResults(context.Context, url.Values) (api.ListCollectionResultsResponse, error)
 	ListCollectionRuns(context.Context, url.Values) (api.ListCollectionRunsResponse, error)
 	GetCollectionRun(context.Context, string) (api.CollectionRunSummaryResponse, error)
@@ -66,6 +67,7 @@ type AdminReader interface {
 func (s *server) adminHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/admin/archive-events", s.archiveEvents(false))
+	mux.HandleFunc("/api/v1/admin/schedule/submissions", s.scheduleSubmissions)
 	mux.HandleFunc("/api/v1/admin/collection-results", s.collectionResults(false))
 	mux.HandleFunc("/api/v1/admin/collection-runs", s.runList(false))
 	mux.HandleFunc("/api/v1/admin/collection-runs/{runId}", s.runDetail(false))
@@ -100,6 +102,27 @@ func (s *server) adminHandler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (s *server) scheduleSubmissions(w http.ResponseWriter, r *http.Request) {
+	if !getOnly(w, r) {
+		return
+	}
+	q, err := queryValues(r, "status", "from", "to", "limit", "marker")
+	if err != nil || normalizePageLimit(q) != nil {
+		s.readError(w, r, errInvalidReportQuery)
+		return
+	}
+	if s.admin == nil {
+		s.readError(w, r, ErrStorageUnavailable)
+		return
+	}
+	page, err := s.admin.ListScheduleSubmissions(r.Context(), q)
+	if err != nil {
+		s.readError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 func (s *server) unauthenticated(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("WWW-Authenticate", "Bearer")

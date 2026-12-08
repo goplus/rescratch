@@ -32,6 +32,9 @@ func TestFixedFileSubmissionAndDigest(t *testing.T) {
 	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-file-token")
 	var calls int
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if acknowledgeSubmission(t, w, r) {
+			return
+		}
 		if r.Method != "POST" || r.URL.Path != api.RunsPath || r.Header.Get("Authorization") != "Bearer test-schedule-file-token" {
 			t.Error("unexpected endpoint or credentials")
 		}
@@ -68,6 +71,9 @@ func TestCommandSubmitsBundledList(t *testing.T) {
 	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-file-token")
 	id := uuid.New()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if acknowledgeSubmission(t, w, r) {
+			return
+		}
 		var req api.SubmitRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.ProjectIDs) != 1000 || req.ClientRequestID != "fixed-run" || len(req.ConfigSHA256) != 64 {
 			t.Errorf("unexpected fixed list: count=%d request=%q error=%v", len(req.ProjectIDs), req.ClientRequestID, err)
@@ -98,11 +104,14 @@ func TestCommandSubmitsBundledList(t *testing.T) {
 
 func TestScheduleRejectsInvalidListBeforeSubmit(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-file-token")
 	if err := os.Mkdir("config", 0700); err != nil {
 		t.Fatal(err)
 	}
-	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Error("invalid submission reached Sync")
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !acknowledgeSubmission(t, w, r) {
+			t.Error("invalid submission reached the Sync run endpoint")
+		}
 	}))
 	defer s.Close()
 	if err := schedule(s.URL, defaultIDs, "", ""); err == nil || !strings.Contains(err.Error(), "request-id") {
@@ -128,4 +137,17 @@ func TestScheduleRejectsInvalidListBeforeSubmit(t *testing.T) {
 	if err := schedule(s.URL, defaultIDs, "", "fixed"); err == nil || !strings.Contains(err.Error(), "1000 IDs") {
 		t.Fatalf("accepted oversized bundled list: %v", err)
 	}
+}
+
+func acknowledgeSubmission(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
+	t.Helper()
+	if r.URL.Path != api.ScheduleSubmissionsPath {
+		return false
+	}
+	var update api.SubmissionUpdate
+	if err := json.NewDecoder(r.Body).Decode(&update); err != nil || r.Method != http.MethodPost {
+		t.Errorf("invalid submission update: %v", err)
+	}
+	_ = json.NewEncoder(w).Encode(api.SubmissionAttempt{Attempt: 1})
+	return true
 }

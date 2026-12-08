@@ -148,7 +148,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 		role, password, schema string
 		own, foreign           int
 	}{
-		{syncRole, syncPassword, "sync", 6, 15}, {gitRole, gitPassword, "mirror", 15, 6},
+		{syncRole, syncPassword, "sync", 7, 15}, {gitRole, gitPassword, "mirror", 15, 7},
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			loginURL := dbURL

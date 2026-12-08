@@ -67,21 +67,35 @@ func NewHandler(s Service, scheduleToken, readToken string) (http.Handler, error
 			respond(w, out, err)
 			return
 		}
+		if r.URL.Path == api.ScheduleSubmissionsPath {
+			switch r.Method {
+			case http.MethodGet:
+				out, err := s.listSubmissions(r.Context(), q)
+				respond(w, out, err)
+			case http.MethodPost:
+				if len(q) > 0 {
+					respond(w, nil, errInvalid)
+					return
+				}
+				var req api.SubmissionUpdate
+				if !decodeRequest(w, r, 4096, &req) {
+					return
+				}
+				out, err := s.recordSubmission(r.Context(), "scheduler", req)
+				respond(w, out, err)
+			default:
+				w.Header().Set("Allow", "GET, POST")
+				failure(w, 405, "METHOD_NOT_ALLOWED", "method not allowed")
+			}
+			return
+		}
 		if r.URL.Path == api.RunsPath && r.Method == http.MethodPost {
 			if len(q) > 0 {
 				respond(w, nil, errInvalid)
 				return
 			}
-			media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if err != nil || media != "application/json" {
-				failure(w, 415, "UNSUPPORTED_MEDIA_TYPE", "application/json required")
-				return
-			}
-			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, int64(s.MaxProjects)*32+2048))
-			dec.DisallowUnknownFields()
 			var req api.SubmitRequest
-			if err = dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
-				respond(w, nil, errInvalid)
+			if !decodeRequest(w, r, int64(s.MaxProjects)*32+2048, &req) {
 				return
 			}
 			run, created, err := s.submit(r.Context(), "scheduler", req)
@@ -145,6 +159,22 @@ func NewHandler(s Service, scheduleToken, readToken string) (http.Handler, error
 		respond(w, out, err)
 	}), nil
 }
+
+func decodeRequest(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		failure(w, 415, "UNSUPPORTED_MEDIA_TYPE", "application/json required")
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
+		respond(w, nil, errInvalid)
+		return false
+	}
+	return true
+}
+
 func respond(w http.ResponseWriter, body any, err error) {
 	switch {
 	case err == nil:
@@ -157,6 +187,8 @@ func respond(w http.ResponseWriter, body any, err error) {
 		failure(w, 409, "RUN_ACTIVE", errActive.Error())
 	case errors.Is(err, errMismatch):
 		failure(w, 409, "REQUEST_MISMATCH", errMismatch.Error())
+	case errors.Is(err, errSubmissionAttempt):
+		failure(w, 409, "SUBMISSION_ATTEMPT_MISMATCH", errSubmissionAttempt.Error())
 	case errors.Is(err, sql.ErrNoRows):
 		failure(w, 404, "COLLECTION_RUN_NOT_FOUND", "collection run not found")
 	default:

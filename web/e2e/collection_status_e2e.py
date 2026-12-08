@@ -10,6 +10,7 @@ Add --live to use the local services.
 """
 import argparse
 import hashlib
+import os
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,6 +25,7 @@ TO = "2026-12-07T08:00:00Z"
 LATER_TO = "2026-12-07T09:00:00Z"
 PREFIX = "/api/v1"
 VERSION_A, VERSION_B = (hashlib.sha256(raw).hexdigest() for raw in (b"{}", b"{ }"))
+SCHEDULE_API = "/api/v1/admin/schedule/submissions"
 
 OLD_FAILURE = dict(projectId=PROJECT_ID, status="failed", phase="downloading",
                    attemptCount=3, finishedAt="2026-12-07T06:20:10Z",
@@ -51,6 +53,71 @@ def verify_old_run(page):
     expect(page.get_by_role("heading", name="采集轮次", exact=True)).to_be_visible()
     expect(failures.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_be_visible()
     expect(failures.get_by_role("cell", name="PROJECT_FILE_FORBIDDEN", exact=True)).to_be_visible()
+
+
+def open_submissions(page, token):
+    section = page.get_by_role("region", name="调度提交")
+    section.get_by_label("管理令牌").fill(token)
+    section.get_by_role("button", name="查看调度提交").click()
+    return section
+
+
+def verify_submissions(page):
+    failed = dict(clientRequestId="bad-list-demo", status="failed", runId=None, attemptCount=1,
+                  startedAt=FROM, updatedAt=TO, errorCode="INVALID_PROJECT_LIST")
+    accepted = dict(clientRequestId="older", status="accepted", runId=OLD_RUN, attemptCount=2,
+                    startedAt=FROM, updatedAt=TO, errorCode=None)
+    outcome = 200
+
+    def serve(route):
+        authorization = route.request.headers.get("authorization")
+        if authorization == "Bearer wrong-test-token":
+            return route.fulfill(status=401, json={"code": "UNAUTHENTICATED"})
+        assert authorization == "Bearer browser-test-admin-token"
+        if outcome == 503:
+            return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
+        q = parse_qs(urlsplit(route.request.url).query)
+        data = {"from": None, "to": TO, "limit": int(q["limit"][0]), "items": []}
+        if outcome == 200:
+            data["items"] = [accepted] if q.get("marker") == ["submissions-next"] else [failed]
+            if q.get("status") == ["accepted"]:
+                data["items"] = [accepted]
+            elif q["limit"] == ["15"] and "marker" not in q:
+                data["nextMarker"] = "submissions-next"
+        route.fulfill(json=data)
+
+    page.route(f"**{SCHEDULE_API}?**", serve)
+    section = open_submissions(page, "wrong-test-token")
+    expect(section.get_by_role("alert")).to_contain_text("管理令牌无效")
+    section.get_by_role("button", name="重新输入令牌").click()
+    open_submissions(page, "browser-test-admin-token")
+    latest = section.get_by_role("table", name="最新调度提交")
+    expect(latest).to_contain_text("提交失败")
+    expect(latest).to_contain_text("INVALID_PROJECT_LIST")
+    section.get_by_role("button", name="展开提交历史").click()
+    section.get_by_role("button", name="加载更多提交").click()
+    history = section.get_by_role("table", name="调度提交历史")
+    expect(history.get_by_role("row")).to_have_count(3)
+    section.get_by_label("提交状态").select_option("accepted")
+    expect(history.get_by_role("row")).to_have_count(2)
+    expect(history).to_contain_text("已受理")
+
+    outcome = 503
+    section.get_by_role("button", name="刷新调度").click()
+    expect(section.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    expect(section.get_by_text("暂无调度提交")).to_have_count(0)
+    outcome = 204
+    section.get_by_role("button", name="重试").click()
+    expect(section.get_by_text("暂无调度提交")).to_be_visible()
+
+    outcome = 200
+    section.get_by_role("button", name="刷新调度").click()
+    expect(latest).to_contain_text("bad-list-demo")
+    expect(history).to_contain_text("已受理")
+    history.get_by_role("link", name=OLD_RUN).click()
+    verify_old_run(page)
+    page.get_by_role("navigation", name="面包屑").get_by_role("link", name="采集状态").click()
+    expect(section.get_by_label("管理令牌")).to_be_visible()
 
 
 def fixed(page, base):
@@ -111,7 +178,7 @@ def fixed(page, base):
 
     page.route(re.compile(r"/api/v1/(?:collection-(?:runs|results)|archive-events)(?:[/?]|$)"), serve)
     open_status(page, base)
-    expect(page.get_by_label("管理令牌")).to_have_count(0)
+    expect(page.get_by_role("region", name="调度提交").get_by_label("管理令牌")).to_be_visible()
     archives = page.get_by_role("region", name="最近收录")
     first = archives.get_by_role("table", name="首次收录")
     expect(first).to_contain_text("部分缺件")
@@ -178,6 +245,7 @@ def fixed(page, base):
     page.get_by_role("button", name="重试").click()
     expect(page.get_by_text("过去 24 小时无失败")).to_be_visible()
 
+    verify_submissions(page)
     page.goto(f"{base}/collection-status/runs/{OLD_RUN}")
     verify_old_run(page)
 
@@ -204,6 +272,22 @@ def live(page, base):
     page.get_by_role("link", name="作品信息", exact=True).click()
     page.get_by_role("link", name="返回最近收录", exact=True).click()
     expect(versions.get_by_role("link", name=VERSION_B[:12])).to_be_visible()
+    if os.environ.get("RESCRATCH_ADMIN_TOKEN"):
+        verify_live_submissions(page)
+
+
+def verify_live_submissions(page):
+    section = open_submissions(page, os.environ["RESCRATCH_ADMIN_TOKEN"])
+    latest = section.get_by_role("table", name="最新调度提交")
+    expect(latest).to_contain_text("bad-list-demo")
+    expect(latest).to_contain_text("INVALID_PROJECT_LIST")
+    section.get_by_role("button", name="展开提交历史").click()
+    section.get_by_label("提交状态").select_option("accepted")
+    run_link = section.get_by_role("table", name="调度提交历史").get_by_role("link").first
+    expect(run_link).to_be_visible()
+    run_link.click()
+    expect(page).to_have_url(re.compile(r"/collection-status/runs/[0-9a-f-]+$"))
+    expect(page.get_by_role("heading", name="采集轮次", exact=True)).to_be_visible()
 
 
 def main():

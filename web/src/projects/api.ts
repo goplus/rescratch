@@ -96,8 +96,10 @@ function preserveInt64(key: string, value: unknown, context?: { source?: string 
   throw new Error("请更新浏览器以读取完整的 64 位整数。");
 }
 
-async function fetchResponse(url: string, accept: string, signal?: AbortSignal) {
-  const response = await fetch(url, { signal, headers: { Accept: accept } });
+async function fetchResponse(url: string, accept: string, signal?: AbortSignal, authorization?: string) {
+  const headers = new Headers({ Accept: accept });
+  if (authorization) headers.set("Authorization", authorization);
+  const response = await fetch(url, { signal, headers });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     throw new ApiError(
@@ -111,8 +113,8 @@ async function fetchResponse(url: string, accept: string, signal?: AbortSignal) 
   return response;
 }
 
-export async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal) {
-  const response = await fetchResponse(url, "application/json", signal);
+export async function request<S extends v.GenericSchema>(url: string, schema: S, signal?: AbortSignal, authorization?: string) {
+  const response = await fetchResponse(url, "application/json", signal, authorization);
   const source = response.headers.get("X-Rescratch-Data-Source");
   const requestId = response.headers.get("X-Request-ID") ?? undefined;
   const body = await response.text();

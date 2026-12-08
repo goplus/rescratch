@@ -23,6 +23,10 @@ var (
 	errMismatch = errors.New("request ID already used for a different project list")
 )
 
+func validLabel(value string) bool {
+	return value != "" && len(value) <= 128 && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
 type Service struct {
 	DB          *sql.DB
 	MaxProjects int
@@ -32,9 +36,6 @@ type Service struct {
 
 func (s Service) submit(ctx context.Context, caller string, req api.SubmitRequest) (api.Run, bool, error) {
 	var run api.Run
-	validLabel := func(value string) bool {
-		return value != "" && len(value) <= 128 && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
-	}
 	if !validLabel(req.ClientRequestID) || !validLabel(req.Source) || len(req.ProjectIDs) == 0 || len(req.ProjectIDs) > s.MaxProjects {
 		return run, false, errInvalid
 	}
