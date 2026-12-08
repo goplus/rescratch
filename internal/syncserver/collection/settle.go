@@ -9,31 +9,30 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/model"
 )
 
 // settlement 是发布计划里保存的本地结算事实，与发给 Git Server 的请求分开保存。
 type settlement struct {
-	Missing                []model.MissingAsset `json:"missing"`
-	KeepSource             bool                 `json:"keepSource"`
-	Source                 string               `json:"source"`
-	Modified               *time.Time           `json:"modified"`
-	ObservedAt             time.Time            `json:"observedAt"`
-	ErrorCode              string               `json:"errorCode"`
-	AuthenticationFailures int                  `json:"authenticationFailures,omitempty"`
+	Missing                []archiveapi.MissingAsset `json:"missing"`
+	KeepSource             bool                      `json:"keepSource"`
+	Source                 string                    `json:"source"`
+	Modified               *time.Time                `json:"modified"`
+	ObservedAt             time.Time                 `json:"observedAt"`
+	ErrorCode              string                    `json:"errorCode"`
+	AuthenticationFailures int                       `json:"authenticationFailures,omitempty"`
 }
 
 // 回执校验只读取原请求的状态，以及是否发布了源码或元数据。
 type receiptRequestFields struct {
-	Status   model.CollectionResultStatus `json:"collectionStatus"`
-	Source   *struct{}                    `json:"source"`
-	Metadata *struct{}                    `json:"metadata"`
+	Status   archiveapi.CollectionResultStatus `json:"collectionStatus"`
+	Source   *struct{}                         `json:"source"`
+	Metadata *struct{}                         `json:"metadata"`
 }
 
 // 未收录的作品在请求无元数据时只生成回执。只有发布了源码才核对版本、提交和缺件。
-func checkReceipt(receipt catalog.Receipt, saved settlement, request receiptRequestFields) error {
+func checkReceipt(receipt archiveapi.Receipt, saved settlement, request receiptRequestFields) error {
 	mismatch := func(reason string) error {
 		return &archiveerr.Error{Kind: archiveerr.Conflict, Code: "PUBLICATION_RECEIPT_MISMATCH",
 			Cause: fmt.Errorf("publication receipt does not match the request: %s", reason)}
@@ -152,7 +151,7 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 		saved.Missing = receipt.MissingAssets
 	}
 	if saved.Missing == nil {
-		saved.Missing = []model.MissingAsset{}
+		saved.Missing = []archiveapi.MissingAsset{}
 	}
 	missing, err := json.Marshal(saved.Missing)
 	if err != nil {

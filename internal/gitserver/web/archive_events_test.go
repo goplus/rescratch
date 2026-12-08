@@ -13,13 +13,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	publication "github.com/goplus/rescratch/api/catalog"
+	publication "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/gitserver/catalog"
+	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"github.com/goplus/rescratch/model"
 )
 
 func TestArchiveEventsThroughWeb(t *testing.T) {
@@ -51,9 +50,9 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 	asset := publication.Asset{MD5Ext: fmt.Sprintf("%x.svg", md5.Sum(assetBytes)), Status: "missing"}
 	observed := time.Now().UTC().Add(-time.Hour)
 	var head *string
-	upload := func(repo, path string, body []byte) model.RepositoryFile {
+	upload := func(repo, path string, body []byte) publication.RepositoryFile {
 		t.Helper()
-		file := model.RepositoryFile{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Size: int64(len(body))}
+		file := publication.RepositoryFile{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Size: int64(len(body))}
 		md5Digest := ""
 		if path != "project.json" {
 			md5Digest = fmt.Sprintf("%x", md5.Sum(body))
@@ -74,7 +73,7 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 			RepoID: repo, ObservedAt: observedAt, Status: "complete", Result: "ok",
 			Metadata: &publication.Metadata{ID: id, Public: new(true)},
 			Source:   &publication.Source{RepositoryFile: file, Format: "scratch3_json"},
-			Snapshot: &publication.Snapshot{Kind: "replace", ExpectedHead: head, Files: []model.RepositoryFile{file}},
+			Snapshot: &publication.Snapshot{Kind: "replace", ExpectedHead: head, Files: []publication.RepositoryFile{file}},
 		}
 	}
 	publish := func(key string, p publication.Publication, wantCreated bool) publication.Receipt {

@@ -204,7 +204,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	filter.Limit++
 	items, err := s.reader.ListProjects(r.Context(), filter)
 	if err != nil {
-		writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")
+		s.readError(w, r, err)
 		return
 	}
 	response := api.ListProjectsResponse{
@@ -252,7 +252,7 @@ func (s *server) detail(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrProjectNotFound):
 		writeError(w, r, 404, "PROJECT_NOT_FOUND", "project not found")
 	case err != nil:
-		writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")
+		s.readError(w, r, err)
 	default:
 		writeJSON(w, http.StatusOK, project)
 	}

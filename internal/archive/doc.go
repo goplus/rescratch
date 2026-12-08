@@ -1,7 +1,2 @@
-// Package archive 是作品版本管理的内核。
-//
-// 本包只依赖标准库，禁止 import database/sql、net/http、
-// github.com/lib/pq 以及本仓库的 api/* 包。所有 I/O 由适配器
-// （internal/archive/postgres、internal/archive/blob、
-// internal/archive/http）实现，内核只描述规则。
+// Package archive 定义归档端口与发布决策，共享值类型来自 api/archive。数据库和对象读写由适配器实现。
 package archive

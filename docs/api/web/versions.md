@@ -56,7 +56,7 @@ assets 每项为：
 | `contentType` | string，可省略 | 可用素材按扩展名白名单得到的 MIME |
 | `downloadPath` | string，可省略 | ok 素材的本 API 相对路径，使用完整 versionId |
 
-缺件没有 downloadPath。路径表示该版本引用该素材，正文能否取得还取决于 Storage 装配和对象可用性；读取失败返回 503，不重定向到 Kodo 或 Scratch。
+缺件没有 downloadPath。路径表示该版本引用该素材，正文能否取得还取决于 Storage 装配和对象可用性；已确认对象存储不可用时返回 503，不重定向到 Kodo 或 Scratch。
 
 ## 查询版本切换历史
 
@@ -163,7 +163,8 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb'
 | 409 | AMBIGUOUS_VERSION_PREFIX | 多个不同源码匹配该前缀 |
 | 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 旧观察的素材状态无法确定 |
 | 405 | METHOD_NOT_ALLOWED | GET 以外的方法 |
-| 503 | SERVICE_UNAVAILABLE | 查询适配未装配、数据库故障、超时或记录解码失败 |
+| 500 | `INTERNAL_ERROR` | 版本查询或记录解码发生未归类错误，响应不含原始错误信息 |
+| 503 | SERVICE_UNAVAILABLE | 查询读取器未装配、依赖已确认不可用或查询超时 |
 
 ## 当前边界
 

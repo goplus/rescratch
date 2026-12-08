@@ -5,79 +5,78 @@ import (
 	"errors"
 	"testing"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
-	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/model"
 )
 
 func TestCheckReceiptRequiresThisPublication(t *testing.T) {
 	version := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	commit := "commit-1"
 	observation := int64(7)
-	base := catalog.Receipt{ProjectID: 1, PublicationID: "key", RepoID: "scratch-1", Status: model.CollectionResultComplete,
+	base := archiveapi.Receipt{ProjectID: 1, PublicationID: "key", RepoID: "scratch-1", Status: archiveapi.CollectionResultComplete,
 		VersionID: &version, CommitID: &commit, ObservationID: &observation}
 	settled := settlement{Source: version}
 	withSource := receiptRequestFields{Source: &struct{}{}, Metadata: &struct{}{}}
 	metadataOnly := receiptRequestFields{Metadata: &struct{}{}}
 	ptr := func(v string) *string { return &v }
-	errorObservation := catalog.Receipt{ProjectID: 1, PublicationID: "key", RepoID: "scratch-1",
-		Status: model.CollectionResultFailed, ObservationID: &observation}
-	localMissing := []model.MissingAsset{{MD5Ext: "cccc.svg", Reason: model.MissingAssetReasonMissing}}
+	errorObservation := archiveapi.Receipt{ProjectID: 1, PublicationID: "key", RepoID: "scratch-1",
+		Status: archiveapi.CollectionResultFailed, ObservationID: &observation}
+	localMissing := []archiveapi.MissingAsset{{MD5Ext: "cccc.svg", Reason: archiveapi.MissingAssetReasonMissing}}
 	for _, tc := range []struct {
 		name    string
-		receipt catalog.Receipt
+		receipt archiveapi.Receipt
 		saved   settlement
 		request receiptRequestFields
 		want    bool
 	}{
 		{name: "consistent receipt", receipt: base, saved: settled, request: withSource},
 		{name: "version does not match", receipt: base, saved: settlement{Source: "bbbb"}, request: withSource, want: true},
-		{name: "missing version", receipt: func() catalog.Receipt { r := base; r.VersionID = nil; return r }(), saved: settled, request: withSource, want: true},
-		{name: "missing observation", receipt: func() catalog.Receipt { r := base; r.ObservationID = nil; return r }(), saved: settled, request: withSource, want: true},
-		{name: "non-positive observation", receipt: func() catalog.Receipt { r := base; zero := int64(0); r.ObservationID = &zero; return r }(), saved: settled, request: withSource, want: true},
-		{name: "missing commit", receipt: func() catalog.Receipt { r := base; r.CommitID = nil; return r }(), saved: settled, request: withSource, want: true},
-		{name: "empty commit", receipt: func() catalog.Receipt { r := base; r.CommitID = ptr(""); return r }(), saved: settled, request: withSource, want: true},
-		{name: "missing assets differ", receipt: func() catalog.Receipt {
+		{name: "missing version", receipt: func() archiveapi.Receipt { r := base; r.VersionID = nil; return r }(), saved: settled, request: withSource, want: true},
+		{name: "missing observation", receipt: func() archiveapi.Receipt { r := base; r.ObservationID = nil; return r }(), saved: settled, request: withSource, want: true},
+		{name: "non-positive observation", receipt: func() archiveapi.Receipt { r := base; zero := int64(0); r.ObservationID = &zero; return r }(), saved: settled, request: withSource, want: true},
+		{name: "missing commit", receipt: func() archiveapi.Receipt { r := base; r.CommitID = nil; return r }(), saved: settled, request: withSource, want: true},
+		{name: "empty commit", receipt: func() archiveapi.Receipt { r := base; r.CommitID = ptr(""); return r }(), saved: settled, request: withSource, want: true},
+		{name: "missing assets differ", receipt: func() archiveapi.Receipt {
 			r := base
-			r.MissingAssets = []model.MissingAsset{{MD5Ext: "cccc.svg", Reason: model.MissingAssetReasonMissing}}
+			r.MissingAssets = []archiveapi.MissingAsset{{MD5Ext: "cccc.svg", Reason: archiveapi.MissingAssetReasonMissing}}
 			return r
 		}(), saved: settled, request: withSource, want: true},
-		{name: "missing assets match", receipt: func() catalog.Receipt {
+		{name: "missing assets match", receipt: func() archiveapi.Receipt {
 			r := base
-			r.MissingAssets = []model.MissingAsset{{MD5Ext: "cccc.svg", Reason: model.MissingAssetReasonMissing}}
+			r.MissingAssets = []archiveapi.MissingAsset{{MD5Ext: "cccc.svg", Reason: archiveapi.MissingAssetReasonMissing}}
 			return r
-		}(), saved: settlement{Source: version, Missing: []model.MissingAsset{{MD5Ext: "cccc.svg", Reason: model.MissingAssetReasonMissing}}}, request: withSource},
-		{name: "missing reason differs", receipt: func() catalog.Receipt {
+		}(), saved: settlement{Source: version, Missing: []archiveapi.MissingAsset{{MD5Ext: "cccc.svg", Reason: archiveapi.MissingAssetReasonMissing}}}, request: withSource},
+		{name: "missing reason differs", receipt: func() archiveapi.Receipt {
 			r := base
-			r.MissingAssets = []model.MissingAsset{{MD5Ext: "cccc.svg", Reason: model.MissingAssetReasonBadHash}}
+			r.MissingAssets = []archiveapi.MissingAsset{{MD5Ext: "cccc.svg", Reason: archiveapi.MissingAssetReasonBadHash}}
 			return r
-		}(), saved: settlement{Source: version, Missing: []model.MissingAsset{{MD5Ext: "cccc.svg", Reason: model.MissingAssetReasonMissing}}}, request: withSource, want: true},
+		}(), saved: settlement{Source: version, Missing: []archiveapi.MissingAsset{{MD5Ext: "cccc.svg", Reason: archiveapi.MissingAssetReasonMissing}}}, request: withSource, want: true},
 		{name: "error observation without source", receipt: errorObservation, saved: settlement{Source: version, KeepSource: true}, request: metadataOnly},
 		{name: "error observation after a confirmed missing asset", receipt: errorObservation,
 			saved: settlement{Source: version, KeepSource: true, Missing: localMissing}, request: metadataOnly},
-		{name: "error observation naming a version", receipt: func() catalog.Receipt {
+		{name: "error observation naming a version", receipt: func() archiveapi.Receipt {
 			r := errorObservation
 			r.VersionID = &version
 			return r
 		}(), saved: settlement{Source: version, KeepSource: true}, request: metadataOnly, want: true},
-		{name: "error observation naming a commit", receipt: func() catalog.Receipt {
+		{name: "error observation naming a commit", receipt: func() archiveapi.Receipt {
 			r := errorObservation
 			r.CommitID = &commit
 			return r
 		}(), saved: settlement{Source: version, KeepSource: true}, request: metadataOnly, want: true},
-		{name: "error observation without observation", receipt: func() catalog.Receipt {
+		{name: "error observation without observation", receipt: func() archiveapi.Receipt {
 			r := errorObservation
 			r.ObservationID = nil
 			return r
 		}(), saved: settlement{Source: version, KeepSource: true}, request: metadataOnly, want: true},
-		{name: "inaccessible without observation", receipt: catalog.Receipt{ProjectID: 1, PublicationID: "key", RepoID: "scratch-1",
-			Status: model.CollectionResultInaccessible}, saved: settlement{}},
-		{name: "unknown project without metadata or observation", receipt: catalog.Receipt{Status: model.CollectionResultFailed},
+		{name: "inaccessible without observation", receipt: archiveapi.Receipt{ProjectID: 1, PublicationID: "key", RepoID: "scratch-1",
+			Status: archiveapi.CollectionResultInaccessible}, saved: settlement{}},
+		{name: "unknown project without metadata or observation", receipt: archiveapi.Receipt{Status: archiveapi.CollectionResultFailed},
 			saved: settlement{ErrorCode: "PUBLIC_STATUS_UNCONFIRMED"}},
 		{name: "known project without metadata has an observation", receipt: errorObservation},
-		{name: "non-positive optional observation", receipt: catalog.Receipt{Status: model.CollectionResultFailed,
+		{name: "non-positive optional observation", receipt: archiveapi.Receipt{Status: archiveapi.CollectionResultFailed,
 			ObservationID: new(int64(0))}, want: true},
-		{name: "error observation names unpublished missing assets", receipt: func() catalog.Receipt {
+		{name: "error observation names unpublished missing assets", receipt: func() archiveapi.Receipt {
 			r := errorObservation
 			r.MissingAssets = localMissing
 			return r

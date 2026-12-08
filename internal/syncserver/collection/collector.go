@@ -19,9 +19,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/internal/source/scratch"
-	"github.com/goplus/rescratch/model"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 type Archive interface {
@@ -39,7 +40,7 @@ type File struct {
 type ProjectState struct {
 	Head              *string
 	CommitID          string
-	Format            model.ProjectFormat
+	Format            archiveapi.ProjectFormat
 	Exists            bool // State 回调根据 projects 行是否存在填充。
 	RepoID            string
 	VerifiedModified  *time.Time
@@ -48,14 +49,14 @@ type ProjectState struct {
 	Files             []File
 	ThumbnailModified *time.Time
 	Thumbnail         Object
-	Pending           *model.PendingSourceRetry
+	Pending           *runmodel.PendingSourceRetry
 }
 
 type Result struct {
 	Head              *string
 	CommitID          string
-	Format            model.ProjectFormat
-	Status            model.CollectionResultStatus
+	Format            archiveapi.ProjectFormat
+	Status            archiveapi.CollectionResultStatus
 	ErrorCode         string
 	Metadata          json.RawMessage
 	ObservedAt        time.Time
@@ -65,7 +66,7 @@ type Result struct {
 	Source            File
 	Assets            []string
 	Files             []File
-	Missing           []model.MissingAsset
+	Missing           []archiveapi.MissingAsset
 	Thumbnail         Object
 	FilesComplete     bool
 	ReuseSnapshot     bool
@@ -334,15 +335,15 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 	result := Result{RepoID: state.RepoID, Head: state.Head, CommitID: state.CommitID, Format: state.Format, ObservedAt: time.Now().UTC()}
 	metadata := task.Metadata
 	if !c.metadataFresh(task) {
-		var status model.CollectionResultStatus
+		var status archiveapi.CollectionResultStatus
 		metadata, status, err = c.Scratch.metadata(ctx, requestKey{run, task.ProjectID})
 		if err != nil {
 			return result, nil, state, err
 		}
 		if status != "" {
 			result.Status = status
-			result.Gone = status == model.CollectionResultInaccessible && state.Exists
-			if status == model.CollectionResultFailed {
+			result.Gone = status == archiveapi.CollectionResultInaccessible && state.Exists
+			if status == archiveapi.CollectionResultFailed {
 				result.ErrorCode = "PUBLIC_STATUS_UNCONFIRMED"
 			}
 			return result, nil, state, nil
@@ -362,7 +363,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 	}
 	result.Source = state.Source
 	result.Thumbnail = state.Thumbnail
-	result.Status = model.CollectionResultComplete
+	result.Status = archiveapi.CollectionResultComplete
 	result.FilesComplete = true
 	result.ReuseSnapshot = true
 	result.Assets = state.Assets
@@ -435,33 +436,33 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 	if source.SHA256 == "" {
 		path, refs, err := sourceLayout(data)
 		if err != nil {
-			r.Status, r.ErrorCode = model.CollectionResultFailed, "INVALID_PROJECT_FILE"
+			r.Status, r.ErrorCode = archiveapi.CollectionResultFailed, "INVALID_PROJECT_FILE"
 			return nil
 		}
 		source = File{Path: path, Object: objectOf(data)}
 		switch path {
 		case "project.sb":
-			r.Format = model.ProjectFormatScratch1
+			r.Format = archiveapi.ProjectFormatScratch1
 		case "project.sb2":
-			r.Format = model.ProjectFormatSB2Zip
+			r.Format = archiveapi.ProjectFormatSB2Zip
 		case "project.json":
 			var doc struct {
 				Targets json.RawMessage `json:"targets"`
 			}
 			_ = json.Unmarshal(data, &doc)
 			if doc.Targets != nil {
-				r.Format = model.ProjectFormatScratch3JSON
+				r.Format = archiveapi.ProjectFormatScratch3JSON
 			} else {
-				r.Format = model.ProjectFormatScratch2JSON
+				r.Format = archiveapi.ProjectFormatScratch2JSON
 			}
 		default:
-			r.Format = model.ProjectFormatUnknown
+			r.Format = archiveapi.ProjectFormatUnknown
 		}
 		assets = refs
 	}
 	for _, name := range assets {
 		if !assetName.MatchString(name) {
-			r.Status, r.ErrorCode = model.CollectionResultFailed, "INVALID_ASSET_REFERENCE"
+			r.Status, r.ErrorCode = archiveapi.CollectionResultFailed, "INVALID_ASSET_REFERENCE"
 			return nil
 		}
 	}
@@ -502,11 +503,11 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 		}
 		if out.missing == "" {
 			// 已校验的源码可供下一轮补件，业务发布方负责原子保存引用。
-			r.Status, r.ErrorCode = model.CollectionResultFailed, "ASSET_UNCONFIRMED"
+			r.Status, r.ErrorCode = archiveapi.CollectionResultFailed, "ASSET_UNCONFIRMED"
 			r.KeepPendingSource = true
 			return nil
 		}
-		r.Missing = append(r.Missing, model.MissingAsset{MD5Ext: out.name, Reason: out.missing})
+		r.Missing = append(r.Missing, archiveapi.MissingAsset{MD5Ext: out.name, Reason: out.missing})
 	}
 	r.FilesComplete = len(r.Missing) == 0
 	r.Thumbnail = state.Thumbnail
@@ -514,7 +515,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 		r.Thumbnail = Object{}
 		id := strconv.FormatInt(key.project, 10)
 		thumbCtx, endThumb := measure(ctx, "downloading")
-		out, err := c.Scratch.get(thumbCtx, key, model.EndpointThumbnail, "project:"+id,
+		out, err := c.Scratch.get(thumbCtx, key, archiveapi.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(c.Scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", func(data []byte) string {
 				// 上游按内容而不是扩展名返回，PNG 与 WebP 都要接受。
 				if _, err := scratch.CheckThumbnail(data); err != nil {
@@ -530,7 +531,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 			if transient := out.transientFailure(); transient != nil {
 				return transient
 			}
-			r.Status, r.ErrorCode = model.CollectionResultFailed, "THUMBNAIL_UNAVAILABLE"
+			r.Status, r.ErrorCode = archiveapi.CollectionResultFailed, "THUMBNAIL_UNAVAILABLE"
 			return nil
 		}
 		object := objectOf(out.body)
@@ -542,9 +543,9 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 		}
 		r.Thumbnail = object
 	}
-	r.Status = model.CollectionResultComplete
+	r.Status = archiveapi.CollectionResultComplete
 	if !r.FilesComplete {
-		r.Status = model.CollectionResultPartial
+		r.Status = archiveapi.CollectionResultPartial
 	}
 	return nil
 }
@@ -590,8 +591,8 @@ func (c Collector) source(ctx context.Context, key requestKey, metadata *Checked
 			r.Modified = nil
 			r.ObservedAt = time.Now().UTC()
 			r.Status = status
-			r.Gone = status == model.CollectionResultInaccessible && state.Exists
-			if status == model.CollectionResultFailed {
+			r.Gone = status == archiveapi.CollectionResultInaccessible && state.Exists
+			if status == archiveapi.CollectionResultFailed {
 				r.ErrorCode = "PUBLIC_STATUS_UNCONFIRMED"
 			}
 			return nil, File{}, nil, nil
@@ -606,7 +607,7 @@ func (c Collector) source(ctx context.Context, key requestKey, metadata *Checked
 		if transient := out.transientFailure(); transient != nil {
 			return nil, File{}, nil, transient
 		}
-		r.Status, r.ErrorCode = model.CollectionResultFailed, "PROJECT_FILE_UNAVAILABLE"
+		r.Status, r.ErrorCode = archiveapi.CollectionResultFailed, "PROJECT_FILE_UNAVAILABLE"
 		if out.status == http.StatusForbidden {
 			r.ErrorCode = "PROJECT_FILE_FORBIDDEN"
 		}
@@ -620,7 +621,7 @@ var assetName = regexp.MustCompile(`^[a-f0-9]{32}[.][a-z0-9]{1,16}$`)
 type assetOutcome struct {
 	name    string
 	object  Object
-	missing model.MissingAssetReason
+	missing archiveapi.MissingAssetReason
 	err     error
 }
 
@@ -722,7 +723,7 @@ func (c Collector) inlineAssets(ctx context.Context, key requestKey, repo string
 	return outcomes
 }
 
-func (c Collector) asset(ctx context.Context, key requestKey, repo, name string, expected *Object) (Object, model.MissingAssetReason, error) {
+func (c Collector) asset(ctx context.Context, key requestKey, repo, name string, expected *Object) (Object, archiveapi.MissingAssetReason, error) {
 	// 按已保存摘要补传时，此次检查与获取属于发布重放；实际写入仍单独计时。
 	if expected == nil {
 		var end func()
@@ -735,13 +736,13 @@ func (c Collector) asset(ctx context.Context, key requestKey, repo, name string,
 		return object, "", err
 	}
 	type location struct {
-		kind model.EndpointKind
+		kind archiveapi.EndpointKind
 		base string
 	}
 	var confirmed int
 	var transient error
-	reason := model.MissingAssetReasonMissing
-	for _, loc := range []location{{model.EndpointAsset, c.Scratch.AssetURL}, {model.EndpointAssetBackup, c.Scratch.BackupURL}} {
+	reason := archiveapi.MissingAssetReasonMissing
+	for _, loc := range []location{{archiveapi.EndpointAsset, c.Scratch.AssetURL}, {archiveapi.EndpointAssetBackup, c.Scratch.BackupURL}} {
 		out, err := c.Scratch.get(ctx, key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) string {
 			if fmt.Sprintf("%x", md5.Sum(data)) != digest || expected != nil && objectOf(data) != *expected {
 				return "ASSET_HASH_MISMATCH"
@@ -762,7 +763,7 @@ func (c Collector) asset(ctx context.Context, key requestKey, repo, name string,
 			return object, "", c.Archive.Put(ctx, repo, object, digest, out.body)
 		case out.code == "ASSET_HASH_MISMATCH":
 			confirmed++
-			reason = model.MissingAssetReasonBadHash
+			reason = archiveapi.MissingAssetReasonBadHash
 		case out.code == "UPSTREAM_HTTP_404":
 			confirmed++
 		}

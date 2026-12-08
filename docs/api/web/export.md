@@ -1,6 +1,6 @@
 # 单版本导出 API
 
-供 CLI 或页面下载一个固定源码版本的 ZIP。实现：[请求处理](../../../internal/gitserver/web/export.go)、[清单查询](../../../internal/gitserver/catalog/read/export.go)、[打包与摘要](../../../internal/gitserver/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
+供 CLI 或页面下载一个固定源码版本的 ZIP。实现：[请求处理](../../../internal/gitserver/web/export.go)、[清单查询](../../../internal/gitserver/catalog/read/export.go)、[打包与摘要](../../../internal/archive/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
 
 ```text
 GET /api/v1/projects/{projectId}/versions/{versionId}/export
@@ -95,9 +95,10 @@ assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost
 | 409 | AMBIGUOUS_VERSION_PREFIX | 前缀不唯一 |
 | 409 | VERSION_INCOMPLETE | 默认不允许缺件导出 |
 | 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 指定的旧观察无法确定素材状态 |
-| 503 | SERVICE_UNAVAILABLE | 查询/文件读取器未装配，查询失败，引用不一致，未验证对象 |
+| 500 | `INTERNAL_ERROR` | 导出查询或打开对象时发生未归类错误，响应不含原始错误信息 |
+| 503 | SERVICE_UNAVAILABLE | 查询或文件读取器未装配、查询依赖已确认不可用、引用不一致或对象未验证 |
 | 503 | SERVICE_UNAVAILABLE + `details.reason=ARCHIVED_OBJECT_LOST` | 已登记可读对象在 Storage 中丢失 |
 
-已登记可读对象丢失按存储故障处理，不当作允许缺件的省略项。首个对象打开前失败且响应尚未输出时返回 503；输出后失败中断下载，不追加 JSON，不写完整 ZIP 中央目录。打包逐文件核对原始大小与 SHA-256/MD5；数据伴随读取校验错误、长度或摘要不符都不能完成 ZIP。客户端须先写临时文件，完整校验 ZIP（含结束目录及各条目 CRC）后再发布目标文件。
+已登记可读对象丢失按存储故障处理，不当作允许缺件的省略项。打开首个对象时确认存储不可用且响应尚未输出时返回 503；输出后失败中断下载，不追加 JSON，不写完整 ZIP 中央目录。打包逐文件核对原始大小与 SHA-256/MD5；数据伴随读取校验错误、长度或摘要不符都不能完成 ZIP。客户端须先写临时文件，完整校验 ZIP（含结束目录及各条目 CRC）后再发布目标文件。
 
 元数据定位仍最多 10 秒；正文使用单独的 30 秒空闲超时和逐次网络写入期限，沿用 [文件读取](files.md) 的取消语义。配置本地 Storage 或 Kodo 后，命令行入口会装配同一套文件读取器。

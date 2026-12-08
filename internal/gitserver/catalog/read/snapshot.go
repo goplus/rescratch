@@ -8,10 +8,10 @@ import (
 	"sort"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
-	pack "github.com/goplus/rescratch/internal/gitserver/export"
+	pack "github.com/goplus/rescratch/internal/archive/export"
 	"github.com/goplus/rescratch/internal/source/scratch"
-	"github.com/goplus/rescratch/model"
 )
 
 type versionSnapshot struct {
@@ -22,7 +22,7 @@ type versionSnapshot struct {
 	Missing                       []api.MissingAssetResponse
 	AssetPaths                    []string
 	MetadataID                    *int64
-	Files                         map[string]model.RepositoryFile
+	Files                         map[string]archiveapi.RepositoryFile
 	legacyMissing                 map[string]string
 }
 
@@ -98,7 +98,7 @@ func (s *Reader) snapshot(ctx context.Context, id int64, prefix string, history 
 	if err != nil {
 		return nil, err
 	}
-	v.Files = make(map[string]model.RepositoryFile, len(files))
+	v.Files = make(map[string]archiveapi.RepositoryFile, len(files))
 	for _, f := range files {
 		if f.Path != scratch.SourcePath(v.Format) && !scratch.ValidMD5Ext(f.Path) {
 			return nil, ErrStorageUnavailable

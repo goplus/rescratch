@@ -4,7 +4,7 @@ rescratch 是 Scratch 社区公开作品的镜像，为 XBuilder 的回归测试
 
 本地浏览归档作品，见[作品查询页的启动和联调步骤](docs/开发说明.md#启动作品查询页)。终端支持用 `rescratch log` 查看历史、用 `rescratch cat` 读取源码、用 `rescratch export` 导出指定版本的 ZIP。[CLI 安装与使用](docs/开发说明.md#在终端查看作品历史)
 
-运行固定作品清单时，调度命令将 ID 发给 Sync，Sync 采集后向 Git Server 发布。两个服务各自启动、使用独立的数据库账号。[启动与提交任务](docs/api/sync.md) · [普通仓库命令](docs/api/storage.md#在终端操作普通仓库)
+运行固定作品清单时，调度命令将 ID 发给 Sync，Sync 采集后向 Git Server 发布。两个服务各自启动、使用独立的数据库账号。[启动与提交任务](docs/api/sync.md) · [普通仓库命令](docs/api/archive.md#在终端操作普通仓库)
 
 **底线：不能影响 Scratch 官方网站的正常服务。** 采集前先测出上游的响应时间基线，采集时响应明显变慢就降速。
 

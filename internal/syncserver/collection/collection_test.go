@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/model"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
@@ -31,15 +33,15 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 	var mu sync.Mutex
 	completed := map[int64]int{9: 1}
 	queries := 0
-	q := NewQueue(2, func(_ context.Context, _ uuid.UUID, ids []int64) (map[int64]model.CollectionResultStatus, error) {
+	q := NewQueue(2, func(_ context.Context, _ uuid.UUID, ids []int64) (map[int64]archiveapi.CollectionResultStatus, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		queries++
-		statuses := make(map[int64]model.CollectionResultStatus, len(ids))
+		statuses := make(map[int64]archiveapi.CollectionResultStatus, len(ids))
 		for _, id := range ids {
-			statuses[id] = model.CollectionResultCollecting
+			statuses[id] = archiveapi.CollectionResultCollecting
 			if completed[id] != 0 {
-				statuses[id] = model.CollectionResultComplete
+				statuses[id] = archiveapi.CollectionResultComplete
 			}
 		}
 		return statuses, nil
@@ -102,8 +104,8 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 
 type testGate struct{ attempted atomic.Int64 }
 
-func (g *testGate) Wait(context.Context) error                                    { g.attempted.Add(1); return nil }
-func (*testGate) Observe(model.RequestAttempt, time.Duration) *model.ControlEvent { return nil }
+func (g *testGate) Wait(context.Context) error                                          { g.attempted.Add(1); return nil }
+func (*testGate) Observe(runmodel.RequestAttempt, time.Duration) *runmodel.ControlEvent { return nil }
 
 type archiveFixture struct {
 	mu  sync.Mutex
@@ -316,7 +318,7 @@ func TestCollectorOffline(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			var audit []model.RequestAttempt
+			var audit []runmodel.RequestAttempt
 			var auditMu sync.Mutex
 			var result Result
 			var state ProjectState
@@ -327,7 +329,7 @@ func TestCollectorOffline(t *testing.T) {
 					MetadataURL: server.URL + "/metadata", ProjectURL: server.URL + "/project", AssetURL: server.URL + "/asset",
 					ProjectHost: "127.0.0.1",
 					BackupURL:   server.URL + "/backup", ThumbnailURL: server.URL + "/thumbnail",
-					Audit: func(_ context.Context, a model.RequestAttempt) error {
+					Audit: func(_ context.Context, a runmodel.RequestAttempt) error {
 						auditMu.Lock()
 						defer auditMu.Unlock()
 						audit = append(audit, a)
@@ -398,7 +400,7 @@ func TestCollectorOffline(t *testing.T) {
 			process(1001)
 			switch scenario {
 			case "existing-not-found":
-				if result.Status != model.CollectionResultInaccessible || !result.Gone || endpoints["metadata"] != 1 ||
+				if result.Status != archiveapi.CollectionResultInaccessible || !result.Gone || endpoints["metadata"] != 1 ||
 					endpoints["project"] != 0 || len(audit) != 1 {
 					t.Fatalf("existing project without source returned 404: %+v, %v", result, endpoints)
 				}
@@ -408,7 +410,7 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("unavailable asset upload: %+v, requests = %v", result, endpoints)
 				}
 			case "unshared-on-refresh":
-				if result.Status != model.CollectionResultInaccessible || !result.Gone || result.Metadata != nil ||
+				if result.Status != archiveapi.CollectionResultInaccessible || !result.Gone || result.Metadata != nil ||
 					result.Modified != nil || endpoints["metadata"] != 2 || endpoints["project"] != 1 || endpoints["asset"] != 0 {
 					t.Fatalf("unshared during token refresh: %+v, %v", result, endpoints)
 				}
@@ -417,22 +419,22 @@ func TestCollectorOffline(t *testing.T) {
 				if scenario == "unconfirmed-on-refresh" {
 					wantProjectRequests = 1
 				}
-				if result.Status != model.CollectionResultFailed || result.ErrorCode != "PUBLIC_STATUS_UNCONFIRMED" ||
+				if result.Status != archiveapi.CollectionResultFailed || result.ErrorCode != "PUBLIC_STATUS_UNCONFIRMED" ||
 					result.Metadata != nil || endpoints["project"] != wantProjectRequests || endpoints["asset"] != 0 {
 					t.Fatalf("unconfirmed visibility: %+v, %v", result, endpoints)
 				}
 			case "empty-source":
 				lastAttempt := audit[len(audit)-1]
-				if result.Status != model.CollectionResultFailed || result.ErrorCode != "PROJECT_FILE_UNAVAILABLE" ||
+				if result.Status != archiveapi.CollectionResultFailed || result.ErrorCode != "PROJECT_FILE_UNAVAILABLE" ||
 					lastAttempt.ErrorCode == nil || *lastAttempt.ErrorCode != "EMPTY_PROJECT_FILE" || endpoints["project"] != 2 || len(archive.sha) != 0 {
 					t.Fatalf("empty source: %+v, %v", result, endpoints)
 				}
 			case "invalid-source":
-				if result.Status != model.CollectionResultFailed || result.ErrorCode != "INVALID_PROJECT_FILE" || len(archive.sha) != 0 {
+				if result.Status != archiveapi.CollectionResultFailed || result.ErrorCode != "INVALID_PROJECT_FILE" || len(archive.sha) != 0 {
 					t.Fatalf("invalid source: %+v", result)
 				}
 			case "missing-thumbnail-only":
-				if result.Status != model.CollectionResultComplete || result.Source != state.Source ||
+				if result.Status != archiveapi.CollectionResultComplete || result.Source != state.Source ||
 					endpoints["metadata"] != 1 || endpoints["thumbnail"] != 1 || len(audit) != 2 || !bytes.Equal(archive.sha[result.Thumbnail.SHA256], thumbnail.Bytes()) {
 					t.Fatalf("thumbnail-only repair: %+v, %v", result, endpoints)
 				}
@@ -441,7 +443,7 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("archive pre-inspection failure: %+v, requests = %v", result, endpoints)
 				}
 			case "sb2-json":
-				if result.Status != model.CollectionResultPartial || result.FilesComplete || len(result.Missing) != 2 ||
+				if result.Status != archiveapi.CollectionResultPartial || result.FilesComplete || len(result.Missing) != 2 ||
 					result.Missing[0].MD5Ext != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png" ||
 					result.Missing[1].MD5Ext != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wav" || len(result.Files) != 2 ||
 					!bytes.Equal(archive.sha[result.Source.SHA256], projectBytes) {
@@ -452,11 +454,11 @@ func TestCollectorOffline(t *testing.T) {
 				if scenario == "expired-handoff" {
 					want = 2
 				}
-				if stateCalls != want || endpoints["metadata"] != want || result.Status != model.CollectionResultComplete {
+				if stateCalls != want || endpoints["metadata"] != want || result.Status != archiveapi.CollectionResultComplete {
 					t.Fatalf("handoff: state calls = %d, requests = %v, status = %s", stateCalls, endpoints, result.Status)
 				}
 			case "reuse":
-				if result.Status != model.CollectionResultComplete || endpoints["asset"] != 1 {
+				if result.Status != archiveapi.CollectionResultComplete || endpoints["asset"] != 1 {
 					t.Fatalf("first run: %+v, %v", result, endpoints)
 				}
 				var snapshot struct {
@@ -466,7 +468,7 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("snapshot remix = %+v, err = %v", snapshot.Remix, err)
 				}
 				process(1002)
-				if result.Status != model.CollectionResultComplete || endpoints["asset"] != 1 {
+				if result.Status != archiveapi.CollectionResultComplete || endpoints["asset"] != 1 {
 					t.Fatalf("cross-project reuse: %+v, %v", result, endpoints)
 				}
 				state = ProjectState{Exists: true, RepoID: result.RepoID, VerifiedModified: &modified, Source: result.Source, Assets: result.Assets,
@@ -478,28 +480,28 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("unchanged project fetched more than metadata: %+v, %v", result, endpoints)
 				}
 			case "pending":
-				if result.Status != model.CollectionResultFailed || !result.KeepPendingSource || result.Source.SHA256 == "" {
+				if result.Status != archiveapi.CollectionResultFailed || !result.KeepPendingSource || result.Source.SHA256 == "" {
 					t.Fatalf("temporary failure: %+v", result)
 				}
-				state.Pending = &model.PendingSourceRetry{RepoID: result.RepoID, SourceSHA256: result.Source.SHA256, Modified: &modified}
+				state.Pending = &runmodel.PendingSourceRetry{RepoID: result.RepoID, SourceSHA256: result.Source.SHA256, Modified: &modified}
 				assetStatus.Store(http.StatusOK)
 				process(1001)
-				if result.Status != model.CollectionResultComplete || endpoints["project"] != 1 {
+				if result.Status != archiveapi.CollectionResultComplete || endpoints["project"] != 1 {
 					t.Fatalf("source not reused: %+v, %v", result, endpoints)
 				}
 			case "missing", "bad-hash":
 				digest := fmt.Sprintf("%x", md5.Sum(asset))
 				_, stored := archive.md5[digest]
-				if result.Status != model.CollectionResultPartial || len(result.Missing) != 1 || stored || endpoints["backup"] != 2 {
+				if result.Status != archiveapi.CollectionResultPartial || len(result.Missing) != 1 || stored || endpoints["backup"] != 2 {
 					t.Fatalf("confirmed missing: %+v, %v", result, endpoints)
 				}
 			case "thumbnail":
-				if result.Status != model.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" || !result.FilesComplete {
+				if result.Status != archiveapi.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" || !result.FilesComplete {
 					t.Fatalf("file completeness was lost: %+v", result)
 				}
 			case "truncated-thumbnail", "oversized-thumbnail":
 				lastAttempt := audit[len(audit)-1]
-				if result.Status != model.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" ||
+				if result.Status != archiveapi.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" ||
 					!result.FilesComplete || result.Thumbnail.SHA256 != "" || lastAttempt.ErrorCode == nil ||
 					*lastAttempt.ErrorCode != "INVALID_THUMBNAIL" {
 					t.Fatalf("invalid thumbnail: result = %+v, thumbnail = %v, last attempt = %+v", result, result.Thumbnail, lastAttempt)
@@ -513,7 +515,7 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatalf("refresh count: %+v, %v", result, endpoints)
 				}
 			case "private":
-				if result.Status != model.CollectionResultInaccessible || result.Gone || len(audit) != 1 {
+				if result.Status != archiveapi.CollectionResultInaccessible || result.Gone || len(audit) != 1 {
 					t.Fatalf("private project: %+v, %v", result, endpoints)
 				}
 			case "asset-network-error", "project-network-error", "metadata-network-error", "thumbnail-network-error":

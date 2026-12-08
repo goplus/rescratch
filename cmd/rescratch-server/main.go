@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"github.com/goplus/rescratch/config"
-	"github.com/goplus/rescratch/internal/gitserver"
-	"github.com/goplus/rescratch/internal/gitserver/catalog"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	read "github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/gitserver/web"
@@ -75,7 +75,7 @@ func run() error {
 				repositories[i] = strings.TrimSpace(repo)
 			}
 		}
-		if err := storage.ValidateHandlerConfig(token, repositories); err != nil {
+		if err := archivehttp.ValidateHandlerConfig(token, repositories); err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
 	}
@@ -111,7 +111,7 @@ func run() error {
 			return fmt.Errorf("open Storage: %w", err)
 		}
 		defer objects.Close()
-		internal, err = gitserver.NewHandler(catalog.New(db, objects), objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories)
+		internal, err = archivehttp.NewHandler(catalog.New(db, objects), objects, token, os.Getenv("RESCRATCH_IMPORT_TOKEN"), repositories)
 		if err != nil {
 			return fmt.Errorf("configure Storage: %w", err)
 		}
@@ -138,8 +138,8 @@ func run() error {
 
 	if internal != nil {
 		mux := http.NewServeMux()
-		mux.Handle(storage.InternalPrefix, internal)
-		mux.Handle(gitserver.CatalogPrefix, internal)
+		mux.Handle(archivehttp.InternalPrefix, internal)
+		mux.Handle(archivehttp.CatalogPrefix, internal)
 		mux.Handle("/", handler)
 		handler = mux
 	}

@@ -1,8 +1,11 @@
 package collection
 
-import "github.com/goplus/rescratch/api/repository"
+import (
+	repository "github.com/goplus/rescratch/api/archive"
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
+)
 
-type HTTPArchive = repository.RepositoryClient
+type HTTPArchive = archiveclient.RepositoryClient
 type Object = repository.Object
 
-var errArchiveUnavailable = repository.ErrUnavailable
+var errArchiveUnavailable = archiveclient.ErrUnavailable

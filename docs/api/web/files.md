@@ -92,7 +92,8 @@ SVG 校验额外拒绝同一元素上的重复属性（按命名空间与属性�
 | 409 | AMBIGUOUS_VERSION_PREFIX | 源码前缀不唯一 |
 | 409 | HISTORY_SNAPSHOT_UNAVAILABLE | 素材请求指定了无法确定素材状态的旧观察 |
 | 405 | METHOD_NOT_ALLOWED | GET 以外的方法，含 HEAD |
-| 503 | SERVICE_UNAVAILABLE | 读取器未装配、数据库/Storage 不可用、未校验对象或首次读取失败 |
+| 500 | `INTERNAL_ERROR` | 文件查询或打开对象时发生未归类错误，响应不含原始错误信息 |
+| 503 | SERVICE_UNAVAILABLE | 读取器未装配、已确认的存储依赖故障、对象未校验或首次读取校验失败 |
 
 已登记可读对象在 Storage 中丢失时返回 503，可附 `details.reason=ARCHIVED_OBJECT_LOST`。HTTP 开始输出后发生读取失败或截断，会中断下载，不追加 JSON 错误；客户端应按 Content-Length 判断是否完整，不把部分数据作为成功文件发布。
 

@@ -69,7 +69,7 @@ func TestAdminAuthenticationAndParameterBoundary(t *testing.T) {
 	}{
 		{nil, 401, "UNAUTHENTICATED"},
 		{authorizerFunc(func(context.Context, string) (bool, error) { return false, nil }), 403, "PERMISSION_DENIED"},
-		{authorizerFunc(func(context.Context, string) (bool, error) { return false, errors.New("internal secret") }), 503, "SERVICE_UNAVAILABLE"},
+		{authorizerFunc(func(context.Context, string) (bool, error) { return false, errors.New("internal secret") }), 500, "INTERNAL_ERROR"},
 	} {
 		h, _ := NewHandler(reader, false, WithAdminAuthorizer(tc.auth))
 		r := httptest.NewRequest("GET", "/api/v1/admin/collection-runs", nil)

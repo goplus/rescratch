@@ -3,7 +3,7 @@ package migrations
 import (
 	"testing"
 
-	"github.com/goplus/rescratch/model"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 func TestCollectionResultRetainsPublicationReceipt(t *testing.T) {
@@ -19,7 +19,7 @@ VALUES (md5('legacy run')::uuid, 382035329, 'collecting');
 SET CONSTRAINTS ALL IMMEDIATE;`)
 	execSQL(t, ctx, tx, migrationSQL(t, "006_service_boundaries.sql"))
 
-	var result model.CollectionRunResult
+	var result runmodel.CollectionRunResult
 	if err := tx.QueryRowContext(ctx, "SELECT receipt_json FROM sync.collection_run_results").Scan(&result.ReceiptJSON); err != nil {
 		t.Fatal(err)
 	}
