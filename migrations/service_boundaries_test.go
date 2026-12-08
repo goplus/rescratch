@@ -35,8 +35,9 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
 	syncRole, gitRole := "sync_"+suffix, "git_"+suffix
 	syncPassword, gitPassword := uuid.NewString(), uuid.NewString()
+	webRole, webPassword := "web_"+suffix, uuid.NewString()
 	legacyRole, legacyPassword := "legacy_"+suffix, uuid.NewString()
-	for _, login := range []struct{ name, password string }{{syncRole, syncPassword}, {gitRole, gitPassword}, {legacyRole, legacyPassword}} {
+	for _, login := range []struct{ name, password string }{{syncRole, syncPassword}, {gitRole, gitPassword}, {webRole, webPassword}, {legacyRole, legacyPassword}} {
 		name := pq.QuoteIdentifier(login.name)
 		if _, err := admin.ExecContext(t.Context(), "CREATE ROLE "+name+" LOGIN PASSWORD "+pq.QuoteLiteral(login.password)); err != nil {
 			t.Fatal("create test login:", err)
@@ -102,11 +103,39 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		}
 	}
 	t.Run("legacy_after_upgrade", checkLegacy)
-	grants := strings.NewReplacer("rescratch_sync", syncRole, "rescratch_git", gitRole).Replace(migrationSQL(t, "../config/service-grants.sql"))
+	grants := strings.NewReplacer("rescratch_sync", syncRole, "rescratch_git", gitRole, "rescratch_web", webRole).Replace(migrationSQL(t, "../config/service-grants.sql"))
 	if _, err := owner.ExecContext(t.Context(), grants); err != nil {
 		t.Fatal(err)
 	}
 
+	t.Run("web sync column access", func(t *testing.T) {
+		tx, err := owner.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("GRANT SELECT(run_id) ON sync.collection_runs TO " + pq.QuoteIdentifier(webRole)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), grants); err == nil || !strings.Contains(err.Error(), "unexpected access for "+webRole+" on sync.collection_runs") {
+			t.Fatalf("expected web grant audit to reject sync column access, got %v", err)
+		}
+	})
+	t.Run("web", func(t *testing.T) {
+		u := dbURL
+		u.User = url.UserPassword(webRole, webPassword)
+		db := connect(t, &u)
+		if _, err := db.ExecContext(t.Context(), "SELECT 1 FROM mirror.projects WHERE false"); err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{"UPDATE mirror.projects SET project_id=project_id WHERE false", "SELECT 1 FROM sync.collection_runs WHERE false", "SELECT 1 FROM mirror.collection_runs WHERE false"} {
+			_, err := db.ExecContext(t.Context(), stmt)
+			var denied *pq.Error
+			if !errors.As(err, &denied) || denied.Code != "42501" {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+	})
 	// Select one writable column from every physical table and compatibility view.
 	rows, err := owner.QueryContext(t.Context(), `SELECT n.nspname, c.relname, c.relkind = 'v', a.attname
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -148,7 +177,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 		role, password, schema string
 		own, foreign           int
 	}{
-		{syncRole, syncPassword, "sync", 6, 15}, {gitRole, gitPassword, "mirror", 15, 6},
+		{syncRole, syncPassword, "sync", 6, 16}, {gitRole, gitPassword, "mirror", 16, 6},
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			loginURL := dbURL

@@ -38,7 +38,7 @@ const help = `用法：rescratch log <作品 ID> [选项]
   --repo ID               init 要绑定的仓库
   -m, --message TEXT      push 的提交说明
   --commit ID             ls 和 repo cat 读取指定提交
-  --git-url URL           仓库和导入命令使用的 Git Server 地址
+  --git-url URL           仓库和导入命令使用的 archive 地址（默认 http://127.0.0.1:8092）
   -h, --help              显示帮助
 
 示例：

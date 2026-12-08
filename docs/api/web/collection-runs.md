@@ -1,6 +1,6 @@
 # 管理端采集运行 API
 
-用于运行列表、采集报告、失败/缺件排查和请求成本统计。Web 验证管理员身份后，携带只读令牌向 Sync 查询。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/gitserver/web/admin.go)、[Web 代理](../../../internal/gitserver/web/sync_admin.go)、[Sync 查询](../../../internal/syncserver/reports.go)。
+用于运行列表、采集报告、失败/缺件排查和请求成本统计。Web 验证管理员身份后，携带只读令牌向 Sync 查询。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/web/http/admin.go)、[Web 代理](../../../internal/web/http/sync_admin.go)、[Sync 查询](../../../internal/sync/http/reports.go)。
 
 ## 管理认证
 
@@ -161,4 +161,4 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 | 500 | `INTERNAL_ERROR` | 授权器或运行查询返回未归类错误，响应不含原始错误信息 |
 | 503 | SERVICE_UNAVAILABLE | 查询读取器未装配、已确认的查询或认证依赖故障、请求超时 |
 
-Git Server 通过 `-sync-url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询轮次和跨轮次结果。管理 API 客户端使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，采集状态查询和已认证的管理查询返回 503，公开归档正常服务。
+Web 通过 `web.sync_url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询轮次和跨轮次结果。管理 API 客户端使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，采集状态查询和已认证的管理查询返回 503，公开归档正常服务。

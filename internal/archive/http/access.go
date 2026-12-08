@@ -19,11 +19,10 @@ import (
 )
 
 type Access struct {
-	digests        map[string][sha256.Size]byte
-	repositories   map[string]bool
-	deny           func(*http.Request, string) string
-	numberedCaller string
-	numberedPrefix string
+	digests          map[string][sha256.Size]byte
+	repositories     map[string]bool
+	deny             func(*http.Request, string) string
+	numberedPrefixes map[string]string
 }
 
 // Operation 决定路由可否使用按编号授予的权限。通用仓库操作仍须逐仓授权。
@@ -70,16 +69,16 @@ func (a *Access) Authenticate(w http.ResponseWriter, r *http.Request) string {
 // WithNumberedRepositories 为指定身份增加一组以规范正整数结尾的仓库。
 // 指针接收者：调用方必须使用返回值，避免在副本上设置而不生效。
 func (a *Access) WithNumberedRepositories(caller, prefix string) *Access {
-	a.numberedCaller, a.numberedPrefix = caller, prefix
+	if a.numberedPrefixes == nil {
+		a.numberedPrefixes = make(map[string]string)
+	}
+	a.numberedPrefixes[caller] = prefix
 	return a
 }
 
 // NumberedPrefix 同时限定接口访问和跨仓库素材复用的来源。
 func (a *Access) NumberedPrefix(caller string) string {
-	if caller == a.numberedCaller {
-		return a.numberedPrefix
-	}
-	return ""
+	return a.numberedPrefixes[caller]
 }
 
 func (a *Access) Allow(w http.ResponseWriter, r *http.Request, repo, caller string, operation Operation) bool {

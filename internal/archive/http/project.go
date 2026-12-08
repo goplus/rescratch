@@ -6,14 +6,13 @@ import (
 	"strconv"
 	"time"
 
-	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
 type projectService interface {
-	ProjectState(context.Context, int64) (api.State, error)
-	Receipt(context.Context, string, string, int64) (api.Receipt, error)
-	Publish(context.Context, string, string, int64, api.Publication) (api.Receipt, bool, error)
+	ProjectState(context.Context, int64) (archive.State, error)
+	Receipt(context.Context, string, string, int64) (archive.PublicationReceipt, error)
+	Publish(context.Context, string, string, int64, archive.ProjectPublication) (archive.PublicationReceipt, bool, error)
 }
 type catalogHTTP struct {
 	service projectService
@@ -46,7 +45,7 @@ func (h catalogHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, in
 func (h catalogHTTP) state(w http.ResponseWriter, r *http.Request, id int64, _ string) error {
 	state, err := h.service.ProjectState(r.Context(), id)
 	if err == nil {
-		WriteJSON(w, http.StatusOK, state)
+		WriteJSON(w, http.StatusOK, stateDTO(state))
 	}
 	return err
 }

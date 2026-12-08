@@ -24,11 +24,7 @@ var (
 	ErrPublicationAbsent   = errors.New("publication not found")
 )
 
-// IsUnavailable identifies a known dependency failure, including a failed outbound connection.
 func IsUnavailable(err error) bool {
-	if errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
 	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.Canceled)
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.Canceled))
 }

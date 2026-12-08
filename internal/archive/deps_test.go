@@ -36,42 +36,66 @@ func TestKernelImportRules(t *testing.T) {
 	}
 }
 
+const module = "github.com/goplus/rescratch/"
+
+func goList(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("go", append([]string{"list"}, args...)...)
+	cmd.Dir = "../.."
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list: %v: %s", err, out)
+	}
+	return string(out)
+}
+
 func TestArchiveImports(t *testing.T) {
 	for _, tc := range []struct {
 		pattern   string
 		forbidden []string
 	}{
 		{"./internal/archive", kernelImportRules},
-		{"./api/archive", []string{"github.com/goplus/rescratch/"}},
-		{"./api/...", []string{"github.com/goplus/rescratch/internal/", "database/sql"}},
+		{"./api/archivebase", []string{module}},
+		{"./internal/archive/http", []string{module + "internal/archive/postgres/", module + "internal/archive/blob/"}},
+		{"./internal/archive/postgres", []string{module + "internal/archive/http/", module + "internal/web/"}},
+		{"./cmd/rescratch-web", []string{module + "internal/archive/"}},
+		{"./internal/web/...", []string{module + "internal/archive/"}},
+		{"./internal/sync/...", []string{module + "internal/archive/"}},
+		{"./api/...", []string{module + "internal/", "database/sql"}},
 		{"./internal/archive/blob", []string{"database/sql"}},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
-			cmd := exec.Command("go", "list", "-deps", "-f", "{{if .DepOnly}}{{.ImportPath}}{{end}}", tc.pattern)
-			cmd.Dir = "../.."
-			output, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("go list: %v: %s", err, output)
-			}
-			for line := range strings.Lines(string(output)) {
-				pkg := strings.TrimSpace(line)
-				// The publication UUID implements driver.Valuer. Only its transitive
-				// dependency on the standard driver interfaces is allowed.
-				if tc.pattern == "./internal/archive" && pkg == "database/sql/driver" {
-					direct := exec.Command("go", "list", "-f", "{{range .Imports}}{{.}} {{end}}", tc.pattern)
-					direct.Dir = cmd.Dir
-					imports, err := direct.CombinedOutput()
-					if err != nil {
-						t.Fatalf("go list direct imports: %v: %s", err, imports)
-					}
-					if !slices.Contains(strings.Fields(string(imports)), pkg) {
-						continue
-					}
+			for line := range strings.Lines(goList(t, "-deps", "-f", "{{.ImportPath}} {{.Standard}}", tc.pattern)) {
+				fields := strings.Fields(line)
+				if len(fields) != 2 {
+					t.Fatalf("unexpected go list output: %s", line)
+				}
+				pkg := fields[0]
+				if tc.pattern == "./internal/archive" && fields[1] == "false" && pkg != module+"internal/archive" && pkg != module+"api/archivebase" {
+					t.Errorf("archive kernel depends on %s", pkg)
+				}
+				if tc.pattern == "./api/archivebase" && pkg == module+"api/archivebase" {
+					continue
 				}
 				if forbiddenImport(pkg, tc.forbidden) {
 					t.Errorf("%s imports %s", tc.pattern, pkg)
 				}
 			}
 		})
+	}
+}
+
+func TestPackageLayout(t *testing.T) {
+	allowed := strings.Fields(`
+	cmd/rescratch cmd/rescratch-archive cmd/rescratch-backfill cmd/rescratch-schedule cmd/rescratch-sync cmd/rescratch-web
+	api/archive api/archivebase api/sync api/web config migrations
+	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres
+	internal/integration/syncarchive internal/integration/webarchive internal/postgres internal/server
+	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http
+	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream`)
+	for _, pkg := range strings.Fields(goList(t, "./...")) {
+		if !slices.Contains(allowed, strings.TrimPrefix(pkg, module)) {
+			t.Errorf("unexpected package %s", pkg)
+		}
 	}
 }

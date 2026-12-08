@@ -11,7 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -34,7 +35,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 	newFile := registerSnapshotFixture(t, db, repo, "nested/replacement.txt")
 	binary := registerSnapshotFixture(t, db, repo, "raw.bin")
 	newFile.Path = oldFile.Path
-	firstRequest := SnapshotRequest{Mode: archiveapi.CommitModeMain, Files: []archiveapi.RepositoryFile{binary, oldFile}}
+	firstRequest := SnapshotRequest{Mode: archivebase.CommitModeMain, Files: []archive.File{binary, oldFile}}
 	first, created, err := store.Commit(ctx, repo, "op1", firstRequest)
 	if err != nil || !created || first.Ref == nil || *first.Ref != "refs/heads/main" || first.PreviousCommitID != nil {
 		t.Fatalf("first commit: %+v, created=%v, error=%v", first, created, err)
@@ -42,7 +43,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 
 	missing := newFile
 	missing.Size++
-	secondRequest := SnapshotRequest{Mode: archiveapi.CommitModeMain, ParentCommitID: &first.CommitID, Files: []archiveapi.RepositoryFile{missing}}
+	secondRequest := SnapshotRequest{Mode: archivebase.CommitModeMain, ParentCommitID: &first.CommitID, Files: []archive.File{missing}}
 	if _, _, err := store.Commit(ctx, repo, "op2", secondRequest); !errors.Is(err, ErrObjectRequired) {
 		t.Fatalf("wrong object size: %v", err)
 	}
@@ -65,17 +66,17 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		commitID string
-		want     []archiveapi.RepositoryFile
+		want     []archive.File
 	}{
-		{first.CommitID, []archiveapi.RepositoryFile{oldFile, binary}},
-		{second.CommitID, []archiveapi.RepositoryFile{newFile}},
+		{first.CommitID, []archive.File{oldFile, binary}},
+		{second.CommitID, []archive.File{newFile}},
 	} {
 		files, err := store.ListFiles(ctx, repo, tc.commitID)
 		if err != nil || !slices.Equal(files, tc.want) {
 			t.Fatalf("commit %s files=%v, want %v, error=%v", tc.commitID, files, tc.want, err)
 		}
 	}
-	firstRequest.Files = []archiveapi.RepositoryFile{oldFile, binary}
+	firstRequest.Files = []archive.File{oldFile, binary}
 	replay, created, err := store.Commit(ctx, repo, "op1", firstRequest)
 	if err != nil || created || replay.CommitID != first.CommitID || replay.TreeDigest != first.TreeDigest ||
 		replay.Ref == nil || *replay.Ref != *first.Ref || replay.PreviousCommitID != nil {
@@ -90,7 +91,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 		t.Fatalf("stale CAS: %+v, error=%v", conflict, err)
 	}
 
-	detachedRequest := SnapshotRequest{Mode: archiveapi.CommitModeDetached, ParentCommitID: &first.CommitID, Files: firstRequest.Files}
+	detachedRequest := SnapshotRequest{Mode: archivebase.CommitModeDetached, ParentCommitID: &first.CommitID, Files: firstRequest.Files}
 	detached, created, err := store.Commit(ctx, repo, "detached", detachedRequest)
 	if err != nil || !created || detached.CommitID == first.CommitID || detached.TreeDigest != first.TreeDigest ||
 		detached.Ref != nil || detached.PreviousCommitID != nil {
@@ -112,7 +113,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 		t.Fatalf("cross-repo object: %v", err)
 	}
 
-	concurrentRequest := SnapshotRequest{Mode: archiveapi.CommitModeMain, ParentCommitID: &second.CommitID, Files: []archiveapi.RepositoryFile{}}
+	concurrentRequest := SnapshotRequest{Mode: archivebase.CommitModeMain, ParentCommitID: &second.CommitID, Files: []archive.File{}}
 	results := make(chan error, 2)
 	var workers sync.WaitGroup
 	for _, operation := range []string{"concurrent-1", "concurrent-2"} {
@@ -144,7 +145,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 	}
 }
 
-func registerSnapshotFixture(t *testing.T, db *sql.DB, repo, path string) archiveapi.RepositoryFile {
+func registerSnapshotFixture(t *testing.T, db *sql.DB, repo, path string) archive.File {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("../../../testdata/m1/storage", path))
 	if err != nil {
@@ -161,7 +162,7 @@ SELECT $3, $1, blob_id FROM inserted`, digest, len(raw), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return archiveapi.RepositoryFile{Path: path, SHA256: digest, Size: int64(len(raw))}
+	return archive.File{Path: path, SHA256: digest, Size: int64(len(raw))}
 }
 
 func newSnapshotTestDB(t *testing.T) *sql.DB {

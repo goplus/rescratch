@@ -20,6 +20,7 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	repositorytest "github.com/goplus/rescratch/api/archive/testdata"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	"github.com/goplus/rescratch/internal/archive/postgres"
@@ -282,7 +283,7 @@ func TestLocalStorageHTTP(t *testing.T) {
 	send("PUT", "source", nil, 201)
 	send("PUT", "target", nil, 201)
 	upload("source", binary.SHA256, md5Digest, binaryBytes, 201)
-	check := jsonBody(map[string][]archiveapi.ObjectQuery{"objects": {{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}}})
+	check := jsonBody(map[string][]archiveapi.ObjectQuery{"objects": {{Algorithm: archivebase.HashAlgorithmMD5, Digest: md5Digest}}})
 	missing := request(restricted, "POST", "target/objects/check", token, "application/json", "", check, 200)
 	if !strings.Contains(missing.Body.String(), `"available":[]`) || strings.Contains(missing.Body.String(), binary.SHA256) {
 		t.Fatalf("private candidate was disclosed: %s", missing.Body)
@@ -303,8 +304,8 @@ func TestLocalStorageHTTP(t *testing.T) {
 	if err := os.Remove(physical); err != nil {
 		t.Fatal(err)
 	}
-	missingQuery := archiveapi.ObjectQuery{Algorithm: archiveapi.HashAlgorithmSHA256, Digest: oldFile.SHA256}
-	availableQuery := archiveapi.ObjectQuery{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}
+	missingQuery := archiveapi.ObjectQuery{Algorithm: archivebase.HashAlgorithmSHA256, Digest: oldFile.SHA256}
+	availableQuery := archiveapi.ObjectQuery{Algorithm: archivebase.HashAlgorithmMD5, Digest: md5Digest}
 	batch := jsonBody(map[string][]archiveapi.ObjectQuery{"objects": {missingQuery, availableQuery}})
 	checkBatch := func(wantAvailable, wantMissing int) {
 		t.Helper()

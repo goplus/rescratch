@@ -1,4 +1,4 @@
--- 由迁移账号执行。服务使用两个新建的普通 LOGIN 账号，表所有权保留给迁移账号。
+-- 由迁移账号执行。服务使用各自的普通 LOGIN 账号，表所有权保留给迁移账号。
 GRANT USAGE ON SCHEMA sync TO rescratch_sync;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA sync TO rescratch_sync;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA sync TO rescratch_sync;
@@ -8,9 +8,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     mirror.projects, mirror.assets, mirror.project_versions, mirror.project_version_assets,
     mirror.observations, mirror.version_history, mirror.project_attribute_history,
     mirror.project_metric_history, mirror.raw_metadata_snapshots, mirror.catalog_publication_operations,
-    mirror.repositories, mirror.repository_commits, mirror.repository_objects, mirror.blobs,
+    mirror.repositories, mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs,
     mirror.blob_digests TO rescratch_git;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO rescratch_git;
+
+-- Web 通过 archive HTTP 下载字节，通过 Sync HTTP 查询轮次。
+GRANT USAGE ON SCHEMA mirror TO rescratch_web;
+GRANT SELECT ON
+    mirror.projects, mirror.assets, mirror.project_versions, mirror.project_version_assets,
+    mirror.observations, mirror.version_history, mirror.project_attribute_history,
+    mirror.project_metric_history, mirror.raw_metadata_snapshots,
+    mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs TO rescratch_web;
 
 -- 已有库可能给 PUBLIC 或账号继承的角色授权。部署时发现越权应回滚整份授权。
 DO $$
@@ -28,5 +36,19 @@ BEGIN
     LIMIT 1;
     IF FOUND THEN
         RAISE EXCEPTION 'unexpected access for % on %.%; check existing grants', unexpected.rolname, unexpected.nspname, unexpected.relname;
+    END IF;
+    SELECT n.nspname, c.relname INTO unexpected
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('mirror', 'sync') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND (has_table_privilege('rescratch_web', c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+        OR has_any_column_privilege('rescratch_web', c.oid, 'INSERT, UPDATE, REFERENCES')
+        OR ((n.nspname = 'sync' OR c.relname NOT IN (
+            'projects', 'assets', 'project_versions', 'project_version_assets', 'observations',
+            'version_history', 'project_attribute_history', 'project_metric_history', 'raw_metadata_snapshots',
+            'repository_commits', 'commit_file_paths', 'repository_objects', 'blobs'))
+          AND has_any_column_privilege('rescratch_web', c.oid, 'SELECT')))
+    LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'unexpected access for rescratch_web on %.%; check existing grants', unexpected.nspname, unexpected.relname;
     END IF;
 END $$;

@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
+	"github.com/goplus/rescratch/internal/archive"
 )
 
 func TestRepositoryTransactionUsesCallerSnapshot(t *testing.T) {
@@ -37,7 +38,7 @@ func TestRepositoryTransactionUsesCallerSnapshot(t *testing.T) {
 		t.Fatalf("unregistered MD5: %v", err)
 	}
 	verified, err := objects.VerifiedObjectsByID(ctx, tx, repo, []int64{id, -1})
-	if err != nil || len(verified) != 1 || verified[id] != (archiveapi.Object{SHA256: file.SHA256, Size: file.Size}) {
+	if err != nil || len(verified) != 1 || verified[id] != (archive.Object{SHA256: file.SHA256, Size: file.Size}) {
 		t.Fatalf("verified objects = %v, %v", verified, err)
 	}
 	foreign, err := objects.VerifiedObjectsByID(ctx, tx, "other", []int64{id})
@@ -45,7 +46,7 @@ func TestRepositoryTransactionUsesCallerSnapshot(t *testing.T) {
 		t.Fatalf("another repository can see objects: %v, %v", foreign, err)
 	}
 
-	request := SnapshotRequest{Mode: archiveapi.CommitModeMain, Files: []archiveapi.RepositoryFile{file}}
+	request := SnapshotRequest{Mode: archivebase.CommitModeMain, Files: []archive.File{file}}
 	receipt, created, err := objects.CommitInTx(ctx, tx, repo, "op1", request)
 	if err != nil || !created {
 		t.Fatalf("create snapshot: created=%v, err=%v", created, err)
