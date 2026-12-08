@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/api/repository"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 

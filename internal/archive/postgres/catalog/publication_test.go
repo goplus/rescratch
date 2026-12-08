@@ -20,7 +20,8 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
+	"github.com/goplus/rescratch/internal/archive/blob"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/lib/pq"
 )
@@ -107,7 +108,7 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := t.Context()
 	snapshots := storage.NewSnapshots(db)
-	objects, err := storage.OpenLocalObjects(snapshots, t.TempDir())
+	objects, err := openLocalObjects(snapshots, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +234,7 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 
 func TestNonSourcePublicationRetries(t *testing.T) {
 	db := testpostgres.New(t, "../../../../migrations")
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	objects, err := openLocalObjects(storage.NewSnapshots(db), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +298,7 @@ func TestPublicationRollbackAtCatalogWrites(t *testing.T) {
 	ctx := t.Context()
 	db := testpostgres.New(t, "../../../../migrations")
 	snapshots := storage.NewSnapshots(db)
-	objects, err := storage.OpenLocalObjects(snapshots, t.TempDir())
+	objects, err := openLocalObjects(snapshots, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +362,7 @@ func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 	db := testpostgres.New(t, "../../../../migrations")
 	snapshots := storage.NewSnapshots(db)
 	dir := t.TempDir()
-	objects, err := storage.OpenLocalObjects(snapshots, dir)
+	objects, err := openLocalObjects(snapshots, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +438,7 @@ func TestLatePartialObservationUpdatesVersionFirstSeen(t *testing.T) {
 	ctx := t.Context()
 	db := testpostgres.New(t, "../../../../migrations")
 	snapshots := storage.NewSnapshots(db)
-	objects, err := storage.OpenLocalObjects(snapshots, t.TempDir())
+	objects, err := openLocalObjects(snapshots, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,4 +501,12 @@ func TestWriteObservationRequiresTransaction(t *testing.T) {
 	if err == nil {
 		t.Fatal("unscoped observation write succeeded")
 	}
+}
+
+func openLocalObjects(snapshots *storage.Snapshots, dir string) (*storage.Objects, error) {
+	backend, err := blob.OpenLocal(dir)
+	if err != nil {
+		return nil, err
+	}
+	return storage.NewObjects(snapshots, backend), nil
 }

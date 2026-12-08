@@ -1,5 +1,7 @@
 package storage
 
+// TODO(P2): HTTP 装配迁移到 archive 适配器后，删除这个转发入口。
+
 import (
 	"database/sql"
 

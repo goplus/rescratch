@@ -11,7 +11,7 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 )
 
 // Only the snapshot operations should be reached by the publication decision.

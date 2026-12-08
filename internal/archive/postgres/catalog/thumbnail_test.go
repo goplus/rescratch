@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/goplus/rescratch/api/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -37,7 +37,7 @@ func webpThumbnail(width, height int) []byte {
 func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
 	db := testpostgres.New(t, "../../../../migrations")
 	snapshots := storage.NewSnapshots(db)
-	objects, err := storage.OpenLocalObjects(snapshots, t.TempDir())
+	objects, err := openLocalObjects(snapshots, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
