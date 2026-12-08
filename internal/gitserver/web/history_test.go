@@ -123,24 +123,34 @@ func (s *historyTestReader) GetThumbnail(_ context.Context, id int64, historyID 
 }
 
 type blobTestReader struct {
-	data   map[int64][]byte
-	opened []int64
-	err    error
+	data         map[string][]byte
+	declaredSize int64
+	opened       []string
+	err          error
 }
 
-func (b *blobTestReader) OpenBlob(ctx context.Context, id int64) (io.ReadCloser, error) {
+func testDigest(data []byte) string {
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
+func (b *blobTestReader) OpenObject(ctx context.Context, repo, id string) (io.ReadCloser, int64, error) {
 	b.opened = append(b.opened, id)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if b.err != nil {
-		return nil, b.err
+		return nil, 0, b.err
 	}
 	data, ok := b.data[id]
-	if !ok {
-		return nil, ErrArchivedObjectLost
+	if !ok || repo != "scratch-100" {
+		return nil, 0, ErrArchivedObjectLost
 	}
-	return io.NopCloser(bytes.NewReader(data)), nil
+	size := int64(len(data))
+	if b.declaredSize != 0 {
+		size = b.declaredSize
+	}
+	return io.NopCloser(bytes.NewReader(data)), size, nil
 }
 
 func historyFixture(t *testing.T) (*historyTestReader, *blobTestReader) {
@@ -162,12 +172,12 @@ func historyFixture(t *testing.T) (*historyTestReader, *blobTestReader) {
 	}, snapshot: testVersionSnapshot{Detail: api.ProjectVersionDetailResponse{ProjectID: 100,
 		Version: api.ProjectVersionResponse{VersionID: hash, Format: "scratch3_json", ByteSize: int64(len(raw)), FirstObservedAt: at, AssetCount: 1, Complete: true},
 		Assets:  []api.VersionAssetResponse{{MD5Ext: name, Status: "ok"}}, MissingAssets: []api.MissingAssetResponse{}},
-		Source: &FileReference{BlobID: 1, ByteSize: int64(len(raw)), VerificationStatus: "verified"},
-		Files:  map[string]FileReference{name: {BlobID: 2, ByteSize: int64(len(svg)), VerificationStatus: "verified"}},
+		Source: &FileReference{RepoID: "scratch-100", SHA256: hash, ByteSize: int64(len(raw)), VerificationStatus: "verified"},
+		Files:  map[string]FileReference{name: {RepoID: "scratch-100", SHA256: testDigest(svg), ByteSize: int64(len(svg)), VerificationStatus: "verified"}},
 	}}
 	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 16)...)
-	reader.thumbnailRef = FileReference{BlobID: 3, ByteSize: int64(len(png)), VerificationStatus: "verified"}
-	return reader, &blobTestReader{data: map[int64][]byte{1: raw, 2: svg, 3: png}}
+	reader.thumbnailRef = FileReference{RepoID: "scratch-100", SHA256: testDigest(png), ByteSize: int64(len(png)), VerificationStatus: "verified"}
+	return reader, &blobTestReader{data: map[string][]byte{hash: raw, testDigest(svg): svg, testDigest(png): png}}
 }
 
 func TestHistoryHTTPPaginationAndValidation(t *testing.T) {
@@ -229,7 +239,7 @@ func TestArchiveRawAndAssetHTTP(t *testing.T) {
 	base := "/api/v1/projects/100/versions/" + version
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", base+"/raw", nil))
-	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), blobs.data[1]) || w.Header().Get("ETag") != `"`+version+`"` || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") {
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), blobs.data[reader.snapshot.Source.SHA256]) || w.Header().Get("ETag") != `"`+version+`"` || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") {
 		t.Fatalf("raw bytes or headers changed: %d %v", w.Code, w.Header())
 	}
 	for _, tag := range []string{`"` + version + `"`, `W/"` + version + `"`, `"other", "` + version + `"`, "*"} {
@@ -245,7 +255,7 @@ func TestArchiveRawAndAssetHTTP(t *testing.T) {
 	name := reader.snapshot.Detail.Assets[0].MD5Ext
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", base+"/assets/"+name, nil))
-	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), blobs.data[2]) || w.Header().Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), blobs.data[reader.snapshot.Files[name].SHA256]) || w.Header().Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
 		t.Fatal("SVG download or CSP is incorrect")
 	}
 	before := len(blobs.opened)
@@ -285,8 +295,8 @@ func TestIndependentContentHandler(t *testing.T) {
 			t.Fatalf("unsafe SVG accepted: %s", svg)
 		}
 	}
-	reader.thumbnailRef = FileReference{BlobID: 4, ByteSize: 13, VerificationStatus: "verified"}
-	blobs.data[4] = []byte("<html></html>")
+	reader.thumbnailRef = FileReference{RepoID: "scratch-100", SHA256: testDigest([]byte("<html></html>")), ByteSize: 13, VerificationStatus: "verified"}
+	blobs.data[reader.thumbnailRef.SHA256] = []byte("<html></html>")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/projects/100/thumbnail", nil))
 	if w.Code != 200 || w.Header().Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") {
@@ -297,7 +307,8 @@ func TestIndependentContentHandler(t *testing.T) {
 func TestArchiveUsesPinnedObjectAndAbortsTruncation(t *testing.T) {
 	reader, blobs := historyFixture(t)
 	data := bytes.Repeat([]byte("x"), 1024)
-	blobs.data[1] = data
+	blobs.data[reader.snapshot.Source.SHA256] = data
+	blobs.declaredSize = 2048
 	reader.snapshot.Source.ByteSize = 2048
 	reader.snapshot.Detail.Version.ByteSize = 2048
 	h, _ := NewHandler(reader, false, WithBlobReader(blobs))
@@ -305,7 +316,7 @@ func TestArchiveUsesPinnedObjectAndAbortsTruncation(t *testing.T) {
 		if v := recover(); v != http.ErrAbortHandler {
 			t.Fatalf("truncated stream must abort, got %v", v)
 		}
-		if len(blobs.opened) != 1 || blobs.opened[0] != 1 {
+		if len(blobs.opened) != 1 || blobs.opened[0] != reader.snapshot.Source.SHA256 {
 			t.Fatal("download must stay on the pinned object")
 		}
 	}()

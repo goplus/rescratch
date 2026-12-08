@@ -12,7 +12,7 @@ type ProjectAttributeHistory struct {
 	Title               *string    // 该区间的标题。
 	Description         *string    // 该区间的作品介绍。
 	Instructions        *string    // 该区间的操作说明。
-	ThumbnailBlobID     *int64     // 该区间的缩略图 blob。
+	ThumbnailSHA256     *string    // 该区间的缩略图摘要。
 	MetadataHash        string     // 去除 token、stats 后的属性 hash。
 	SourceObservationID int64      // 触发本区间的观察。
 }
@@ -37,7 +37,6 @@ type ProjectMetricHistory struct {
 type RawMetadataSnapshot struct {
 	ProjectID           int64     // 所属项目 ID。
 	ObservedAt          time.Time // 元数据快照观察时间。
-	BlobID              int64     // 关联 raw_metadata 类型 blob。
 	MetadataHash        string    // 脱敏元数据的规范化 hash。
 	SourceObservationID int64     // 触发本快照的观察，唯一引用。
 }

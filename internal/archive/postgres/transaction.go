@@ -31,12 +31,16 @@ func (*Objects) ApplyInTx(ctx context.Context, tx *sql.Tx, repo string, d archiv
 }
 
 // VerifiedObjectID 核对当前仓库的对象摘要、长度和可选的 MD5，返回可关联的对象编号。
-func (*Objects) VerifiedObjectID(ctx context.Context, tx *sql.Tx, repoID, digest string, size int64, md5 string) (int64, error) {
+func (s *Objects) VerifiedObjectID(ctx context.Context, tx *sql.Tx, repoID, digest string, size int64, md5 string) (int64, error) {
 	if !archive.ValidIdentifier(repoID) || !sha256Pattern.MatchString(digest) || size < 0 || (md5 != "" && !archive.ValidMD5(md5)) {
 		return 0, ErrInvalidArgument
 	}
+	var db rowReader = s.snapshots.db
+	if tx != nil {
+		db = tx
+	}
 	var id int64
-	err := tx.QueryRowContext(ctx, `
+	err := db.QueryRowContext(ctx, `
 SELECT b.blob_id FROM mirror.repository_objects r JOIN mirror.blobs b USING (blob_id)
 WHERE r.repo_id = $1 AND r.sha256 = $2 AND b.byte_size = $3
   AND b.verification_status = 'verified' AND b.storage_encoding = 'identity'

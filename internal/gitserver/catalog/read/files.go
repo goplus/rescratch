@@ -7,101 +7,92 @@ import (
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
-// 完整 hash 使用主键条件；前缀最多取两项，只为区分唯一和冲突。
+// The exact hash uses the primary key. Two rows suffice to detect an ambiguous prefix.
 const fileVersionCTE = `WITH matches AS (
- SELECT project_id,version_id,format,byte_size,repo_id,commit_id,project_blob_id,first_seen_at,
- asset_count,missing_asset_count,complete FROM mirror.project_versions
- WHERE project_id=$1 AND (version_id=$2 OR (length($2)<64 AND left(version_id,length($2))=$2))
+ SELECT project_id,version_id,format,byte_size,repo_id,commit_id,first_seen_at,asset_count,missing_asset_count,complete
+ FROM mirror.project_versions WHERE project_id=$1 AND (version_id=$2 OR (length($2)<64 AND left(version_id,length($2))=$2))
  ORDER BY version_id LIMIT 2), selected AS (SELECT * FROM matches LIMIT 1)
 `
 
+// Without historyId, a download only needs the version and its repository mapping.
+// In particular it must not depend on observation or export metadata.
 const sourceReferenceSQL = fileVersionCTE + `
  SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),(SELECT count(*) FROM matches),
  (SELECT jsonb_build_object('versionId',v.version_id,'format',v.format,'byteSize',v.byte_size,
- 'file',jsonb_build_object('blobId',v.project_blob_id)) FROM selected v)`
+ 'file',jsonb_build_object('repo',v.repo_id,'commit',v.commit_id,'sha256',r.sha256,'byteSize',b.byte_size,'verificationStatus',b.verification_status))
+ FROM selected v LEFT JOIN mirror.repository_objects r ON r.repo_id=v.repo_id AND r.sha256=v.version_id
+ LEFT JOIN mirror.blobs b USING(blob_id))`
 
 func (s *Reader) GetVersionSource(ctx context.Context, id int64, prefix string, historyID int64) (SourceReference, error) {
-	v, err := s.snapshot(ctx, id, prefix, historyID)
-	if err != nil {
-		return SourceReference{}, err
-	}
-	if v != nil {
-		var ref FileReference
-		if v.Commit != "" {
-			ref, err = v.file(scratch.SourcePath(v.Format))
-		} else {
-			ref, err = s.blob(ctx, v.SourceBlobID)
+	if historyID != 0 {
+		v, err := s.snapshot(ctx, id, prefix, historyID, false)
+		if err != nil {
+			return SourceReference{}, err
 		}
+		ref, err := v.file(scratch.SourcePath(v.Format))
 		if err != nil {
 			return SourceReference{}, err
 		}
 		return SourceReference{VersionID: v.Version, Format: v.Format, ByteSize: v.Size, File: &ref}, nil
 	}
-	var exists bool
-	var count int64
-	var raw []byte
-	if err := s.db.QueryRowContext(ctx, sourceReferenceSQL, id, prefix).Scan(&exists, &count, &raw); err != nil {
-		return SourceReference{}, err
-	}
-	if err := versionLookupError(exists, count); err != nil {
-		return SourceReference{}, err
-	}
 	var source SourceReference
-	err = json.Unmarshal(raw, &source)
-	if err == nil && source.File != nil {
-		ref, e := s.blob(ctx, source.File.BlobID)
-		return SourceReference{VersionID: source.VersionID, Format: source.Format, ByteSize: source.ByteSize, File: &ref}, e
+	if err := s.versionFile(ctx, sourceReferenceSQL, &source, id, prefix); err != nil {
+		return source, err
 	}
-	return source, err
+	if source.File == nil || source.File.SHA256 == "" {
+		return SourceReference{}, ErrArchivedObjectLost
+	}
+	source.File.Path = scratch.SourcePath(source.Format)
+	return source, nil
 }
 
 const assetReferenceSQL = fileVersionCTE + `
  SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1),(SELECT count(*) FROM matches),
- (SELECT va.status FROM selected v JOIN mirror.project_version_assets va
- ON va.project_id=$1 AND va.version_id=v.version_id AND va.md5ext=$3),
- (SELECT a.blob_id
- FROM selected v JOIN mirror.project_version_assets va
- ON va.project_id=$1 AND va.version_id=v.version_id AND va.md5ext=$3
- JOIN mirror.assets a ON a.md5ext=va.md5ext)`
+ (SELECT jsonb_build_object('repo',v.repo_id,'commit',v.commit_id,'path',$3::text,'sha256',r.sha256,
+ 'byteSize',b.byte_size,'verificationStatus',b.verification_status)
+ FROM selected v JOIN mirror.repository_commits c USING(repo_id,commit_id)
+ CROSS JOIN LATERAL jsonb_array_elements(c.files) f
+ LEFT JOIN mirror.repository_objects r ON r.repo_id=v.repo_id AND r.sha256=f->>'sha256'
+ LEFT JOIN mirror.blobs b USING(blob_id) WHERE f->>'path'=$3)`
 
-func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, md5ext string, historyID int64) (FileReference, error) {
-	v, err := s.snapshot(ctx, id, prefix, historyID)
-	if err != nil {
-		return FileReference{}, err
-	}
-	if v != nil {
-		if v.Commit != "" {
-			return v.file(md5ext)
+func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name string, historyID int64) (FileReference, error) {
+	if historyID != 0 {
+		v, err := s.snapshot(ctx, id, prefix, historyID, false)
+		if err != nil {
+			return FileReference{}, err
 		}
-		if v.legacyMissing == nil {
+		if v.UnknownFiles {
 			return FileReference{}, ErrHistorySnapshotUnavailable
 		}
-		prefix = v.Version
+		return v.file(name)
 	}
-	var exists bool
-	var count int64
-	var status *string
-	var blob *int64
-	if err := s.db.QueryRowContext(ctx, assetReferenceSQL, id, prefix, md5ext).Scan(&exists, &count, &status, &blob); err != nil {
+	var ref *FileReference
+	if err := s.versionFile(ctx, assetReferenceSQL, &ref, id, prefix, name); err != nil {
 		return FileReference{}, err
 	}
-	if err := versionLookupError(exists, count); err != nil {
-		return FileReference{}, err
-	}
-	if status == nil {
+	if ref == nil {
 		return FileReference{}, ErrAssetNotFound
 	}
-	switch v.legacyAssetStatus(md5ext, *status) {
-	case "missing", "bad_hash", "lost":
-		return FileReference{}, ErrAssetNotFound
-	case "ok":
-	default:
-		return FileReference{}, ErrStorageUnavailable
-	}
-	if blob == nil {
+	if ref.SHA256 == "" {
 		return FileReference{}, ErrArchivedObjectLost
 	}
-	return s.blob(ctx, *blob)
+	return *ref, nil
+}
+
+func (s *Reader) versionFile(ctx context.Context, query string, target any, args ...any) error {
+	var exists bool
+	var count int64
+	var raw []byte
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&exists, &count, &raw); err != nil {
+		return err
+	}
+	if err := versionLookupError(exists, count); err != nil {
+		return err
+	}
+	if raw == nil {
+		return nil
+	}
+	return json.Unmarshal(raw, target)
 }
 
 func versionLookupError(exists bool, count int64) error {
@@ -115,16 +106,4 @@ func versionLookupError(exists bool, count int64) error {
 		return ErrVersionNotFound
 	}
 	return nil
-}
-
-func (s *Reader) blob(ctx context.Context, id int64) (FileReference, error) {
-	found, err := s.storage.Describe(ctx, []int64{id})
-	if err != nil {
-		return FileReference{}, err
-	}
-	b, ok := found[id]
-	if !ok {
-		return FileReference{}, ErrArchivedObjectLost
-	}
-	return FileReference{BlobID: id, ByteSize: b.Size, VerificationStatus: b.Status, HashAlgorithm: b.Algorithm, ContentHash: b.Digest}, nil
 }

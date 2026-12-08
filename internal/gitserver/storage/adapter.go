@@ -11,8 +11,6 @@ import (
 type Objects = postgres.Objects
 type Snapshots = postgres.Snapshots
 type SnapshotRequest = postgres.SnapshotRequest
-type ReadIndex = postgres.ReadIndex
-type BlobInfo = postgres.BlobInfo
 
 var ErrRepoNotFound = postgres.ErrRepoNotFound
 
@@ -34,5 +32,3 @@ func OpenKodoObjects(s *Snapshots, cfg KodoConfig, ak, sk string) (*Objects, err
 	}
 	return postgres.NewObjects(s, b), nil
 }
-
-func NewReadIndex(db postgres.IndexDB) *ReadIndex { return postgres.NewReadIndex(db) }

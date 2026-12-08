@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 	api "github.com/goplus/rescratch/api/web"
 )
 
-func exportFixture() (Plan, map[int64][]byte) {
+func exportFixture() (Plan, map[string][]byte) {
 	source := []byte("{ \n \"targets\": [] }\n")
 	asset := []byte("asset bytes")
 	meta := []byte(`{"id":100,"title":"archived"}`)
@@ -27,10 +28,10 @@ func exportFixture() (Plan, map[int64][]byte) {
 	name := hex.EncodeToString(md[:]) + ".svg"
 	return Plan{Manifest: api.ExportManifest{LayoutVersion: 1, ProjectID: 100, VersionID: hex.EncodeToString(hash[:]), Format: "scratch3_json", FirstObservedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), Assets: []string{name}, MissingAssets: []api.MissingAssetResponse{}},
 		Files: []File{
-			{Path: "project.json", HashAlgorithm: "sha256", ContentHash: hex.EncodeToString(hash[:]), ByteSize: int64(len(source)), BlobID: 1, VerificationStatus: "verified"},
-			{Path: name, HashAlgorithm: "md5", ContentHash: hex.EncodeToString(md[:]), ByteSize: int64(len(asset)), BlobID: 2, VerificationStatus: "verified"},
-			{Path: "source/project.json", HashAlgorithm: "sha256", ContentHash: hex.EncodeToString(mh[:]), ByteSize: int64(len(meta)), BlobID: 3, VerificationStatus: "verified"},
-		}}, map[int64][]byte{1: source, 2: asset, 3: meta}
+			{Path: "project.json", HashAlgorithm: "sha256", ContentHash: hex.EncodeToString(hash[:]), ByteSize: int64(len(source)), RepoID: "scratch-100", SHA256: hex.EncodeToString(hash[:]), VerificationStatus: "verified"},
+			{Path: name, HashAlgorithm: "md5", ContentHash: hex.EncodeToString(md[:]), ByteSize: int64(len(asset)), RepoID: "scratch-100", SHA256: fmt.Sprintf("%x", sha256.Sum256(asset)), VerificationStatus: "verified"},
+			{Path: "source/project.json", HashAlgorithm: "sha256", ContentHash: hex.EncodeToString(mh[:]), ByteSize: int64(len(meta)), RepoID: "scratch-100", SHA256: hex.EncodeToString(mh[:]), VerificationStatus: "verified"},
+		}}, map[string][]byte{hex.EncodeToString(hash[:]): source, fmt.Sprintf("%x", sha256.Sum256(asset)): asset, hex.EncodeToString(mh[:]): meta}
 }
 
 func TestDeterministicArchiveAndManifest(t *testing.T) {
@@ -41,7 +42,7 @@ func TestDeterministicArchiveAndManifest(t *testing.T) {
 	}
 	var first, second bytes.Buffer
 	open := func(_ context.Context, f File) (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(data[f.BlobID])), nil
+		return io.NopCloser(bytes.NewReader(data[f.SHA256])), nil
 	}
 	if err := a.Write(context.Background(), &first, open); err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func TestDeterministicArchiveAndManifest(t *testing.T) {
 		}
 		got[entry.Name] = payload
 	}
-	if len(got) != 4 || !bytes.Equal(got["project.json"], data[1]) || !bytes.Equal(got["source/project.json"], data[3]) {
+	if len(got) != 4 || !bytes.Equal(got["project.json"], data[plan.Manifest.VersionID]) || !bytes.Equal(got["source/project.json"], data[plan.Files[0].SHA256]) {
 		t.Fatal("ZIP did not preserve raw bytes/layout")
 	}
 	var manifest api.ExportManifest
@@ -93,10 +94,10 @@ func TestDeterministicArchiveAndManifest(t *testing.T) {
 		t.Fatal("manifest fields lost")
 	}
 	// 物理引用变化但字节身份不变，弱 ETag 应保持稳定。
-	plan.Files[0].BlobID = 300
+	plan.Files[0].RepoID = "other"
 	c, err := Prepare(plan)
 	if err != nil || c.ETag() != a.ETag() {
-		t.Fatal("ETag must use content identity instead of local blob IDs")
+		t.Fatal("ETag must use content identity instead of repository location")
 	}
 }
 
@@ -155,7 +156,7 @@ func TestRejectUnknownFormatAndUnboundAssetDigest(t *testing.T) {
 		}
 	}
 	plan, data := exportFixture()
-	digest := sha256.Sum256(data[2])
+	digest := sha256.Sum256(data[plan.Files[1].SHA256])
 	plan.Files[1].HashAlgorithm = "sha256"
 	plan.Files[1].ContentHash = hex.EncodeToString(digest[:])
 	if _, err := Prepare(plan); err == nil {
@@ -192,17 +193,19 @@ func TestMetadataRedactionBeforeWritingEntry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			plan, data := exportFixture()
 			payload := []byte(tc.metadata)
-			data[3] = payload
+
 			digest := sha256.Sum256(payload)
 			plan.Files[2].ByteSize = int64(len(payload))
 			plan.Files[2].ContentHash = hex.EncodeToString(digest[:])
+			plan.Files[2].SHA256 = plan.Files[2].ContentHash
+			data[plan.Files[2].SHA256] = payload
 			a, err := Prepare(plan)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var out bytes.Buffer
 			err = a.Write(context.Background(), &out, func(_ context.Context, f File) (io.ReadCloser, error) {
-				return io.NopCloser(bytes.NewReader(data[f.BlobID])), nil
+				return io.NopCloser(bytes.NewReader(data[f.SHA256])), nil
 			})
 			if tc.valid {
 				if err != nil {
@@ -255,7 +258,7 @@ func TestArchiveReportsFinalFlushFailure(t *testing.T) {
 	}
 	failure := errors.New("download write failed")
 	err = a.Write(t.Context(), failingArchiveWriter{err: failure}, func(_ context.Context, f File) (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(data[f.BlobID])), nil
+		return io.NopCloser(bytes.NewReader(data[f.SHA256])), nil
 	})
 	if !errors.Is(err, failure) {
 		t.Fatalf("buffered output swallowed the final write failure: %v", err)
@@ -283,7 +286,7 @@ func TestFailureLeavesNoCompleteZIP(t *testing.T) {
 				cancel()
 			}
 			err = a.Write(ctx, &out, func(_ context.Context, f File) (io.ReadCloser, error) {
-				payload := data[f.BlobID]
+				payload := data[f.SHA256]
 				switch kind {
 				case "lost":
 					return nil, errors.New("lost")
@@ -326,7 +329,7 @@ func TestSourceFormatLayouts(t *testing.T) {
 			}
 			var out bytes.Buffer
 			if err := a.Write(context.Background(), &out, func(_ context.Context, f File) (io.ReadCloser, error) {
-				return io.NopCloser(bytes.NewReader(data[f.BlobID])), nil
+				return io.NopCloser(bytes.NewReader(data[f.SHA256])), nil
 			}); err != nil {
 				t.Fatal(err)
 			}

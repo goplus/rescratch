@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,13 +87,21 @@ func TestExportColumnPrivilegesAndReadiness(t *testing.T) {
  VALUES('project','sha256',$1,'project/'||$1,$2,now(),now()) RETURNING blob_id`, hash, len(source)).Scan(&blobID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.projects
- (project_id,status_since,first_seen_at,last_observed_at) VALUES(1000,now(),now(),now());`); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.repositories(repo_id) VALUES('scratch-1000');
+ INSERT INTO mirror.projects
+ (project_id,status_since,first_seen_at,last_observed_at,repo_id) VALUES(1000,now(),now(),now(),'scratch-1000');`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO mirror.repository_objects VALUES('scratch-1000',$1,$2)`, hash, blobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO mirror.repository_commits(repo_id,commit_id,operation_id,mode,tree_digest,files)
+ VALUES('scratch-1000','first','first','detached',$1,jsonb_build_array(jsonb_build_object('path','project.json','sha256',$1::text,'size',$2::bigint)))`, hash, len(source)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.project_versions
- (project_id,version_id,format,byte_size,project_blob_id,first_seen_at,complete)
- VALUES(1000,$1,'scratch3_json',$2,$3,now(),true)`, hash, len(source), blobID); err != nil {
+ (project_id,version_id,format,byte_size,project_blob_id,first_seen_at,complete,repo_id,commit_id)
+ VALUES(1000,$1,'scratch3_json',$2,$3,now(),true,'scratch-1000','first')`, hash, len(source), blobID); err != nil {
 		t.Fatal(err)
 	}
 	role := pq.QuoteIdentifier("export_reader_" + strings.ReplaceAll(uuid.NewString(), "-", ""))
@@ -117,11 +126,11 @@ func TestExportColumnPrivilegesAndReadiness(t *testing.T) {
 	if _, err := pack.Prepare(plan); err != nil {
 		t.Fatal(err)
 	}
-	blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
-		if id != blobID {
-			return nil, ErrArchivedObjectLost
+	blobs := objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
+		if id != hash {
+			return nil, 0, ErrArchivedObjectLost
 		}
-		return io.NopCloser(bytes.NewReader(source)), nil
+		return io.NopCloser(bytes.NewReader(source)), int64(len(source)), nil
 	})
 	h, err := NewHandler(reader, false, WithBlobReader(blobs))
 	if err != nil {
@@ -153,6 +162,15 @@ CREATE TABLE mirror.raw_metadata_snapshots(project_id bigint,observed_at timesta
 type stage3Fixture struct {
 	hash, asset1, asset2 string
 	data                 map[int64][]byte
+}
+
+func (f stage3Fixture) byDigest(digest string) ([]byte, bool) {
+	for _, body := range f.data {
+		if testDigest(body) == digest {
+			return body, true
+		}
+	}
+	return nil, false
 }
 
 func stage3Database(t *testing.T) (*read.Reader, *sql.Tx, stage3Fixture) {
@@ -197,6 +215,15 @@ func stage3Database(t *testing.T) (*read.Reader, *sql.Tx, stage3Fixture) {
  INSERT INTO mirror.raw_metadata_snapshots VALUES(1000,'2026-12-03T00:00:00Z',1004,1),(1000,'2026-12-03T02:00:00Z',303,2)`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.Exec("UPDATE mirror.projects SET repo_id='scratch-1000' WHERE project_id=1000"); err != nil {
+		t.Fatal(err)
+	}
+	for id, body := range f.data {
+		if _, err := tx.Exec(`INSERT INTO mirror.repository_objects VALUES('scratch-1000',$1,$2)`, testDigest(body), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshotFixtureVersions(t, tx)
 	return reader, tx, f
 }
 
@@ -210,6 +237,7 @@ func repairStage3(t *testing.T, tx *sql.Tx, f stage3Fixture) {
 	if _, err := tx.Exec(`UPDATE mirror.project_versions SET missing_asset_count=0,complete=true WHERE project_id=1000`); err != nil {
 		t.Fatal(err)
 	}
+	snapshotFixtureVersions(t, tx)
 }
 
 func readZIP(t *testing.T, data []byte) map[string][]byte {
@@ -250,7 +278,9 @@ func TestPostgreSQLExportHTTPAndConcurrentRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Files) != 3 || len(plan.Manifest.MissingAssets) != 1 || plan.Files[1].Path != "source/project.json" {
+	if len(plan.Files) != 3 || len(plan.Manifest.MissingAssets) != 1 || !slices.ContainsFunc(plan.Files, func(file pack.File) bool {
+		return file.Path == "source/project.json" && file.SHA256 == testDigest(f.data[1004])
+	}) {
 		t.Fatalf("first-observation metadata snapshot or files incorrect: %+v", plan)
 	}
 	archive, err := pack.Prepare(plan)
@@ -259,17 +289,17 @@ func TestPostgreSQLExportHTTPAndConcurrentRepair(t *testing.T) {
 	}
 	var opened int
 	var repair bool
-	blobs := blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
+	blobs := objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
 		opened++
 		if repair {
 			repair = false
 			repairStage3(t, tx, f)
 		}
-		payload, ok := f.data[id]
+		payload, ok := f.byDigest(id)
 		if !ok {
-			return nil, ErrArchivedObjectLost
+			return nil, 0, ErrArchivedObjectLost
 		}
-		return io.NopCloser(bytes.NewReader(payload)), nil
+		return io.NopCloser(bytes.NewReader(payload)), int64(len(payload)), nil
 	})
 	h, err := NewHandler(reader, false, WithBlobReader(blobs))
 	if err != nil {
@@ -402,6 +432,7 @@ func TestPostgreSQLLegacyHistoryFiles(t *testing.T) {
 	}
 	exec(`INSERT INTO mirror.blobs(blob_id,byte_size,verification_status,blob_kind,hash_algorithm,content_hash)
  VALUES(1005,$1,'verified','raw_metadata','sha256',$2)`, len(metadata), fmt.Sprintf("%x", sha256.Sum256(metadata)))
+	exec(`INSERT INTO mirror.repository_objects VALUES('scratch-1000',$1,1005)`, testDigest(metadata))
 	exec(`INSERT INTO mirror.observations(observation_id,project_id,version_id,result,observed_at,files_complete,missing_assets)
  VALUES($1,1000,$2,'ok','2026-12-03T03:00:00Z',false,jsonb_build_array(jsonb_build_object('md5ext',$3::text,'reason','bad_hash')))`, observationID, f.hash, f.asset2)
 	exec(`INSERT INTO mirror.version_history(history_id,project_id,version_id,observed_at,reason,observation_id)
@@ -410,12 +441,12 @@ func TestPostgreSQLLegacyHistoryFiles(t *testing.T) {
 	repairStage3(t, tx, f)
 	exec(`UPDATE mirror.blobs SET blob_kind='repository',hash_algorithm='sha256',content_hash=$1 WHERE blob_id=1002`, fmt.Sprintf("%x", sha256.Sum256(f.data[1002])))
 
-	h, err := NewHandler(reader, false, WithBlobReader(blobReaderFunc(func(_ context.Context, id int64) (io.ReadCloser, error) {
-		body, ok := f.data[id]
+	h, err := NewHandler(reader, false, WithBlobReader(objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
+		body, ok := f.byDigest(id)
 		if !ok {
-			return nil, ErrArchivedObjectLost
+			return nil, 0, ErrArchivedObjectLost
 		}
-		return io.NopCloser(bytes.NewReader(body)), nil
+		return io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
 	})))
 	if err != nil {
 		t.Fatal(err)

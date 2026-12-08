@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/goplus/rescratch/internal/archive"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -89,15 +90,15 @@ func TestFileTerminalReadValidation(t *testing.T) {
 							data = append([]byte(prefix), bytes.Repeat([]byte(" "), size-len(prefix)-len(suffix))...)
 							data = append(data, []byte(suffix)...)
 						}
-						ref := FileReference{BlobID: 5, ByteSize: int64(len(data)), VerificationStatus: "verified"}
+						ref := FileReference{RepoID: "scratch-100", SHA256: testDigest(data), ByteSize: int64(len(data)), VerificationStatus: "verified"}
 						reader.snapshot.Source = &ref
 						reader.snapshot.Detail.Version.ByteSize = ref.ByteSize
 						name := strings.Repeat("e", 32) + ".svg"
 						reader.snapshot.Detail.Assets = []api.VersionAssetResponse{{MD5Ext: name, Status: "ok"}}
 						reader.snapshot.Files = map[string]FileReference{name: ref}
 						reader.thumbnailRef = ref
-						blobs := blobReaderFunc(func(context.Context, int64) (io.ReadCloser, error) {
-							return &terminalReader{data: data, err: tc.terminal, deferred: tc.deferred}, nil
+						blobs := objectReaderFunc(func(context.Context, string) (io.ReadCloser, int64, error) {
+							return &terminalReader{data: data, err: tc.terminal, deferred: tc.deferred}, int64(len(data)), nil
 						})
 						h, err := NewHandler(reader, false, WithBlobReader(blobs))
 						if kind == "SVG preview" {
@@ -146,7 +147,7 @@ func TestFileTerminalReadValidation(t *testing.T) {
 }
 
 func TestCorruptedLegacyDownloads(t *testing.T) {
-	db := testpostgres.New(t, "../../../migrations")
+	db := testpostgres.NewThrough(t, "../../../migrations", "015_collection_results_cursor.sql")
 	// Both objects keep their declared length. Only digest verification can detect the damage.
 	dir := t.TempDir()
 	source := []byte(`{"targets":[]}`)
@@ -186,6 +187,16 @@ func TestCorruptedLegacyDownloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = objects.Close() })
+	if _, err := objects.Backfill(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := os.ReadFile("../../../migrations/016_repository_file_reads.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(migration)); err != nil {
+		t.Fatal(err)
+	}
 	reader, err := read.New(db)
 	if err != nil {
 		t.Fatal(err)
@@ -274,16 +285,11 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale, _, err := objects.OpenFile(ctx, repo, commit.CommitID, file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = stale.Close()
 	reader, _ := historyFixture(t)
 	reader.snapshot.Detail.Version.VersionID = digest
 	reader.snapshot.Detail.Version.ByteSize = size
 	reader.snapshot.Source = &FileReference{RepoID: repo, CommitID: commit.CommitID, Path: file, ByteSize: size,
-		VerificationStatus: "verified", HashAlgorithm: "sha256", ContentHash: digest}
+		VerificationStatus: "verified", SHA256: digest}
 	handler, err := NewHandler(reader, false, WithBlobReader(objects))
 	if err != nil {
 		t.Fatal(err)
@@ -305,8 +311,15 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "repository", digest[:2], digest), bad, 0600); err != nil {
 		t.Fatal(err)
 	}
+	stale, _, err := objects.OpenFile(ctx, repo, commit.CommitID, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Close()
 	if status, data, err := download(); status != 200 || !errors.Is(err, io.ErrUnexpectedEOF) || len(data) >= len(raw) {
 		t.Fatalf("damaged download: status=%d bytes=%d err=%v", status, len(data), err)
+	} else {
+		t.Logf("public download: status=%d delivered=%d/%d err=%v", status, len(data), len(raw), err)
 	}
 	if _, found, err := client.Check(ctx, repo, "sha256", digest); err != nil || found {
 		t.Fatalf("object still available after mismatch: %v, %v", found, err)
@@ -332,8 +345,8 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 		t.Fatalf("conditional request on a damaged object returned %d", status)
 	}
 	upload()
-	if err := stale.(interface{ MarkCorrupt(context.Context) error }).MarkCorrupt(ctx); err != nil {
-		t.Fatal(err)
+	if _, err := io.Copy(io.Discard, stale); !errors.Is(err, archive.ErrObjectUnverified) {
+		t.Fatalf("stale stream error: %v", err)
 	}
 	checkStatus("verified")
 	if status, data, err := download(); status != 200 || err != nil || !bytes.Equal(data, raw) {

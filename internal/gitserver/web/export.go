@@ -2,8 +2,6 @@ package web
 
 import (
 	"context"
-	"crypto/md5"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -101,12 +99,9 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fmt.Sprintf("%d-%s.zip", id, plan.Manifest.VersionID[:12])}))
 	err = archive.Write(streamCtx, writer, func(ctx context.Context, file pack.File) (io.ReadCloser, error) {
-		body, e := s.openFile(ctx, FileReference{BlobID: file.BlobID, RepoID: file.RepoID, CommitID: file.CommitID, Path: file.Path, ByteSize: file.ByteSize})
+		body, e := s.openFile(ctx, FileReference{RepoID: file.RepoID, SHA256: file.SHA256, ByteSize: file.ByteSize})
 		if e != nil {
 			return nil, e
-		}
-		if body == nil {
-			return nil, ErrStorageUnavailable
 		}
 		touch()
 		wrapped := &exportBody{body: body}
@@ -115,28 +110,6 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 			reader: body,
 			ctx:    ctx,
 			touch:  touch,
-		}
-		// ZIP 写入器会核对摘要；这里用同一套校验并通知 Storage 标记损坏，
-		// 否则导出发现坏对象后索引仍是 verified，Sync 不会触发补传。
-		if file.ContentHash != "" {
-			validated := &validatedFileReader{reader: reader, remaining: file.ByteSize, expected: file.ContentHash}
-			switch file.HashAlgorithm {
-			case "md5":
-				validated.digest = md5.New()
-			case "sha256":
-				validated.digest = sha256.New()
-			default:
-				return nil, ErrStorageUnavailable
-			}
-			validated.reader = io.TeeReader(reader, validated.digest)
-			if object, ok := body.(interface{ MarkCorrupt(context.Context) error }); ok {
-				validated.markCorrupt = func() {
-					markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-					defer cancel()
-					_ = object.MarkCorrupt(markCtx)
-				}
-			}
-			reader = validated
 		}
 		return &exportProgressBody{
 			exportBody: wrapped,

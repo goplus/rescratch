@@ -161,22 +161,15 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	if err != nil {
 		return err
 	}
-	thumb, err := s.objectID(ctx, p.RepoID, p.Thumbnail, "")
-	if err != nil {
-		return err
-	}
-	raw, err := s.objectID(ctx, p.RepoID, p.RawMetadata, "")
-	if err != nil {
-		return err
-	}
-	var source *int64
+	var source *archiveapi.Object
 	missing := []archiveapi.MissingAsset{}
 	if p.Source != nil {
-		source, err = s.objectID(ctx, p.RepoID, &archiveapi.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, "")
+		source = &archiveapi.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}
+		sourceID, err := s.objectID(ctx, p.RepoID, source, "")
 		if err != nil {
 			return err
 		}
-		missing, err = s.writeVersion(ctx, id, p, *source, r)
+		missing, err = s.writeVersion(ctx, id, p, *sourceID, r)
 		if err != nil {
 			return err
 		}
@@ -195,8 +188,8 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	}
 	statusAtCollection := archiveapi.ObservationCollectionStatus(p.Status)
 	observation, err := s.Observe(ctx, archive.Observation{
-		ProjectID: id, RunID: (*[16]byte)(run), ObservedAt: p.ObservedAt, Result: p.Result, MetadataBlobID: raw, ProjectBlobID: source, VersionID: r.VersionID, UpstreamModifiedAt: modified,
-		RequestCount: summary.RequestCount, ResponseBytes: summary.ResponseBytes, DurationMS: summary.DurationMS, ErrorCode: &p.ErrorCode, RepoID: &p.RepoID, CommitID: r.CommitID, CollectionStatus: &statusAtCollection, MissingAssets: &missing, Attributes: meta, Metrics: metrics, ThumbnailBlobID: thumb, PublisherID: &publisher, PublicationID: &key,
+		ProjectID: id, RunID: (*[16]byte)(run), ObservedAt: p.ObservedAt, Result: p.Result, RawMetadata: p.RawMetadata, Source: source, VersionID: r.VersionID, UpstreamModifiedAt: modified,
+		RequestCount: summary.RequestCount, ResponseBytes: summary.ResponseBytes, DurationMS: summary.DurationMS, ErrorCode: &p.ErrorCode, RepoID: &p.RepoID, CommitID: r.CommitID, CollectionStatus: &statusAtCollection, MissingAssets: &missing, Attributes: meta, Metrics: metrics, Thumbnail: p.Thumbnail, PublisherID: &publisher, PublicationID: &key,
 	})
 	if err != nil {
 		return err
