@@ -87,7 +87,7 @@ func TestArchiveImports(t *testing.T) {
 
 func TestPackageLayout(t *testing.T) {
 	allowed := strings.Fields(`
-	cmd/rescratch cmd/rescratch-archive cmd/rescratch-backfill cmd/rescratch-schedule cmd/rescratch-sync cmd/rescratch-web
+	cmd/rescratch cmd/rescratch-archive cmd/rescratch-schedule cmd/rescratch-sync cmd/rescratch-web
 	api/archive api/archivebase api/sync api/web config migrations
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres
 	internal/integration/syncarchive internal/integration/webarchive internal/postgres internal/server
