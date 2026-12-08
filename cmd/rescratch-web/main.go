@@ -96,6 +96,11 @@ func openReader(ctx context.Context, cfg config.Config) (web.Ports, func(), erro
 		if err == nil {
 			err = reader.CheckExport(check)
 		}
+		if err == nil {
+			if err = reader.CheckArchiveEvents(check); err != nil {
+				err = fmt.Errorf("check archive events: %w", err)
+			}
+		}
 	}
 	if err != nil {
 		_ = db.Close()

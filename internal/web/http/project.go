@@ -353,6 +353,9 @@ func (s *server) checkReady(ctx context.Context) error {
 		if s.exports != nil {
 			checks = append(checks, s.exports.CheckExport)
 		}
+		if s.archiveReports != nil {
+			checks = append(checks, s.archiveReports.CheckArchiveEvents)
+		}
 		for _, check := range checks {
 			if err := check(ctx); err != nil {
 				return struct{}{}, err

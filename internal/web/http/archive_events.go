@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 
 type ArchiveEventsReader interface {
 	ListArchiveEvents(context.Context, query.ArchiveEventFilter) ([]query.ArchiveEventRow, error)
+	CheckArchiveEvents(context.Context) error
 }
 
 const publicArchiveWindow = 24 * time.Hour
@@ -141,6 +144,9 @@ func (s *server) archiveEvents(public bool) http.HandlerFunc {
 		}
 		rows, err := s.archiveReports.ListArchiveEvents(r.Context(), filter)
 		if err != nil {
+			if errors.Is(err, ErrStorageUnavailable) {
+				slog.Error("archive events query unavailable", "requestId", w.Header().Get("X-Request-ID"), "error", err)
+			}
 			s.readError(w, r, err)
 			return
 		}

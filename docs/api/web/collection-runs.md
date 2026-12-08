@@ -123,7 +123,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 | `/api/v1/collection-runs/{runId}` | 单轮状态、起止时间和进度计数 |
 | `/api/v1/collection-runs/{runId}/results` | 单轮失败列表，含作品 ID、阶段、尝试次数、完成时间和错误码 |
 | `/api/v1/collection-results` | 最近 24 小时的终态计数和失败列表，分页沿用首屏时间窗口 |
-| `/api/v1/archive-events` | 最近 24 小时的首次收录和新版本，按归档发布时间分页 |
+| `/api/v1/archive-events` | 首次收录和新版本，按归档发布时间分页，默认查最近 24 小时 |
 
 列表支持 `limit` 和 `marker`。两个结果列表的 `status` 默认为 `failed`，且只接受该值。请求审计、控制事件和发布回执通过管理接口查询。
 
@@ -131,17 +131,25 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 
 `GET /api/v1/admin/archive-events` 使用管理令牌。`GET /api/v1/archive-events` 提供状态页所需的公开只读字段。
 
+[归档事件 DTO](../../../api/web/archive_events.go) · [HTTP handler](../../../internal/web/http/archive_events.go)
+
 | 参数 | 含义 |
 | --- | --- |
 | `kind` | 必填。`first_archive` 为作品首次归档源码，`new_version` 为同一作品随后首次归档的其他源码版本。 |
 | `from` | 仅管理端接受，格式为 RFC 3339，省略时无下界。公开端由服务端取 `to` 前 24 小时。窗口为 `[from, to)`，管理端显式传入 `from >= to` 时返回 `400 INVALID_ARGUMENT`。 |
-| `to` | RFC 3339。首页省略时使用请求时的 UTC 时间。可以回传上次响应的 `to` 重新加载同一窗口的首页。 |
+| `to` | RFC 3339。首页省略时使用请求时的 UTC 时间。公开端接受历史 `to`，每次查询该时刻前 24 小时。回传上次响应的 `to` 可重新加载同一窗口的首页。 |
 | `limit` | 每页独立指定，范围 1～200，省略时使用 50。 |
 | `marker` | 翻页时保持原 `kind` 并回传 `nextMarker`。游标固定首页时间窗和续读位置。若同时传入时间边界，必须与首页一致。 |
 
 列表按 `publishedAt` 从新到旧排列，同一时刻按观察 ID 倒序。一个作品的每个源码版本只取 Catalog 第一次成功提交源码的固定回执。首次收录和新版本按完整的 Catalog 回执历史判定。素材补齐后，旧事件仍显示首次归档时的状态和时间。缩略图失败但源码成功提交时，事件保留回执的 `failed` 状态。
 
-用 [状态页联调脚本](../../../web/e2e/collection_status_e2e.py) 的真实服务模式发布两个源码版本并补齐首个版本。以下为该样例的响应，时间取实际查询与发布时间。
+启动本地 archive 和 Web，在终端设置归档发布令牌 `RESCRATCH_STORAGE_TOKEN`，再用[样例发布脚本](../../../web/e2e/collection_status_publish.py)提交两个源码版本并补齐首个版本。[浏览器验收脚本](../../../web/e2e/collection_status_e2e.py)的 `--live` 模式会读取已发布的数据。
+
+```bash
+python web/e2e/collection_status_publish.py http://127.0.0.1:8092
+```
+
+以下为该样例的响应，时间取实际查询与发布时间。
 
 ```bash
 curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
@@ -176,7 +184,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 }
 ```
 
-直接导入在管理响应中返回 `runId: null`，公开响应省略 `runId`。使用 `projectId` 和 `versionId` 可打开对应源码版本。空结果返回 `items: []`，末页省略 `nextMarker`。无效参数返回 `400 INVALID_ARGUMENT`，无效游标返回 `400 INVALID_MARKER`，归档查询依赖不可用返回 `503 SERVICE_UNAVAILABLE`。
+直接导入在管理响应中返回 `runId: null`，公开响应省略 `runId`。使用 `projectId` 和 `versionId` 可打开对应源码版本。空结果返回 `items: []`，末页省略 `nextMarker`。无效参数返回 `400 INVALID_ARGUMENT`，无效游标返回 `400 INVALID_MARKER`。读取器未装配、归档回执列权限不足、已识别的数据库连接故障或查询超时返回 `503 SERVICE_UNAVAILABLE`。未分类的查询或数据错误返回 `500 INTERNAL_ERROR`。
 
 ## 请求审计统计
 

@@ -2,9 +2,13 @@ package query
 
 import (
 	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/lib/pq"
 )
 
 type ArchivePosition struct {
@@ -52,6 +56,15 @@ WHERE ($1::timestamptz IS NULL OR p.published_at >= $1)
 ORDER BY p.published_at DESC, p.observation_id DESC
 LIMIT $6`
 
+func (s *Reader) CheckArchiveEvents(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id, receipt_json, published_at, observation_id, source_run_id
+FROM mirror.catalog_publication_operations WHERE false`)
+	if err != nil {
+		return err
+	}
+	return rows.Close()
+}
+
 func (s *Reader) ListArchiveEvents(ctx context.Context, filter ArchiveEventFilter) ([]ArchiveEventRow, error) {
 	var before *time.Time
 	var observationID int64
@@ -61,7 +74,7 @@ func (s *Reader) ListArchiveEvents(ctx context.Context, filter ArchiveEventFilte
 	}
 	rows, err := s.db.QueryContext(ctx, archiveEventSQL, filter.From, filter.To, before, observationID, filter.Kind, filter.Limit)
 	if err != nil {
-		return nil, err
+		return nil, archiveEventReadError(ctx, err)
 	}
 	defer rows.Close()
 	items := make([]ArchiveEventRow, 0, filter.Limit)
@@ -74,5 +87,25 @@ func (s *Reader) ListArchiveEvents(ctx context.Context, filter ArchiveEventFilte
 		item.PublishedAt = item.PublishedAt.UTC()
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, archiveEventReadError(ctx, rows.Err())
+}
+
+func archiveEventReadError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, driver.ErrBadConn) {
+		return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+	}
+	var pg *pq.Error
+	if errors.As(err, &pg) {
+		switch pg.Code {
+		case "42501", "57P01", "57P02", "57P03":
+			return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+		}
+		if pg.Code.Class() == "08" {
+			return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+		}
+	}
+	return err
 }

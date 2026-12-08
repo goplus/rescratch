@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/lib/pq"
@@ -127,7 +129,7 @@ func TestWebStartup(t *testing.T) {
 	t.Setenv(cfg.Archive.ReaderTokenEnv, "test-reader")
 	t.Setenv("RESCRATCH_SYNC_READ_TOKEN", "test-sync-reader-token")
 	ctx := t.Context()
-	startAndCheck := func() {
+	startAndCheck := func(afterReady func()) {
 		t.Helper()
 		ctx, stop := context.WithTimeout(ctx, 10*time.Second)
 		defer stop()
@@ -148,6 +150,9 @@ func TestWebStartup(t *testing.T) {
 			resp.Body.Close()
 			if resp.StatusCode != 200 {
 				t.Fatalf("readiness: %d", resp.StatusCode)
+			}
+			if afterReady != nil {
+				afterReady()
 			}
 			stop()
 			if err := <-done; err != nil {
@@ -182,7 +187,43 @@ func TestWebStartup(t *testing.T) {
 	cfg.Database.User = role
 	t.Setenv(cfg.Database.PasswordEnv, password)
 	save()
-	startAndCheck()
+	const publicationTable = "mirror.catalog_publication_operations"
+	revokeArchiveRead := "REVOKE SELECT ON " + publicationTable + " FROM " + role
+	grantArchiveRead := "GRANT SELECT (project_id, receipt_json, published_at, observation_id, source_run_id) ON " + publicationTable + " TO " + role
+	if _, err := db.Exec(revokeArchiveRead); err != nil {
+		t.Fatal(err)
+	}
+	limited, cancel := context.WithTimeout(ctx, 2*time.Second)
+	err = run(limited, nil)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), "check archive events") {
+		t.Fatalf("missing archive events grant: %v", err)
+	}
+	if _, err := db.Exec(grantArchiveRead); err != nil {
+		t.Fatal(err)
+	}
+	startAndCheck(func() {
+		if _, err := db.Exec("REVOKE SELECT (receipt_json) ON " + publicationTable + " FROM " + role); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := db.Exec(grantArchiveRead); err != nil {
+				t.Error(err)
+			}
+		}()
+		resp, err := http.Get("http://" + cfg.Web.Listen + "/api/v1/archive-events?kind=first_archive")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var body api.APIErrorResponse
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable || body.Code != "SERVICE_UNAVAILABLE" {
+			t.Fatalf("archive events after revoking grant: %d %+v", resp.StatusCode, body)
+		}
+	})
 	t.Run("publisher alone cannot start web", func(t *testing.T) {
 		t.Setenv(cfg.Archive.ReaderTokenEnv, "")
 		t.Setenv(cfg.Archive.PublisherTokenEnv, "test-publisher")
@@ -195,7 +236,7 @@ func TestWebStartup(t *testing.T) {
 	if _, err := db.Exec("GRANT SELECT(run_id) ON sync.collection_runs TO " + role); err != nil {
 		t.Fatal(err)
 	}
-	limited, cancel := context.WithTimeout(ctx, 2*time.Second)
+	limited, cancel = context.WithTimeout(ctx, 2*time.Second)
 	err = run(limited, nil)
 	cancel()
 	if err == nil || !strings.Contains(err.Error(), "read access to sync") {
@@ -212,5 +253,5 @@ func TestWebStartup(t *testing.T) {
 	}
 	cfg.Web.Fixture = "../../testdata/web/projects.json"
 	save()
-	startAndCheck()
+	startAndCheck(nil)
 }
