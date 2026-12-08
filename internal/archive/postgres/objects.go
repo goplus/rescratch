@@ -15,7 +15,7 @@ import (
 	"slices"
 	"time"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/lib/pq"
 )
@@ -47,15 +47,15 @@ func (s *Objects) CheckScoped(ctx context.Context, repoID string, queries []Obje
 
 func (s *Objects) Close() error { return s.backend.Close() }
 
-type ObjectQuery = archiveapi.ObjectQuery
-type AvailableObject = archiveapi.AvailableObject
-type ObjectCheck = archiveapi.ObjectCheckResponse
+type ObjectQuery = archive.ObjectQuery
+type AvailableObject = archive.AvailableObject
+type ObjectCheck = archive.ObjectCheckResponse
 
 const maxCheckObjects = 256
 
 func validObjectQuery(q ObjectQuery) bool {
-	return (q.Algorithm == archiveapi.HashAlgorithmMD5 && archive.ValidMD5(q.Digest)) ||
-		(q.Algorithm == archiveapi.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
+	return (q.Algorithm == archivebase.HashAlgorithmMD5 && archive.ValidMD5(q.Digest)) ||
+		(q.Algorithm == archivebase.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
 }
 
 func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string) (ObjectCheck, error) {
@@ -135,11 +135,11 @@ const reuseMD5SQL = reuseSelect + `
     JOIN mirror.repository_objects AS object USING (blob_id)
     WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'` + reuseScopeAndOrder
 
-func reuseStatement(algorithm archiveapi.HashAlgorithm) (string, error) {
+func reuseStatement(algorithm archivebase.HashAlgorithm) (string, error) {
 	switch algorithm {
-	case archiveapi.HashAlgorithmSHA256:
+	case archivebase.HashAlgorithmSHA256:
 		return reuseSHA256SQL, nil
-	case archiveapi.HashAlgorithmMD5:
+	case archivebase.HashAlgorithmMD5:
 		return reuseMD5SQL, nil
 	default:
 		return "", ErrInvalidArgument
@@ -175,7 +175,7 @@ func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, r
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if query.Algorithm == archiveapi.HashAlgorithmMD5 {
+	if query.Algorithm == archivebase.HashAlgorithmMD5 {
 		for _, candidate := range candidates {
 			if candidate.SHA256 != candidates[0].SHA256 {
 				return nil, nil
@@ -370,7 +370,7 @@ func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, si
 }
 
 func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size int64) (int64, string, bool, error) {
-	kind, algorithm, hash := archiveapi.BlobKindRepository, archiveapi.HashAlgorithmSHA256, digest
+	kind, algorithm, hash := archivebase.BlobKindRepository, archivebase.HashAlgorithmSHA256, digest
 
 	key := path.Join(string(kind), hash[:2], hash)
 	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -448,7 +448,7 @@ SELECT blob_id FROM mirror.repository_objects WHERE repo_id = $1 AND sha256 = $2
 	return count == 1, tx.Commit()
 }
 
-func indexBlob(ctx context.Context, tx *sql.Tx, kind archiveapi.BlobKind, algorithm archiveapi.HashAlgorithm, hash, key, digest string, size int64) (int64, string, error) {
+func indexBlob(ctx context.Context, tx *sql.Tx, kind archivebase.BlobKind, algorithm archivebase.HashAlgorithm, hash, key, digest string, size int64) (int64, string, error) {
 	var blobID, indexedSize int64
 	var indexedEncoding string
 	var reservedDigest sql.NullString
@@ -517,7 +517,7 @@ WHERE repo.repo_id = $1`, repoID, digest).Scan(&id, &key, &size, &encoding, &sta
 		}
 		return nil, 0, ErrObjectUnverified
 	}
-	return &objectRead{ReadCloser: file, objects: s, object: object}, object.size, nil
+	return s.verifiedReader(ctx, object, digest, file)
 }
 
 func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename string) (io.ReadCloser, int64, error) {
@@ -528,7 +528,7 @@ func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename strin
 	if err != nil {
 		return nil, 0, err
 	}
-	index, found := slices.BinarySearchFunc(files, filename, func(file archiveapi.RepositoryFile, name string) int {
+	index, found := slices.BinarySearchFunc(files, filename, func(file archive.File, name string) int {
 		if file.Path < name {
 			return -1
 		}
@@ -541,32 +541,4 @@ func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename strin
 		return nil, 0, ErrFileNotFound
 	}
 	return s.OpenObject(ctx, repoID, files[index].SHA256)
-}
-
-// FileStatus 只读取固定提交中某路径对应对象的校验状态，不打开正文。
-// 条件请求用它确认对象仍可复用后再返回 304。
-func (s *Objects) FileStatus(ctx context.Context, repoID, commitID, filename string) (string, error) {
-	if !archive.ValidPath(filename) {
-		return "", ErrInvalidArgument
-	}
-	var status string
-	err := s.snapshots.db.QueryRowContext(ctx, `
-SELECT coalesce(blob.verification_status,'')
-FROM mirror.repository_commits AS commit
-CROSS JOIN LATERAL jsonb_array_elements(commit.files) AS file
-LEFT JOIN mirror.repository_objects AS object
-  ON object.repo_id = commit.repo_id AND object.sha256 = file->>'sha256'
-LEFT JOIN mirror.blobs AS blob ON blob.blob_id = object.blob_id
-WHERE commit.repo_id = $1 AND commit.commit_id = $2 AND file->>'path' = $3`,
-		repoID, commitID, filename).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrFileNotFound
-	}
-	if err != nil {
-		return "", err
-	}
-	if status == "" {
-		return "", ErrObjectUnverified
-	}
-	return status, nil
 }

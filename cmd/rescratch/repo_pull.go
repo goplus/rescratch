@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	repository "github.com/goplus/rescratch/api/archive/client"
 )
 
 func localRepoPath(path string) (string, error) {
@@ -28,7 +27,7 @@ func localRepoPath(path string) (string, error) {
 	return filepath.Localize(path)
 }
 
-func pullRepository(ctx context.Context, client repository.RepositoryClient, w *repoWorktree) error {
+func pullRepository(ctx context.Context, client archiveapi.RepositoryClient, w *repoWorktree) error {
 	head, err := client.Head(ctx, w.Repo)
 	if err != nil {
 		return err
@@ -43,7 +42,7 @@ func pullRepository(ctx context.Context, client repository.RepositoryClient, w *
 	return installRepositorySnapshot(ctx, client, w, *head, files)
 }
 
-func installRepositorySnapshot(ctx context.Context, client repository.RepositoryClient, w *repoWorktree, head string, files []archiveapi.RepositoryFile) error {
+func installRepositorySnapshot(ctx context.Context, client archiveapi.RepositoryClient, w *repoWorktree, head string, files []archiveapi.RepositoryFile) error {
 	local, err := workingFiles()
 	if err != nil {
 		return err

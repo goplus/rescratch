@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ func TestExampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg != Default() {
+	if !reflect.DeepEqual(cfg, Default()) {
 		t.Fatal("example configuration and defaults differ")
 	}
 }
@@ -50,6 +51,10 @@ func TestLoadOverrides(t *testing.T) {
 
 func TestLoadRejectsInvalidConfig(t *testing.T) {
 	for name, input := range map[string]string{
+		"same listeners":       "web: {listen: '127.0.0.1:8092'}",
+		"empty bucket":         "blob: {driver: kodo}",
+		"invalid driver":       "blob: {driver: other}",
+		"empty token env":      "archive: {reader_token_env: ''}",
 		"empty document":       "",
 		"null document":        "null",
 		"unknown section":      "databse: {}",
@@ -117,5 +122,24 @@ func TestPasswordEnvironment(t *testing.T) {
 	}
 	if _, err := db.Password(); err == nil {
 		t.Fatal("missing password environment variable must fail")
+	}
+}
+
+func TestArchiveURL(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		valid bool
+	}{
+		{"https://[", false}, {"127.0.0.1:8092", false}, {"https:///archive", false}, {"ftp://archive.example", false},
+		{"http://localhost:8080", false}, {"http://LOCALHOST:8092", true}, {"http://127.0.0.1:8092", true}, {"http://archive.example", false}, {"https://archive.example", true},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			cfg := Default()
+			cfg.Web.ArchiveURL = tc.url
+			err := cfg.Validate()
+			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "web.archive_url") {
+				t.Fatalf("Validate returned %v", err)
+			}
+		})
 	}
 }

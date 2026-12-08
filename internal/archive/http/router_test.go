@@ -16,8 +16,8 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	service "github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/storage"
+	"github.com/goplus/rescratch/internal/archive/blob"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -29,7 +29,7 @@ func TestProjectStateConnectionTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	h, err := NewHandler(service.New(db, nil), nil, "sync", "", nil)
+	h, err := NewHandler(storage.NewCatalog(db, nil), nil, "sync", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +89,37 @@ func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 	}
 }
 
+func TestReaderToken(t *testing.T) {
+	for _, token := range []string{"sync", "import", "bad token"} {
+		if _, err := NewHandlerWithReader(nil, nil, "sync", "import", token, nil); err == nil {
+			t.Fatalf("accepted reader token %q", token)
+		}
+	}
+	h, err := NewHandlerWithReader(nil, nil, "sync", "import", "reader", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"PUT", CatalogPrefix + "123/publications/first", 403},
+		{"PUT", InternalPrefix + "scratch-123/objects/first", 403},
+		{"GET", CatalogPrefix + "123/publications/bad.id", 400},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer reader")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
+		}
+		if tc.status == 403 {
+			assertJSONFields(t, w.Body.Bytes(), map[string]string{"code": `"PERMISSION_DENIED"`})
+		}
+	}
+}
+
 func TestArchiveScopeOnlyGrantsCollectionOperations(t *testing.T) {
 	h, err := NewHandler(nil, nil, "sync", "import", []string{"scratch-1", "demo"})
 	if err != nil {
@@ -129,7 +160,7 @@ func TestArchiveScopeOnlyGrantsCollectionOperations(t *testing.T) {
 
 func TestCatalogReplaysReceiptsFrom2491f18(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	h, err := NewHandler(service.New(db, nil), nil, "sync-token", "", []string{"scratch-7"})
+	h, err := NewHandler(storage.NewCatalog(db, nil), nil, "sync-token", "", []string{"scratch-7"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,10 +209,11 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
 	raw, err := os.ReadFile("../../../testdata/project-ids.txt")
 	if err != nil {
@@ -192,7 +224,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	for i, id := range ids {
 		repos[i] = "scratch-" + id
 	}
-	handler, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", repos)
+	handler, err := NewHandler(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", repos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,12 +410,13 @@ func assertJSONFields(t *testing.T, raw []byte, want map[string]string) {
 
 func TestNumberedRepositoryArchiveAccess(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	objects, err := storage.OpenLocalObjects(storage.NewSnapshots(db), t.TempDir())
+	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	t.Cleanup(func() { _ = objects.Close() })
-	h, err := NewHandler(service.New(db, objects), objects, "sync-token", "import-token", []string{"scratch-1"})
+	h, err := NewHandler(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", []string{"scratch-1"})
 	if err != nil {
 		t.Fatal(err)
 	}

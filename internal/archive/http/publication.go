@@ -3,7 +3,7 @@ package archivehttp
 import (
 	"net/http"
 
-	api "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
@@ -13,19 +13,23 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 		return archive.ErrInvalidArgument
 	}
 	if r.Method != http.MethodPut {
+		// Receipts are keyed by publisher identity. The reader reads sync publications.
+		if caller == "reader" {
+			caller = "sync"
+		}
 		receipt, err := h.service.Receipt(r.Context(), caller, key, id)
 		if err == nil {
-			WriteJSON(w, http.StatusOK, receipt)
+			WriteJSON(w, http.StatusOK, receiptDTO(receipt))
 		}
 		return err
 	}
-	var p api.Publication
+	var p archiveapi.Publication
 	if !ReadJSON(w, r, &p) {
 		return archive.ErrInvalidArgument
 	}
-	receipt, created, err := h.service.Publish(r.Context(), caller, key, id, p)
+	receipt, created, err := h.service.Publish(r.Context(), caller, key, id, publicationInput(p))
 	if err == nil {
-		WriteJSON(w, CreatedStatus(created), receipt)
+		WriteJSON(w, CreatedStatus(created), receiptDTO(receipt))
 	}
 	return err
 }

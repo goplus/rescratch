@@ -2,10 +2,10 @@
 
 Fixed responses: python web/e2e/collection_status_e2e.py http://127.0.0.1:5173
 Live responses: apply collection_status_seed.sql to a fresh, migrated test database.
-Start Web with local Storage and allow repository scratch-9007199254740993.
-Start Sync against that database, and point Vite's API_PROXY_TARGET at Web.
+Start archive with local Storage and start Web with its read-only archive token.
+Start Sync against the same database, and point Vite's API_PROXY_TARGET at Web.
 Set RESCRATCH_STORAGE_TOKEN and publish the archive fixture:
-python web/e2e/collection_status_publish.py http://127.0.0.1:8080
+python web/e2e/collection_status_publish.py http://127.0.0.1:8092
 Add --live to use the local services.
 """
 import argparse
