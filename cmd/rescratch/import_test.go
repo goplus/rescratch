@@ -21,10 +21,10 @@ import (
 	api "github.com/goplus/rescratch/api/web"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	gitcatalog "github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
-	"github.com/goplus/rescratch/internal/gitserver/web"
 	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/internal/web/http"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
 // A Scratch importer uses the same publication and public read paths as Sync,
@@ -50,7 +50,7 @@ func TestImportWithoutSync(t *testing.T) {
 	t.Cleanup(func() { http.DefaultClient = previous })
 	t.Setenv("RESCRATCH_GIT_URL", git.URL)
 	t.Setenv("RESCRATCH_IMPORT_TOKEN", "import-token")
-	reader, err := read.New(db)
+	reader, err := query.New(db)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,6 +40,13 @@ func (w *repoWorktree) save(ctx context.Context) error {
 	return tmp.publish(ctx, workingState)
 }
 
+func archiveURL() string {
+	if endpoint := os.Getenv("RESCRATCH_GIT_URL"); endpoint != "" {
+		return endpoint
+	}
+	return "http://127.0.0.1:8092"
+}
+
 func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	command := args[0]
 	args = args[1:]
@@ -56,7 +63,7 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	}
 	flags := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	address := flags.String("git-url", os.Getenv("RESCRATCH_GIT_URL"), "")
+	address := flags.String("git-url", archiveURL(), "")
 	var repo, commit, message string
 	switch command {
 	case "init":
@@ -80,7 +87,11 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	if flags.NArg() != want {
 		return invalid("参数数量不正确，请运行 rescratch --help")
 	}
-	client := archiveclient.RepositoryClient{BaseURL: *address, Token: os.Getenv("RESCRATCH_STORAGE_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	token := os.Getenv("RESCRATCH_STORAGE_TOKEN")
+	if reader := os.Getenv("RESCRATCH_READ_TOKEN"); reader != "" && command != "repo create" && command != "push" {
+		token = reader
+	}
+	client := archiveclient.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *address, Token: token, Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
 	if command == "repo create" {
 		return client.EnsureRepo(ctx, flags.Arg(0))
 	}

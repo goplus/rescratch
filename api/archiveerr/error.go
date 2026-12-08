@@ -1,7 +1,11 @@
 // Package archiveerr describes archive failures independently of their transport.
 package archiveerr
 
-import "errors"
+import (
+	"context"
+	"errors"
+	"net"
+)
 
 // Kind is matched with errors.Is, including when a failure is wrapped.
 type Kind string
@@ -49,4 +53,13 @@ func Code(err error) string {
 		return e.Code
 	}
 	return ""
+}
+
+// IsUnavailable identifies a known dependency failure, including a failed outbound connection.
+func IsUnavailable(err error) bool {
+	if errors.Is(err, Transient) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.Canceled)
 }

@@ -6,10 +6,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/config"
 	_ "github.com/lib/pq"
 )
 
@@ -74,4 +76,33 @@ func NewThrough(t *testing.T, migrationDir, last string) *sql.DB {
 		t.Fatalf("migration not found: %s", last)
 	}
 	return db
+}
+
+// DatabaseConfig points a server process at the same isolated database as db.
+func DatabaseConfig(t *testing.T, db *sql.DB) config.Database {
+	t.Helper()
+	u, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Database
+	cfg.Host = u.Hostname()
+	if port := u.Port(); port != "" {
+		cfg.Port, err = strconv.Atoi(port)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.User = u.User.Username()
+	if mode := u.Query().Get("sslmode"); mode != "" {
+		cfg.SSLMode = mode
+	}
+	cfg.SSLRootCert = u.Query().Get("sslrootcert")
+	cfg.PasswordEnv = "RESCRATCH_SERVER_TEST_PASSWORD"
+	password, _ := u.User.Password()
+	t.Setenv(cfg.PasswordEnv, password)
+	if err := db.QueryRow("SELECT current_database()").Scan(&cfg.Name); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

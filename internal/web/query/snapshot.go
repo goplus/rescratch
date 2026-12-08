@@ -1,4 +1,4 @@
-package read
+package query
 
 import (
 	"context"
@@ -9,8 +9,8 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
-	pack "github.com/goplus/rescratch/internal/archive/export"
 	"github.com/goplus/rescratch/internal/source/scratch"
+	pack "github.com/goplus/rescratch/internal/web/export"
 )
 
 type versionSnapshot struct {

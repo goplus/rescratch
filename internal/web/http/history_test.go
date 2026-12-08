@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	archiveclient "github.com/goplus/rescratch/api/archive/client"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/archive"
 )
 
 type historyTestReader struct {
@@ -223,13 +223,44 @@ func TestHistoryHTTPPaginationAndValidation(t *testing.T) {
 
 func TestRawUnverifiedObject(t *testing.T) {
 	reader, blobs := historyFixture(t)
-	blobs.err = archive.ErrObjectUnverified
+	blobs.err = archiveclient.ErrUnavailable
 	h, err := NewHandler(reader, false, WithBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v1/projects/100/versions/" + reader.snapshot.Detail.Version.VersionID + "/raw"
 	assertError(t, request(t, h, "GET", path), 503, "SERVICE_UNAVAILABLE")
+}
+
+func TestArchiveDownloadErrorStatus(t *testing.T) {
+	reader, _ := historyFixture(t)
+	route := "/api/v1/projects/100/versions/" + reader.snapshot.Detail.Version.VersionID + "/raw"
+	for _, tc := range []struct {
+		status, want int
+		code         string
+	}{
+		{http.StatusServiceUnavailable, 503, "SERVICE_UNAVAILABLE"},
+		{http.StatusInternalServerError, 500, "INTERNAL_ERROR"},
+		{http.StatusNotFound, 503, "SERVICE_UNAVAILABLE"},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			archive := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"code":"diagnostic","message":"private reason"}`)
+			}))
+			t.Cleanup(archive.Close)
+			objects := archiveclient.RepositoryClient{BaseURL: archive.URL, Token: "reader", Client: archive.Client()}
+			h, err := NewHandler(reader, false, WithBlobReader(objects))
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := request(t, h, "GET", route)
+			assertError(t, response, tc.want, tc.code)
+			if strings.Contains(response.Body.String(), "private reason") {
+				t.Fatal("archive diagnostic leaked")
+			}
+		})
+	}
 }
 
 func TestArchiveRawAndAssetHTTP(t *testing.T) {

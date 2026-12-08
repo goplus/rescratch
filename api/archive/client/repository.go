@@ -22,6 +22,8 @@ type RepositoryClient struct {
 	BaseURL        string
 	Token          string
 	MaxObjectBytes int64
+	// AllowLoopbackHTTP enables direct access to a same-host archive listener.
+	AllowLoopbackHTTP bool
 }
 
 var repositoryID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -94,7 +96,7 @@ func (a RepositoryClient) send(ctx context.Context, method, path, contentType, m
 	if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return nil, errors.New("invalid Storage base URL")
 	}
-	if base.Scheme != "https" {
+	if base.Scheme != "https" && !(a.AllowLoopbackHTTP && base.Scheme == "http" && (base.Hostname() == "localhost" || net.ParseIP(base.Hostname()).IsLoopback())) {
 		return nil, errors.New("Storage requires HTTPS")
 	}
 	endpoint := strings.TrimRight(base.String(), "/") + path
@@ -185,23 +187,37 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 	return archiveapi.Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected Storage object check result")}
 }
 
-func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte, bool, error) {
-	if !objectDigest.MatchString(digest) || a.MaxObjectBytes <= 0 {
-		return nil, false, errors.New("invalid Storage object read")
+// OpenObject streams the verified object. The caller owns the body and must
+// treat a short read as a failed download, even after an HTTP 200.
+func (a RepositoryClient) OpenObject(ctx context.Context, repo, digest string) (io.ReadCloser, int64, error) {
+	if !objectDigest.MatchString(digest) {
+		return nil, 0, errors.New("invalid Storage object digest")
 	}
 	resp, err := a.request(ctx, http.MethodGet, repo, "/objects/"+digest, "", "", nil)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer closeSmallResponse(resp.Body)
-		if resp.StatusCode == http.StatusNotFound {
+		return nil, 0, storageStatus("object read", resp)
+	}
+	return resp.Body, resp.ContentLength, nil
+}
+
+func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte, bool, error) {
+	if a.MaxObjectBytes <= 0 {
+		return nil, false, errors.New("invalid Storage object read")
+	}
+	body, _, err := a.OpenObject(ctx, repo, digest)
+	if err != nil {
+		var failure responseError
+		if errors.As(err, &failure) && failure.status == http.StatusNotFound {
 			return nil, false, nil
 		}
-		return nil, false, storageStatus("object read", resp)
+		return nil, false, err
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, a.MaxObjectBytes+1))
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, a.MaxObjectBytes+1))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()

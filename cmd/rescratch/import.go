@@ -20,7 +20,7 @@ var importDigest = regexp.MustCompile("^[0-9a-f]{64}$")
 func importPublication(ctx context.Context, args []string, out io.Writer) error {
 	flags := pflag.NewFlagSet("import", pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	url := flags.String("git-url", os.Getenv("RESCRATCH_GIT_URL"), "")
+	url := flags.String("git-url", archiveURL(), "")
 	path := flags.String("publication", "", "")
 	key := flags.String("publication-id", "", "")
 	objects := flags.String("objects", "", "")
@@ -55,7 +55,7 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 	if p.Provenance != nil && p.Provenance.RunID != nil {
 		return invalid("直接导入不能指定 Sync 轮次")
 	}
-	repo := archiveclient.RepositoryClient{BaseURL: *url, Token: os.Getenv("RESCRATCH_IMPORT_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	repo := archiveclient.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *url, Token: os.Getenv("RESCRATCH_IMPORT_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
 	client := archiveclient.Client{Repository: repo}
 	state, err := client.State(ctx, id)
 	if err != nil {

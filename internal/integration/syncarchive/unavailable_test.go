@@ -10,8 +10,8 @@ import (
 
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
-	"github.com/goplus/rescratch/internal/gitserver/web"
+	"github.com/goplus/rescratch/internal/web/http"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
 func TestDatabaseConnectionRefused(t *testing.T) {
@@ -28,7 +28,7 @@ func TestDatabaseConnectionRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	reader, err := read.New(db)
+	reader, err := query.New(db)
 	if err != nil {
 		t.Fatal(err)
 	}

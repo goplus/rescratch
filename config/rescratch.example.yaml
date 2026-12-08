@@ -1,5 +1,5 @@
-# 本地开发配置示例。复制为 config/rescratch.local.yaml 后按实际环境修改。
-# 本文件仅配置连接参数，不会创建数据库、建表或执行迁移。
+# 为两个进程分别复制一份配置，用 -config 或 RESCRATCH_CONFIG 指定路径。
+# archive 用 rescratch_git 账号写入，web 用 rescratch_web 账号读取同一数据库。
 database:
   # 从宿主机连接 Compose 数据库使用 localhost。同一 Compose 网络内使用服务名 postgres。
   host: localhost
@@ -42,3 +42,25 @@ database:
 
   # 连接允许空闲的最长时间；默认 5m，0 表示不按空闲时间淘汰。
   conn_max_idle_time: 5m
+
+archive:
+  listen: 127.0.0.1:8092
+  publisher_token_env: RESCRATCH_STORAGE_TOKEN
+  # 独立读令牌可选，未设置时使用发布令牌。
+  reader_token_env: RESCRATCH_READ_TOKEN
+  importer_token_env: RESCRATCH_IMPORT_TOKEN
+  repositories: []
+
+web:
+  listen: 127.0.0.1:8080
+  admin_token_env: RESCRATCH_ADMIN_TOKEN
+  # 读取采集报告需设置 RESCRATCH_SYNC_READ_TOKEN，仅浏览作品时可留空。
+  sync_url: http://127.0.0.1:8091
+  fixture: ""
+
+blob:
+  driver: local
+  dir: /var/lib/rescratch/objects
+  bucket: ""
+  region: ""
+  prefix: ""

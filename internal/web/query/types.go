@@ -1,5 +1,5 @@
-// Package read provides the Catalog projections consumed by the public Web API.
-package read
+// Package query provides the Catalog projections consumed by the public Web API.
+package query
 
 import (
 	"errors"

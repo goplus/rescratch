@@ -1,4 +1,4 @@
-// Package web 实现 rescratch-server 内的只读 Web API 模块。
+// Package web 实现 rescratch-web 的只读 Web API 模块。
 package web
 
 import (
@@ -17,12 +17,12 @@ import (
 
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
-type ProjectFilter = read.ProjectFilter
+type ProjectFilter = query.ProjectFilter
 
-var ErrProjectNotFound = read.ErrProjectNotFound
+var ErrProjectNotFound = query.ErrProjectNotFound
 
 // ProjectReader 只读 Scratch 业务数据，不暴露文件写入或 Git refs 操作。
 // ListProjects 按请求顺序返回不超过 Limit 项。

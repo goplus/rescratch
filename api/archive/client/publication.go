@@ -14,7 +14,7 @@ import (
 	"github.com/goplus/rescratch/api/archiveerr"
 )
 
-// Client uses the same private HTTPS endpoint and credentials as the repository client.
+// Client uses the same private endpoint and credentials as the repository client.
 type Client struct{ Repository RepositoryClient }
 
 type ResponseError struct {

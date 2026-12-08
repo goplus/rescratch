@@ -1,10 +1,10 @@
-package read
+package query
 
 import (
 	"context"
 
-	pack "github.com/goplus/rescratch/internal/archive/export"
 	"github.com/goplus/rescratch/internal/source/scratch"
+	pack "github.com/goplus/rescratch/internal/web/export"
 )
 
 const versionFirstMetadata = `SELECT rm.blob_id FROM mirror.raw_metadata_snapshots rm

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goplus/rescratch/internal/archive"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	"github.com/goplus/rescratch/api/archiveerr"
 	"github.com/goplus/rescratch/internal/source/scratch"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
 // BlobReader 由 Storage 适配器实现。必须读取指定不可变对象，恢复原始字节、
@@ -27,8 +27,8 @@ type BlobReader interface {
 	OpenObject(context.Context, string, string) (io.ReadCloser, int64, error)
 }
 
-type FileReference = read.FileReference
-type SourceReference = read.SourceReference
+type FileReference = query.FileReference
+type SourceReference = query.SourceReference
 
 func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	id, prefix, historyID, ok := s.versionRequest(w, r)
@@ -64,7 +64,7 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	if matchesETag(r.Header.Values("If-None-Match"), etag) {
 		// 304 不能只看清单里的摘要：对象可能已被标记损坏，此时按不可用处理。
 		if source.File.CommitID != "" {
-			if status, ok := s.archive.(interface {
+			if status, ok := s.history.(interface {
 				FileStatus(context.Context, string, string, string) (string, error)
 			}); ok {
 				checkCtx, checkCancel := context.WithTimeout(r.Context(), s.queryTimeout)
@@ -187,7 +187,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	touch := func() { timer.Reset(s.streamIdleTimeout) }
 	body, err := s.openFile(ctx, ref)
 	if err != nil {
-		if ref.ByteSize == 0 && errors.Is(err, archive.ErrObjectUnverified) {
+		if ref.ByteSize == 0 && archiveerr.IsUnavailable(err) {
 			slog.Error("empty archived file failed verification", "requestId", w.Header().Get("X-Request-ID"), "error", err)
 		}
 		s.readError(w, r, err)

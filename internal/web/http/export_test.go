@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	api "github.com/goplus/rescratch/api/web"
-	pack "github.com/goplus/rescratch/internal/archive/export"
+	pack "github.com/goplus/rescratch/internal/web/export"
 )
 
 type exportTestReader struct {

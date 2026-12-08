@@ -12,7 +12,7 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
 const historyTestSchema = `
@@ -133,7 +133,7 @@ func snapshotFixtureVersions(t *testing.T, tx *sql.Tx) {
 	}
 }
 
-func historyDatabase(t *testing.T) (*read.Reader, *sql.Tx) {
+func historyDatabase(t *testing.T) (*query.Reader, *sql.Tx) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -471,7 +471,7 @@ func TestBackfilledHistoryUsesRecordedAvailability(t *testing.T) {
 	if err != nil || event.MissingAssets != nil || event.Event.ObservedComplete != nil {
 		t.Fatalf("unknown facts: %+v %v", event, err)
 	}
-	if _, err = reader.GetVersionAsset(ctx, 100, version, name, 100); !errors.Is(err, read.ErrHistorySnapshotUnavailable) {
+	if _, err = reader.GetVersionAsset(ctx, 100, version, name, 100); !errors.Is(err, query.ErrHistorySnapshotUnavailable) {
 		t.Fatalf("unknown historical asset: %v", err)
 	}
 }
@@ -519,9 +519,9 @@ func TestPostgreSQLSuccessfulVersionObservationIndex(t *testing.T) {
 	}
 }
 
-func readerInTx(t *testing.T, tx *sql.Tx) *read.Reader {
+func readerInTx(t *testing.T, tx *sql.Tx) *query.Reader {
 	t.Helper()
-	reader, err := read.New(tx)
+	reader, err := query.New(tx)
 	if err != nil {
 		t.Fatal(err)
 	}

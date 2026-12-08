@@ -6,15 +6,44 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
+	syncapi "github.com/goplus/rescratch/api/sync"
 	"gopkg.in/yaml.v3"
 )
 
-// Config 是应用配置入口。后续模块按实际需要增加配置项。
+// Archive configures the private listener and its credential environment variables.
+type Archive struct {
+	Listen            string   `yaml:"listen"`
+	PublisherTokenEnv string   `yaml:"publisher_token_env"`
+	ReaderTokenEnv    string   `yaml:"reader_token_env"`
+	ImporterTokenEnv  string   `yaml:"importer_token_env"`
+	Repositories      []string `yaml:"repositories"`
+}
+
+type Web struct {
+	Listen        string `yaml:"listen"`
+	AdminTokenEnv string `yaml:"admin_token_env"`
+	SyncURL       string `yaml:"sync_url"`
+	Fixture       string `yaml:"fixture"`
+}
+
+type Blob struct {
+	Driver string `yaml:"driver"`
+	Dir    string `yaml:"dir"`
+	Bucket string `yaml:"bucket"`
+	Region string `yaml:"region"`
+	Prefix string `yaml:"prefix"`
+}
+
 type Config struct {
+	Archive  Archive  `yaml:"archive"`
+	Web      Web      `yaml:"web"`
+	Blob     Blob     `yaml:"blob"`
 	Database Database `yaml:"database"` // PostgreSQL 连接及连接池参数。
 }
 
@@ -37,6 +66,9 @@ type Database struct {
 // Default 返回与 YAML 示例一致的本地开发默认值。
 func Default() Config {
 	return Config{
+		Archive: Archive{Listen: "127.0.0.1:8092", PublisherTokenEnv: "RESCRATCH_STORAGE_TOKEN", ReaderTokenEnv: "RESCRATCH_READ_TOKEN", ImporterTokenEnv: "RESCRATCH_IMPORT_TOKEN", Repositories: []string{}},
+		Web:     Web{Listen: "127.0.0.1:8080", AdminTokenEnv: "RESCRATCH_ADMIN_TOKEN", SyncURL: "http://127.0.0.1:8091"},
+		Blob:    Blob{Driver: "local", Dir: "/var/lib/rescratch/objects"},
 		Database: Database{
 			Host:            "localhost",
 			Port:            5432,
@@ -60,10 +92,13 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("read configuration: %w", err)
 	}
 	cfg := Default()
-	// 顶层或 database 显式设为 null 时拒绝加载；省略字段沿用默认值。
+	// 省略的配置段沿用默认值，显式 null 的配置段无效。
 	input := &struct {
+		Archive  *Archive  `yaml:"archive"`
+		Web      *Web      `yaml:"web"`
+		Blob     *Blob     `yaml:"blob"`
 		Database *Database `yaml:"database"`
-	}{Database: &cfg.Database}
+	}{Database: &cfg.Database, Archive: &cfg.Archive, Web: &cfg.Web, Blob: &cfg.Blob}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&input); err != nil {
@@ -73,35 +108,41 @@ func Load(path string) (Config, error) {
 	if input == nil || input.Database == nil {
 		return Config{}, errors.New("database must be a mapping")
 	}
+	if input.Archive == nil || input.Web == nil || input.Blob == nil {
+		return Config{}, errors.New("archive, web and blob must be mappings")
+	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return Config{}, errors.New("configuration must contain exactly one YAML document")
 	}
-	if err := validateDatabaseScalars(data); err != nil {
+	if err := validateScalars(data); err != nil {
 		return Config{}, err
 	}
-	if err := cfg.Database.Validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
 }
 
 // YAML 解码到带默认值的结构体时会忽略 null、将小数截为整数；按原始标签检查显式配置。
-func validateDatabaseScalars(data []byte) error {
-	var input struct {
-		Database map[string]yaml.Node `yaml:"database"`
+func validateScalars(data []byte) error {
+	var sections map[string]map[string]yaml.Node
+	if err := yaml.Unmarshal(data, &sections); err != nil {
+		return errors.New("decode configuration: invalid mapping")
 	}
-	if err := yaml.Unmarshal(data, &input); err != nil {
-		return errors.New("decode configuration: invalid database mapping")
-	}
-	for key, value := range input.Database {
-		if value.ShortTag() == "!!null" {
-			return fmt.Errorf("database.%s must not be null", key)
-		}
-		switch key {
-		case "port", "max_open_conns", "max_idle_conns":
-			if value.ShortTag() != "!!int" {
-				return fmt.Errorf("database.%s must be an integer", key)
+	for section, fields := range sections {
+		for key, value := range fields {
+			if value.ShortTag() == "!!null" {
+				return fmt.Errorf("%s.%s must not be null", section, key)
+			}
+			if section != "database" {
+				continue
+			}
+			switch key {
+			case "port", "max_open_conns", "max_idle_conns":
+				if value.ShortTag() != "!!int" {
+					return fmt.Errorf("database.%s must be an integer", key)
+				}
 			}
 		}
 	}
@@ -158,4 +199,50 @@ func (d Database) Password() (string, error) {
 		return "", errors.New("database password environment variable is not set")
 	}
 	return value, nil
+}
+
+func (cfg Config) Validate() error {
+	if err := cfg.Database.Validate(); err != nil {
+		return err
+	}
+	validPort := func(port string) bool {
+		_, err := strconv.ParseUint(port, 10, 16)
+		return err == nil
+	}
+	host, port, err := net.SplitHostPort(cfg.Archive.Listen)
+	if err != nil || !validPort(port) || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
+		return errors.New("archive.listen must be a loopback address with a port")
+	}
+	if _, port, err := net.SplitHostPort(cfg.Web.Listen); err != nil || !validPort(port) {
+		return errors.New("invalid web.listen")
+	}
+	if cfg.Archive.Listen == cfg.Web.Listen {
+		return errors.New("archive.listen and web.listen must differ")
+	}
+	if cfg.Web.SyncURL != "" {
+		if _, err := syncapi.ServiceURL(cfg.Web.SyncURL); err != nil {
+			return errors.New("invalid web.sync_url")
+		}
+	}
+	for _, field := range []struct{ name, value string }{
+		{"archive.publisher_token_env", cfg.Archive.PublisherTokenEnv}, {"archive.reader_token_env", cfg.Archive.ReaderTokenEnv},
+		{"archive.importer_token_env", cfg.Archive.ImporterTokenEnv}, {"web.admin_token_env", cfg.Web.AdminTokenEnv},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			return fmt.Errorf("%s must not be empty", field.name)
+		}
+	}
+	switch cfg.Blob.Driver {
+	case "local":
+		if strings.TrimSpace(cfg.Blob.Dir) == "" {
+			return errors.New("blob.dir is required for local storage")
+		}
+	case "kodo":
+		if strings.TrimSpace(cfg.Blob.Bucket) == "" {
+			return errors.New("blob.bucket is required for Kodo")
+		}
+	default:
+		return errors.New("blob.driver must be local or kodo")
+	}
+	return nil
 }

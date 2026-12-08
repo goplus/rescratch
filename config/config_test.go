@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ func TestExampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg != Default() {
+	if !reflect.DeepEqual(cfg, Default()) {
 		t.Fatal("example configuration and defaults differ")
 	}
 }
@@ -50,6 +51,10 @@ func TestLoadOverrides(t *testing.T) {
 
 func TestLoadRejectsInvalidConfig(t *testing.T) {
 	for name, input := range map[string]string{
+		"same listeners":       "web: {listen: '127.0.0.1:8092'}",
+		"empty bucket":         "blob: {driver: kodo}",
+		"invalid driver":       "blob: {driver: other}",
+		"empty token env":      "archive: {reader_token_env: ''}",
 		"empty document":       "",
 		"null document":        "null",
 		"unknown section":      "databse: {}",

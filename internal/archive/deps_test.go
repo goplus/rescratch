@@ -42,6 +42,8 @@ func TestArchiveImports(t *testing.T) {
 		forbidden []string
 	}{
 		{"./internal/archive", kernelImportRules},
+		{"./cmd/rescratch-web", []string{"github.com/goplus/rescratch/internal/archive/"}},
+		{"./internal/web/...", []string{"github.com/goplus/rescratch/internal/archive/"}},
 		{"./api/archive", []string{"github.com/goplus/rescratch/"}},
 		{"./api/...", []string{"github.com/goplus/rescratch/internal/", "database/sql"}},
 		{"./internal/archive/blob", []string{"database/sql"}},

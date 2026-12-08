@@ -1,11 +1,14 @@
-package web
+package webarchive_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -16,9 +19,10 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/internal/web/http"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
 func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
@@ -82,11 +86,11 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	reader, err := read.New(db)
+	reader, err := query.New(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(reader, false, WithBlobReader(objects))
+	h, err := web.NewHandler(reader, false, web.WithBlobReader(privateClient(t, objects, repo)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,4 +181,44 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 		}
 		checkMissing("bad_hash")
 	})
+}
+
+func request(t *testing.T, handler http.Handler, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+	if w.Header().Get("X-Request-ID") == "" || w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Fatal("missing response metadata")
+	}
+	return w
+}
+
+func assertError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	var result api.APIErrorResponse
+	if response.Code != status || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Code != code || result.RequestID != response.Header().Get("X-Request-ID") {
+		t.Fatalf("expected %d %s, got %d %s", status, code, response.Code, response.Body.String())
+	}
+}
+
+func readZIP(t *testing.T, data []byte) map[string][]byte {
+	t.Helper()
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := map[string][]byte{}
+	for _, f := range z.File {
+		body, e := f.Open()
+		if e != nil {
+			t.Fatal(e)
+		}
+		payload, e := io.ReadAll(body)
+		_ = body.Close()
+		if e != nil {
+			t.Fatal(e)
+		}
+		result[f.Name] = payload
+	}
+	return result
 }

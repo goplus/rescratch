@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	"github.com/goplus/rescratch/internal/web/query"
 	_ "github.com/lib/pq"
 )
 
@@ -186,7 +186,7 @@ VALUES (400,'active','2026-12-03','2026-12-03','2026-12-03')`); err != nil {
 	if _, err := reader.ListProjects(cancelled, ProjectFilter{Limit: 1}); err == nil {
 		t.Fatal("cancelled query was not cancelled")
 	}
-	if _, err := read.New(nil); err == nil {
+	if _, err := query.New(nil); err == nil {
 		t.Fatal("nil database must fail construction")
 	}
 }

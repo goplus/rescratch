@@ -22,14 +22,14 @@ import (
 
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/web"
-	pack "github.com/goplus/rescratch/internal/archive/export"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	pack "github.com/goplus/rescratch/internal/web/export"
+	"github.com/goplus/rescratch/internal/web/query"
 	"github.com/lib/pq"
 )
 
 const run1 = "00000000-0000-0000-0000-000000000001"
 
-func migratedStage3Database(t *testing.T) (*read.Reader, *sql.Tx) {
+func migratedStage3Database(t *testing.T) (*query.Reader, *sql.Tx) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -173,7 +173,7 @@ func (f stage3Fixture) byDigest(digest string) ([]byte, bool) {
 	return nil, false
 }
 
-func stage3Database(t *testing.T) (*read.Reader, *sql.Tx, stage3Fixture) {
+func stage3Database(t *testing.T) (*query.Reader, *sql.Tx, stage3Fixture) {
 	t.Helper()
 	reader, tx := historyDatabase(t)
 	ctx := context.Background()

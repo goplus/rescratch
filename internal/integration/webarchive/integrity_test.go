@@ -1,151 +1,38 @@
-package web
+package webarchive_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/goplus/rescratch/internal/archive"
 	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	archiveclient "github.com/goplus/rescratch/api/archive/client"
-	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/archive"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/goplus/rescratch/internal/web/http"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
-func TestRawConditionalRequestRequiresBlobReader(t *testing.T) {
-	reader, _ := historyFixture(t)
-	h, err := NewHandler(reader, false)
+func privateClient(t *testing.T, objects *storage.Objects, repo string) archiveclient.RepositoryClient {
+	t.Helper()
+	handler, err := archivehttp.NewStorageHandler(objects, "private-test-token", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := reader.snapshot.Detail.Version.VersionID
-	for _, tag := range []string{"", "*", `"` + version + `"`, `W/"` + version + `"`} {
-		r := httptest.NewRequest("GET", "/api/v1/projects/100/versions/"+version+"/raw", nil)
-		if tag != "" {
-			r.Header.Set("If-None-Match", tag)
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		assertError(t, w, 503, "SERVICE_UNAVAILABLE")
-		if w.Header().Get("ETag") != "" || w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatal("unavailable downloads must not advertise successful revalidation")
-		}
-	}
+	private := httptest.NewTLSServer(handler)
+	t.Cleanup(private.Close)
+	return archiveclient.RepositoryClient{BaseURL: private.URL, Token: "private-test-token", Client: private.Client()}
 }
-
-// terminalReader 模拟在最后一段或随后一次 Read 才报告完整性错误的存储流。
-type terminalReader struct {
-	data     []byte
-	err      error
-	deferred bool
-}
-
-func (r *terminalReader) Read(p []byte) (int, error) {
-	if len(r.data) == 0 {
-		return 0, r.err
-	}
-	n := copy(p, r.data)
-	r.data = r.data[n:]
-	if len(r.data) == 0 && !r.deferred {
-		return n, r.err
-	}
-	return n, nil
-}
-
-func (*terminalReader) Close() error { return nil }
-
-func TestFileTerminalReadValidation(t *testing.T) {
-	for _, size := range []int{0, 128, 512, 4096} {
-		for _, tc := range []struct {
-			name     string
-			terminal error
-			deferred bool
-			success  bool
-		}{
-			{name: "data and checksum error", terminal: errors.New("internal checksum mismatch")},
-			{name: "checksum error after full length", terminal: errors.New("internal checksum mismatch"), deferred: true},
-			{name: "data and EOF", terminal: io.EOF, success: true},
-			{name: "EOF after full length", terminal: io.EOF, deferred: true, success: true},
-		} {
-			t.Run(strconv.Itoa(size)+"/"+tc.name, func(t *testing.T) {
-				for _, kind := range []string{"raw", "asset", "thumbnail", "SVG preview"} {
-					t.Run(kind, func(t *testing.T) {
-						reader, _ := historyFixture(t)
-						data := bytes.Repeat([]byte("x"), size)
-						if kind == "SVG preview" && size >= 128 {
-							prefix, suffix := `<svg xmlns="http://www.w3.org/2000/svg">`, "</svg>"
-							data = append([]byte(prefix), bytes.Repeat([]byte(" "), size-len(prefix)-len(suffix))...)
-							data = append(data, []byte(suffix)...)
-						}
-						ref := FileReference{RepoID: "scratch-100", SHA256: testDigest(data), ByteSize: int64(len(data)), VerificationStatus: "verified"}
-						reader.snapshot.Source = &ref
-						reader.snapshot.Detail.Version.ByteSize = ref.ByteSize
-						name := strings.Repeat("e", 32) + ".svg"
-						reader.snapshot.Detail.Assets = []api.VersionAssetResponse{{MD5Ext: name, Status: "ok"}}
-						reader.snapshot.Files = map[string]FileReference{name: ref}
-						reader.thumbnailRef = ref
-						blobs := objectReaderFunc(func(context.Context, string) (io.ReadCloser, int64, error) {
-							return &terminalReader{data: data, err: tc.terminal, deferred: tc.deferred}, int64(len(data)), nil
-						})
-						h, err := NewHandler(reader, false, WithBlobReader(blobs))
-						if kind == "SVG preview" {
-							h, err = NewContentHandler(reader, false, blobs)
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-						srv := httptest.NewServer(h)
-						defer srv.Close()
-						base := "/api/v1/projects/100/versions/" + reader.snapshot.Detail.Version.VersionID
-						route := base + "/raw"
-						if kind == "asset" || kind == "SVG preview" {
-							route = base + "/assets/" + name
-						}
-						if kind == "thumbnail" {
-							route = "/api/v1/projects/100/thumbnail"
-						}
-						response, err := srv.Client().Get(srv.URL + route)
-						if err != nil {
-							if tc.success {
-								t.Fatalf("valid download failed: %v", err)
-							}
-							return // 在响应头到达前中断也属于明确下载失败。
-						}
-						defer response.Body.Close()
-						body, readErr := io.ReadAll(response.Body)
-						if tc.success {
-							if response.StatusCode != 200 || readErr != nil || !bytes.Equal(body, data) {
-								t.Fatalf("valid EOF download failed: status=%d size=%d err=%v", response.StatusCode, len(body), readErr)
-							}
-							return
-						}
-						if response.StatusCode == 200 {
-							if readErr == nil || int64(len(body)) >= response.ContentLength {
-								t.Fatalf("checksum error looked like a complete download: size=%d declared=%d error=%v", len(body), response.ContentLength, readErr)
-							}
-						} else if response.StatusCode != 503 || strings.Contains(string(body), "checksum") {
-							t.Fatalf("early integrity failure must return sanitized 503: %d %s", response.StatusCode, body)
-						}
-					})
-				}
-			})
-		}
-	}
-}
-
 func TestCorruptedLegacyDownloads(t *testing.T) {
 	db := testpostgres.NewThrough(t, "../../../migrations", "015_collection_results_cursor.sql")
 	// Both objects keep their declared length. Only digest verification can detect the damage.
@@ -197,11 +84,11 @@ func TestCorruptedLegacyDownloads(t *testing.T) {
 	if _, err := db.Exec(string(migration)); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := read.New(db)
+	reader, err := query.New(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(reader, false, WithBlobReader(objects))
+	h, err := web.NewHandler(reader, false, web.WithBlobReader(privateClient(t, objects, "scratch-42")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +139,7 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	ctx := t.Context()
 	db := testpostgres.New(t, "../../../migrations")
 	snapshots := storage.NewSnapshots(db)
-	const repo, file = "integrity", "project.json"
+	const repo, file = "scratch-100", "project.json"
 	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
 		t.Fatal(err)
 	}
@@ -285,12 +172,18 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, _ := historyFixture(t)
-	reader.snapshot.Detail.Version.VersionID = digest
-	reader.snapshot.Detail.Version.ByteSize = size
-	reader.snapshot.Source = &FileReference{RepoID: repo, CommitID: commit.CommitID, Path: file, ByteSize: size,
-		VerificationStatus: "verified", SHA256: digest}
-	handler, err := NewHandler(reader, false, WithBlobReader(objects))
+	if _, err := db.Exec(`INSERT INTO mirror.projects(project_id,repo_id,status_since,first_seen_at,last_observed_at) VALUES(100,$1,now(),now(),now())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mirror.project_versions(project_id,version_id,format,byte_size,project_blob_id,first_seen_at,repo_id,commit_id)
+ SELECT 100,$1::text,'scratch3_json',$2,blob_id,now(),repo_id,$3 FROM mirror.repository_objects WHERE repo_id=$4 AND sha256=$1`, digest, size, commit.CommitID, repo); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := query.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := web.NewHandler(reader, false, web.WithBlobReader(client))
 	if err != nil {
 		t.Fatal(err)
 	}

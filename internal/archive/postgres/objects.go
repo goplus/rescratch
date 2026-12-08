@@ -542,31 +542,3 @@ func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename strin
 	}
 	return s.OpenObject(ctx, repoID, files[index].SHA256)
 }
-
-// FileStatus 只读取固定提交中某路径对应对象的校验状态，不打开正文。
-// 条件请求用它确认对象仍可复用后再返回 304。
-func (s *Objects) FileStatus(ctx context.Context, repoID, commitID, filename string) (string, error) {
-	if !archive.ValidPath(filename) {
-		return "", ErrInvalidArgument
-	}
-	var status string
-	err := s.snapshots.db.QueryRowContext(ctx, `
-SELECT coalesce(blob.verification_status,'')
-FROM mirror.repository_commits AS commit
-CROSS JOIN LATERAL jsonb_array_elements(commit.files) AS file
-LEFT JOIN mirror.repository_objects AS object
-  ON object.repo_id = commit.repo_id AND object.sha256 = file->>'sha256'
-LEFT JOIN mirror.blobs AS blob ON blob.blob_id = object.blob_id
-WHERE commit.repo_id = $1 AND commit.commit_id = $2 AND file->>'path' = $3`,
-		repoID, commitID, filename).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrFileNotFound
-	}
-	if err != nil {
-		return "", err
-	}
-	if status == "" {
-		return "", ErrObjectUnverified
-	}
-	return status, nil
-}

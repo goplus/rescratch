@@ -13,22 +13,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/goplus/rescratch/api/archiveerr"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/archive"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
-type HistoryFilter = read.HistoryFilter
-type HistoryItem = read.HistoryItem
-type Revision = read.Revision
+type HistoryFilter = query.HistoryFilter
+type HistoryItem = query.HistoryItem
+type Revision = query.Revision
 
-var ErrVersionNotFound = read.ErrVersionNotFound
-var ErrHistoryNotFound = read.ErrHistoryNotFound
-var ErrThumbnailNotFound = read.ErrThumbnailNotFound
-var ErrAssetNotFound = read.ErrAssetNotFound
-var ErrAmbiguousVersion = read.ErrAmbiguousVersion
-var ErrStorageUnavailable = read.ErrStorageUnavailable
-var ErrArchivedObjectLost = read.ErrArchivedObjectLost
+var ErrVersionNotFound = query.ErrVersionNotFound
+var ErrHistoryNotFound = query.ErrHistoryNotFound
+var ErrThumbnailNotFound = query.ErrThumbnailNotFound
+var ErrAssetNotFound = query.ErrAssetNotFound
+var ErrAmbiguousVersion = query.ErrAmbiguousVersion
+var ErrStorageUnavailable = query.ErrStorageUnavailable
+var ErrArchivedObjectLost = query.ErrArchivedObjectLost
 var versionPattern = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
 // HistoryReader 读取业务历史和不可变对象引用，不创建文件或推进 refs。
@@ -251,7 +251,7 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		{ErrProjectNotFound, "PROJECT_NOT_FOUND", "project not found", 404},
 		{ErrVersionNotFound, "VERSION_NOT_FOUND", "version not found", 404},
 		{ErrHistoryNotFound, "HISTORY_NOT_FOUND", "history event not found", 404},
-		{read.ErrHistorySnapshotUnavailable, "HISTORY_SNAPSHOT_UNAVAILABLE", "historical asset availability is unavailable", 409},
+		{query.ErrHistorySnapshotUnavailable, "HISTORY_SNAPSHOT_UNAVAILABLE", "historical asset availability is unavailable", 409},
 		{ErrAssetNotFound, "ASSET_NOT_FOUND", "asset not found", 404},
 		{ErrThumbnailNotFound, "THUMBNAIL_NOT_FOUND", "thumbnail not found", 404},
 		{ErrAmbiguousVersion, "AMBIGUOUS_VERSION_PREFIX", "version prefix matches multiple versions", 409},
@@ -264,11 +264,18 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		}
 	}
-	if errors.Is(err, ErrArchivedObjectLost) {
+	// The Sync client retries every 5xx. Web preserves the distinction between
+	// an unknown internal error and a known dependency failure.
+	var remote interface{ HTTPStatus() int }
+	var status int
+	if errors.As(err, &remote) {
+		status = remote.HTTPStatus()
+	}
+	if errors.Is(err, ErrArchivedObjectLost) || status == http.StatusNotFound {
 		writeJSON(w, 503, api.APIErrorResponse{Code: "SERVICE_UNAVAILABLE", Message: "archived object is unavailable", RequestID: w.Header().Get("X-Request-ID"), Details: map[string]string{"reason": "ARCHIVED_OBJECT_LOST"}})
 		return
 	}
-	if archive.IsUnavailable(err) {
+	if status != http.StatusInternalServerError && archiveerr.IsUnavailable(err) {
 		writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")
 		return
 	}
