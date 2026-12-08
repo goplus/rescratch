@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
@@ -31,7 +32,7 @@ func TestScratchSendsUserAgent(t *testing.T) {
 		MaxBytes:  1 << 20,
 		UserAgent: "rescratch",
 	}
-	if _, err := scratch.get(t.Context(), requestKey{}, runmodel.EndpointMetadata, "project:1", server.URL, nil); err != nil {
+	if _, err := scratch.get(t.Context(), requestKey{}, archiveapi.EndpointMetadata, "project:1", server.URL, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got != "rescratch" {

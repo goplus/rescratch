@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
@@ -75,7 +76,7 @@ func TestScratchIgnoresInvalidRetryAfter(t *testing.T) {
 				return nil
 			},
 		}
-		reply, err := scratch.get(t.Context(), requestKey{}, runmodel.EndpointMetadata, "project:1", server.URL, nil)
+		reply, err := scratch.get(t.Context(), requestKey{}, archiveapi.EndpointMetadata, "project:1", server.URL, nil)
 		server.Close()
 		if err != nil || reply.status != tc.status || audited != 1 || !gate.blockedUntil.IsZero() {
 			t.Fatalf("status %d with Retry-After %q: reply = %v, audited = %d, blocked until = %v, err = %v",
@@ -125,7 +126,7 @@ func TestScratchLongRetryAfterStopsAfterAudit(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	_, err = scratch.get(ctx, requestKey{}, runmodel.EndpointMetadata, "project:1", server.URL, nil)
+	_, err = scratch.get(ctx, requestKey{}, archiveapi.EndpointMetadata, "project:1", server.URL, nil)
 	var retry *RetryAfterError
 	if !errors.As(err, &retry) || time.Until(retry.ResumeAt) < 59*time.Minute ||
 		len(attempts) != 1 || attempts[0].ErrorCode == nil || *attempts[0].ErrorCode != "UPSTREAM_HTTP_429" {

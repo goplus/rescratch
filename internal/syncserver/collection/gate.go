@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
@@ -84,7 +85,7 @@ func (g *RateGate) Observe(attempt runmodel.RequestAttempt, retryAfter time.Dura
 		g.interval = min(2*g.interval, maxThrottleInterval)
 		g.throttledAt = now
 		event = &runmodel.ControlEvent{
-			At: now.UTC(), Action: runmodel.ControlActionThrottle, Reason: "UPSTREAM_HTTP_429",
+			At: now.UTC(), Action: archiveapi.ControlActionThrottle, Reason: "UPSTREAM_HTTP_429",
 			PreviousRPS: float64(time.Second) / float64(previous), NewRPS: float64(time.Second) / float64(g.interval),
 		}
 	}

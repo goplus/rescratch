@@ -14,6 +14,7 @@ type LockMode bool
 
 const (
 	ReadHead LockMode = false
+	// LockHead requires a transaction-scoped store and holds the repository lock until it ends.
 	LockHead LockMode = true
 )
 

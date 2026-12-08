@@ -83,7 +83,7 @@ func (out upstreamResponse) transientFailure() *upstreamFailure {
 	return nil
 }
 
-func (s Scratch) get(ctx context.Context, key requestKey, endpoint runmodel.EndpointKind, target, address string, check func([]byte) string) (upstreamResponse, error) {
+func (s Scratch) get(ctx context.Context, key requestKey, endpoint archiveapi.EndpointKind, target, address string, check func([]byte) string) (upstreamResponse, error) {
 	if s.Client == nil || s.Gate == nil || s.Audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
 		return upstreamResponse{}, errors.New("invalid Scratch request configuration")
 	}
@@ -170,7 +170,7 @@ func (s Scratch) get(ctx context.Context, key requestKey, endpoint runmodel.Endp
 			return upstreamResponse{}, pause
 		}
 		if a.Succeeded || retry+1 == s.Attempts || out.status == http.StatusForbidden ||
-			(out.status == http.StatusNotFound && endpoint == runmodel.EndpointMetadata) {
+			(out.status == http.StatusNotFound && endpoint == archiveapi.EndpointMetadata) {
 			return out, nil
 		}
 		_, endRetry := measure(ctx, "waitRetry")
@@ -204,7 +204,7 @@ func (s Scratch) metadata(ctx context.Context, key requestKey) (*CheckedScratchM
 	var metadata *CheckedScratchMetadata
 	var public bool
 	id := strconv.FormatInt(key.project, 10)
-	out, err := s.get(ctx, key, runmodel.EndpointMetadata, "project:"+id, strings.TrimRight(s.MetadataURL, "/")+"/"+id, func(data []byte) string {
+	out, err := s.get(ctx, key, archiveapi.EndpointMetadata, "project:"+id, strings.TrimRight(s.MetadataURL, "/")+"/"+id, func(data []byte) string {
 		var wire struct {
 			metadataSnapshot
 			Token string `json:"project_token"`
@@ -249,7 +249,7 @@ func (s Scratch) project(ctx context.Context, key requestKey, metadata *CheckedS
 	id := strconv.FormatInt(key.project, 10)
 	endpoint := base.JoinPath(id)
 	endpoint.RawQuery = url.Values{"token": {metadata.token}}.Encode()
-	return s.get(ctx, key, runmodel.EndpointProjectFile, "project:"+id, endpoint.String(), func(data []byte) string {
+	return s.get(ctx, key, archiveapi.EndpointProjectFile, "project:"+id, endpoint.String(), func(data []byte) string {
 		if len(data) == 0 {
 			return "EMPTY_PROJECT_FILE"
 		}

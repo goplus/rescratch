@@ -64,14 +64,22 @@ func jsonColumn(raw json.RawMessage) any {
 }
 
 func (s *Service) Observe(ctx context.Context, o archive.Observation) (archive.ObservationID, error) {
-	missing, err := json.Marshal(o.MissingAssets)
-	if err != nil {
-		return 0, err
+	var missing json.RawMessage
+	if o.MissingAssets != nil {
+		if *o.MissingAssets == nil {
+			missing = json.RawMessage("[]")
+		} else {
+			raw, err := json.Marshal(*o.MissingAssets)
+			if err != nil {
+				return 0, err
+			}
+			missing = raw
+		}
 	}
 	var id archive.ObservationID
-	err = s.publicationDB().QueryRowContext(ctx, `INSERT INTO mirror.observations(project_id,run_id,observed_at,result,metadata_blob_id,project_blob_id,version_id,upstream_modified_at,
+	err := s.publicationDB().QueryRowContext(ctx, `INSERT INTO mirror.observations(project_id,run_id,observed_at,result,metadata_blob_id,project_blob_id,version_id,upstream_modified_at,
  request_count,response_bytes,duration_ms,error_code,repo_id,commit_id,collection_status,missing_assets,attributes,metrics,thumbnail_blob_id,files_complete,publisher_id,publication_id)
  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,nullif($12,''),CASE WHEN $14::text IS NULL THEN NULL ELSE $13 END,$14,$15,$16,$17,$18,$19,CASE WHEN $7::char(64) IS NULL THEN NULL ELSE jsonb_array_length($16::jsonb)=0 END,$20,$21)
- RETURNING observation_id`, o.ProjectID, (*uuid.UUID)(o.RunID), o.ObservedAt, o.Result, o.MetadataBlobID, o.ProjectBlobID, o.VersionID, o.UpstreamModifiedAt, o.RequestCount, o.ResponseBytes, o.DurationMS, o.ErrorCode, o.RepoID, o.CommitID, o.CollectionStatus, string(missing), jsonColumn(o.Attributes), jsonColumn(o.Metrics), o.ThumbnailBlobID, o.PublisherID, o.PublicationID).Scan(&id)
+ RETURNING observation_id`, o.ProjectID, (*uuid.UUID)(o.RunID), o.ObservedAt, o.Result, o.MetadataBlobID, o.ProjectBlobID, o.VersionID, o.UpstreamModifiedAt, o.RequestCount, o.ResponseBytes, o.DurationMS, o.ErrorCode, o.RepoID, o.CommitID, o.CollectionStatus, jsonColumn(missing), jsonColumn(o.Attributes), jsonColumn(o.Metrics), o.ThumbnailBlobID, o.PublisherID, o.PublicationID).Scan(&id)
 	return id, err
 }

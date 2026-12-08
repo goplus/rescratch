@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/catalog"
-	archive "github.com/goplus/rescratch/internal/archive"
+	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
 func (s *Worker) state(ctx context.Context, id int64) (ProjectState, error) {
@@ -34,7 +34,7 @@ func (s *Worker) state(ctx context.Context, id int64) (ProjectState, error) {
 			state.Files = append(state.Files, File{Path: f.Path, Object: Object{SHA256: f.SHA256, Size: f.Size}})
 		}
 	}
-	var pending archive.PendingSourceRetry
+	var pending runmodel.PendingSourceRetry
 	err = s.pg.DB.QueryRowContext(ctx, `SELECT project_id,repo_id,source_sha256,observed_at,modified FROM sync.pending_source_retries WHERE project_id=$1`, id).
 		Scan(&pending.ProjectID, &pending.RepoID, &pending.SourceSHA256, &pending.ObservedAt, &pending.Modified)
 	if err == nil {

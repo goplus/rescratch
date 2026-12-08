@@ -269,7 +269,7 @@ func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event runmo
 func (p Postgres) recordPause(ctx context.Context, run uuid.UUID, resumeAt time.Time) error {
 	resumeAt = resumeAt.UTC()
 	data, err := json.Marshal(runmodel.ControlEvent{
-		At: time.Now().UTC(), Action: runmodel.ControlActionPause, Reason: "UPSTREAM_RETRY_AFTER", ResumeAt: &resumeAt,
+		At: time.Now().UTC(), Action: archiveapi.ControlActionPause, Reason: "UPSTREAM_RETRY_AFTER", ResumeAt: &resumeAt,
 	})
 	if err != nil {
 		return err

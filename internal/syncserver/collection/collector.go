@@ -21,7 +21,6 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archiveerr"
-	archive "github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/source/scratch"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
@@ -50,7 +49,7 @@ type ProjectState struct {
 	Files             []File
 	ThumbnailModified *time.Time
 	Thumbnail         Object
-	Pending           *archive.PendingSourceRetry
+	Pending           *runmodel.PendingSourceRetry
 }
 
 type Result struct {
@@ -516,7 +515,7 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 		r.Thumbnail = Object{}
 		id := strconv.FormatInt(key.project, 10)
 		thumbCtx, endThumb := measure(ctx, "downloading")
-		out, err := c.Scratch.get(thumbCtx, key, runmodel.EndpointThumbnail, "project:"+id,
+		out, err := c.Scratch.get(thumbCtx, key, archiveapi.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(c.Scratch.ThumbnailURL, "/")+"/"+id+"_480x360.png", func(data []byte) string {
 				// 上游按内容而不是扩展名返回，PNG 与 WebP 都要接受。
 				if _, err := scratch.CheckThumbnail(data); err != nil {
@@ -737,13 +736,13 @@ func (c Collector) asset(ctx context.Context, key requestKey, repo, name string,
 		return object, "", err
 	}
 	type location struct {
-		kind runmodel.EndpointKind
+		kind archiveapi.EndpointKind
 		base string
 	}
 	var confirmed int
 	var transient error
 	reason := archiveapi.MissingAssetReasonMissing
-	for _, loc := range []location{{runmodel.EndpointAsset, c.Scratch.AssetURL}, {runmodel.EndpointAssetBackup, c.Scratch.BackupURL}} {
+	for _, loc := range []location{{archiveapi.EndpointAsset, c.Scratch.AssetURL}, {archiveapi.EndpointAssetBackup, c.Scratch.BackupURL}} {
 		out, err := c.Scratch.get(ctx, key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) string {
 			if fmt.Sprintf("%x", md5.Sum(data)) != digest || expected != nil && objectOf(data) != *expected {
 				return "ASSET_HASH_MISMATCH"

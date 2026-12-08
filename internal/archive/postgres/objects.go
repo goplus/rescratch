@@ -371,7 +371,7 @@ func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, si
 }
 
 func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size int64) (int64, string, bool, error) {
-	kind, algorithm, hash := archive.BlobKindRepository, archiveapi.HashAlgorithmSHA256, digest
+	kind, algorithm, hash := archiveapi.BlobKindRepository, archiveapi.HashAlgorithmSHA256, digest
 
 	key := path.Join(string(kind), hash[:2], hash)
 	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -449,7 +449,7 @@ SELECT blob_id FROM mirror.repository_objects WHERE repo_id = $1 AND sha256 = $2
 	return count == 1, tx.Commit()
 }
 
-func indexBlob(ctx context.Context, tx *sql.Tx, kind archive.BlobKind, algorithm archiveapi.HashAlgorithm, hash, key, digest string, size int64) (int64, string, error) {
+func indexBlob(ctx context.Context, tx *sql.Tx, kind archiveapi.BlobKind, algorithm archiveapi.HashAlgorithm, hash, key, digest string, size int64) (int64, string, error) {
 	var blobID, indexedSize int64
 	var indexedEncoding string
 	var reservedDigest sql.NullString

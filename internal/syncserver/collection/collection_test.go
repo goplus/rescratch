@@ -22,7 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	kernel "github.com/goplus/rescratch/internal/archive"
+
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
@@ -483,7 +483,7 @@ func TestCollectorOffline(t *testing.T) {
 				if result.Status != archiveapi.CollectionResultFailed || !result.KeepPendingSource || result.Source.SHA256 == "" {
 					t.Fatalf("temporary failure: %+v", result)
 				}
-				state.Pending = &kernel.PendingSourceRetry{RepoID: result.RepoID, SourceSHA256: result.Source.SHA256, Modified: &modified}
+				state.Pending = &runmodel.PendingSourceRetry{RepoID: result.RepoID, SourceSHA256: result.Source.SHA256, Modified: &modified}
 				assetStatus.Store(http.StatusOK)
 				process(1001)
 				if result.Status != archiveapi.CollectionResultComplete || endpoints["project"] != 1 {

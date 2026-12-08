@@ -26,3 +26,33 @@ type MissingAsset struct {
 	MD5Ext string             `json:"md5ext"` // 上游素材文件名。
 	Reason MissingAssetReason `json:"reason"` // 缺失、MD5 不匹配或本地对象丢失。
 }
+
+// CollectionRunStatus 表示一轮固定清单采集的运行状态。
+type CollectionRunStatus string
+
+const (
+	CollectionRunStatusRunning   CollectionRunStatus = "running"   // 正在运行。
+	CollectionRunStatusSucceeded CollectionRunStatus = "succeeded" // 本轮全部项目已处理完，不表示全部成功。
+	CollectionRunStatusFailed    CollectionRunStatus = "failed"    // 运行发生系统级失败。
+	CollectionRunStatusCancelled CollectionRunStatus = "cancelled" // 本轮被取消。
+)
+
+// ControlAction 表示限速控制动作。
+type ControlAction string
+
+const (
+	ControlActionThrottle ControlAction = "throttle" // 降低请求速率。
+	ControlActionPause    ControlAction = "pause"    // 暂停请求。
+	ControlActionResume   ControlAction = "resume"   // 恢复请求。
+)
+
+// EndpointKind 表示上游接口类型，与 HTTP 重试记录和响应时间统计对应。
+type EndpointKind string
+
+const (
+	EndpointMetadata    EndpointKind = "metadata"     // 项目元数据接口。
+	EndpointProjectFile EndpointKind = "project_file" // 项目源码下载接口。
+	EndpointAsset       EndpointKind = "asset"        // 主要素材 CDN。
+	EndpointAssetBackup EndpointKind = "asset_backup" // 备用素材 CDN。
+	EndpointThumbnail   EndpointKind = "thumbnail"    // 项目缩略图接口。
+)

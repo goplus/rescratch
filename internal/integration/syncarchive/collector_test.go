@@ -85,7 +85,7 @@ func TestCollectorWithStorage(t *testing.T) {
 			Client: upstream.Client(), Gate: gate, Attempts: 1, MaxBytes: 1 << 20, ProjectHost: "127.0.0.1",
 			MetadataURL: upstream.URL + "/metadata", ProjectURL: upstream.URL + "/project", AssetURL: upstream.URL + "/asset",
 			Audit: func(_ context.Context, attempt runmodel.RequestAttempt) error {
-				if attempt.EndpointKind == runmodel.EndpointAsset {
+				if attempt.EndpointKind == archiveapi.EndpointAsset {
 					assetRequests++
 				}
 				return nil

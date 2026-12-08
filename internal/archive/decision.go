@@ -3,21 +3,19 @@ package archive
 import (
 	"errors"
 	"slices"
+
+	archiveapi "github.com/goplus/rescratch/api/archive"
 )
 
 type CommitID = string
-type CommitMode string
+type CommitMode = archiveapi.CommitMode
 
 const (
-	Main     CommitMode = "main"
-	Detached CommitMode = "detached"
+	Main     = archiveapi.CommitModeMain
+	Detached = archiveapi.CommitModeDetached
 )
 
-type File struct {
-	Path   string
-	SHA256 string
-	Size   int64
-}
+type File = archiveapi.RepositoryFile
 
 type Tree struct {
 	Kind         string

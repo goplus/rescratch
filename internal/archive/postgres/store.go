@@ -7,10 +7,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/google/uuid"
-	wire "github.com/goplus/rescratch/api/archive"
+
 	"github.com/goplus/rescratch/internal/archive"
 )
 
@@ -18,7 +19,13 @@ var _ archive.SnapshotStore = (*Snapshots)(nil)
 var _ archive.ObjectStore = (*Objects)(nil)
 
 func (s *Snapshots) Head(ctx context.Context, repo string, lock archive.LockMode) (string, error) {
-	head, err := readHead(ctx, s.db, repo, bool(lock))
+	if lock == archive.LockHead {
+		return "", fmt.Errorf("%w: LockHead requires a snapshot transaction", archive.ErrInvalidArgument)
+	}
+	return snapshotHead(ctx, s.db, repo, lock)
+}
+func snapshotHead(ctx context.Context, reader rowReader, repo string, lock archive.LockMode) (string, error) {
+	head, err := readHead(ctx, reader, repo, bool(lock))
 	if head == nil {
 		return "", err
 	}
@@ -26,35 +33,46 @@ func (s *Snapshots) Head(ctx context.Context, repo string, lock archive.LockMode
 }
 
 func (s *Snapshots) Files(ctx context.Context, repo, commit string) ([]archive.File, error) {
-	files, err := s.ListFiles(ctx, repo, commit)
-	if err != nil {
-		return nil, err
-	}
-	return DomainFiles(files), nil
-}
-
-func DomainFiles(files []wire.RepositoryFile) []archive.File {
-	out := make([]archive.File, len(files))
-	for i, file := range files {
-		out[i] = archive.File(file)
-	}
-	return out
-}
-
-func WireFiles(files []archive.File) []wire.RepositoryFile {
-	out := make([]wire.RepositoryFile, len(files))
-	for i, file := range files {
-		out[i] = wire.RepositoryFile(file)
-	}
-	return out
+	return s.ListFiles(ctx, repo, commit)
 }
 
 func (s *Snapshots) Apply(ctx context.Context, repo string, d archive.Decision, current archive.Tree) (archive.Commit, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	var commit archive.Commit
+	err := s.WithTransaction(ctx, func(store archive.SnapshotStore) error {
+		var err error
+		commit, err = store.Apply(ctx, repo, d, current)
+		return err
+	})
 	if err != nil {
 		return archive.Commit{}, err
 	}
+	return commit, nil
+}
+
+// WithTransaction keeps LockHead and subsequent snapshot operations on one connection.
+// Returning an error rolls back both writes and releases the repository lock.
+func (s *Snapshots) WithTransaction(ctx context.Context, fn func(archive.SnapshotStore) error) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback()
+	if err = fn(snapshotTransaction{tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type snapshotTransaction struct{ tx *sql.Tx }
+
+func (s snapshotTransaction) Head(ctx context.Context, repo string, lock archive.LockMode) (string, error) {
+	return snapshotHead(ctx, s.tx, repo, lock)
+}
+func (s snapshotTransaction) Files(ctx context.Context, repo, commit string) ([]archive.File, error) {
+	return listFiles(ctx, s.tx, repo, commit)
+}
+func (s snapshotTransaction) Apply(ctx context.Context, repo string, d archive.Decision, current archive.Tree) (archive.Commit, error) {
+	tx := s.tx
 	var parent *string
 	if current.CommitID != "" {
 		parent = &current.CommitID
@@ -68,13 +86,10 @@ func (s *Snapshots) Apply(ctx context.Context, repo string, d archive.Decision, 
 		return archive.Commit{}, err
 	}
 	id, err := archive.ApplyDecision(d, func(mode archive.CommitMode, tree archive.Tree) (string, error) {
-		r, _, err := commitInTransaction(ctx, tx, repo, "catalog:"+uuid.NewString(), SnapshotRequest{Mode: wire.CommitMode(mode), ParentCommitID: parent, Files: WireFiles(tree.Files)})
+		r, _, err := commitInTransaction(ctx, tx, repo, "catalog:"+uuid.NewString(), SnapshotRequest{Mode: mode, ParentCommitID: parent, Files: tree.Files})
 		return r.CommitID, err
 	})
 	if err != nil {
-		return archive.Commit{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return archive.Commit{}, err
 	}
 	return archive.Commit{CommitID: id}, nil

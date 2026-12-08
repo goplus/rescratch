@@ -164,14 +164,10 @@ func (s *Service) writeObservation(ctx context.Context, tx *sql.Tx, id int64, pu
 	if p.RequestSummary != nil {
 		summary = *p.RequestSummary
 	}
-	assets := make([]archive.MissingAsset, len(missing))
-	for i, a := range missing {
-		assets[i] = archive.MissingAsset{MD5Ext: a.MD5Ext, Reason: string(a.Reason)}
-	}
-	statusAtCollection := archive.ObservationCollectionStatus(p.Status)
+	statusAtCollection := archiveapi.ObservationCollectionStatus(p.Status)
 	observation, err := s.Observe(ctx, archive.Observation{
-		ProjectID: id, RunID: (*[16]byte)(run), ObservedAt: p.ObservedAt, Result: archive.ObservationResult(p.Result), MetadataBlobID: raw, ProjectBlobID: source, VersionID: r.VersionID, UpstreamModifiedAt: modified,
-		RequestCount: summary.RequestCount, ResponseBytes: summary.ResponseBytes, DurationMS: summary.DurationMS, ErrorCode: &p.ErrorCode, RepoID: &p.RepoID, CommitID: r.CommitID, CollectionStatus: &statusAtCollection, MissingAssets: &assets, Attributes: meta, Metrics: metrics, ThumbnailBlobID: thumb, PublisherID: &publisher, PublicationID: &key,
+		ProjectID: id, RunID: (*[16]byte)(run), ObservedAt: p.ObservedAt, Result: p.Result, MetadataBlobID: raw, ProjectBlobID: source, VersionID: r.VersionID, UpstreamModifiedAt: modified,
+		RequestCount: summary.RequestCount, ResponseBytes: summary.ResponseBytes, DurationMS: summary.DurationMS, ErrorCode: &p.ErrorCode, RepoID: &p.RepoID, CommitID: r.CommitID, CollectionStatus: &statusAtCollection, MissingAssets: &missing, Attributes: meta, Metrics: metrics, ThumbnailBlobID: thumb, PublisherID: &publisher, PublicationID: &key,
 	})
 	if err != nil {
 		return err
@@ -322,7 +318,7 @@ func (s *Service) publishSnapshot(ctx context.Context, tx *sql.Tx, p api.Publica
 	}
 
 	tree := func(id string, files []archiveapi.RepositoryFile) *archive.Tree {
-		return &archive.Tree{CommitID: id, Files: storage.DomainFiles(files)}
+		return &archive.Tree{CommitID: id, Files: files}
 	}
 	load := func(id *string) (*archive.Tree, error) {
 		if id == nil {
@@ -351,7 +347,7 @@ func (s *Service) publishSnapshot(ctx context.Context, tx *sql.Tx, p api.Publica
 		return "", false, err
 	}
 	id, err := archive.ApplyDecision(decision, func(mode archive.CommitMode, t archive.Tree) (string, error) {
-		r, _, err := s.repository.CommitInTx(ctx, tx, p.RepoID, "catalog:"+uuid.NewString(), storage.SnapshotRequest{Mode: archiveapi.CommitMode(mode), ParentCommitID: head, Files: storage.WireFiles(t.Files)})
+		r, _, err := s.repository.CommitInTx(ctx, tx, p.RepoID, "catalog:"+uuid.NewString(), storage.SnapshotRequest{Mode: mode, ParentCommitID: head, Files: t.Files})
 		return r.CommitID, err
 	})
 	return id, improves, err

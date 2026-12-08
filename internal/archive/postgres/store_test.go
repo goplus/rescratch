@@ -8,6 +8,8 @@ import (
 	"io"
 	"testing"
 
+	"github.com/lib/pq"
+
 	"github.com/goplus/rescratch/internal/archive"
 )
 
@@ -72,5 +74,51 @@ func TestStoreAppliesBothWritesAtomically(t *testing.T) {
 	_, err = snapshots.Apply(ctx, repo, archive.Decision{CommitID: first.CommitID}, tree)
 	if !errors.Is(err, archive.ErrStaleHead) {
 		t.Fatal(err)
+	}
+}
+
+func TestHeadLocksUntilTransactionEnds(t *testing.T) {
+	db := newSnapshotTestDB(t)
+	ctx := t.Context()
+	snapshots := NewSnapshots(db)
+	if _, err := snapshots.CreateRepository(ctx, "locked"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshots.Head(ctx, "locked", archive.LockHead); !errors.Is(err, archive.ErrInvalidArgument) {
+		t.Fatalf("unscoped LockHead: %v", err)
+	}
+
+	other, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	const probe = "SELECT repo_id FROM mirror.repositories WHERE repo_id=$1 FOR UPDATE NOWAIT"
+	tryLock := func() error {
+		var id string
+		return other.QueryRowContext(ctx, probe, "locked").Scan(&id)
+	}
+	for _, tc := range []struct {
+		name   string
+		finish error
+	}{{"commit", nil}, {"rollback", errors.New("rollback")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := snapshots.WithTransaction(ctx, func(store archive.SnapshotStore) error {
+				if _, err := store.Head(ctx, "locked", archive.LockHead); err != nil {
+					return err
+				}
+				var conflict *pq.Error
+				if err := tryLock(); !errors.As(err, &conflict) || conflict.Code != "55P03" {
+					t.Fatalf("second connection should be locked, got %v", err)
+				}
+				return tc.finish
+			})
+			if !errors.Is(err, tc.finish) {
+				t.Fatal(err)
+			}
+			if err := tryLock(); err != nil {
+				t.Fatalf("lock still held after %s: %v", tc.name, err)
+			}
+		})
 	}
 }

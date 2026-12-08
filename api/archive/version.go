@@ -29,3 +29,22 @@ const (
 	ObservationResultGone  ObservationResult = "gone"  // 已收录项目本轮上游元数据返回 404 或已确认作品非公开。
 	ObservationResultError ObservationResult = "error" // 本次观察失败。
 )
+
+// ObservationCollectionStatus 表示本次观察记录的采集终态。
+type ObservationCollectionStatus string
+
+const (
+	ObservationCollectionComplete     ObservationCollectionStatus = "complete"
+	ObservationCollectionPartial      ObservationCollectionStatus = "partial"
+	ObservationCollectionInaccessible ObservationCollectionStatus = "inaccessible"
+	ObservationCollectionFailed       ObservationCollectionStatus = "failed"
+)
+
+// VersionHistoryReason 表示源码内容切换原因。
+type VersionHistoryReason string
+
+const (
+	VersionHistoryFirstSeen     VersionHistoryReason = "first_seen"       // 首次保存源码。
+	VersionHistoryContentChange VersionHistoryReason = "content_changed"  // 切换到新内容。
+	VersionHistoryContentRevert VersionHistoryReason = "content_reverted" // 改回已出现过的内容。
+)
