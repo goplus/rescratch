@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
 )
 
@@ -223,7 +223,7 @@ func TestHistoryHTTPPaginationAndValidation(t *testing.T) {
 
 func TestRawUnverifiedObject(t *testing.T) {
 	reader, blobs := historyFixture(t)
-	blobs.err = archiveclient.ErrUnavailable
+	blobs.err = archiveapi.ErrUnavailable
 	h, err := NewHandler(reader, false, WithBlobReader(blobs))
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +249,7 @@ func TestArchiveDownloadErrorStatus(t *testing.T) {
 				_, _ = io.WriteString(w, `{"code":"diagnostic","message":"private reason"}`)
 			}))
 			t.Cleanup(archive.Close)
-			objects := archiveclient.RepositoryClient{BaseURL: archive.URL, Token: "reader", Client: archive.Client()}
+			objects := archiveapi.RepositoryClient{BaseURL: archive.URL, Token: "reader", Client: archive.Client()}
 			h, err := NewHandler(reader, false, WithBlobReader(objects))
 			if err != nil {
 				t.Fatal(err)

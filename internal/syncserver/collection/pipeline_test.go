@@ -17,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/archiveerr"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -76,7 +75,7 @@ type unavailableAssetArchive struct {
 func (a unavailableAssetArchive) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
 	if algorithm == "md5" && digest == a.digest {
 		close(a.failed)
-		return Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "ARCHIVE_HTTP_503"}
+		return Object{}, false, &archiveapi.Error{Kind: archiveapi.Transient, Code: "ARCHIVE_HTTP_503"}
 	}
 	return a.Archive.Check(ctx, repo, algorithm, digest)
 }

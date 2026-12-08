@@ -16,8 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
-	"github.com/goplus/rescratch/api/archiveerr"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -88,7 +87,7 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, Scratch, *archiveFixture
 		ProjectID: workerProject, Exists: true, RepoID: "existing-repo", ThumbnailModified: &modified,
 		Thumbnail: &archiveapi.Object{SHA256: thumbObject.SHA256, Size: thumbObject.Size},
 		Current: &archiveapi.Version{CommitID: "existing-commit", Modified: &modified, Complete: true,
-			Source: archiveapi.Source{RepositoryFile: file, Format: archiveapi.ProjectFormatScratch3JSON}, Files: []archiveapi.RepositoryFile{file}},
+			Source: archiveapi.Source{RepositoryFile: file, Format: archivebase.ProjectFormatScratch3JSON}, Files: []archiveapi.RepositoryFile{file}},
 	}
 	archive := &archiveFixture{sha: map[string][]byte{file.SHA256: source, thumbObject.SHA256: thumb}}
 	return db, run, scratch, archive, &workerCatalog{state: state}
@@ -99,7 +98,7 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 	var accepted archiveapi.Receipt
 	var request json.RawMessage
 	var calls int
-	lost := &archiveerr.Error{Kind: archiveerr.Transient, Code: "RESPONSE_LOST"}
+	lost := &archiveapi.Error{Kind: archiveapi.Transient, Code: "RESPONSE_LOST"}
 	remote.publish = func(id int64, key string, body json.RawMessage) (archiveapi.Receipt, error) {
 		calls++
 		if calls > 1 {
@@ -229,11 +228,11 @@ func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		atState bool
-		err     *archiveerr.Error
+		err     *archiveapi.Error
 	}{
-		{"state permission", true, &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED"}},
-		{"publication permission", false, &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED"}},
-		{"publication conflict", false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "REF_CONFLICT"}},
+		{"state permission", true, &archiveapi.Error{Kind: archiveapi.Permission, Code: "PERMISSION_DENIED"}},
+		{"publication permission", false, &archiveapi.Error{Kind: archiveapi.Permission, Code: "PERMISSION_DENIED"}},
+		{"publication conflict", false, &archiveapi.Error{Kind: archiveapi.Conflict, Code: "REF_CONFLICT"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, run, scratch, archive, remote := workerWithPorts(t)
@@ -279,7 +278,7 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, run, scratch, archive, remote := workerWithPorts(t)
-			cause := &archiveerr.Error{Kind: archiveerr.Authentication, Code: "UNAUTHENTICATED"}
+			cause := &archiveapi.Error{Kind: archiveapi.Authentication, Code: "UNAUTHENTICATED"}
 			if tc.atState {
 				remote.stateErr = cause
 			}
@@ -371,10 +370,10 @@ func TestWorkerIsolatesRejectedPlan(t *testing.T) {
 		wantCode string
 		attempts int
 	}{
-		{"unprocessable publication", &archiveclient.ResponseError{Status: http.StatusUnprocessableEntity}, "ARCHIVE_HTTP_422", 1},
+		{"unprocessable publication", &archiveapi.ResponseError{Status: http.StatusUnprocessableEntity}, "ARCHIVE_HTTP_422", 1},
 		{"receipt for another project", nil, "PUBLICATION_RECEIPT_MISMATCH", 1},
-		{"repair authentication", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "UNAUTHENTICATED", 3},
-		{"repair upload rejected", &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "OBJECT_HASH_MISMATCH", 1},
+		{"repair authentication", &archiveapi.Error{Kind: archiveapi.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "UNAUTHENTICATED", 3},
+		{"repair upload rejected", &archiveapi.Error{Kind: archiveapi.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "OBJECT_HASH_MISMATCH", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, run, scratch, archive, remote := workerWithPorts(t)

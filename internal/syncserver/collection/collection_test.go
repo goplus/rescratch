@@ -22,7 +22,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 

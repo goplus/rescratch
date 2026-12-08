@@ -10,8 +10,7 @@ import (
 	"regexp"
 	"strconv"
 
-	catalog "github.com/goplus/rescratch/api/archive"
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/spf13/pflag"
 )
 
@@ -48,15 +47,15 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 	if len(raw) > maxRequest {
 		return invalid("发布请求超过 16 MiB")
 	}
-	var p catalog.Publication
+	var p archiveapi.Publication
 	if err = json.Unmarshal(raw, &p); err != nil {
 		return err
 	}
 	if p.Provenance != nil && p.Provenance.RunID != nil {
 		return invalid("直接导入不能指定 Sync 轮次")
 	}
-	repo := archiveclient.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *url, Token: os.Getenv("RESCRATCH_IMPORT_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
-	client := archiveclient.Client{Repository: repo}
+	repo := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *url, Token: os.Getenv("RESCRATCH_IMPORT_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	client := archiveapi.Client{Repository: repo}
 	state, err := client.State(ctx, id)
 	if err != nil {
 		return err
@@ -73,7 +72,7 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 		if err := repo.EnsureRepo(ctx, p.RepoID); err != nil {
 			return err
 		}
-		upload := func(o *catalog.Object, md5 string) error {
+		upload := func(o *archiveapi.Object, md5 string) error {
 			if o == nil {
 				return nil
 			}
@@ -103,10 +102,10 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 			if !info.Mode().IsRegular() || info.Size() != o.Size {
 				return invalid("导入文件与发布清单不符")
 			}
-			return repo.Upload(ctx, p.RepoID, catalog.Object{SHA256: o.SHA256, Size: o.Size}, md5, file)
+			return repo.Upload(ctx, p.RepoID, archiveapi.Object{SHA256: o.SHA256, Size: o.Size}, md5, file)
 		}
 		if p.Source != nil {
-			if err := upload(&catalog.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, ""); err != nil {
+			if err := upload(&archiveapi.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}, ""); err != nil {
 				return err
 			}
 		}
@@ -121,7 +120,7 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 				return err
 			}
 		}
-		for _, o := range []*catalog.Object{p.Thumbnail, p.RawMetadata} {
+		for _, o := range []*archiveapi.Object{p.Thumbnail, p.RawMetadata} {
 			if err := upload(o, ""); err != nil {
 				return err
 			}

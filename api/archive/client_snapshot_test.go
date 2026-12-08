@@ -1,4 +1,4 @@
-package client
+package archive
 
 import (
 	"encoding/json"
@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	repositorytest "github.com/goplus/rescratch/api/archive/testdata"
 )
 
@@ -59,7 +58,7 @@ func TestSnapshotFilesAndOpen(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/internal/v1/repos/r/commits/fixed/files":
-			json.NewEncoder(w).Encode(map[string]any{"files": []archiveapi.RepositoryFile{{Path: file, SHA256: strings.Repeat("a", 64), Size: 3}}})
+			json.NewEncoder(w).Encode(map[string]any{"files": []RepositoryFile{{Path: file, SHA256: strings.Repeat("a", 64), Size: 3}}})
 		case "/internal/v1/repos/r/commits/fixed/file":
 			if r.URL.Query().Get("path") != file {
 				t.Errorf("unexpected file query: %s", r.URL.RawQuery)
@@ -154,7 +153,7 @@ func TestCommitMainValidatesReceipt(t *testing.T) {
 				w.WriteHeader(tc.status)
 				io.WriteString(w, tc.reply)
 			})
-			got, err := c.CommitMain(t.Context(), "r", "op", nil, []archiveapi.RepositoryFile{}, "save")
+			got, err := c.CommitMain(t.Context(), "r", "op", nil, []RepositoryFile{}, "save")
 			if (err == nil) != tc.valid || tc.valid && got != "c" || !tc.valid && got != "" {
 				t.Fatalf("unexpected commit=%q err=%v", got, err)
 			}
@@ -180,15 +179,15 @@ func TestRepositoryProtocolExamples(t *testing.T) {
 			switch sample.Path {
 			case "/objects/check":
 				got, found, err := client.Check(t.Context(), "r", "sha256", repositorytest.EmptySHA)
-				if err != nil || !found || got != (archiveapi.Object{SHA256: repositorytest.EmptySHA, Size: 0}) {
+				if err != nil || !found || got != (Object{SHA256: repositorytest.EmptySHA, Size: 0}) {
 					t.Fatalf("check: object=%+v, found=%t, err=%v", got, found, err)
 				}
 			case "/operations/invalid", "/operations/stale":
-				var files []archiveapi.RepositoryFile
+				var files []RepositoryFile
 				var parent *string
 				code := "INVALID_ARGUMENT"
 				if sample.Path == "/operations/stale" {
-					files, parent, code = []archiveapi.RepositoryFile{}, new("older"), "REF_CONFLICT"
+					files, parent, code = []RepositoryFile{}, new("older"), "REF_CONFLICT"
 				}
 				op := strings.TrimPrefix(sample.Path, "/operations/")
 				_, err := client.CommitMain(t.Context(), "r", op, parent, files, "")
@@ -196,7 +195,7 @@ func TestRepositoryProtocolExamples(t *testing.T) {
 					t.Fatalf("expected %s, got %v", code, err)
 				}
 			case "/operations/first":
-				files := []archiveapi.RepositoryFile{{Path: "empty", SHA256: repositorytest.EmptySHA, Size: 0}}
+				files := []RepositoryFile{{Path: "empty", SHA256: repositorytest.EmptySHA, Size: 0}}
 				commit, err := client.CommitMain(t.Context(), "r", "first", nil, files, "")
 				if err != nil || commit != "commit-id" {
 					t.Fatalf("commit=%q err=%v", commit, err)

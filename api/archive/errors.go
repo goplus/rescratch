@@ -1,5 +1,4 @@
-// Package archiveerr describes archive failures independently of their transport.
-package archiveerr
+package archive
 
 import (
 	"context"

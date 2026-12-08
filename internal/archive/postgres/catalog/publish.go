@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/lib/pq"
@@ -186,7 +187,7 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	if p.RequestSummary != nil {
 		summary = *p.RequestSummary
 	}
-	statusAtCollection := archiveapi.ObservationCollectionStatus(p.Status)
+	statusAtCollection := archivebase.ObservationCollectionStatus(p.Status)
 	observation, err := s.Observe(ctx, archive.Observation{
 		ProjectID: id, RunID: (*[16]byte)(run), ObservedAt: p.ObservedAt, Result: p.Result, RawMetadata: p.RawMetadata, Source: source, VersionID: r.VersionID, UpstreamModifiedAt: modified,
 		RequestCount: summary.RequestCount, ResponseBytes: summary.ResponseBytes, DurationMS: summary.DurationMS, ErrorCode: &p.ErrorCode, RepoID: &p.RepoID, CommitID: r.CommitID, CollectionStatus: &statusAtCollection, MissingAssets: &missing, Attributes: meta, Metrics: metrics, Thumbnail: p.Thumbnail, PublisherID: &publisher, PublicationID: &key,
@@ -326,7 +327,7 @@ func (s *Service) publishSnapshot(ctx context.Context, p archiveapi.Publication,
 	}
 
 	files := p.Snapshot.Files
-	if p.Snapshot.Kind == archiveapi.SnapshotKindReuse {
+	if p.Snapshot.Kind == archivebase.SnapshotKindReuse {
 		var err error
 		files, err = filesAt(p.Snapshot.CommitID)
 		if err != nil {

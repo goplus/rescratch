@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/archiveerr"
 )
 
 // settlement 是发布计划里保存的本地结算事实，与发给 Git Server 的请求分开保存。
@@ -34,7 +33,7 @@ type receiptRequestFields struct {
 // 未收录的作品在请求无元数据时只生成回执。只有发布了源码才核对版本、提交和缺件。
 func checkReceipt(receipt archiveapi.Receipt, saved settlement, request receiptRequestFields) error {
 	mismatch := func(reason string) error {
-		return &archiveerr.Error{Kind: archiveerr.Conflict, Code: "PUBLICATION_RECEIPT_MISMATCH",
+		return &archiveapi.Error{Kind: archiveapi.Conflict, Code: "PUBLICATION_RECEIPT_MISMATCH",
 			Cause: fmt.Errorf("publication receipt does not match the request: %s", reason)}
 	}
 	if receipt.ObservationID == nil && (request.Metadata != nil || request.Source != nil) {
@@ -119,12 +118,12 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	}
 	key := publicationID.String
 	receipt, err := s.catalog.Publish(ctx, id, key, body)
-	if archiveerr.NeedsObjects(err) {
+	if archiveapi.NeedsObjects(err) {
 		repaired, repairErr := s.repairObjects(ctx, requestKey{run, id}, body)
 		if repairErr != nil {
 			err = repairErr
 		} else if !repaired {
-			return reject(archiveerr.Code(err))
+			return reject(archiveapi.Code(err))
 		} else {
 			receipt, err = s.catalog.Publish(ctx, id, key, body)
 		}
@@ -132,10 +131,10 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	endPublish()
 	settleStart = time.Now()
 	if err != nil {
-		if errors.Is(err, archiveerr.Authentication) {
+		if errors.Is(err, archiveapi.Authentication) {
 			return s.recordPublicationAuthenticationFailure(ctx, run, id, key, err)
 		}
-		if errors.Is(err, archiveerr.Permission) || errors.Is(err, archiveerr.Conflict) {
+		if errors.Is(err, archiveapi.Permission) || errors.Is(err, archiveapi.Conflict) {
 			// A definitive rejection never advances the source watermark. Retain the request for diagnosis.
 			return reject(taskCode(err, "TASK_REJECTED"))
 		}
@@ -145,7 +144,7 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 		return reject("PUBLICATION_RECEIPT_MISMATCH")
 	}
 	if err := checkReceipt(receipt, saved, original); err != nil {
-		return reject(archiveerr.Code(err))
+		return reject(archiveapi.Code(err))
 	}
 	if receipt.MissingAssets != nil && len(receipt.MissingAssets) > 0 {
 		saved.Missing = receipt.MissingAssets

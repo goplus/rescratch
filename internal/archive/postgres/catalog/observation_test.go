@@ -5,7 +5,8 @@ import (
 	"testing"
 	"time"
 
-	wire "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -17,18 +18,18 @@ func TestObserveMissingAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := New(db, nil)
-	var nilSlice []wire.MissingAsset
+	var nilSlice []archiveapi.MissingAsset
 	for _, tc := range []struct {
 		name     string
-		assets   *[]wire.MissingAsset
+		assets   *[]archiveapi.MissingAsset
 		expected sql.NullString
 	}{
 		{"unrecorded", nil, sql.NullString{}},
-		{"empty", &[]wire.MissingAsset{}, sql.NullString{String: "[]", Valid: true}},
+		{"empty", &[]archiveapi.MissingAsset{}, sql.NullString{String: "[]", Valid: true}},
 		{"present nil slice", &nilSlice, sql.NullString{String: "[]", Valid: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			id, err := service.Observe(ctx, archive.Observation{ProjectID: 42, ObservedAt: time.Now(), Result: wire.ObservationResultError, MissingAssets: tc.assets})
+			id, err := service.Observe(ctx, archive.Observation{ProjectID: 42, ObservedAt: time.Now(), Result: archivebase.ObservationResultError, MissingAssets: tc.assets})
 			if err != nil {
 				t.Fatal(err)
 			}

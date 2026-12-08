@@ -16,8 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	api "github.com/goplus/rescratch/api/archive"
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
@@ -105,9 +104,9 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	}))
 	defer scratch.Close()
 	newWorker := func(token string) *collection.Worker {
-		client := archiveclient.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
+		client := archiveapi.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
 		return collection.NewWorker(db, collection.Scratch{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
-			MetadataURL: scratch.URL + "/meta", ProjectURL: scratch.URL + "/source", ProjectHost: "127.0.0.1", AssetURL: scratch.URL + "/asset", BackupURL: scratch.URL + "/backup", ThumbnailURL: scratch.URL + "/thumb"}, client, archiveclient.Client{Repository: client}, time.Minute)
+			MetadataURL: scratch.URL + "/meta", ProjectURL: scratch.URL + "/source", ProjectHost: "127.0.0.1", AssetURL: scratch.URL + "/asset", BackupURL: scratch.URL + "/backup", ThumbnailURL: scratch.URL + "/thumb"}, client, archiveapi.Client{Repository: client}, time.Minute)
 	}
 	submit := func() uuid.UUID {
 		t.Helper()
@@ -161,7 +160,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	err = db.QueryRowContext(ctx, `SELECT receipt_json,(SELECT count(*) FROM sync.sync_commit_plans),
  (SELECT count(*) FROM mirror.observations),(SELECT count(*) FROM mirror.repository_commits)
  FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2 AND status='complete' AND phase='publishing'`, run, id).Scan(&raw, &plans, &observations, &commits)
-	var receipt api.Receipt
+	var receipt archiveapi.Receipt
 	if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt.PublicationID != key || receipt.CommitID == nil || *receipt.CommitID != *accepted.CommitID || receipt.HistoryID == nil || *receipt.HistoryID != *accepted.HistoryID ||
 		plans != 0 || observations != 1 || commits != 1 || upstream.Load() != requests {
 		t.Fatalf("invalid recovery: %+v counts=%d/%d/%d requests=%d/%d: %v", receipt, plans, observations, commits, requests, upstream.Load(), err)
@@ -215,7 +214,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	for _, code := range []string{"LEGACY_PUBLICATION_PLAN", "OBJECT_REQUIRED", "REF_CONFLICT"} {
 		t.Run(code, func(t *testing.T) {
 			run := submit()
-			var p api.Publication
+			var p archiveapi.Publication
 			if err := json.Unmarshal([]byte(staged), &p); err != nil {
 				t.Fatal(err)
 			}

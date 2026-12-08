@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/source/scratch"
@@ -53,18 +54,18 @@ func validatePublication(id int64, p *archiveapi.Publication) error {
 		return storage.ErrInvalidArgument
 	}
 	switch p.Source.Format {
-	case archiveapi.ProjectFormatScratch3JSON, archiveapi.ProjectFormatScratch2JSON, archiveapi.ProjectFormatSB2Zip, archiveapi.ProjectFormatScratch1, archiveapi.ProjectFormatUnknown:
+	case archivebase.ProjectFormatScratch3JSON, archivebase.ProjectFormatScratch2JSON, archivebase.ProjectFormatSB2Zip, archivebase.ProjectFormatScratch1, archivebase.ProjectFormatUnknown:
 	default:
 		return storage.ErrInvalidArgument
 	}
 	if scratch.SourcePath(string(p.Source.Format)) != p.Source.Path {
 		return storage.ErrInvalidArgument
 	}
-	if p.Snapshot.Kind == archiveapi.SnapshotKindReuse {
+	if p.Snapshot.Kind == archivebase.SnapshotKindReuse {
 		if !archive.ValidIdentifier(p.Snapshot.CommitID) || p.Snapshot.ExpectedHead != nil || len(p.Snapshot.Files) > 0 {
 			return storage.ErrInvalidArgument
 		}
-	} else if p.Snapshot.Kind == archiveapi.SnapshotKindReplace {
+	} else if p.Snapshot.Kind == archivebase.SnapshotKindReplace {
 		if p.Snapshot.CommitID != "" {
 			return storage.ErrInvalidArgument
 		}

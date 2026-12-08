@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 )
 
 func TestRepositoryTransactionUsesCallerSnapshot(t *testing.T) {
@@ -45,7 +46,7 @@ func TestRepositoryTransactionUsesCallerSnapshot(t *testing.T) {
 		t.Fatalf("another repository can see objects: %v, %v", foreign, err)
 	}
 
-	request := SnapshotRequest{Mode: archiveapi.CommitModeMain, Files: []archiveapi.RepositoryFile{file}}
+	request := SnapshotRequest{Mode: archivebase.CommitModeMain, Files: []archiveapi.RepositoryFile{file}}
 	receipt, created, err := objects.CommitInTx(ctx, tx, repo, "op1", request)
 	if err != nil || !created {
 		t.Fatalf("create snapshot: created=%v, err=%v", created, err)

@@ -16,7 +16,6 @@ import (
 
 	"github.com/gofrs/flock"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
 	"github.com/spf13/pflag"
 )
 
@@ -91,7 +90,7 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	if reader := os.Getenv("RESCRATCH_READ_TOKEN"); reader != "" && command != "repo create" && command != "push" {
 		token = reader
 	}
-	client := archiveclient.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *address, Token: token, Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	client := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *address, Token: token, Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
 	if command == "repo create" {
 		return client.EnsureRepo(ctx, flags.Arg(0))
 	}
@@ -284,7 +283,7 @@ func printFileChanges(out io.Writer, base, local []archiveapi.RepositoryFile) er
 	return nil
 }
 
-func pushRepository(ctx context.Context, client archiveclient.RepositoryClient, w *repoWorktree, files []archiveapi.RepositoryFile, message string, out io.Writer) error {
+func pushRepository(ctx context.Context, client archiveapi.RepositoryClient, w *repoWorktree, files []archiveapi.RepositoryFile, message string, out io.Writer) error {
 	for _, f := range files {
 		_, ok, err := client.Check(ctx, w.Repo, "sha256", f.SHA256)
 		if err != nil {

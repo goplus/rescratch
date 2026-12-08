@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 )
@@ -53,12 +54,12 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 		snapshot       archiveapi.Snapshot
 		hasAsset, late bool
 		id             string
-		mode           archiveapi.CommitMode
+		mode           archivebase.CommitMode
 		improves       bool
 	}{
-		{"complete missing asset", current, current, archiveapi.Snapshot{Kind: "replace", ExpectedHead: &current, Files: full}, true, false, "new", archiveapi.CommitModeMain, true},
+		{"complete missing asset", current, current, archiveapi.Snapshot{Kind: "replace", ExpectedHead: &current, Files: full}, true, false, "new", archivebase.CommitModeMain, true},
 		{"reuse unchanged head", "full", "full", archiveapi.Snapshot{Kind: "reuse", CommitID: "full"}, true, false, "full", "", true},
-		{"poorer snapshot does not move head", "full", "full", archiveapi.Snapshot{Kind: "replace", ExpectedHead: new("full"), Files: partial}, false, false, "new", archiveapi.CommitModeDetached, false},
+		{"poorer snapshot does not move head", "full", "full", archiveapi.Snapshot{Kind: "replace", ExpectedHead: new("full"), Files: partial}, false, false, "new", archivebase.CommitModeDetached, false},
 		{"late observation reuses old commit", "full", "full", archiveapi.Snapshot{Kind: "reuse", CommitID: "partial"}, false, true, "partial", "", false},
 	}
 	for _, tc := range cases {
@@ -97,7 +98,7 @@ func TestPublicationSnapshotWithRepositoryStub(t *testing.T) {
 			t.Fatalf("revert: %s %v %+v %v", observation, improves, repo.writes, err)
 		}
 		w := repo.writes[0]
-		if w.Mode != archiveapi.CommitModeMain || !sameString(w.ParentCommitID, new("other")) || !slices.Equal(w.Files, full) {
+		if w.Mode != archivebase.CommitModeMain || !sameString(w.ParentCommitID, new("other")) || !slices.Equal(w.Files, full) {
 			t.Fatalf("main: %+v", w)
 		}
 	})

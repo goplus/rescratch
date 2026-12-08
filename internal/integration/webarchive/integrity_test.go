@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
@@ -23,7 +23,7 @@ import (
 	"github.com/goplus/rescratch/internal/web/query"
 )
 
-func privateClient(t *testing.T, objects *storage.Objects, repo string) archiveclient.RepositoryClient {
+func privateClient(t *testing.T, objects *storage.Objects, repo string) archiveapi.RepositoryClient {
 	t.Helper()
 	handler, err := archivehttp.NewStorageHandler(objects, "private-test-token", []string{repo})
 	if err != nil {
@@ -31,7 +31,7 @@ func privateClient(t *testing.T, objects *storage.Objects, repo string) archivec
 	}
 	private := httptest.NewTLSServer(handler)
 	t.Cleanup(private.Close)
-	return archiveclient.RepositoryClient{BaseURL: private.URL, Token: "private-test-token", Client: private.Client()}
+	return archiveapi.RepositoryClient{BaseURL: private.URL, Token: "private-test-token", Client: private.Client()}
 }
 func TestCorruptedLegacyDownloads(t *testing.T) {
 	db := testpostgres.NewThrough(t, "../../../migrations", "015_collection_results_cursor.sql")
@@ -155,7 +155,7 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	}
 	private := httptest.NewTLSServer(privateHandler)
 	t.Cleanup(private.Close)
-	client := archiveclient.RepositoryClient{BaseURL: private.URL, Token: "private-test-token", Client: private.Client(), MaxObjectBytes: 1 << 20}
+	client := archiveapi.RepositoryClient{BaseURL: private.URL, Token: "private-test-token", Client: private.Client(), MaxObjectBytes: 1 << 20}
 	raw := []byte(`{"targets":[],"padding":"` + strings.Repeat("x", 128<<10) + `"}`)
 	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
 	size := int64(len(raw))
@@ -167,7 +167,7 @@ func TestCorruptedRepositoryDownloadCanBeRepaired(t *testing.T) {
 	}
 	upload()
 	commit, _, err := snapshots.Commit(ctx, repo, "first", storage.SnapshotRequest{
-		Mode: archiveapi.CommitModeMain, Files: []archiveapi.RepositoryFile{{Path: file, SHA256: digest, Size: size}},
+		Mode: archivebase.CommitModeMain, Files: []archiveapi.RepositoryFile{{Path: file, SHA256: digest, Size: size}},
 	})
 	if err != nil {
 		t.Fatal(err)

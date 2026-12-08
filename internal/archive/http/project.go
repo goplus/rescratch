@@ -6,14 +6,14 @@ import (
 	"strconv"
 	"time"
 
-	api "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
 type projectService interface {
-	ProjectState(context.Context, int64) (api.State, error)
-	Receipt(context.Context, string, string, int64) (api.Receipt, error)
-	Publish(context.Context, string, string, int64, api.Publication) (api.Receipt, bool, error)
+	ProjectState(context.Context, int64) (archiveapi.State, error)
+	Receipt(context.Context, string, string, int64) (archiveapi.Receipt, error)
+	Publish(context.Context, string, string, int64, archiveapi.Publication) (archiveapi.Receipt, bool, error)
 }
 type catalogHTTP struct {
 	service projectService

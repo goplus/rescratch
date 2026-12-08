@@ -20,7 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/archiveerr"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/source/scratch"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
@@ -40,7 +40,7 @@ type File struct {
 type ProjectState struct {
 	Head              *string
 	CommitID          string
-	Format            archiveapi.ProjectFormat
+	Format            archivebase.ProjectFormat
 	Exists            bool // State 回调根据 projects 行是否存在填充。
 	RepoID            string
 	VerifiedModified  *time.Time
@@ -55,7 +55,7 @@ type ProjectState struct {
 type Result struct {
 	Head              *string
 	CommitID          string
-	Format            archiveapi.ProjectFormat
+	Format            archivebase.ProjectFormat
 	Status            archiveapi.CollectionResultStatus
 	ErrorCode         string
 	Metadata          json.RawMessage
@@ -330,7 +330,7 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 		return Result{}, nil, state, err
 	}
 	if state.RepoID == "" {
-		return Result{}, nil, state, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("catalog returned an empty repository ID")}
+		return Result{}, nil, state, &archiveapi.Error{Kind: archiveapi.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("catalog returned an empty repository ID")}
 	}
 	result := Result{RepoID: state.RepoID, Head: state.Head, CommitID: state.CommitID, Format: state.Format, ObservedAt: time.Now().UTC()}
 	metadata := task.Metadata
@@ -442,21 +442,21 @@ func (c Collector) collect(ctx context.Context, key requestKey, metadata *Checke
 		source = File{Path: path, Object: objectOf(data)}
 		switch path {
 		case "project.sb":
-			r.Format = archiveapi.ProjectFormatScratch1
+			r.Format = archivebase.ProjectFormatScratch1
 		case "project.sb2":
-			r.Format = archiveapi.ProjectFormatSB2Zip
+			r.Format = archivebase.ProjectFormatSB2Zip
 		case "project.json":
 			var doc struct {
 				Targets json.RawMessage `json:"targets"`
 			}
 			_ = json.Unmarshal(data, &doc)
 			if doc.Targets != nil {
-				r.Format = archiveapi.ProjectFormatScratch3JSON
+				r.Format = archivebase.ProjectFormatScratch3JSON
 			} else {
-				r.Format = archiveapi.ProjectFormatScratch2JSON
+				r.Format = archivebase.ProjectFormatScratch2JSON
 			}
 		default:
-			r.Format = archiveapi.ProjectFormatUnknown
+			r.Format = archivebase.ProjectFormatUnknown
 		}
 		assets = refs
 	}

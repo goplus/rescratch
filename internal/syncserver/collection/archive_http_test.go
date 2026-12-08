@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goplus/rescratch/api/archiveerr"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 )
 
 func TestHTTPArchiveContract(t *testing.T) {
@@ -124,7 +124,7 @@ func TestHTTPArchiveDistinguishesMissingFromUnavailable(t *testing.T) {
 	}
 	if _, ok, err := a.Check(ctx, "malformed", "sha256", digest); ok || err == nil || errors.Is(err, errArchiveUnavailable) {
 		t.Fatalf("malformed object check = %t, %v", ok, err)
-	} else if archiveerr.Code(err) != "INVALID_RESPONSE" {
+	} else if archiveapi.Code(err) != "INVALID_RESPONSE" {
 		t.Fatalf("malformed response reason = %v", err)
 	}
 	if _, ok, err := a.Check(ctx, "oversized", "sha256", digest); ok || err == nil || errors.Is(err, errArchiveUnavailable) {

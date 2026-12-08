@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -34,7 +35,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 	newFile := registerSnapshotFixture(t, db, repo, "nested/replacement.txt")
 	binary := registerSnapshotFixture(t, db, repo, "raw.bin")
 	newFile.Path = oldFile.Path
-	firstRequest := SnapshotRequest{Mode: archiveapi.CommitModeMain, Files: []archiveapi.RepositoryFile{binary, oldFile}}
+	firstRequest := SnapshotRequest{Mode: archivebase.CommitModeMain, Files: []archiveapi.RepositoryFile{binary, oldFile}}
 	first, created, err := store.Commit(ctx, repo, "op1", firstRequest)
 	if err != nil || !created || first.Ref == nil || *first.Ref != "refs/heads/main" || first.PreviousCommitID != nil {
 		t.Fatalf("first commit: %+v, created=%v, error=%v", first, created, err)
@@ -42,7 +43,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 
 	missing := newFile
 	missing.Size++
-	secondRequest := SnapshotRequest{Mode: archiveapi.CommitModeMain, ParentCommitID: &first.CommitID, Files: []archiveapi.RepositoryFile{missing}}
+	secondRequest := SnapshotRequest{Mode: archivebase.CommitModeMain, ParentCommitID: &first.CommitID, Files: []archiveapi.RepositoryFile{missing}}
 	if _, _, err := store.Commit(ctx, repo, "op2", secondRequest); !errors.Is(err, ErrObjectRequired) {
 		t.Fatalf("wrong object size: %v", err)
 	}
@@ -90,7 +91,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 		t.Fatalf("stale CAS: %+v, error=%v", conflict, err)
 	}
 
-	detachedRequest := SnapshotRequest{Mode: archiveapi.CommitModeDetached, ParentCommitID: &first.CommitID, Files: firstRequest.Files}
+	detachedRequest := SnapshotRequest{Mode: archivebase.CommitModeDetached, ParentCommitID: &first.CommitID, Files: firstRequest.Files}
 	detached, created, err := store.Commit(ctx, repo, "detached", detachedRequest)
 	if err != nil || !created || detached.CommitID == first.CommitID || detached.TreeDigest != first.TreeDigest ||
 		detached.Ref != nil || detached.PreviousCommitID != nil {
@@ -112,7 +113,7 @@ func TestPostgreSQLSnapshots(t *testing.T) {
 		t.Fatalf("cross-repo object: %v", err)
 	}
 
-	concurrentRequest := SnapshotRequest{Mode: archiveapi.CommitModeMain, ParentCommitID: &second.CommitID, Files: []archiveapi.RepositoryFile{}}
+	concurrentRequest := SnapshotRequest{Mode: archivebase.CommitModeMain, ParentCommitID: &second.CommitID, Files: []archiveapi.RepositoryFile{}}
 	results := make(chan error, 2)
 	var workers sync.WaitGroup
 	for _, operation := range []string{"concurrent-1", "concurrent-2"} {

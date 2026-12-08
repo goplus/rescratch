@@ -1,4 +1,4 @@
-package client
+package archive
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/url"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 )
 
 func decodeSnapshotResponse(resp *http.Response, out any) error {
@@ -38,7 +38,7 @@ func (a RepositoryClient) Head(ctx context.Context, repo string) (*string, error
 	return &id, nil
 }
 
-func (a RepositoryClient) Files(ctx context.Context, repo, commit string) ([]archiveapi.RepositoryFile, error) {
+func (a RepositoryClient) Files(ctx context.Context, repo, commit string) ([]RepositoryFile, error) {
 	if !repositoryID.MatchString(commit) {
 		return nil, errors.New("invalid commit ID")
 	}
@@ -46,7 +46,7 @@ func (a RepositoryClient) Files(ctx context.Context, repo, commit string) ([]arc
 	if err != nil {
 		return nil, err
 	}
-	var result struct{ Files []archiveapi.RepositoryFile }
+	var result struct{ Files []RepositoryFile }
 	if err := decodeSnapshotResponse(resp, &result); err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (a RepositoryClient) OpenFile(ctx context.Context, repo, commit, path strin
 	return resp.Body, nil
 }
 
-func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string, parent *string, files []archiveapi.RepositoryFile, message string) (string, error) {
+func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string, parent *string, files []RepositoryFile, message string) (string, error) {
 	if !repositoryID.MatchString(operation) {
 		return "", errors.New("invalid operation ID")
 	}
@@ -79,11 +79,11 @@ func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string
 	if err != nil {
 		return "", err
 	}
-	request := archiveapi.CommitRequest{Mode: archiveapi.CommitModeMain, ExpectedHead: head, Message: &message}
+	request := CommitRequest{Mode: archivebase.CommitModeMain, ExpectedHead: head, Message: &message}
 	if files != nil {
-		request.Files = make([]archiveapi.CommitFile, len(files))
+		request.Files = make([]CommitFile, len(files))
 		for i, file := range files {
-			request.Files[i] = archiveapi.CommitFile{Path: file.Path, SHA256: file.SHA256, Size: &files[i].Size}
+			request.Files[i] = CommitFile{Path: file.Path, SHA256: file.SHA256, Size: &files[i].Size}
 		}
 	}
 	body, err := json.Marshal(request)
@@ -94,7 +94,7 @@ func (a RepositoryClient) CommitMain(ctx context.Context, repo, operation string
 	if err != nil {
 		return "", err
 	}
-	var receipt archiveapi.CommitReceipt
+	var receipt CommitReceipt
 	if err = decodeSnapshotResponse(resp, &receipt); err != nil {
 		return "", err
 	}

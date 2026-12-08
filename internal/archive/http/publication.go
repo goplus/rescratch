@@ -3,7 +3,7 @@ package archivehttp
 import (
 	"net/http"
 
-	api "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
@@ -23,7 +23,7 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 		}
 		return err
 	}
-	var p api.Publication
+	var p archiveapi.Publication
 	if !ReadJSON(w, r, &p) {
 		return archive.ErrInvalidArgument
 	}

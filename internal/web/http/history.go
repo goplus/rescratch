@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goplus/rescratch/api/archiveerr"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/web/query"
 )
@@ -275,7 +275,7 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, 503, api.APIErrorResponse{Code: "SERVICE_UNAVAILABLE", Message: "archived object is unavailable", RequestID: w.Header().Get("X-Request-ID"), Details: map[string]string{"reason": "ARCHIVED_OBJECT_LOST"}})
 		return
 	}
-	if status != http.StatusInternalServerError && archiveerr.IsUnavailable(err) {
+	if status != http.StatusInternalServerError && archiveapi.IsUnavailable(err) {
 		writeError(w, r, 503, "SERVICE_UNAVAILABLE", "project storage is unavailable")
 		return
 	}

@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
 	"github.com/goplus/rescratch/internal/syncserver/collection"
@@ -58,7 +57,7 @@ func TestCollectorWithStorage(t *testing.T) {
 	}
 	archiveServer := httptest.NewTLSServer(handler)
 	defer archiveServer.Close()
-	archive := archiveclient.RepositoryClient{Client: archiveServer.Client(), BaseURL: archiveServer.URL, Token: token, MaxObjectBytes: 1 << 20}
+	archive := archiveapi.RepositoryClient{Client: archiveServer.Client(), BaseURL: archiveServer.URL, Token: token, MaxObjectBytes: 1 << 20}
 
 	source := scratchFixture(t, "project-a.json")
 	const assetName = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"

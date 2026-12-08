@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
@@ -284,7 +285,7 @@ func TestNonSourcePublicationRetries(t *testing.T) {
 	p.Metadata = nil
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
 	for _, tc := range []struct{ result, status, projectStatus string }{{"error", "failed", "error"}, {"gone", "inaccessible", "gone"}} {
-		p.Result = archiveapi.ObservationResult(tc.result)
+		p.Result = archivebase.ObservationResult(tc.result)
 		p.Status = archiveapi.CollectionResultStatus(tc.status)
 		r, _, err := service.Publish(ctx, "sync", "known-"+tc.result, sampleProject, p)
 		if err != nil || r.ObservationID == nil || r.SourceObservedAt != nil || r.CommitID != nil {
@@ -399,7 +400,7 @@ func TestPublishWithVerifiedLegacyAsset(t *testing.T) {
 	ref := archiveapi.Asset{MD5Ext: md + ".svg", Status: "ok", Object: &archiveapi.Object{SHA256: sha, Size: int64(len(raw))}}
 	p.Assets = []archiveapi.Asset{ref}
 	p.Snapshot.Files = append(p.Snapshot.Files, archiveapi.RepositoryFile{Path: ref.MD5Ext, SHA256: sha, Size: ref.Size})
-	queries := []storage.ObjectQuery{{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md}}
+	queries := []storage.ObjectQuery{{Algorithm: archivebase.HashAlgorithmMD5, Digest: md}}
 	check, err := objects.Check(ctx, p.RepoID, queries, nil)
 	if err != nil || len(check.Available) != 1 || check.Available[0].SHA256 != sha || check.Available[0].Size != ref.Size {
 		t.Fatalf("legacy MD5 lookup: %+v, %v", check, err)

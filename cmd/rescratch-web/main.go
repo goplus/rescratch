@@ -12,7 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/postgres"
 	"github.com/goplus/rescratch/internal/server"
@@ -55,7 +55,7 @@ func run(ctx context.Context, args []string) error {
 		if token == "" {
 			return errors.New("archive reader token is required")
 		}
-		objects := archiveclient.RepositoryClient{AllowLoopbackHTTP: true, Client: http.DefaultClient, BaseURL: "http://" + cfg.Archive.Listen, Token: token}
+		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: http.DefaultClient, BaseURL: "http://" + cfg.Archive.Listen, Token: token}
 		opts = append(opts, web.WithBlobReader(objects))
 		if cfg.Web.SyncURL != "" {
 			reports, err := web.NewSyncReports(cfg.Web.SyncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))

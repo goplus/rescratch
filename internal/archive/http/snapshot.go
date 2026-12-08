@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
@@ -36,9 +37,9 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID, _ s
 	}
 	var parentField json.RawMessage
 	switch {
-	case body.Mode == archiveapi.CommitModeMain && body.ParentCommitID == nil:
+	case body.Mode == archivebase.CommitModeMain && body.ParentCommitID == nil:
 		parentField = body.ExpectedHead
-	case body.Mode == archiveapi.CommitModeDetached && body.ExpectedHead == nil:
+	case body.Mode == archivebase.CommitModeDetached && body.ExpectedHead == nil:
 		parentField = body.ParentCommitID
 	default:
 		return archive.ErrInvalidArgument

@@ -11,7 +11,8 @@ import (
 	"io"
 	"io/fs"
 
-	api "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
@@ -305,7 +306,7 @@ func (p *backfillProject) hashObject(ctx context.Context, key string, size int64
 }
 
 func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
-	files := []api.RepositoryFile{}
+	files := []archiveapi.RepositoryFile{}
 	source, err := p.register(ctx, v.source, v.version, "")
 	if err != nil {
 		return err
@@ -315,7 +316,7 @@ func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
 	}
 	p.countStatus(source.status)
 	if source.status == "ok" {
-		files = append(files, api.RepositoryFile{Path: scratch.SourcePath(v.format), SHA256: source.sha, Size: source.size})
+		files = append(files, archiveapi.RepositoryFile{Path: scratch.SourcePath(v.format), SHA256: source.sha, Size: source.size})
 	}
 	rows, err := p.tx.QueryContext(ctx, `SELECT va.md5ext,va.status,a.blob_id,a.content_sha256 FROM mirror.project_version_assets va
  JOIN mirror.assets a USING(md5ext) WHERE va.project_id=$1 AND va.version_id=$2 ORDER BY va.md5ext`, p.id, v.version)
@@ -348,7 +349,7 @@ func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
 			}
 		}
 		if obj.status == "ok" {
-			files = append(files, api.RepositoryFile{Path: a.name, SHA256: obj.sha, Size: obj.size})
+			files = append(files, archiveapi.RepositoryFile{Path: a.name, SHA256: obj.sha, Size: obj.size})
 		} else {
 			missing++
 		}
@@ -367,7 +368,7 @@ func (p *backfillProject) version(ctx context.Context, v legacyVersion) error {
 	if previous != "" && previous != digest {
 		key += ":" + digest
 	}
-	receipt, created, err := commitInTransaction(ctx, p.tx, p.repo, key, SnapshotRequest{Mode: api.CommitModeDetached, Files: files})
+	receipt, created, err := commitInTransaction(ctx, p.tx, p.repo, key, SnapshotRequest{Mode: archivebase.CommitModeDetached, Files: files})
 	if err != nil {
 		return err
 	}

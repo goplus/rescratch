@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goplus/rescratch/api/archiveerr"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/source/scratch"
 	"github.com/goplus/rescratch/internal/web/query"
 )
@@ -187,7 +187,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	touch := func() { timer.Reset(s.streamIdleTimeout) }
 	body, err := s.openFile(ctx, ref)
 	if err != nil {
-		if ref.ByteSize == 0 && archiveerr.IsUnavailable(err) {
+		if ref.ByteSize == 0 && archiveapi.IsUnavailable(err) {
 			slog.Error("empty archived file failed verification", "requestId", w.Header().Get("X-Request-ID"), "error", err)
 		}
 		s.readError(w, r, err)

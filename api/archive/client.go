@@ -1,4 +1,4 @@
-package client
+package archive
 
 import (
 	"bytes"
@@ -13,8 +13,7 @@ import (
 	"regexp"
 	"strings"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/archiveerr"
+	"github.com/goplus/rescratch/api/archivebase"
 )
 
 type RepositoryClient struct {
@@ -28,7 +27,7 @@ type RepositoryClient struct {
 
 var repositoryID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 var objectDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var ErrUnavailable error = &archiveerr.Error{Kind: archiveerr.Transient, Cause: errors.New("Storage temporarily unavailable")}
+var ErrUnavailable error = &Error{Kind: Transient, Cause: errors.New("Storage temporarily unavailable")}
 
 type responseError struct {
 	operation string
@@ -56,17 +55,17 @@ func storageStatus(operation string, resp *http.Response) error {
 	switch status {
 	case http.StatusBadRequest:
 		if problem.Code == "OBJECT_HASH_MISMATCH" || problem.Code == "INVALID_ARGUMENT" {
-			return &archiveerr.Error{Kind: archiveerr.Conflict, Code: problem.Code, Cause: err}
+			return &Error{Kind: Conflict, Code: problem.Code, Cause: err}
 		}
 	case http.StatusConflict:
 		if problem.Code == "REF_CONFLICT" || problem.Code == "OPERATION_MISMATCH" {
-			return &archiveerr.Error{Kind: archiveerr.Conflict, Code: problem.Code, Cause: err}
+			return &Error{Kind: Conflict, Code: problem.Code, Cause: err}
 		}
 	case http.StatusUnauthorized:
 		// 与 Catalog 客户端一致：401 是凭据问题，按可就地重试的认证失败处理。
-		return &archiveerr.Error{Kind: archiveerr.Authentication, Code: "UNAUTHENTICATED", Cause: err}
+		return &Error{Kind: Authentication, Code: "UNAUTHENTICATED", Cause: err}
 	case http.StatusForbidden:
-		return &archiveerr.Error{Kind: archiveerr.Permission, Code: "PERMISSION_DENIED", Cause: err}
+		return &Error{Kind: Permission, Code: "PERMISSION_DENIED", Cause: err}
 	}
 	return err
 }
@@ -78,7 +77,7 @@ func closeSmallResponse(body io.ReadCloser) {
 
 func (a RepositoryClient) request(ctx context.Context, method, repo, path, contentType, md5 string, body []byte) (*http.Response, error) {
 	if !repositoryID.MatchString(repo) {
-		return nil, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "INVALID_ARGUMENT", Cause: errors.New("invalid Storage repository ID")}
+		return nil, &Error{Kind: Conflict, Code: "INVALID_ARGUMENT", Cause: errors.New("invalid Storage repository ID")}
 	}
 	return a.ServiceRequest(ctx, method, "/internal/v1/repos/"+repo+path, contentType, md5, body)
 }
@@ -127,7 +126,7 @@ func (a RepositoryClient) send(ctx context.Context, method, path, contentType, m
 		if errors.As(err, &network) && network.Timeout() {
 			code = "TIMEOUT"
 		}
-		return nil, &archiveerr.Error{Kind: archiveerr.Transient, Code: code, Cause: ErrUnavailable}
+		return nil, &Error{Kind: Transient, Code: code, Cause: ErrUnavailable}
 	}
 	return resp, nil
 }
@@ -144,35 +143,35 @@ func (a RepositoryClient) EnsureRepo(ctx context.Context, repo string) error {
 	return storageStatus("create repository", resp)
 }
 
-func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (archiveapi.Object, bool, error) {
-	want := archiveapi.ObjectQuery{Algorithm: archiveapi.HashAlgorithm(algorithm), Digest: digest}
-	body, err := json.Marshal(archiveapi.ObjectCheckRequest{Objects: []archiveapi.ObjectQuery{want}})
+func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
+	want := ObjectQuery{Algorithm: archivebase.HashAlgorithm(algorithm), Digest: digest}
+	body, err := json.Marshal(ObjectCheckRequest{Objects: []ObjectQuery{want}})
 	if err != nil {
-		return archiveapi.Object{}, false, err
+		return Object{}, false, err
 	}
 	resp, err := a.request(ctx, http.MethodPost, repo, "/objects/check", "application/json", "", body)
 	if err != nil {
-		return archiveapi.Object{}, false, err
+		return Object{}, false, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer closeSmallResponse(resp.Body)
-		return archiveapi.Object{}, false, storageStatus("object check", resp)
+		return Object{}, false, storageStatus("object check", resp)
 	}
 	defer resp.Body.Close()
 	const maxCheckResponseBytes = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckResponseBytes+1))
 	if err != nil {
 		if ctx.Err() != nil {
-			return archiveapi.Object{}, false, ctx.Err()
+			return Object{}, false, ctx.Err()
 		}
-		return archiveapi.Object{}, false, fmt.Errorf("%w: read object check response: %w", ErrUnavailable, err)
+		return Object{}, false, fmt.Errorf("%w: read object check response: %w", ErrUnavailable, err)
 	}
 	if len(data) > maxCheckResponseBytes {
-		return archiveapi.Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Storage object check response exceeds read limit")}
+		return Object{}, false, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Storage object check response exceeds read limit")}
 	}
-	var result archiveapi.ObjectCheckResponse
+	var result ObjectCheckResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return archiveapi.Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("invalid Storage object check response")}
+		return Object{}, false, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("invalid Storage object check response")}
 	}
 	if len(result.Available) == 1 && len(result.Missing) == 0 {
 		item := result.Available[0]
@@ -182,9 +181,9 @@ func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest str
 		}
 	}
 	if len(result.Available) == 0 && len(result.Missing) == 1 && result.Missing[0] == want {
-		return archiveapi.Object{}, false, nil
+		return Object{}, false, nil
 	}
-	return archiveapi.Object{}, false, &archiveerr.Error{Kind: archiveerr.Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected Storage object check result")}
+	return Object{}, false, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected Storage object check result")}
 }
 
 // OpenObject streams the verified object. The caller owns the body and must
@@ -225,12 +224,12 @@ func (a RepositoryClient) Read(ctx context.Context, repo, digest string) ([]byte
 		return nil, false, fmt.Errorf("%w: read object response: %w", ErrUnavailable, err)
 	}
 	if int64(len(data)) > a.MaxObjectBytes {
-		return nil, false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "OBJECT_TOO_LARGE", Cause: errors.New("Storage object exceeds read limit")}
+		return nil, false, &Error{Kind: Conflict, Code: "OBJECT_TOO_LARGE", Cause: errors.New("Storage object exceeds read limit")}
 	}
 	return data, true, nil
 }
 
-func (a RepositoryClient) Put(ctx context.Context, repo string, object archiveapi.Object, md5 string, data []byte) error {
+func (a RepositoryClient) Put(ctx context.Context, repo string, object Object, md5 string, data []byte) error {
 	if object.Size != int64(len(data)) {
 		return errors.New("invalid Storage upload object")
 	}
@@ -238,7 +237,7 @@ func (a RepositoryClient) Put(ctx context.Context, repo string, object archiveap
 }
 
 // Upload streams a known-length file. Storage verifies its digests before registration.
-func (a RepositoryClient) Upload(ctx context.Context, repo string, object archiveapi.Object, md5 string, r io.Reader) error {
+func (a RepositoryClient) Upload(ctx context.Context, repo string, object Object, md5 string, r io.Reader) error {
 	if !repositoryID.MatchString(repo) || !objectDigest.MatchString(object.SHA256) || object.Size < 0 || r == nil {
 		return errors.New("invalid Storage upload object")
 	}

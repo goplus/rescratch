@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/archiveerr"
 )
 
 func TestCheckReceiptRequiresThisPublication(t *testing.T) {
@@ -90,7 +89,7 @@ func TestCheckReceiptRequiresThisPublication(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, archiveerr.Conflict) || archiveerr.Code(err) != "PUBLICATION_RECEIPT_MISMATCH" {
+			if !errors.Is(err, archiveapi.Conflict) || archiveapi.Code(err) != "PUBLICATION_RECEIPT_MISMATCH" {
 				t.Fatalf("want receipt mismatch conflict, got %v", err)
 			}
 		})

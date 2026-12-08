@@ -16,6 +16,7 @@ import (
 	"time"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/lib/pq"
 )
@@ -54,8 +55,8 @@ type ObjectCheck = archiveapi.ObjectCheckResponse
 const maxCheckObjects = 256
 
 func validObjectQuery(q ObjectQuery) bool {
-	return (q.Algorithm == archiveapi.HashAlgorithmMD5 && archive.ValidMD5(q.Digest)) ||
-		(q.Algorithm == archiveapi.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
+	return (q.Algorithm == archivebase.HashAlgorithmMD5 && archive.ValidMD5(q.Digest)) ||
+		(q.Algorithm == archivebase.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
 }
 
 func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string) (ObjectCheck, error) {
@@ -135,11 +136,11 @@ const reuseMD5SQL = reuseSelect + `
     JOIN mirror.repository_objects AS object USING (blob_id)
     WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'` + reuseScopeAndOrder
 
-func reuseStatement(algorithm archiveapi.HashAlgorithm) (string, error) {
+func reuseStatement(algorithm archivebase.HashAlgorithm) (string, error) {
 	switch algorithm {
-	case archiveapi.HashAlgorithmSHA256:
+	case archivebase.HashAlgorithmSHA256:
 		return reuseSHA256SQL, nil
-	case archiveapi.HashAlgorithmMD5:
+	case archivebase.HashAlgorithmMD5:
 		return reuseMD5SQL, nil
 	default:
 		return "", ErrInvalidArgument
@@ -175,7 +176,7 @@ func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, r
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if query.Algorithm == archiveapi.HashAlgorithmMD5 {
+	if query.Algorithm == archivebase.HashAlgorithmMD5 {
 		for _, candidate := range candidates {
 			if candidate.SHA256 != candidates[0].SHA256 {
 				return nil, nil
@@ -370,7 +371,7 @@ func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, si
 }
 
 func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size int64) (int64, string, bool, error) {
-	kind, algorithm, hash := archiveapi.BlobKindRepository, archiveapi.HashAlgorithmSHA256, digest
+	kind, algorithm, hash := archivebase.BlobKindRepository, archivebase.HashAlgorithmSHA256, digest
 
 	key := path.Join(string(kind), hash[:2], hash)
 	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -448,7 +449,7 @@ SELECT blob_id FROM mirror.repository_objects WHERE repo_id = $1 AND sha256 = $2
 	return count == 1, tx.Commit()
 }
 
-func indexBlob(ctx context.Context, tx *sql.Tx, kind archiveapi.BlobKind, algorithm archiveapi.HashAlgorithm, hash, key, digest string, size int64) (int64, string, error) {
+func indexBlob(ctx context.Context, tx *sql.Tx, kind archivebase.BlobKind, algorithm archivebase.HashAlgorithm, hash, key, digest string, size int64) (int64, string, error) {
 	var blobID, indexedSize int64
 	var indexedEncoding string
 	var reservedDigest sql.NullString

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 )
 
@@ -82,14 +83,14 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 	if result.Status == "complete" || result.Status == "partial" || (result.ErrorCode == "THUMBNAIL_UNAVAILABLE" && result.Source.SHA256 != "") {
 		p.Result = "ok"
 		p.Source = &archiveapi.Source{RepositoryFile: archiveapi.RepositoryFile{Path: result.Source.Path, SHA256: result.Source.SHA256, Size: result.Source.Size}, Format: result.Format}
-		snapshot := &archiveapi.Snapshot{Kind: archiveapi.SnapshotKindReplace, ExpectedHead: result.Head}
+		snapshot := &archiveapi.Snapshot{Kind: archivebase.SnapshotKindReplace, ExpectedHead: result.Head}
 		objects := map[string]archiveapi.Object{}
 		for _, f := range result.Files {
 			snapshot.Files = append(snapshot.Files, archiveapi.RepositoryFile{Path: f.Path, SHA256: f.SHA256, Size: f.Size})
 			objects[f.Path] = archiveapi.Object(f.Object)
 		}
 		if result.ReuseSnapshot {
-			snapshot = &archiveapi.Snapshot{Kind: archiveapi.SnapshotKindReuse, CommitID: result.CommitID}
+			snapshot = &archiveapi.Snapshot{Kind: archivebase.SnapshotKindReuse, CommitID: result.CommitID}
 		}
 		p.Snapshot = snapshot
 		reasons := map[string]archiveapi.MissingAssetReason{}
@@ -102,7 +103,7 @@ func (s *Worker) publish(ctx context.Context, run uuid.UUID, id int64, result Re
 				a.Status = "ok"
 				a.Object = &obj
 			} else {
-				a.Status = archiveapi.VersionAssetStatus(reasons[name])
+				a.Status = archivebase.VersionAssetStatus(reasons[name])
 			}
 			p.Assets = append(p.Assets, a)
 		}

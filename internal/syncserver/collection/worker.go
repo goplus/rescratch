@@ -8,12 +8,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	catalog "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 )
 
 type Catalog interface {
-	State(context.Context, int64) (catalog.State, error)
-	Publish(context.Context, int64, string, json.RawMessage) (catalog.Receipt, error)
+	State(context.Context, int64) (archiveapi.State, error)
+	Publish(context.Context, int64, string, json.RawMessage) (archiveapi.Receipt, error)
 }
 
 type Worker struct {

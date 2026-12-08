@@ -2,34 +2,17 @@ package archive
 
 import (
 	"encoding/json"
+
+	"github.com/goplus/rescratch/api/archivebase"
 )
-
-type ObjectQuery struct {
-	Algorithm HashAlgorithm `json:"algorithm"`
-	Digest    string        `json:"digest"`
-}
-
-type ObjectCheckRequest struct {
-	Objects []ObjectQuery `json:"objects"`
-}
-
-type AvailableObject struct {
-	ObjectQuery
-	Object
-}
-
-type ObjectCheckResponse struct {
-	Available []AvailableObject `json:"available"`
-	Missing   []ObjectQuery     `json:"missing"`
-}
 
 // CommitRequest 保留父提交字段的三种状态：未提供、显式 null 或提交编号。
 type CommitRequest struct {
-	Mode           CommitMode      `json:"mode"`
-	ExpectedHead   json.RawMessage `json:"expectedHead,omitempty"`
-	ParentCommitID json.RawMessage `json:"parentCommitId,omitempty"`
-	Files          []CommitFile    `json:"files"`
-	Message        *string         `json:"message,omitempty"`
+	Mode           archivebase.CommitMode `json:"mode"`
+	ExpectedHead   json.RawMessage        `json:"expectedHead,omitempty"`
+	ParentCommitID json.RawMessage        `json:"parentCommitId,omitempty"`
+	Files          []CommitFile           `json:"files"`
+	Message        *string                `json:"message,omitempty"`
 }
 
 type CommitFile struct {

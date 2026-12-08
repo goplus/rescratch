@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/goplus/rescratch/api/archiveerr"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 )
 
 var (
@@ -25,5 +25,5 @@ var (
 )
 
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrUnavailable) || archiveerr.IsUnavailable(err)
+	return errors.Is(err, ErrUnavailable) || archiveapi.IsUnavailable(err)
 }

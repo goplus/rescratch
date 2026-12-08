@@ -5,20 +5,21 @@ import (
 	"slices"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 )
 
 type CommitID = string
-type CommitMode = archiveapi.CommitMode
+type CommitMode = archivebase.CommitMode
 
 const (
-	Main     = archiveapi.CommitModeMain
-	Detached = archiveapi.CommitModeDetached
+	Main     = archivebase.CommitModeMain
+	Detached = archivebase.CommitModeDetached
 )
 
 type File = archiveapi.RepositoryFile
 
 type Tree struct {
-	Kind         archiveapi.SnapshotKind
+	Kind         archivebase.SnapshotKind
 	CommitID     CommitID
 	ExpectedHead *CommitID
 	Files        []File
@@ -45,8 +46,8 @@ func (e *RefConflict) Error() string { return ErrStaleHead.Error() }
 func (e *RefConflict) Unwrap() error { return ErrStaleHead }
 
 // CheckHead also lets the adapter reject a stale replace before reading any trees.
-func CheckHead(kind archiveapi.SnapshotKind, expected, current *CommitID) error {
-	if kind == archiveapi.SnapshotKindReuse {
+func CheckHead(kind archivebase.SnapshotKind, expected, current *CommitID) error {
+	if kind == archivebase.SnapshotKindReuse {
 		return nil
 	}
 	if (expected == nil) != (current == nil) {
@@ -95,7 +96,7 @@ func (t Trees) Decision(late bool) (Decision, bool, error) {
 		d.RevertMain = t.Previous
 	}
 	switch {
-	case t.Snapshot.Kind == archiveapi.SnapshotKindReuse && (late || !improves || sameHead):
+	case t.Snapshot.Kind == archivebase.SnapshotKindReuse && (late || !improves || sameHead):
 		d.CommitID = t.Snapshot.CommitID
 	case sameHead:
 		d.CommitID = t.Current.CommitID

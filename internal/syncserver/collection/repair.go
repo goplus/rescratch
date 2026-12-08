@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/archiveerr"
 )
 
 // repairObjects restores references from the saved publication. Upstream may have
@@ -15,7 +14,7 @@ import (
 func (w *Worker) repairObjects(ctx context.Context, key requestKey, body []byte) (bool, error) {
 	var p archiveapi.Publication
 	if err := json.Unmarshal(body, &p); err != nil {
-		return false, &archiveerr.Error{Kind: archiveerr.Conflict, Code: "INVALID_PUBLICATION_PLAN", Cause: err}
+		return false, &archiveapi.Error{Kind: archiveapi.Conflict, Code: "INVALID_PUBLICATION_PLAN", Cause: err}
 	}
 	restore := func(archive Archive, want *archiveapi.Object, load func() ([]byte, error)) (bool, error) {
 		got, ok, err := archive.Check(ctx, p.RepoID, "sha256", want.SHA256)

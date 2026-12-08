@@ -10,7 +10,8 @@ import (
 	"testing"
 	"testing/iotest"
 
-	api "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 )
 
 func TestVerifiedObjectStream(t *testing.T) {
@@ -47,7 +48,7 @@ func TestVerifiedObjectStream(t *testing.T) {
 				}
 			}
 			upload()
-			commit, _, err := snapshots.Commit(ctx, repo, "file-"+digest, SnapshotRequest{Mode: api.CommitModeDetached, Files: []api.RepositoryFile{{Path: "file", SHA256: digest, Size: size}}})
+			commit, _, err := snapshots.Commit(ctx, repo, "file-"+digest, SnapshotRequest{Mode: archivebase.CommitModeDetached, Files: []archiveapi.RepositoryFile{{Path: "file", SHA256: digest, Size: size}}})
 			if err != nil {
 				t.Fatal(err)
 			}

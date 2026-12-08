@@ -1,4 +1,4 @@
-package client
+package archive
 
 import (
 	"context"
@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
-
-	"github.com/goplus/rescratch/api/archiveerr"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)
@@ -21,24 +19,24 @@ func TestPublishClassifiesFailures(t *testing.T) {
 		name   string
 		status int
 		body   io.Reader
-		kind   archiveerr.Kind
+		kind   Kind
 		code   string
 	}{
-		{"unauthenticated", 401, strings.NewReader("{}"), archiveerr.Authentication, "UNAUTHENTICATED"},
-		{"forbidden", 403, strings.NewReader("{}"), archiveerr.Permission, "PERMISSION_DENIED"},
-		{"invalid request", 400, strings.NewReader(`{"code":"INVALID_ARGUMENT"}`), archiveerr.Conflict, "INVALID_ARGUMENT"},
-		{"missing", 404, strings.NewReader(`{"code":"NOT_FOUND"}`), archiveerr.Conflict, "NOT_FOUND"},
-		{"conflicting head", 409, strings.NewReader(`{"code":"REF_CONFLICT"}`), archiveerr.Conflict, "REF_CONFLICT"},
-		{"missing objects", 409, strings.NewReader(`{"code":"OBJECT_REQUIRED"}`), archiveerr.Conflict, "OBJECT_REQUIRED"},
-		{"invalid request with missing object code", 400, strings.NewReader(`{"code":"OBJECT_REQUIRED"}`), archiveerr.Conflict, "OBJECT_REQUIRED"},
-		{"not found with missing object code", 404, strings.NewReader(`{"code":"OBJECT_REQUIRED"}`), archiveerr.Conflict, "OBJECT_REQUIRED"},
-		{"throttled", 429, strings.NewReader("{}"), archiveerr.Transient, ""},
-		{"unavailable", 503, strings.NewReader("{}"), archiveerr.Transient, ""},
-		{"connection lost", 0, nil, archiveerr.Transient, "CONNECTION_ERROR"},
-		{"transport timeout", 0, nil, archiveerr.Transient, "TIMEOUT"},
-		{"incomplete body", 200, iotest.ErrReader(io.ErrUnexpectedEOF), archiveerr.Transient, ""},
-		{"malformed receipt", 201, strings.NewReader("{"), archiveerr.Transient, "INVALID_RESPONSE"},
-		{"oversized receipt", 201, strings.NewReader(strings.Repeat(" ", (16<<20)+1)), archiveerr.Transient, "INVALID_RESPONSE"},
+		{"unauthenticated", 401, strings.NewReader("{}"), Authentication, "UNAUTHENTICATED"},
+		{"forbidden", 403, strings.NewReader("{}"), Permission, "PERMISSION_DENIED"},
+		{"invalid request", 400, strings.NewReader(`{"code":"INVALID_ARGUMENT"}`), Conflict, "INVALID_ARGUMENT"},
+		{"missing", 404, strings.NewReader(`{"code":"NOT_FOUND"}`), Conflict, "NOT_FOUND"},
+		{"conflicting head", 409, strings.NewReader(`{"code":"REF_CONFLICT"}`), Conflict, "REF_CONFLICT"},
+		{"missing objects", 409, strings.NewReader(`{"code":"OBJECT_REQUIRED"}`), Conflict, "OBJECT_REQUIRED"},
+		{"invalid request with missing object code", 400, strings.NewReader(`{"code":"OBJECT_REQUIRED"}`), Conflict, "OBJECT_REQUIRED"},
+		{"not found with missing object code", 404, strings.NewReader(`{"code":"OBJECT_REQUIRED"}`), Conflict, "OBJECT_REQUIRED"},
+		{"throttled", 429, strings.NewReader("{}"), Transient, ""},
+		{"unavailable", 503, strings.NewReader("{}"), Transient, ""},
+		{"connection lost", 0, nil, Transient, "CONNECTION_ERROR"},
+		{"transport timeout", 0, nil, Transient, "TIMEOUT"},
+		{"incomplete body", 200, iotest.ErrReader(io.ErrUnexpectedEOF), Transient, ""},
+		{"malformed receipt", 201, strings.NewReader("{"), Transient, "INVALID_RESPONSE"},
+		{"oversized receipt", 201, strings.NewReader(strings.Repeat(" ", (16<<20)+1)), Transient, "INVALID_RESPONSE"},
 		{"unknown status", 422, strings.NewReader(`{"code":"REF_CONFLICT"}`), "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,17 +54,17 @@ func TestPublishClassifiesFailures(t *testing.T) {
 			}}
 			_, err := c.Publish(t.Context(), 1, "fixed-key", []byte("{}"))
 			wantRepair := tc.status == 409 && tc.code == "OBJECT_REQUIRED"
-			if archiveerr.NeedsObjects(err) != wantRepair {
-				t.Fatalf("repair objects = %v, want %v", archiveerr.NeedsObjects(err), wantRepair)
+			if NeedsObjects(err) != wantRepair {
+				t.Fatalf("repair objects = %v, want %v", NeedsObjects(err), wantRepair)
 			}
 			if tc.kind == "" {
 				var response *ResponseError
-				var classified *archiveerr.Error
+				var classified *Error
 				if !errors.As(err, &response) || response.Status != tc.status || errors.As(err, &classified) {
 					t.Fatalf("unknown status should preserve the response and leave publication pending: %v", err)
 				}
-			} else if !errors.Is(err, tc.kind) || archiveerr.Code(err) != tc.code {
-				t.Fatalf("got %v (%q), want %v (%q)", err, archiveerr.Code(err), tc.kind, tc.code)
+			} else if !errors.Is(err, tc.kind) || Code(err) != tc.code {
+				t.Fatalf("got %v (%q), want %v (%q)", err, Code(err), tc.kind, tc.code)
 			}
 		})
 	}
@@ -94,7 +92,7 @@ func TestStateIdentifiesRequestedProject(t *testing.T) {
 			}}
 			state, err := c.State(t.Context(), 42)
 			if tc.invalid {
-				if !errors.Is(err, archiveerr.Transient) {
+				if !errors.Is(err, Transient) {
 					t.Fatalf("mismatched identity accepted: %+v %v", state, err)
 				}
 				return

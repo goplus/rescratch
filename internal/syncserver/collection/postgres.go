@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/api/archiveerr"
 	runmodel "github.com/goplus/rescratch/internal/syncserver/run"
 	"github.com/lib/pq"
 )
@@ -51,13 +50,13 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 	}
 	var response interface{ HTTPStatus() int }
 	switch {
-	case errors.Is(err, archiveerr.Authentication):
+	case errors.Is(err, archiveapi.Authentication):
 		return p.retryTask(ctx, run, id, taskCode(err, "UNAUTHENTICATED"), "")
-	case errors.Is(err, archiveerr.Permission):
+	case errors.Is(err, archiveapi.Permission):
 		return p.failTask(ctx, run, id, taskCode(err, "PERMISSION_DENIED"))
-	case errors.Is(err, archiveerr.Conflict):
+	case errors.Is(err, archiveapi.Conflict):
 		return p.failTask(ctx, run, id, taskCode(err, "TASK_REJECTED"))
-	case errors.Is(err, archiveerr.Transient):
+	case errors.Is(err, archiveapi.Transient):
 		return p.retryTask(ctx, run, id, "ARCHIVE_UNAVAILABLE", archiveFailureReason(err))
 	case errors.As(err, &response):
 		code := fmt.Sprintf("ARCHIVE_HTTP_%d", response.HTTPStatus())
@@ -72,7 +71,7 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 }
 
 func taskCode(err error, fallback string) string {
-	if code := archiveerr.Code(err); code != "" {
+	if code := archiveapi.Code(err); code != "" {
 		return code
 	}
 	return fallback

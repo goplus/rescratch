@@ -6,53 +6,27 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/api/archivebase"
 )
 
 type Source struct {
 	RepositoryFile
-	Format ProjectFormat `json:"format"`
+	Format archivebase.ProjectFormat `json:"format"`
 }
 type Asset struct {
-	MD5Ext string             `json:"md5ext"`
-	Status VersionAssetStatus `json:"status"`
+	MD5Ext string                         `json:"md5ext"`
+	Status archivebase.VersionAssetStatus `json:"status"`
 	*Object
-}
-type Metrics struct {
-	Views     *int64 `json:"views"`
-	Loves     *int64 `json:"loves"`
-	Favorites *int64 `json:"favorites"`
-	Remixes   *int64 `json:"remixes"`
-	Comments  *int64 `json:"comments"`
-}
-type Metadata struct {
-	ID           int64   `json:"id"`
-	Public       *bool   `json:"public"`
-	Title        *string `json:"title"`
-	Description  *string `json:"description"`
-	Instructions *string `json:"instructions"`
-	History      struct {
-		Created  *time.Time `json:"created"`
-		Modified *time.Time `json:"modified"`
-		Shared   *time.Time `json:"shared"`
-	} `json:"history"`
-	Author struct {
-		ID       *int64  `json:"id"`
-		Username *string `json:"username"`
-	} `json:"author"`
-	Remix *struct {
-		Parent *int64 `json:"parent"`
-		Root   *int64 `json:"root"`
-	} `json:"remix,omitempty"`
 }
 type Provenance struct {
 	RunID  *uuid.UUID `json:"runId,omitempty"`
 	TaskID string     `json:"taskId,omitempty"`
 }
 type Snapshot struct {
-	Kind         SnapshotKind     `json:"kind"`
-	ExpectedHead *string          `json:"expectedHead,omitempty"`
-	CommitID     string           `json:"commitId,omitempty"`
-	Files        []RepositoryFile `json:"files,omitempty"`
+	Kind         archivebase.SnapshotKind `json:"kind"`
+	ExpectedHead *string                  `json:"expectedHead,omitempty"`
+	CommitID     string                   `json:"commitId,omitempty"`
+	Files        []RepositoryFile         `json:"files,omitempty"`
 }
 type RequestSummary struct {
 	RequestCount  *int32 `json:"requestCount"`
@@ -60,27 +34,27 @@ type RequestSummary struct {
 	DurationMS    *int64 `json:"durationMs"`
 }
 type Publication struct {
-	ObservedAt     time.Time              `json:"observedAt"`
-	Result         ObservationResult      `json:"result"`
-	Status         CollectionResultStatus `json:"collectionStatus"`
-	Provenance     *Provenance            `json:"provenance,omitempty"`
-	Metadata       *Metadata              `json:"metadata,omitempty"`
-	Metrics        *Metrics               `json:"metrics,omitempty"`
-	RepoID         string                 `json:"repoId"`
-	Source         *Source                `json:"source,omitempty"`
-	Assets         []Asset                `json:"assets,omitempty"`
-	Snapshot       *Snapshot              `json:"snapshot,omitempty"`
-	Thumbnail      *Object                `json:"thumbnail,omitempty"`
-	RawMetadata    *Object                `json:"rawMetadata,omitempty"`
-	RequestSummary *RequestSummary        `json:"requestSummary,omitempty"`
-	ErrorCode      string                 `json:"errorCode,omitempty"`
+	ObservedAt     time.Time                     `json:"observedAt"`
+	Result         archivebase.ObservationResult `json:"result"`
+	Status         CollectionResultStatus        `json:"collectionStatus"`
+	Provenance     *Provenance                   `json:"provenance,omitempty"`
+	Metadata       *Metadata                     `json:"metadata,omitempty"`
+	Metrics        *Metrics                      `json:"metrics,omitempty"`
+	RepoID         string                        `json:"repoId"`
+	Source         *Source                       `json:"source,omitempty"`
+	Assets         []Asset                       `json:"assets,omitempty"`
+	Snapshot       *Snapshot                     `json:"snapshot,omitempty"`
+	Thumbnail      *Object                       `json:"thumbnail,omitempty"`
+	RawMetadata    *Object                       `json:"rawMetadata,omitempty"`
+	RequestSummary *RequestSummary               `json:"requestSummary,omitempty"`
+	ErrorCode      string                        `json:"errorCode,omitempty"`
 }
 
 // MarshalPublication encodes the HTTP request saved by Sync for replay. A replace
 // always carries expectedHead, including null for the first commit. Git Server
 // uses the ordinary Publication encoding for its persisted idempotency digest.
 func MarshalPublication(p Publication) ([]byte, error) {
-	if p.Snapshot == nil || p.Snapshot.Kind != SnapshotKindReplace {
+	if p.Snapshot == nil || p.Snapshot.Kind != archivebase.SnapshotKindReplace {
 		return json.Marshal(p)
 	}
 	snapshot := struct {
@@ -107,15 +81,6 @@ type Receipt struct {
 	Status           CollectionResultStatus `json:"collectionStatus"`
 	SourceObservedAt *time.Time             `json:"sourceObservedAt"`
 	SourceModifiedAt *time.Time             `json:"sourceModifiedAt"`
-}
-type Version struct {
-	VersionID string           `json:"versionId"`
-	CommitID  string           `json:"commitId"`
-	Modified  *time.Time       `json:"upstreamModifiedAt"`
-	Source    Source           `json:"source"`
-	Complete  bool             `json:"complete"`
-	Files     []RepositoryFile `json:"files"`
-	Assets    []Asset          `json:"assets"`
 }
 type State struct {
 	ProjectID         int64      `json:"projectId"`

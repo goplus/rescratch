@@ -14,8 +14,7 @@ import (
 	"testing"
 	"time"
 
-	catalogapi "github.com/goplus/rescratch/api/archive"
-	archiveclient "github.com/goplus/rescratch/api/archive/client"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	syncapi "github.com/goplus/rescratch/api/sync"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
@@ -41,8 +40,8 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	}
 	archive := httptest.NewTLSServer(handler)
 	defer archive.Close()
-	repos := archiveclient.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
-	projects := archiveclient.Client{Repository: repos}
+	repos := archiveapi.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
+	projects := archiveapi.Client{Repository: repos}
 
 	const sharedName = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
 	const extraName = "06a600e3d8e11ec87866a9ef6ed58479.svg"
@@ -90,7 +89,7 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	}
 	syncServer := httptest.NewTLSServer(syncHandler)
 	defer syncServer.Close()
-	runProject := func(id int64) catalogapi.Receipt {
+	runProject := func(id int64) archiveapi.Receipt {
 		t.Helper()
 		run, err := syncapi.Submit(ctx, syncServer.Client(), syncServer.URL, schedulerToken, syncapi.SubmitRequest{
 			ClientRequestID: fmt.Sprintf("discover-%d", id), Source: "discovery", ProjectIDs: []int64{id},
@@ -101,7 +100,7 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 		if err := worker.Run(ctx, run.RunID, 1, 1); err != nil {
 			t.Fatal(err)
 		}
-		var receipt catalogapi.Receipt
+		var receipt archiveapi.Receipt
 		var raw []byte
 		if err := db.QueryRowContext(ctx, "SELECT receipt_json FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2", run.RunID, id).Scan(&raw); err != nil {
 			t.Fatal(err)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
@@ -91,7 +92,7 @@ func (s *Snapshots) Commit(ctx context.Context, repoID, operationID string, requ
 
 func commitInTransaction(ctx context.Context, tx *sql.Tx, repoID, operationID string, request SnapshotRequest) (archiveapi.CommitReceipt, bool, error) {
 	if !archive.ValidIdentifier(repoID) ||
-		(request.Mode != archiveapi.CommitModeMain && request.Mode != archiveapi.CommitModeDetached) ||
+		(request.Mode != archivebase.CommitModeMain && request.Mode != archivebase.CommitModeDetached) ||
 		(request.ParentCommitID != nil && !archive.ValidIdentifier(*request.ParentCommitID)) {
 		return archiveapi.CommitReceipt{}, false, ErrInvalidArgument
 	}
@@ -119,7 +120,7 @@ FROM mirror.repository_commits WHERE repo_id = $1 AND operation_id = $2`,
 		if !sameRequest {
 			return archiveapi.CommitReceipt{}, false, ErrOperationMismatch
 		}
-		if request.Mode == archiveapi.CommitModeMain {
+		if request.Mode == archivebase.CommitModeMain {
 			receipt.Ref = new("refs/heads/main")
 			receipt.PreviousCommitID = parent
 		}
@@ -129,7 +130,7 @@ FROM mirror.repository_commits WHERE repo_id = $1 AND operation_id = $2`,
 		return archiveapi.CommitReceipt{}, false, err
 	}
 
-	if request.Mode == archiveapi.CommitModeMain {
+	if request.Mode == archivebase.CommitModeMain {
 		if (head == nil) != (request.ParentCommitID == nil) ||
 			(head != nil && *head != *request.ParentCommitID) {
 			return archiveapi.CommitReceipt{}, false, &RefConflict{CurrentHead: head}
@@ -179,7 +180,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
 	if err != nil {
 		return archiveapi.CommitReceipt{}, false, err
 	}
-	if request.Mode == archiveapi.CommitModeMain {
+	if request.Mode == archivebase.CommitModeMain {
 		result, err := tx.ExecContext(ctx, `
 UPDATE mirror.repositories SET main_commit_id = $2
 WHERE repo_id = $1 AND main_commit_id IS NOT DISTINCT FROM $3`, repoID, receipt.CommitID, request.ParentCommitID)

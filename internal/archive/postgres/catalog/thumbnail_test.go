@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"testing"
 
-	catalog "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -48,9 +48,9 @@ func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
 	if _, err = snapshots.CreateRepository(ctx, p.RepoID); err != nil {
 		t.Fatal(err)
 	}
-	upload := func(data []byte) *catalog.Object {
+	upload := func(data []byte) *archiveapi.Object {
 		t.Helper()
-		ref := &catalog.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
+		ref := &archiveapi.Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
 		if _, err := objects.Upload(ctx, p.RepoID, ref.SHA256, "", ref.Size, bytes.NewReader(data)); err != nil {
 			t.Fatal(err)
 		}

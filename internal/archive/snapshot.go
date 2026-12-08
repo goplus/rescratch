@@ -4,10 +4,11 @@ import (
 	"context"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 )
 
 type SnapshotRequest struct {
-	Mode    archiveapi.CommitMode
+	Mode    archivebase.CommitMode
 	Message *string
 	// main 模式下表示调用方期望的当前头，detached 模式下表示可选的父提交。
 	ParentCommitID *string

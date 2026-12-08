@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	api "github.com/goplus/rescratch/api/archive"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
 	"github.com/goplus/rescratch/internal/gitserver/storage"
@@ -55,7 +55,7 @@ func TestExampleArchivePublication(t *testing.T) {
 	const repo = "/internal/v1/repos/scratch-84001"
 	const publication = project + "/publications/example-1"
 	const jsonType = "application/json"
-	var state api.State
+	var state archiveapi.State
 	data := request("GET", project+"/sync-state", "reader", "", nil, 200)
 	if err := json.Unmarshal(data, &state); err != nil || state.Exists || state.RepoID != "scratch-84001" || state.Head != nil {
 		t.Fatalf("initial state: %s", data)
@@ -64,7 +64,7 @@ func TestExampleArchivePublication(t *testing.T) {
 	source := []byte(`{"targets":[]}`)
 	digest := fmt.Sprintf("%x", sha256.Sum256(source))
 	check := []byte(fmt.Sprintf(`{"objects":[{"algorithm":"sha256","digest":"%s"}]}`, digest))
-	var inventory api.ObjectCheckResponse
+	var inventory archiveapi.ObjectCheckResponse
 	data = request("POST", repo+"/objects/check", "publisher", jsonType, check, 200)
 	if err := json.Unmarshal(data, &inventory); err != nil || len(inventory.Missing) != 1 || inventory.Missing[0].Digest != digest {
 		t.Fatalf("check: %s", data)
@@ -73,7 +73,7 @@ func TestExampleArchivePublication(t *testing.T) {
 	file := fmt.Sprintf(`"path":"project.json","sha256":"%s","size":%d`, digest, len(source))
 	body := []byte(fmt.Sprintf(`{"observedAt":"2026-01-01T00:00:00Z","repoId":"scratch-84001","result":"ok","collectionStatus":"complete","metadata":{"id":84001,"public":true},"source":{"format":"scratch3_json",%s},"snapshot":{"kind":"replace","expectedHead":null,"files":[{%s}]}}`, file, file))
 	created := request("PUT", publication, "publisher", jsonType, body, 201)
-	var receipt api.Receipt
+	var receipt archiveapi.Receipt
 	if err := json.Unmarshal(created, &receipt); err != nil || receipt.PublicationID != "example-1" || receipt.VersionID == nil || *receipt.VersionID != digest || receipt.CommitID == nil || *receipt.CommitID == "" {
 		t.Fatalf("receipt: %s", created)
 	}
