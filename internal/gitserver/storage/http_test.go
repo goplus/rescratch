@@ -45,10 +45,10 @@ func TestLocalStorageHTTP(t *testing.T) {
 	snapshots := NewSnapshots(db)
 	dir := t.TempDir()
 	backend, err := blob.OpenLocal(dir)
-	objects := postgres.NewObjects(snapshots, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
+	objects := postgres.NewObjects(snapshots, backend)
 	t.Cleanup(func() { _ = objects.Close() })
 	const token = "test-service-token"
 	handler, err := NewHandler(objects, token, []string{"generic", "source", "target", "contract"})

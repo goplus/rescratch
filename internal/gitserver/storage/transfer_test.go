@@ -6,14 +6,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/goplus/rescratch/internal/archive/blob"
-	"github.com/goplus/rescratch/internal/archive/postgres"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/goplus/rescratch/internal/archive/blob"
+	"github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/gitserver/repohttp"
 )
 

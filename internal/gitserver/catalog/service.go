@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"database/sql"
+
 	adapter "github.com/goplus/rescratch/internal/archive/postgres/catalog"
 )
 

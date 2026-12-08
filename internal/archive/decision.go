@@ -91,7 +91,7 @@ func (t Trees) Decision(late bool) (Decision, bool, error) {
 	improves := t.improves()
 	sameHead := t.Current != nil && slices.Equal(t.Snapshot.Files, t.Current.Files)
 	var d Decision
-	if t.Current != nil && !late && !improves && !slices.Equal(t.Current.Files, t.Previous.Files) {
+	if t.Current != nil && t.Previous != nil && !late && !improves && !slices.Equal(t.Current.Files, t.Previous.Files) {
 		d.RevertMain = t.Previous
 	}
 	switch {
