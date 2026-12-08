@@ -22,6 +22,7 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/source/scratch"
+	"github.com/goplus/rescratch/internal/sync/plan"
 	"github.com/goplus/rescratch/internal/sync/upstream"
 )
 
@@ -53,6 +54,7 @@ type ProjectState struct {
 }
 
 type Result struct {
+	Reason            plan.Reason
 	Head              *string
 	CommitID          string
 	Format            archivebase.ProjectFormat
@@ -350,14 +352,19 @@ func (c Collector) inspect(ctx context.Context, run uuid.UUID, task ProjectTask)
 		}
 	}
 	result.setMetadata(metadata)
-	if state.Pending != nil || !sameModified(state.VerifiedModified, metadata.Modified) || len(state.Files) != len(state.Assets)+1 ||
-		state.Source.SHA256 == "" || !sameModified(state.ThumbnailModified, metadata.Modified) || state.Thumbnail.SHA256 == "" {
+	action, reason := plan.Decide(plan.State{
+		Pending: state.Pending != nil, VerifiedModified: state.VerifiedModified, ThumbnailModified: state.ThumbnailModified,
+		Files: len(state.Files), Assets: len(state.Assets), HasSource: state.Source.SHA256 != "", HasThumbnail: state.Thumbnail.SHA256 != "",
+	}, metadata.Modified)
+	result.Reason = reason
+	if action == plan.Collect {
 		return result, metadata, state, nil
 	}
 	for _, file := range state.Files {
 		object, ok, err := c.Archive.Check(ctx, state.RepoID, "sha256", file.SHA256)
 		ok = ok && object == file.Object
 		if err != nil || !ok {
+			result.Reason = plan.ReasonAssetGap
 			return result, metadata, state, err
 		}
 	}
