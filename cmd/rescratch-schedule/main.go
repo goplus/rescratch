@@ -27,7 +27,32 @@ func main() {
 	file := flag.String("ids", defaultIDs, "one project ID per line")
 	checksum := flag.String("sha256-file", "", "expected SHA-256 file; the bundled list is checked by default")
 	requestID := flag.String("request-id", "", "stable request ID for this submission and its retries")
+	startID := flag.String("start-id", "", "inclusive first project ID for range mode")
+	endID := flag.String("end-id", "", "inclusive last project ID for range mode")
 	flag.Parse()
+	if *startID != "" || *endID != "" {
+		if *startID == "" || *endID == "" {
+			fmt.Fprintln(os.Stderr, "start-id and end-id must be provided together")
+			os.Exit(1)
+		}
+		if *file != defaultIDs || *checksum != "" || *requestID != "" {
+			fmt.Fprintln(os.Stderr, "range mode cannot be combined with ids, sha256-file, or request-id")
+			os.Exit(1)
+		}
+		start, end, err := parseRange(*startID, *endID)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		token := os.Getenv("RESCRATCH_SCHEDULE_TOKEN")
+		if err := runRange(ctx, &http.Client{Timeout: 30 * time.Second}, *url, token, start, end, rangePollPeriod, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := schedule(*url, *file, *checksum, *requestID); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -103,6 +128,9 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 	if _, err = api.RecordSubmission(ctx, client, url, token, api.SubmissionUpdate{
 		Action: api.SubmissionSend, ClientRequestID: requestID, Attempt: attempt,
 	}); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if !errors.Is(err, context.Canceled) {
 			outcome.ErrorCode = "SUBMISSION_PREPARE_FAILED"
 		}

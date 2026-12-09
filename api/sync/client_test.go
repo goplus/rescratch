@@ -58,6 +58,21 @@ func TestSubmitResponse(t *testing.T) {
 	}
 }
 
+func TestGetRunResponse(t *testing.T) {
+	id := uuid.New()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != RunPath(id) || r.Header.Get("Authorization") != "Bearer scheduler" {
+			t.Errorf("unexpected run query: %s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(Run{RunID: id, Status: "succeeded", ProjectCount: 3})
+	}))
+	defer s.Close()
+	run, err := GetRun(t.Context(), s.Client(), s.URL, "scheduler", id)
+	if err != nil || run.RunID != id || run.Status != "succeeded" {
+		t.Fatalf("unexpected run response: %+v, %v", run, err)
+	}
+}
+
 func TestSubmitRejectsRedirect(t *testing.T) {
 	destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("client followed a redirect with a private scheduler request")
