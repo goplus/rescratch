@@ -123,8 +123,9 @@ WITH current_submissions AS NOT MATERIALIZED (
            CASE WHEN status = 'submitting' AND deadline_at <= statement_timestamp()
                 THEN greatest(deadline_at, updated_at) ELSE updated_at END AS updated_at
     FROM sync.schedule_submissions
-    WHERE ($1::timestamptz IS NULL OR started_at >= $1) AND started_at < $2
-      AND ($4::timestamptz IS NULL OR (started_at, submission_id) < ($4, $5::bigint))
+    WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
+      AND started_at < $2
+      AND (started_at, submission_id) < (coalesce($4::timestamptz, 'infinity'::timestamptz), $5::bigint)
 )
 SELECT submission_id, client_request_id, status, run_id, attempt_count, started_at, updated_at, error_code
 FROM current_submissions

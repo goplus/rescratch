@@ -132,7 +132,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 
 `GET /api/v1/admin/schedule/submissions` 使用现有管理端 Bearer 认证。按 `startedAt` 从新到旧排序，同一时刻按内部提交 ID 倒序。每条记录按调用方和 `clientRequestId` 去重。重试更新 `attemptCount`、`updatedAt` 和未确认的结果，保留首次的 `startedAt` 和已确认的轮次。
 
-`GET /api/v1/schedule/submissions` 与其他公开采集状态查询共用访问权限，支持同一组查询参数。内部请求标识 `clientRequestId` 仅由管理接口返回。
+`GET /api/v1/schedule/submissions` 与其他公开采集状态查询共用访问权限，接受与 Web 管理接口相同的查询参数。两个 Web 接口中，只有管理接口返回内部请求标识 `clientRequestId`。
 
 公开接口直接返回 `INVALID_PROJECT_LIST`、`RUN_ACTIVE`、`SCHEDULE_INTERRUPTED` 和 `SYNC_OUTCOME_UNCONFIRMED`，其他非空错误码统一返回 `SUBMISSION_ERROR`。管理接口返回原始诊断码。
 
@@ -145,7 +145,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 
 响应返回实际使用的 `from`、`to`、`items` 和 `limit`。没有下界时 `from` 为 `null`。没有匹配记录时 `items` 为 `[]`，末页省略 `nextMarker`。只有 `accepted` 项带轮次编号，其余项的 `runId` 为 `null`。无错误时 `errorCode` 为 `null`。Sync 不可用时返回 `503 SERVICE_UNAVAILABLE`。
 
-使用运行中的本地 Sync 和 Web，在仓库根目录创建一份含两个重复 ID 的清单，并用此前未使用的请求 ID 提交。Schedule 返回非零状态。
+使用运行在默认端口的本地 Sync 和 Web。运行示例前，在当前终端设置与 Sync 一致的 `RESCRATCH_SCHEDULE_TOKEN`，以及 Web 查询使用的 `RESCRATCH_ADMIN_TOKEN`。从仓库根目录提交一份含重复 ID 的清单，使用此前未用过的请求 ID。Schedule 登记提交后会因清单校验失败返回非零状态。
 
 ```sh
 printf '42\n42\n' > /tmp/rescratch-invalid-ids.txt
