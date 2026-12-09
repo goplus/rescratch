@@ -75,7 +75,7 @@ func TestParallelAssetStageTimes(t *testing.T) {
 		}
 		testSample(t, stats, "assets", 2, 2000, 1000)
 		testSample(t, stats, "uploading", 2, 400, 200)
-		testSample(t, stats, "waitQueue", 2, 0, 0)
+		testSample(t, stats, "waitAssetQueue", 2, 0, 0)
 	})
 }
 
@@ -266,7 +266,8 @@ func TestQueueStageBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		testSample(t, stats, "waitQueue", 3, 600, 300)
+		testSample(t, stats, "waitQueue", 2, 300, 200)
+		testSample(t, stats, "waitAssetQueue", 1, 300, 300)
 		testSample(t, stats, "checking", 1, 0, 0)
 		testSample(t, stats, "assets", 1, 0, 0)
 
@@ -277,7 +278,7 @@ func TestQueueStageBoundaries(t *testing.T) {
 		if _, err = c.sharedAssets(waitCtx, upstream.RequestKey{}, "repo", []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg"}); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
-		testSample(t, cancelled, "waitQueue", 1, 100, 100)
+		testSample(t, cancelled, "waitAssetQueue", 1, 100, 100)
 	})
 }
 

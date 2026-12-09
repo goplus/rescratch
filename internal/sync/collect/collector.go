@@ -671,7 +671,7 @@ func (c Collector) assetWorker(jobs <-chan assetJob) {
 		if !job.group.taken[job.index].CompareAndSwap(false, true) {
 			continue
 		}
-		statsFrom(job.ctx).add("waitQueue", elapsedWithinBudget(job.ctx, job.group.queued, stageEnd(job.ctx)))
+		statsFrom(job.ctx).add("waitAssetQueue", elapsedWithinBudget(job.ctx, job.group.queued, stageEnd(job.ctx)))
 		name := job.group.names[job.index]
 		out := assetOutcome{name: name, err: job.ctx.Err()}
 		if out.err == nil {
@@ -700,7 +700,7 @@ func (c Collector) sharedAssets(ctx context.Context, key upstream.RequestKey, re
 		elapsed := elapsedWithinBudget(ctx, group.queued, stageEnd(ctx))
 		for i := range names {
 			if group.taken[i].CompareAndSwap(false, true) {
-				statsFrom(ctx).add("waitQueue", elapsed)
+				statsFrom(ctx).add("waitAssetQueue", elapsed)
 				group.pending.Done()
 			}
 		}

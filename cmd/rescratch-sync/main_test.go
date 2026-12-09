@@ -90,7 +90,7 @@ func TestStartAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range []string{"010_task_retry_after", "011_task_phase_updated_at", "012_task_failure_reason",
-		"013_worker_count_previous", "014_stage_stats", "020_schedule_submissions"} {
+		"013_worker_count_previous", "014_stage_stats", "020_schedule_submissions", "021_request_gate_wait"} {
 		t.Run("missing "+migration, func(t *testing.T) {
 			listen := func(string, string) (net.Listener, error) {
 				t.Fatal("listening before all task migrations were applied")
