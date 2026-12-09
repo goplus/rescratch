@@ -17,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	"github.com/lib/pq"
 )
@@ -67,7 +68,7 @@ func TestConcurrentObjectReuseKeepsConsistentMapping(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, err := objects.checkScoped(ctx, target, []ObjectQuery{{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}}, []string{origin}, "concurrent-")
+			result, err := objects.checkScoped(ctx, target, []ObjectQuery{{Algorithm: archivebase.HashAlgorithmMD5, Digest: md5Digest}}, []string{origin}, "concurrent-")
 			if err != nil {
 				errs <- err
 				return
@@ -186,7 +187,7 @@ func TestObjectReuseHonorsReadableRepositoryScope(t *testing.T) {
 			if _, err := objects.Upload(ctx, tc.origin, digest, md5Digest, int64(len(data)), bytes.NewReader(data)); err != nil {
 				t.Fatal(err)
 			}
-			queries := []ObjectQuery{{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}}
+			queries := []ObjectQuery{{Algorithm: archivebase.HashAlgorithmMD5, Digest: md5Digest}}
 			static, err := objects.Check(ctx, target, queries, []string{"explicit"})
 			if err != nil || (len(static.Available) == 1) != (tc.origin == "explicit") {
 				t.Fatalf("static access: %+v, %v", static, err)
@@ -234,7 +235,7 @@ func TestSharedObjectCheckDoesNotOverwriteConcurrentRepair(t *testing.T) {
 	if created, err := upload(); !created || err != nil {
 		t.Fatalf("initial upload: created=%v err=%v", created, err)
 	}
-	queries := []ObjectQuery{{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest}}
+	queries := []ObjectQuery{{Algorithm: archivebase.HashAlgorithmMD5, Digest: md5Digest}}
 	if result, err := objects.Check(ctx, "other", queries, []string{"source"}); err != nil || len(result.Available) != 1 {
 		t.Fatalf("reuse in second source: %+v, %v", result, err)
 	}
@@ -398,7 +399,7 @@ func TestUploadReservesMD5WithoutHoldingDatabaseConnection(t *testing.T) {
 		t.Fatal("upload did not reach the backend")
 	}
 	if _, _, err := snapshots.Commit(ctx, "first", "ready", SnapshotRequest{
-		Mode: archiveapi.CommitModeMain, Files: []archiveapi.RepositoryFile{file},
+		Mode: archivebase.CommitModeMain, Files: []archive.File{file},
 	}); err != nil {
 		t.Fatalf("commit while backend upload is blocked: %v", err)
 	}
@@ -415,7 +416,7 @@ func TestCheckRejectsOversizedBatchBeforeDatabaseAccess(t *testing.T) {
 	objects := &Objects{}
 	queries := make([]ObjectQuery, maxCheckObjects+1)
 	for i := range queries {
-		queries[i] = ObjectQuery{Algorithm: archiveapi.HashAlgorithmMD5, Digest: strings.Repeat("a", 32)}
+		queries[i] = ObjectQuery{Algorithm: archivebase.HashAlgorithmMD5, Digest: strings.Repeat("a", 32)}
 	}
 	if _, err := objects.Check(t.Context(), "test-repo", queries, nil); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("oversized batch error: %v", err)
@@ -440,8 +441,8 @@ func TestObjectReuseReturnsSameBlobOnRepeatedCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, query := range []ObjectQuery{
-		{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5Digest},
-		{Algorithm: archiveapi.HashAlgorithmSHA256, Digest: digest},
+		{Algorithm: archivebase.HashAlgorithmMD5, Digest: md5Digest},
+		{Algorithm: archivebase.HashAlgorithmSHA256, Digest: digest},
 	} {
 		t.Run(string(query.Algorithm), func(t *testing.T) {
 			target := "target-" + string(query.Algorithm)
@@ -511,7 +512,7 @@ FROM mirror.repository_objects AS o
 WHERE o.repo_id = 'origin-b' AND o.sha256 = $2 AND d.blob_id = o.blob_id`, md5A, shaB); err != nil {
 		t.Fatal(err)
 	}
-	result, err := objects.Check(ctx, "target", []ObjectQuery{{Algorithm: archiveapi.HashAlgorithmMD5, Digest: md5A}}, []string{"origin-a", "origin-b"})
+	result, err := objects.Check(ctx, "target", []ObjectQuery{{Algorithm: archivebase.HashAlgorithmMD5, Digest: md5A}}, []string{"origin-a", "origin-b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,14 +551,14 @@ ANALYZE mirror.blobs, mirror.repository_objects, mirror.blob_digests;`); err != 
 	data := []byte("repository/fixture-1")
 	for _, tc := range []struct {
 		name      string
-		algorithm archiveapi.HashAlgorithm
+		algorithm archivebase.HashAlgorithm
 		digest    string
 		wantRows  int
 	}{
-		{"md5-hit", archiveapi.HashAlgorithmMD5, fmt.Sprintf("%x", md5.Sum(data)), 1},
-		{"md5-miss", archiveapi.HashAlgorithmMD5, strings.Repeat("0", 32), 0},
-		{"sha256-hit", archiveapi.HashAlgorithmSHA256, fmt.Sprintf("%x", sha256.Sum256(data)), 1},
-		{"sha256-miss", archiveapi.HashAlgorithmSHA256, strings.Repeat("0", 64), 0},
+		{"md5-hit", archivebase.HashAlgorithmMD5, fmt.Sprintf("%x", md5.Sum(data)), 1},
+		{"md5-miss", archivebase.HashAlgorithmMD5, strings.Repeat("0", 32), 0},
+		{"sha256-hit", archivebase.HashAlgorithmSHA256, fmt.Sprintf("%x", sha256.Sum256(data)), 1},
+		{"sha256-miss", archivebase.HashAlgorithmSHA256, strings.Repeat("0", 64), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			statement, err := reuseStatement(tc.algorithm)

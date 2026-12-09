@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	archive "github.com/goplus/rescratch/internal/archive"
 )
 
@@ -31,14 +32,14 @@ SET CONSTRAINTS ALL IMMEDIATE;`)
 	}
 	err := tx.QueryRowContext(ctx, `INSERT INTO mirror.observations (project_id,observed_at,result,collection_status,missing_assets)
 VALUES (382035329,now(),'error',$1,'[]') RETURNING collection_status, missing_assets`,
-		archiveapi.ObservationCollectionFailed).Scan(&observation.CollectionStatus, &missing)
+		archivebase.ObservationCollectionFailed).Scan(&observation.CollectionStatus, &missing)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(missing, &observation.MissingAssets); err != nil {
 		t.Fatal(err)
 	}
-	if observation.CollectionStatus == nil || *observation.CollectionStatus != archiveapi.ObservationCollectionFailed {
+	if observation.CollectionStatus == nil || *observation.CollectionStatus != archivebase.ObservationCollectionFailed {
 		t.Fatal("expected the observation to retain its terminal status")
 	}
 	if observation.MissingAssets == nil || len(*observation.MissingAssets) != 0 {

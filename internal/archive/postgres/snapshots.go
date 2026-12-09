@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
@@ -69,44 +69,44 @@ func readHead(ctx context.Context, db rowReader, repoID string, forUpdate bool) 
 	return head, err
 }
 
-func (s *Snapshots) Commit(ctx context.Context, repoID, operationID string, request SnapshotRequest) (archiveapi.CommitReceipt, bool, error) {
+func (s *Snapshots) Commit(ctx context.Context, repoID, operationID string, request SnapshotRequest) (archive.CommitReceipt, bool, error) {
 	if !archive.ValidIdentifier(operationID) {
-		return archiveapi.CommitReceipt{}, false, ErrInvalidArgument
+		return archive.CommitReceipt{}, false, ErrInvalidArgument
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return archiveapi.CommitReceipt{}, false, err
+		return archive.CommitReceipt{}, false, err
 	}
 	defer tx.Rollback()
 
 	receipt, created, err := commitInTransaction(ctx, tx, repoID, operationID, request)
 	if err != nil {
-		return archiveapi.CommitReceipt{}, false, err
+		return archive.CommitReceipt{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return archiveapi.CommitReceipt{}, false, err
+		return archive.CommitReceipt{}, false, err
 	}
 	return receipt, created, nil
 }
 
-func commitInTransaction(ctx context.Context, tx *sql.Tx, repoID, operationID string, request SnapshotRequest) (archiveapi.CommitReceipt, bool, error) {
+func commitInTransaction(ctx context.Context, tx *sql.Tx, repoID, operationID string, request SnapshotRequest) (archive.CommitReceipt, bool, error) {
 	if !archive.ValidIdentifier(repoID) ||
-		(request.Mode != archiveapi.CommitModeMain && request.Mode != archiveapi.CommitModeDetached) ||
+		(request.Mode != archivebase.CommitModeMain && request.Mode != archivebase.CommitModeDetached) ||
 		(request.ParentCommitID != nil && !archive.ValidIdentifier(*request.ParentCommitID)) {
-		return archiveapi.CommitReceipt{}, false, ErrInvalidArgument
+		return archive.CommitReceipt{}, false, ErrInvalidArgument
 	}
 	manifest, digest, err := canonicalManifest(request.Files)
 	if err != nil {
-		return archiveapi.CommitReceipt{}, false, err
+		return archive.CommitReceipt{}, false, err
 	}
 	// 串行化同一仓库的快照提交与引用更新，避免并发重放各自插入提交。
 	head, err := readHead(ctx, tx, repoID, true)
 	if err != nil {
-		return archiveapi.CommitReceipt{}, false, err
+		return archive.CommitReceipt{}, false, err
 	}
 
 	// 先查原操作。即使 main 已前移，重放仍须返回当时的回执。
-	receipt := archiveapi.CommitReceipt{OperationID: operationID}
+	receipt := archive.CommitReceipt{OperationID: operationID}
 	var sameRequest bool
 	var parent *string
 	err = tx.QueryRowContext(ctx, `
@@ -117,22 +117,22 @@ FROM mirror.repository_commits WHERE repo_id = $1 AND operation_id = $2`,
 		Scan(&receipt.CommitID, &receipt.TreeDigest, &parent, &sameRequest)
 	if err == nil {
 		if !sameRequest {
-			return archiveapi.CommitReceipt{}, false, ErrOperationMismatch
+			return archive.CommitReceipt{}, false, ErrOperationMismatch
 		}
-		if request.Mode == archiveapi.CommitModeMain {
+		if request.Mode == archivebase.CommitModeMain {
 			receipt.Ref = new("refs/heads/main")
 			receipt.PreviousCommitID = parent
 		}
 		return receipt, false, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return archiveapi.CommitReceipt{}, false, err
+		return archive.CommitReceipt{}, false, err
 	}
 
-	if request.Mode == archiveapi.CommitModeMain {
+	if request.Mode == archivebase.CommitModeMain {
 		if (head == nil) != (request.ParentCommitID == nil) ||
 			(head != nil && *head != *request.ParentCommitID) {
-			return archiveapi.CommitReceipt{}, false, &RefConflict{CurrentHead: head}
+			return archive.CommitReceipt{}, false, &RefConflict{CurrentHead: head}
 		}
 	} else if request.ParentCommitID != nil {
 		var parentExists bool
@@ -140,10 +140,10 @@ FROM mirror.repository_commits WHERE repo_id = $1 AND operation_id = $2`,
 SELECT EXISTS (SELECT 1 FROM mirror.repository_commits WHERE repo_id = $1 AND commit_id = $2)`,
 			repoID, request.ParentCommitID).Scan(&parentExists)
 		if err != nil {
-			return archiveapi.CommitReceipt{}, false, err
+			return archive.CommitReceipt{}, false, err
 		}
 		if !parentExists {
-			return archiveapi.CommitReceipt{}, false, ErrCommitNotFound
+			return archive.CommitReceipt{}, false, ErrCommitNotFound
 		}
 	}
 
@@ -163,10 +163,10 @@ SELECT EXISTS (
     )
 )`, repoID, string(manifest)).Scan(&objectMissing)
 	if err != nil {
-		return archiveapi.CommitReceipt{}, false, err
+		return archive.CommitReceipt{}, false, err
 	}
 	if objectMissing {
-		return archiveapi.CommitReceipt{}, false, ErrObjectRequired
+		return archive.CommitReceipt{}, false, ErrObjectRequired
 	}
 
 	receipt.CommitID = uuid.NewString()
@@ -177,21 +177,21 @@ INSERT INTO mirror.repository_commits
 VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
 		repoID, receipt.CommitID, operationID, request.Mode, request.ParentCommitID, digest, string(manifest), request.Message)
 	if err != nil {
-		return archiveapi.CommitReceipt{}, false, err
+		return archive.CommitReceipt{}, false, err
 	}
-	if request.Mode == archiveapi.CommitModeMain {
+	if request.Mode == archivebase.CommitModeMain {
 		result, err := tx.ExecContext(ctx, `
 UPDATE mirror.repositories SET main_commit_id = $2
 WHERE repo_id = $1 AND main_commit_id IS NOT DISTINCT FROM $3`, repoID, receipt.CommitID, request.ParentCommitID)
 		if err != nil {
-			return archiveapi.CommitReceipt{}, false, err
+			return archive.CommitReceipt{}, false, err
 		}
 		count, err := result.RowsAffected()
 		if err != nil {
-			return archiveapi.CommitReceipt{}, false, err
+			return archive.CommitReceipt{}, false, err
 		}
 		if count != 1 {
-			return archiveapi.CommitReceipt{}, false, &RefConflict{CurrentHead: head}
+			return archive.CommitReceipt{}, false, &RefConflict{CurrentHead: head}
 		}
 		receipt.Ref = new("refs/heads/main")
 		receipt.PreviousCommitID = head
@@ -199,11 +199,11 @@ WHERE repo_id = $1 AND main_commit_id IS NOT DISTINCT FROM $3`, repoID, receipt.
 	return receipt, true, nil
 }
 
-func (s *Snapshots) ListFiles(ctx context.Context, repoID, commitID string) ([]archiveapi.RepositoryFile, error) {
+func (s *Snapshots) ListFiles(ctx context.Context, repoID, commitID string) ([]archive.File, error) {
 	return listFiles(ctx, s.db, repoID, commitID)
 }
 
-func listFiles(ctx context.Context, db rowReader, repoID, commitID string) ([]archiveapi.RepositoryFile, error) {
+func listFiles(ctx context.Context, db rowReader, repoID, commitID string) ([]archive.File, error) {
 	if !archive.ValidIdentifier(repoID) || !archive.ValidIdentifier(commitID) {
 		return nil, ErrInvalidArgument
 	}
@@ -221,7 +221,7 @@ WHERE repo.repo_id = $1`, repoID, commitID).Scan(&manifest)
 	if manifest == nil {
 		return nil, ErrCommitNotFound
 	}
-	var files []archiveapi.RepositoryFile
+	var files []archive.File
 	if err := json.Unmarshal(manifest, &files); err != nil {
 		return nil, fmt.Errorf("decode stored manifest: %w", err)
 	}

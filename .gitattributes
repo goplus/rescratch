@@ -2,3 +2,4 @@
 /testdata/m1/scratch/** -text
 config/*.txt text eol=lf
 config/*.sha256 text eol=lf
+examples/archive/publish.sh text eol=lf

@@ -1,10 +1,31 @@
 package archive
 
-// ProjectStatus 表示项目最近一次检查的状态，gone 不等于永久删除。
-type ProjectStatus string
+import "time"
 
-const (
-	ProjectStatusActive ProjectStatus = "active" // 最近一次成功访问。
-	ProjectStatusGone   ProjectStatus = "gone"   // 最近一次上游元数据返回 404 或已确认作品非公开。
-	ProjectStatusError  ProjectStatus = "error"  // 最近一次检查失败。
-)
+type Metrics struct {
+	Views     *int64 `json:"views"`
+	Loves     *int64 `json:"loves"`
+	Favorites *int64 `json:"favorites"`
+	Remixes   *int64 `json:"remixes"`
+	Comments  *int64 `json:"comments"`
+}
+type Metadata struct {
+	ID           int64   `json:"id"`
+	Public       *bool   `json:"public"`
+	Title        *string `json:"title"`
+	Description  *string `json:"description"`
+	Instructions *string `json:"instructions"`
+	History      struct {
+		Created  *time.Time `json:"created"`
+		Modified *time.Time `json:"modified"`
+		Shared   *time.Time `json:"shared"`
+	} `json:"history"`
+	Author struct {
+		ID       *int64  `json:"id"`
+		Username *string `json:"username"`
+	} `json:"author"`
+	Remix *struct {
+		Parent *int64 `json:"parent"`
+		Root   *int64 `json:"root"`
+	} `json:"remix,omitempty"`
+}

@@ -2,10 +2,10 @@
 
 Fixed responses: python web/e2e/collection_status_e2e.py http://127.0.0.1:5173
 Live responses: apply collection_status_seed.sql to a fresh, migrated test database.
-Start Web with local Storage and allow repository scratch-9007199254740993.
-Start Sync against that database, and point Vite's API_PROXY_TARGET at Web.
+Start archive with local Storage and start Web with its read-only archive token.
+Start Sync against the same database, and point Vite's API_PROXY_TARGET at Web.
 Set RESCRATCH_STORAGE_TOKEN and publish the archive fixture:
-python web/e2e/collection_status_publish.py http://127.0.0.1:8080
+python web/e2e/collection_status_publish.py http://127.0.0.1:8092
 Add --live to use the local services.
 """
 import argparse
@@ -93,7 +93,7 @@ def verify_submissions(page, base):
 
     outcome = 503
     section.get_by_role("button", name="刷新调度").click()
-    expect(section.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    expect(section.get_by_role("alert")).to_contain_text("采集状态加载失败")
     expect(section.get_by_text("暂无调度提交")).to_have_count(0)
     outcome = 204
     section.get_by_role("button", name="重试").click()
@@ -110,6 +110,7 @@ def verify_submissions(page, base):
 
 
 def fixed(page, base):
+    missing_run = "00000000-0000-0000-0000-000000000013"
     down = False
     empty = False
     page_error = True
@@ -128,6 +129,8 @@ def fixed(page, base):
         if path == "/collection-runs":
             assert q == {"limit": ["1"]}
             data = dict(items=[run(NEW_RUN, 4, 1, 1, 2)], limit=1)
+        elif path in (f"/collection-runs/{missing_run}", f"/collection-runs/{missing_run}/results"):
+            return route.fulfill(status=404, json={"code": "COLLECTION_RUN_NOT_FOUND"})
         elif path == f"/collection-runs/{OLD_RUN}":
             data = run(OLD_RUN, 2, 0, 1, 1)
         elif path == f"/collection-runs/{OLD_RUN}/results":
@@ -136,7 +139,9 @@ def fixed(page, base):
         elif path == "/collection-results":
             assert q.get("status") == ["failed"]
             more = q.get("marker") == ["next"]
-            if down or (more and page_error):
+            if down:
+                return route.fulfill(status=404, body="Not Found")
+            if more and page_error:
                 page_error = False
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
             items = [] if empty else (
@@ -185,7 +190,7 @@ def fixed(page, base):
     expect(first.get_by_role("link")).to_have_count(0)
     assert pending_archive is not None
     pending_archive.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
-    expect(archives.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    expect(archives.get_by_role("alert")).to_contain_text("采集状态加载失败")
     archives.get_by_role("button", name="重试").click()
     expect(first.get_by_role("cell", name="42", exact=True)).to_be_visible()
     expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_have_count(0)
@@ -220,10 +225,11 @@ def fixed(page, base):
     expect(page.get_by_text("过去 24 小时失败 3 次")).to_be_visible()
     table = page.get_by_role("table", name="最近失败明细")
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
-    page.get_by_role("region", name="最近失败").get_by_role("button", name="加载更多").click()
-    expect(page.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    failures = page.get_by_role("region", name="最近失败")
+    failures.get_by_role("button", name="加载更多").click()
+    expect(failures.get_by_role("alert")).to_contain_text("采集状态加载失败")
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
-    page.get_by_role("button", name="重试").click()
+    failures.get_by_role("button", name="重试").click()
     table.get_by_role("link", name=OLD_RUN).click()
     assert urlsplit(page.url).path == f"/collection-status/runs/{OLD_RUN}"
     verify_old_run(page)
@@ -231,7 +237,7 @@ def fixed(page, base):
 
     down = True
     page.get_by_role("button", name="刷新", exact=True).click()
-    expect(page.get_by_role("alert")).to_contain_text("状态暂时查不到")
+    expect(page.get_by_role("alert")).to_contain_text("采集状态加载失败")
     expect(page.get_by_text("已处理 3 / 4 个作品")).to_be_visible()
     expect(page.get_by_text("过去 24 小时无失败")).to_have_count(0)
     down = False
@@ -250,6 +256,10 @@ def fixed(page, base):
     verify_submissions(page, base)
     page.goto(f"{base}/collection-status/runs/{OLD_RUN}")
     verify_old_run(page)
+
+    page.goto(f"{base}/collection-status/runs/{missing_run}")
+    expect(page.get_by_role("alert")).to_have_text(["采集轮次不存在。", "采集轮次不存在。"])
+    expect(page.get_by_role("button", name="重试")).to_have_count(0)
 
 
 def live(page, base):

@@ -8,10 +8,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
-	"github.com/goplus/rescratch/internal/archive/postgres/catalog"
-	"github.com/goplus/rescratch/internal/gitserver/catalog/read"
-	"github.com/goplus/rescratch/internal/gitserver/web"
+	archivepg "github.com/goplus/rescratch/internal/archive/postgres"
+	"github.com/goplus/rescratch/internal/web/http"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
 func TestDatabaseConnectionRefused(t *testing.T) {
@@ -28,15 +29,15 @@ func TestDatabaseConnectionRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	reader, err := read.New(db)
+	reader, err := query.New(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	public, err := web.NewHandler(reader, false)
+	public, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, Objects: archiveapi.RepositoryClient{}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, err := archivehttp.NewHandler(catalog.New(db, nil), nil, "test", "", nil)
+	private, err := archivehttp.NewHandler(archivepg.NewCatalog(db, nil), nil, "test", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

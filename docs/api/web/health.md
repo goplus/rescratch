@@ -1,6 +1,6 @@
 # Web Server 健康检查 API
 
-实现依据：[handler](../../../internal/gitserver/web/project.go)、[启动装配](../../../cmd/rescratch-server/main.go)。通用响应头和错误格式见 [API 入口](../README.md)。健康接口无 `/api/v1` 前缀，不要求认证。
+实现依据：[handler](../../../internal/web/http/project.go)、[启动装配](../../../cmd/rescratch-web/main.go)。通用响应头和错误格式见 [API 入口](../README.md)。健康接口无 `/api/v1` 前缀，不要求认证。
 
 ## 存活检查（GetLiveness）
 
@@ -30,7 +30,7 @@ curl 'http://127.0.0.1:8080/health/live'
 GET /health/ready
 ```
 
-无必需参数及请求正文。检查当前装配的 ProjectReader.Check、HistoryReader.CheckHistory 和 ExportReader.CheckExport，共用最多 3 秒上下文；可用时返回 `200`：
+无必需参数及请求正文。检查当前装配的 `ProjectReader.Check`、`HistoryReader.CheckHistory`、`ExportReader.CheckExport` 和 `ArchiveEventsReader.CheckArchiveEvents`，共用最多 3 秒上下文。可用时返回 `200`：
 
 ```json
 {"status": "ok"}
@@ -48,8 +48,8 @@ GET /health/ready
 
 | 模式 | 实际检查范围 |
 | --- | --- |
-| postgres | 执行基础、历史和导出清单依赖的无结果检查，验证连接、必要表/列和权限；不只 Ping，不读取文件 |
-| fixture | 检查基础样例读取上下文未取消；JSON 在启动时已加载和验证，不装配 HistoryReader、ExportReader、AdminReader，与 PG/Kodo 无关 |
+| postgres | 对作品、历史、导出清单和最近收录执行无结果检查，验证连接、必要表列和读取权限 |
+| fixture | 检查基础样例读取上下文，JSON 在启动时已加载和验证，探针只调用 `ProjectReader.Check` |
 
 PostgreSQL 模式启动时也验证依赖；未就绪会退出，此时健康端点尚未监听。运行后查询依赖失效时，readiness 返回 HTTP 503。
 
@@ -57,9 +57,9 @@ PostgreSQL 模式启动时也验证依赖；未就绪会退出，此时健康端
 
 readiness 不检查全部十四张表、Git 发布、Kodo 文件、采集任务或下游转换。结合 X-Rescratch-Data-Source 判断数据来源，fixture 的 200 不能当作真实归档链路就绪。
 
-公开查询就绪仅依赖 Git Server 侧。Sync 不可用时仍可查询归档、下载文件和导出。内容预览 handler 不挂载健康检查和业务查询路由。
+生产 Web 的就绪探针检查作品、历史、导出和最近收录所需的数据库查询。最近收录探针验证 Catalog 回执列的读取权限。迁移 `019` 创建的查询索引需按部署手册安装。archive 不可用时探针仍可能返回 200，文件下载和导出会失败。Sync 不可用时仍可查询已归档的作品。内容预览 handler 不挂载健康检查和业务查询路由。
 
-在 `-fixture` 模式，阶段二路由已注册，合法历史/版本/文件请求因没有 HistoryReader 返回 503；readiness 可同时返回 200。这个组合表示基础离线样例可用、阶段二依赖未装配，不是数据库故障。
+在 `web.fixture` 模式，阶段二路由已注册，合法历史/版本/文件请求因没有 HistoryReader 返回 503；readiness 可同时返回 200。这个组合表示基础离线样例可用、阶段二依赖未装配，不是数据库故障。
 
 ```bash
 curl -i 'http://127.0.0.1:8080/health/ready'

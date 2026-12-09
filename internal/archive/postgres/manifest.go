@@ -9,24 +9,23 @@ import (
 	"slices"
 	"strings"
 
-	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
 var sha256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // ValidateManifest 使用与提交快照相同的文件清单规则。
-func ValidateManifest(files []archiveapi.RepositoryFile) error {
+func ValidateManifest(files []archive.File) error {
 	_, _, err := canonicalManifest(files)
 	return err
 }
 
-func canonicalManifest(files []archiveapi.RepositoryFile) ([]byte, string, error) {
+func canonicalManifest(files []archive.File) ([]byte, string, error) {
 	if files == nil {
 		return nil, "", fmt.Errorf("%w: files must be an array", ErrInvalidArgument)
 	}
 	sorted := slices.Clone(files)
-	slices.SortFunc(sorted, func(a, b archiveapi.RepositoryFile) int {
+	slices.SortFunc(sorted, func(a, b archive.File) int {
 		return strings.Compare(a.Path, b.Path)
 	})
 	paths := make(map[string]struct{}, len(sorted))

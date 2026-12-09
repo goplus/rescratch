@@ -7,7 +7,7 @@
 应用数据库迁移和服务授权后，在 Sync 的环境里设置 `RESCRATCH_SYNC_DATABASE_URL`（使用 `rescratch_sync` 数据库账号）、`RESCRATCH_STORAGE_TOKEN`（Git Server 给 Sync 的发布令牌）和 `RESCRATCH_SCHEDULE_TOKEN`（调度令牌）。令牌长度须在 16～4096 字节之间且不含空格、制表符、回车或换行；启用 Web 管理查询时，两边都要配置独立的 `RESCRATCH_SYNC_READ_TOKEN`，约束相同。真实上游请求使用固定 User-Agent `rescratch`。令牌仅从环境变量读取。
 
 ```sh
-go run ./cmd/rescratch-sync-server -listen 127.0.0.1:8091 -git-url https://git.example.net
+go run ./cmd/rescratch-sync -listen 127.0.0.1:8091 -git-url https://git.example.net
 ```
 
 上例的 `-git-url` 使用部署处 Git Server 的私有 HTTPS 地址。Sync 监听回环 HTTP，远程部署由网关提供 TLS。离线联调可用 `-scratch-fixture-url` 指向受信的本机 HTTPS 测试源。
@@ -55,6 +55,8 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 分页参数为 `limit`（1～200，默认 50）及上一页的 `nextMarker`。末页省略 `nextMarker`。任务尚未执行时 `phase` 为 `null`，当轮没有缺件时 `missingAssets` 为 `[]`，取得回执前省略 `receipt`。已结算的回执直接从 Sync 的结果表读取。
 
 Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号和请求内容，累计三次 401 后将该项目标记为 `failed` 并记录原因码。尚未生成发布计划时，认证重试以该项目第三次处理为上限。Catalog 返回 403 时直接记录拒绝结果。
+
+数据库列 `plan_reason` 记录发布前的采集决策，可取 `UNCHANGED`、`MODIFIED`、`PENDING_RETRY`、`ASSET_GAP`、`THUMBNAIL_MISSING`。失败诊断保存在独立的 `last_failure_reason` 列。
 
 单个作品的失败只影响该作品。归档暂时不可用时，无计划的任务延后重领，等待期间 `phase` 为 `null`，第三次仍失败时结算为 `failed/ARCHIVE_UNAVAILABLE`。已保存计划且发布结果未知时，到期使用原编号重放。回执与请求不符时记 `PUBLICATION_RECEIPT_MISMATCH`。补传对象返回 401 也计入发布计划的认证失败次数。没有发布计划且连续 10 分 45 秒没有进展的任务，领取次数未用尽时退回 `pending`，用尽时结算为 `failed/NO_PROGRESS` 并保留最近执行阶段。补传收到 `400 OBJECT_HASH_MISMATCH` 时仅终止当前作品。归档重试耗尽后，可按 `run_id` 和 `project_id` 查询 `sync.collection_run_results.last_failure_reason`，例如 `HTTP_503`、`TIMEOUT` 或 `INVALID_RESPONSE`。
 

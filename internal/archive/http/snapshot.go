@@ -1,7 +1,6 @@
 package archivehttp
 
 import (
-	"encoding/json"
 	"net/http"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
@@ -34,31 +33,15 @@ func (h *storageHTTP) commit(w http.ResponseWriter, r *http.Request, repoID, _ s
 	if !ReadJSON(w, r, &body) {
 		return archive.ErrInvalidArgument
 	}
-	var parentField json.RawMessage
-	switch {
-	case body.Mode == archiveapi.CommitModeMain && body.ParentCommitID == nil:
-		parentField = body.ExpectedHead
-	case body.Mode == archiveapi.CommitModeDetached && body.ExpectedHead == nil:
-		parentField = body.ParentCommitID
-	default:
-		return archive.ErrInvalidArgument
-	}
-	request := archive.SnapshotRequest{Mode: body.Mode, Message: body.Message}
-	if body.Files == nil || json.Unmarshal(parentField, &request.ParentCommitID) != nil {
-		return archive.ErrInvalidArgument
-	}
-	request.Files = make([]archiveapi.RepositoryFile, 0, len(body.Files))
-	for _, file := range body.Files {
-		if file.Size == nil {
-			return archive.ErrInvalidArgument
-		}
-		request.Files = append(request.Files, archiveapi.RepositoryFile{Path: file.Path, SHA256: file.SHA256, Size: *file.Size})
+	request, err := snapshotRequest(body)
+	if err != nil {
+		return err
 	}
 	receipt, created, err := h.objects.Snapshots().Commit(r.Context(), repoID, r.PathValue("operationId"), request)
 	if err != nil {
 		return err
 	}
-	WriteJSON(w, CreatedStatus(created), receipt)
+	WriteJSON(w, CreatedStatus(created), archiveapi.CommitReceipt(receipt))
 	return nil
 }
 
@@ -67,6 +50,6 @@ func (h *storageHTTP) files(w http.ResponseWriter, r *http.Request, repoID, _ st
 	if err != nil {
 		return err
 	}
-	WriteJSON(w, http.StatusOK, map[string][]archiveapi.RepositoryFile{"files": files})
+	WriteJSON(w, http.StatusOK, map[string][]archiveapi.RepositoryFile{"files": mapValues(files, func(f archive.File) archiveapi.RepositoryFile { return archiveapi.RepositoryFile(f) })})
 	return nil
 }

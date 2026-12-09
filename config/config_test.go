@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ func TestExampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg != Default() {
+	if !reflect.DeepEqual(cfg, Default()) {
 		t.Fatal("example configuration and defaults differ")
 	}
 }
@@ -50,6 +51,14 @@ func TestLoadOverrides(t *testing.T) {
 
 func TestLoadRejectsInvalidConfig(t *testing.T) {
 	for name, input := range map[string]string{
+		"same listeners":       "web: {listen: '127.0.0.1:8092'}",
+		"content without port": "web: {content_listen: 'localhost'}",
+		"invalid content port": "web: {content_listen: 'localhost:65536'}",
+		"content on web":       "web: {content_listen: '127.0.0.1:8080'}",
+		"content on archive":   "web: {content_listen: '127.0.0.1:8092'}",
+		"empty bucket":         "blob: {driver: kodo}",
+		"invalid driver":       "blob: {driver: other}",
+		"empty token env":      "archive: {reader_token_env: ''}",
 		"empty document":       "",
 		"null document":        "null",
 		"unknown section":      "databse: {}",
@@ -117,5 +126,55 @@ func TestPasswordEnvironment(t *testing.T) {
 	}
 	if _, err := db.Password(); err == nil {
 		t.Fatal("missing password environment variable must fail")
+	}
+}
+
+func TestArchiveURL(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		valid bool
+	}{
+		{"https://[", false}, {"127.0.0.1:8092", false}, {"https:///archive", false}, {"ftp://archive.example", false},
+		{"http://localhost:8080", false}, {"http://LOCALHOST:8092", true}, {"http://127.0.0.1:8092", true}, {"http://archive.example", false}, {"https://archive.example", true},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			cfg := Default()
+			cfg.Web.ArchiveURL = tc.url
+			err := cfg.Validate()
+			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "web.archive_url") {
+				t.Fatalf("Validate returned %v", err)
+			}
+		})
+	}
+}
+
+func TestListenerValidation(t *testing.T) {
+	for _, tc := range []struct{ web, content, diagnostic string }{
+		{"localhost:8092", "", "archive.listen and web.listen"},
+		{"[::]:8080", "127.0.0.1:8080", "overlaps"},
+		{"127.0.0.1:8080", ":8092", "overlaps"},
+		{"LOCALHOST:8080", "[::1]:08080", "overlaps"},
+		{"[::1]:8080", "localhost:8080", "overlaps"},
+		{"[::1]:8080", "[0:0:0:0:0:0:0:1]:8080", "overlaps"},
+		{"127.0.0.1:8080", "localhost", "missing port"},
+		{"127.0.0.1:8080", "localhost:65536", "expected 1 through 65535"},
+		{"127.0.0.1:8080", "localhost:0", "expected 1 through 65535"},
+		{"127.0.0.1:8080", "0.0.0.0:8182", ""},
+		{"127.0.0.1:8080", "127.0.0.2:8080", ""},
+	} {
+		t.Run(tc.web+"/"+tc.content, func(t *testing.T) {
+			cfg := Default()
+			cfg.Web.Listen, cfg.Web.ContentListen = tc.web, tc.content
+			err := cfg.Validate()
+			if tc.diagnostic == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || !strings.Contains(err.Error(), tc.content) {
+				t.Fatalf("Validate returned %v", err)
+			}
+		})
 	}
 }

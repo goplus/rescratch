@@ -1,6 +1,6 @@
 # 管理端采集运行 API
 
-用于运行列表、采集报告、最近收录和请求成本统计。轮次和采集结果由 Sync 提供，最近收录由 Catalog 提供。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/gitserver/web/admin.go)、[Web 代理](../../../internal/gitserver/web/sync_admin.go)、[Sync 查询](../../../internal/syncserver/reports.go)。
+用于运行列表、采集报告、失败/缺件排查、最近收录和请求成本统计。Web 通过只读令牌向 Sync 查询轮次和采集结果，通过只读数据库账号查询 Catalog 发布回执。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/web/http/admin.go)、[Web 代理](../../../internal/web/http/sync_admin.go)、[Sync 查询](../../../internal/sync/http/reports.go)、[最近收录查询](../../../internal/web/query/archive_events.go)。
 
 ## 管理认证
 
@@ -115,7 +115,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 
 ## 采集状态页
 
-「采集状态」与作品页共享访问权限，打开后直接加载最新轮次、最近失败和调度提交。页面在前台时默认每 5 分钟更新最近失败，并在返回页面时刷新。每次刷新按服务端当前时间重新查询过去 24 小时并沿用该次查询的分页窗口，页面用浏览器所在时区展示窗口。`503 SERVICE_UNAVAILABLE` 在页面上显示为「状态暂时查不到」。
+「采集状态」与作品页共享访问权限，打开后直接加载最新轮次、最近失败和调度提交。页面在前台时默认每 5 分钟更新最近失败，并在返回页面时刷新。每次刷新以服务端当前时间重新查询过去 24 小时，分页沿用该次查询的时间窗，页面用浏览器所在时区展示窗口。点击失败记录的轮次编号可查看该轮的失败列表。收到 `404 COLLECTION_RUN_NOT_FOUND` 时显示「采集轮次不存在。」并隐藏重试按钮。其他 404 或 503 显示「采集状态加载失败。」并提供重试按钮。
 
 | GET 路径 | 返回内容 |
 | --- | --- |
@@ -123,7 +123,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 | `/api/v1/collection-runs/{runId}` | 单轮状态、起止时间和进度计数 |
 | `/api/v1/collection-runs/{runId}/results` | 单轮失败列表，含作品 ID、阶段、尝试次数、完成时间和错误码 |
 | `/api/v1/collection-results` | 最近 24 小时的终态计数和失败列表，分页沿用首屏时间窗口 |
-| `/api/v1/archive-events` | 最近 24 小时的首次收录和新版本，按归档发布时间分页 |
+| `/api/v1/archive-events` | 首次收录和新版本，按归档发布时间分页，默认查最近 24 小时 |
 | `/api/v1/schedule/submissions` | 最新调度提交及可筛选的历史，含状态、时间、尝试次数、错误码和采集轮次链接 |
 
 列表支持 `limit` 和 `marker`。两个结果列表的 `status` 默认为 `failed`，且只接受该值。请求审计、控制事件和发布回执通过管理接口查询。
@@ -177,17 +177,25 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 
 `GET /api/v1/admin/archive-events` 使用管理令牌。`GET /api/v1/archive-events` 提供状态页所需的公开只读字段。
 
+[归档事件 DTO](../../../api/web/archive_events.go) · [HTTP handler](../../../internal/web/http/archive_events.go)
+
 | 参数 | 含义 |
 | --- | --- |
 | `kind` | 必填。`first_archive` 为作品首次归档源码，`new_version` 为同一作品随后首次归档的其他源码版本。 |
 | `from` | 仅管理端接受，格式为 RFC 3339，省略时无下界。公开端由服务端取 `to` 前 24 小时。窗口为 `[from, to)`，管理端显式传入 `from >= to` 时返回 `400 INVALID_ARGUMENT`。 |
-| `to` | RFC 3339。首页省略时使用请求时的 UTC 时间。可以回传上次响应的 `to` 重新加载同一窗口的首页。 |
+| `to` | RFC 3339。首页省略时使用请求时的 UTC 时间。公开端接受历史 `to`，每次查询该时刻前 24 小时。回传上次响应的 `to` 可重新加载同一窗口的首页。 |
 | `limit` | 每页独立指定，范围 1～200，省略时使用 50。 |
 | `marker` | 翻页时保持原 `kind` 并回传 `nextMarker`。游标固定首页时间窗和续读位置。若同时传入时间边界，必须与首页一致。 |
 
 列表按 `publishedAt` 从新到旧排列，同一时刻按观察 ID 倒序。一个作品的每个源码版本只取 Catalog 第一次成功提交源码的固定回执。首次收录和新版本按完整的 Catalog 回执历史判定。素材补齐后，旧事件仍显示首次归档时的状态和时间。缩略图失败但源码成功提交时，事件保留回执的 `failed` 状态。
 
-用 [状态页联调脚本](../../../web/e2e/collection_status_e2e.py) 的真实服务模式发布两个源码版本并补齐首个版本。以下为该样例的响应，时间取实际查询与发布时间。
+启动本地 archive 和 Web，在终端设置归档发布令牌 `RESCRATCH_STORAGE_TOKEN`，再用[样例发布脚本](../../../web/e2e/collection_status_publish.py)提交两个源码版本并补齐首个版本。[浏览器验收脚本](../../../web/e2e/collection_status_e2e.py)的 `--live` 模式会读取已发布的数据。
+
+```bash
+python web/e2e/collection_status_publish.py http://127.0.0.1:8092
+```
+
+以下为该样例的响应，时间取实际查询与发布时间。
 
 ```bash
 curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
@@ -222,7 +230,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 }
 ```
 
-直接导入在管理响应中返回 `runId: null`，公开响应省略 `runId`。使用 `projectId` 和 `versionId` 可打开对应源码版本。空结果返回 `items: []`，末页省略 `nextMarker`。无效参数返回 `400 INVALID_ARGUMENT`，无效游标返回 `400 INVALID_MARKER`，归档查询依赖不可用返回 `503 SERVICE_UNAVAILABLE`。
+直接导入在管理响应中返回 `runId: null`，公开响应省略 `runId`。使用 `projectId` 和 `versionId` 可打开对应源码版本。空结果返回 `items: []`，末页省略 `nextMarker`。无效参数返回 `400 INVALID_ARGUMENT`，无效游标返回 `400 INVALID_MARKER`。读取器未装配、归档回执列权限不足、已识别的数据库连接故障或查询超时返回 `503 SERVICE_UNAVAILABLE`。未分类的查询或数据错误返回 `500 INTERNAL_ERROR`。
 
 ## 请求审计统计
 
@@ -259,4 +267,4 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 | 500 | `INTERNAL_ERROR` | 授权器或运行查询返回未归类错误，响应不含原始错误信息 |
 | 503 | SERVICE_UNAVAILABLE | 查询读取器未装配、已确认的查询或认证依赖故障、请求超时 |
 
-Git Server 通过 `-sync-url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询轮次和跨轮次结果。管理 API 客户端使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，依赖 Sync 的轮次、结果和统计查询返回 503，最近收录和作品归档仍由 Git Server 提供。
+Web 通过 `web.sync_url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询轮次和跨轮次结果。管理 API 客户端使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，依赖 Sync 的轮次、结果和统计查询返回 503。最近收录仍从 Web 的只读数据库查询。

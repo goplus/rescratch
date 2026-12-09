@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	api "github.com/goplus/rescratch/api/sync"
-	"github.com/goplus/rescratch/internal/syncserver"
+	synchttp "github.com/goplus/rescratch/internal/sync/http"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -20,7 +20,7 @@ func TestScheduleRecordsFailuresAndLostAcknowledgement(t *testing.T) {
 	const readToken = "test-schedule-read-token"
 	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", token)
 	db := testpostgres.New(t, "../../migrations")
-	handler, err := syncserver.NewHandler(syncserver.Service{DB: db, MaxProjects: 10, Workers: 1, RPS: 1}, token, readToken)
+	handler, err := synchttp.NewHandler(synchttp.Service{DB: db, MaxProjects: 10, Workers: 1, RPS: 1}, token, readToken)
 	if err != nil {
 		t.Fatal(err)
 	}

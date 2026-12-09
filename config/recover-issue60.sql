@@ -35,7 +35,7 @@ WITH targets(run_id, last_settled_at, projects) AS (VALUES
 ), restored AS (
     UPDATE sync.collection_run_results r
     SET status='pending', phase=NULL, phase_updated_at=NULL, retry_after=NULL, attempt_count=0,
-        started_at=NULL, finished_at=NULL, error_code=NULL, last_failure_reason=NULL,
+        started_at=NULL, finished_at=NULL, error_code=NULL, plan_reason=NULL, last_failure_reason=NULL,
         publication_id=NULL, receipt_json=NULL, observation_id=NULL, version_id=NULL,
         repo_id=NULL, commit_id=NULL, missing_asset_count=0, missing_assets='[]'
     FROM targets t
