@@ -90,7 +90,7 @@ Schedule 收到有效轮次回执时写入 `accepted`。Sync 的轮次接口明�
 {"assets":{"samples":2,"totalMs":2000,"maxMs":1000},"uploading":{"samples":2,"totalMs":400,"maxMs":200}}
 ```
 
-六个操作项为 `checking`（检查）、`downloading`（源码或封面）、`assets`（单个素材）、`uploading`（写归档对象）、`publishing`（发布或重放）、`settle`（本地结算）。三个等待项为 `waitQueue`（队列交接）、`waitGate`（等待请求放行）、`waitRetry`（请求或作品退避）。重试和备用源的多个请求仍属于一次素材处理；逐请求耗时和次数见 `request-stats`。并发样本分别累计，作品实际用时取其起止时间。
+六个操作项为 `checking`（检查）、`downloading`（源码或封面）、`assets`（单个素材）、`uploading`（写归档对象）、`publishing`（发布或重放）、`settle`（本地结算）。四个等待项为 `waitQueue`（作品队列交接）、`waitAssetQueue`（素材队列交接）、`waitGate`（等待请求放行）、`waitRetry`（请求或作品退避）。重试和备用源的多个请求仍属于一次素材处理；逐请求耗时和次数见 `request-stats`。并发样本分别累计，作品实际用时取其起止时间。
 
 ## 错误码
 
