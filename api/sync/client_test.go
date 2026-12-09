@@ -64,11 +64,13 @@ func TestGetRunResponse(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != RunPath(id) || r.Header.Get("Authorization") != "Bearer scheduler" {
 			t.Errorf("unexpected run query: %s %s", r.Method, r.URL.Path)
 		}
-		_ = json.NewEncoder(w).Encode(Run{RunID: id, Status: "succeeded", ProjectCount: 3})
+		_ = json.NewEncoder(w).Encode(CollectionRunSummaryResponse{
+			RunID: id.String(), Status: "succeeded", ConfiguredProjectCount: 3, CompleteCount: 2, InaccessibleCount: 1,
+		})
 	}))
 	defer s.Close()
 	run, err := GetRun(t.Context(), s.Client(), s.URL, "scheduler", id)
-	if err != nil || run.RunID != id || run.Status != "succeeded" {
+	if err != nil || run.RunID != id.String() || run.Status != "succeeded" || run.ConfiguredProjectCount != 3 || run.CompleteCount != 2 || run.InaccessibleCount != 1 {
 		t.Fatalf("unexpected run response: %+v, %v", run, err)
 	}
 }
@@ -82,9 +84,9 @@ func TestGetRunRejectsInvalidResponses(t *testing.T) {
 		code   string
 	}{
 		{"service error", http.StatusServiceUnavailable, `{"code":"SYNC_UNAVAILABLE","requestId":"query-1"}`, "SYNC_UNAVAILABLE"},
-		{"different run", http.StatusOK, `{"runId":"` + uuid.NewString() + `","status":"succeeded"}`, "different runId"},
+		{"different run", http.StatusOK, `{"runId":"` + uuid.NewString() + `","status":"succeeded","configuredProjectCount":1}`, "different runId"},
 		{"malformed body", http.StatusOK, `{"runId":`, "unexpected EOF"},
-		{"trailing body", http.StatusOK, `{"runId":"` + id.String() + `","status":"succeeded"}{}`, "invalid Sync response body"},
+		{"trailing body", http.StatusOK, `{"runId":"` + id.String() + `","status":"succeeded","configuredProjectCount":1}{}`, "invalid Sync response body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

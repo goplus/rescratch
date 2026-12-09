@@ -35,7 +35,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "start-id and end-id must be provided together")
 			os.Exit(1)
 		}
-		if *file != defaultIDs || *checksum != "" || *requestID != "" {
+		if anyFlagSet(flag.CommandLine, "ids", "sha256-file", "request-id") {
 			fmt.Fprintln(os.Stderr, "range mode cannot be combined with ids, sha256-file, or request-id")
 			os.Exit(1)
 		}
@@ -57,6 +57,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func anyFlagSet(flags *flag.FlagSet, names ...string) bool {
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		wanted[name] = true
+	}
+	found := false
+	flags.Visit(func(f *flag.Flag) {
+		found = found || wanted[f.Name]
+	})
+	return found
 }
 
 func schedule(url, file, checksum, requestID string) (scheduleErr error) {
@@ -140,16 +152,7 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 		ClientRequestID: requestID, Source: "fixed-list", ProjectIDs: ids, ConfigSHA256: digest,
 	})
 	if err != nil {
-		outcome.Status, outcome.ErrorCode = api.SubmissionUnknown, "SYNC_OUTCOME_UNCONFIRMED"
-		var rejection *api.HTTPError
-		if errors.As(err, &rejection) {
-			switch rejection.Code {
-			case "INVALID_ARGUMENT", "UNAUTHENTICATED", "PERMISSION_DENIED", "REQUEST_MISMATCH", "RUN_ACTIVE", "UNSUPPORTED_MEDIA_TYPE":
-				if rejection.Status >= 400 && rejection.Status < 500 {
-					outcome.Status, outcome.ErrorCode = api.SubmissionFailed, rejection.Code
-				}
-			}
-		}
+		outcome.Status, outcome.ErrorCode = submissionFailure(err)
 		return err
 	}
 	outcome.Status, outcome.RunID, outcome.ErrorCode = api.SubmissionAccepted, &run.RunID, ""

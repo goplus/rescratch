@@ -38,7 +38,9 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 go run ./cmd/rescratch-schedule -start-id 10000 -end-id 200000
 ```
 
-CLI 固定按每批 1,000 个连续 ID 顺序提交，最后一批直接提交剩余 ID。它等待当前 Sync 轮次进入终态后再提交下一批；任意批次失败就停止后续批次。批次请求 ID 由 CLI 自动生成，输出为文本日志。429、`Retry-After` 和上游降速由 Sync 负责，Scheduler 只记录失败并停止。
+CLI 固定按每批 1,000 个连续 ID 顺序提交，最后一批直接提交剩余 ID，因此 Sync 必须以 `-max-projects >= 1000` 启动。它等待当前 Sync 轮次进入终态后再提交下一批。`partial` 和 `inaccessible` 是有效终态，会记录计数并继续；轮次为 `failed/cancelled` 或轮次详情的 `failedCount` 大于零时停止后续批次。
+
+每次 CLI 执行自动生成 execution UUID，并用于该次执行的全部批次请求 ID；重新执行同一区间会创建新一组轮次，可以重试已失败的批次。需要从失败点继续时，将 `-start-id` 设为失败批次的起始 ID。输出为文本日志。轮次查询从 2 秒开始退避到最多 30 秒，网络错误、429 和 5xx 最多连续重试 5 次，其他 4xx 立即停止。Scratch 的 429、`Retry-After` 和上游降速仍由 Sync 负责，Scheduler 不修改采集速率。
 
 ## 请求与返回
 

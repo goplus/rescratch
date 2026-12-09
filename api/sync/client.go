@@ -38,14 +38,14 @@ func Submit(ctx context.Context, client *http.Client, baseURL, token string, req
 	return run, nil
 }
 
-// GetRun 读取 Sync 轮次状态，供调度端等待当前批次完成。
-func GetRun(ctx context.Context, client *http.Client, baseURL, token string, id uuid.UUID) (Run, error) {
-	var run Run
+// GetRun 读取 Sync 轮次详情，供调度端判断批次状态和逐项结果计数。
+func GetRun(ctx context.Context, client *http.Client, baseURL, token string, id uuid.UUID) (CollectionRunSummaryResponse, error) {
+	var run CollectionRunSummaryResponse
 	if err := get(ctx, client, baseURL, token, RunPath(id), &run); err != nil {
-		return Run{}, err
+		return CollectionRunSummaryResponse{}, err
 	}
-	if run.RunID != id {
-		return Run{}, errors.New("Sync response contains a different runId")
+	if run.RunID != id.String() {
+		return CollectionRunSummaryResponse{}, errors.New("Sync response contains a different runId")
 	}
 	return run, nil
 }

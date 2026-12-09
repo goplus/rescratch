@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	rangeBatchSize  int64 = 1000
-	rangePollPeriod       = time.Second
+	rangeBatchSize     int64 = 1000
+	rangePollPeriod          = 2 * time.Second
+	rangePollMaxPeriod       = 30 * time.Second
+	rangePollMaxErrors       = 5
 )
 
 // rangeBatch 是一个闭区间批次，ID 数量不超过 Sync 的默认上限。
@@ -77,12 +79,13 @@ func runRange(ctx context.Context, client *http.Client, baseURL, token string, s
 	}
 	logger := log.New(output, "", log.LstdFlags|log.LUTC)
 	total := rangeBatchCount(startID, endID)
-	logger.Printf("scheduler started range=[%d,%d] batches=%d", startID, endID, total)
+	executionID := uuid.NewString()
+	logger.Printf("scheduler started execution=%s range=[%d,%d] batches=%d", executionID, startID, endID, total)
 	completed := int64(0)
 	current := startID
 	for number := int64(1); ; number++ {
 		batch := nextRangeBatch(current, endID, int(number))
-		requestID := fmt.Sprintf("range-%d-%d-batch-%06d", startID, endID, batch.Number)
+		requestID := fmt.Sprintf("range-%s-batch-%06d", executionID, batch.Number)
 		run, err := submitRangeBatch(ctx, client, baseURL, token, requestID, startID, endID, batch, logger)
 		if err != nil {
 			logger.Printf("scheduler stopped completed=%d failed=%d pending=%d", completed, 1, total-completed-1)
@@ -102,7 +105,7 @@ func runRange(ctx context.Context, client *http.Client, baseURL, token string, s
 	}
 }
 
-func submitRangeBatch(ctx context.Context, client *http.Client, baseURL, token, requestID string, rangeStart, rangeEnd int64, batch rangeBatch, logger *log.Logger) (api.Run, error) {
+func submitRangeBatch(ctx context.Context, client *http.Client, baseURL, token, requestID string, rangeStart, rangeEnd int64, batch rangeBatch, logger *log.Logger) (run api.Run, retErr error) {
 	attempt, err := api.RecordSubmission(ctx, client, baseURL, token, api.SubmissionUpdate{
 		Action: api.SubmissionStart, ClientRequestID: requestID,
 	})
@@ -119,7 +122,9 @@ func submitRangeBatch(ctx context.Context, client *http.Client, baseURL, token, 
 	}
 	defer func() {
 		if !finishAttempted {
-			_ = finish(api.SubmissionUpdate{ClientRequestID: requestID, Action: api.SubmissionFinish, Attempt: attempt, Status: api.SubmissionFailed, ErrorCode: "SCHEDULE_INTERRUPTED"})
+			if err := finish(api.SubmissionUpdate{ClientRequestID: requestID, Action: api.SubmissionFinish, Attempt: attempt, Status: api.SubmissionFailed, ErrorCode: "SCHEDULE_INTERRUPTED"}); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("record interrupted batch %d: %w", batch.Number, err))
+			}
 		}
 	}()
 	if _, err = api.RecordSubmission(ctx, client, baseURL, token, api.SubmissionUpdate{
@@ -128,17 +133,18 @@ func submitRangeBatch(ctx context.Context, client *http.Client, baseURL, token, 
 		if ctx.Err() != nil {
 			return api.Run{}, ctx.Err()
 		}
-		return api.Run{}, fmt.Errorf("prepare batch %d: %w", batch.Number, err)
+		finishErr := finish(api.SubmissionUpdate{ClientRequestID: requestID, Action: api.SubmissionFinish, Attempt: attempt, Status: api.SubmissionFailed, ErrorCode: "SUBMISSION_PREPARE_FAILED"})
+		return api.Run{}, errors.Join(fmt.Errorf("prepare batch %d: %w", batch.Number, err), finishErr)
 	}
-	run, err := api.Submit(ctx, client, baseURL, token, api.SubmitRequest{
+	run, err = api.Submit(ctx, client, baseURL, token, api.SubmitRequest{
 		ClientRequestID: requestID,
 		Source:          fmt.Sprintf("range:%d-%d", rangeStart, rangeEnd),
 		ProjectIDs:      batch.IDs,
 	})
 	if err != nil {
 		status, code := submissionFailure(err)
-		_ = finish(api.SubmissionUpdate{ClientRequestID: requestID, Action: api.SubmissionFinish, Attempt: attempt, Status: status, ErrorCode: code})
-		return api.Run{}, fmt.Errorf("submit batch %d: %w", batch.Number, err)
+		finishErr := finish(api.SubmissionUpdate{ClientRequestID: requestID, Action: api.SubmissionFinish, Attempt: attempt, Status: status, ErrorCode: code})
+		return api.Run{}, errors.Join(fmt.Errorf("submit batch %d: %w", batch.Number, err), finishErr)
 	}
 	if err := finish(api.SubmissionUpdate{ClientRequestID: requestID, Action: api.SubmissionFinish, Attempt: attempt, Status: api.SubmissionAccepted, RunID: &run.RunID}); err != nil {
 		return api.Run{}, fmt.Errorf("record accepted batch %d: %w", batch.Number, err)
@@ -149,7 +155,7 @@ func submitRangeBatch(ctx context.Context, client *http.Client, baseURL, token, 
 
 func submissionFailure(err error) (api.SubmissionStatus, string) {
 	var httpErr *api.HTTPError
-	if errors.As(err, &httpErr) {
+	if errors.As(err, &httpErr) && httpErr.Status >= 400 && httpErr.Status < 500 {
 		switch httpErr.Code {
 		case "INVALID_ARGUMENT", "UNAUTHENTICATED", "PERMISSION_DENIED", "REQUEST_MISMATCH", "RUN_ACTIVE", "UNSUPPORTED_MEDIA_TYPE":
 			return api.SubmissionFailed, httpErr.Code
@@ -159,27 +165,72 @@ func submissionFailure(err error) (api.SubmissionStatus, string) {
 }
 
 func waitForRun(ctx context.Context, client *http.Client, baseURL, token string, runID uuid.UUID, pollPeriod time.Duration, logger *log.Logger, batch rangeBatch) error {
+	delay := pollPeriod
+	queryErrors := 0
 	for {
 		run, err := api.GetRun(ctx, client, baseURL, token, runID)
 		if err != nil {
-			return fmt.Errorf("query batch %d run %s: %w", batch.Number, runID, err)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			queryErrors++
+			if !retryableRunQuery(err) || queryErrors > rangePollMaxErrors {
+				return fmt.Errorf("query batch %d run %s: %w", batch.Number, runID, err)
+			}
+			logger.Printf("batch %d query retry=%d run=%s error=%v", batch.Number, queryErrors, runID, err)
+			if err := waitPoll(ctx, delay); err != nil {
+				return err
+			}
+			delay = nextPollPeriod(delay)
+			continue
 		}
+		queryErrors = 0
 		switch run.Status {
 		case "running":
-			timer := time.NewTimer(pollPeriod)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			logger.Printf("batch %d waiting run=%s pending=%d collecting=%d pauses=%d throttles=%d", batch.Number, runID, run.PendingCount, run.CollectingCount, run.PauseCount, run.ThrottleCount)
+			if err := waitPoll(ctx, delay); err != nil {
+				return err
 			}
+			delay = nextPollPeriod(delay)
 		case "succeeded":
-			logger.Printf("batch %d completed status=%s run=%s", batch.Number, run.Status, runID)
+			logger.Printf("batch %d completed status=%s run=%s complete=%d partial=%d inaccessible=%d failed=%d", batch.Number, run.Status, runID, run.CompleteCount, run.PartialCount, run.InaccessibleCount, run.FailedCount)
+			if run.FailedCount > 0 {
+				return fmt.Errorf("batch %d run %s completed with %d failed projects", batch.Number, runID, run.FailedCount)
+			}
 			return nil
 		case "failed", "cancelled":
 			return fmt.Errorf("batch %d run %s ended with status %s", batch.Number, runID, run.Status)
 		default:
 			return fmt.Errorf("batch %d run %s returned unknown status %q", batch.Number, runID, run.Status)
 		}
+	}
+}
+
+func retryableRunQuery(err error) bool {
+	var httpErr *api.HTTPError
+	if !errors.As(err, &httpErr) {
+		return true
+	}
+	return httpErr.Status == http.StatusRequestTimeout || httpErr.Status == http.StatusTooManyRequests || httpErr.Status >= 500
+}
+
+func nextPollPeriod(current time.Duration) time.Duration {
+	if current <= 0 {
+		return 0
+	}
+	if current >= rangePollMaxPeriod/2 {
+		return rangePollMaxPeriod
+	}
+	return current * 2
+}
+
+func waitPoll(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }

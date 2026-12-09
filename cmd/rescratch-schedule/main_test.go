@@ -125,7 +125,7 @@ func TestCommandSchedulesRange(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(api.Run{RunID: runID, Status: "running", ProjectCount: 2})
 		case r.URL.Path == api.RunPath(runID) && r.Method == http.MethodGet:
-			_ = json.NewEncoder(w).Encode(api.Run{RunID: runID, Status: "succeeded", ProjectCount: 2})
+			_ = json.NewEncoder(w).Encode(api.CollectionRunSummaryResponse{RunID: runID.String(), Status: "succeeded", ConfiguredProjectCount: 2, CompleteCount: 2})
 		default:
 			http.NotFound(w, r)
 		}
@@ -148,6 +148,18 @@ func TestCommandSchedulesRange(t *testing.T) {
 	raw, err := io.ReadAll(output)
 	if err != nil || !bytes.Contains(raw, []byte("scheduler completed")) {
 		t.Fatalf("range output = %q, %v", raw, err)
+	}
+}
+
+func TestAnyFlagSetDetectsExplicitDefault(t *testing.T) {
+	flags := flag.NewFlagSet("test", flag.ContinueOnError)
+	ids := flags.String("ids", defaultIDs, "")
+	flags.String("request-id", "", "")
+	if err := flags.Parse([]string{"-ids", defaultIDs}); err != nil || *ids != defaultIDs {
+		t.Fatal(err)
+	}
+	if !anyFlagSet(flags, "ids", "request-id") || anyFlagSet(flags, "sha256-file") {
+		t.Fatal("explicit default flag was not detected")
 	}
 }
 
