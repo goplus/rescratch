@@ -90,3 +90,8 @@ func (s *SyncReports) ListCollectionResults(ctx context.Context, q url.Values) (
 	err = s.get(ctx, syncapi.CollectionResultsPath, q, &r)
 	return
 }
+
+func (s *SyncReports) ListScheduleSubmissions(ctx context.Context, q url.Values) (r syncapi.SubmissionsPage, err error) {
+	err = s.get(ctx, syncapi.ScheduleSubmissionsPath, q, &r)
+	return
+}

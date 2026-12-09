@@ -56,6 +56,7 @@ func WithAdminAuthorizer(a AdminAuthorizer) HandlerOption {
 
 // AdminReader reads the Sync service through its private reports API.
 type AdminReader interface {
+	ListScheduleSubmissions(context.Context, url.Values) (syncapi.SubmissionsPage, error)
 	ListCollectionResults(context.Context, url.Values) (api.ListCollectionResultsResponse, error)
 	ListCollectionRuns(context.Context, url.Values) (api.ListCollectionRunsResponse, error)
 	GetCollectionRun(context.Context, string) (api.CollectionRunSummaryResponse, error)
@@ -66,6 +67,7 @@ type AdminReader interface {
 func (s *server) adminHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/admin/archive-events", s.archiveEvents(false))
+	mux.HandleFunc("/api/v1/admin/schedule/submissions", s.scheduleSubmissions(false))
 	mux.HandleFunc("/api/v1/admin/collection-results", s.collectionResults(false))
 	mux.HandleFunc("/api/v1/admin/collection-runs", s.runList(false))
 	mux.HandleFunc("/api/v1/admin/collection-runs/{runId}", s.runDetail(false))
@@ -100,6 +102,51 @@ func (s *server) adminHandler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (s *server) scheduleSubmissions(public bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !getOnly(w, r) {
+			return
+		}
+		q, err := queryValues(r, "status", "from", "to", "limit", "marker")
+		if err != nil || normalizePageLimit(q) != nil {
+			s.readError(w, r, errInvalidReportQuery)
+			return
+		}
+		if s.admin == nil {
+			s.readError(w, r, ErrStorageUnavailable)
+			return
+		}
+		page, err := s.admin.ListScheduleSubmissions(r.Context(), q)
+		if err != nil {
+			s.readError(w, r, err)
+			return
+		}
+		if !public {
+			writeJSON(w, http.StatusOK, page)
+			return
+		}
+		items := make([]api.ScheduleSubmissionResponse, 0, len(page.Items))
+		for _, item := range page.Items {
+			code := item.ErrorCode
+			if code != nil {
+				switch *code {
+				case "INVALID_PROJECT_LIST", "RUN_ACTIVE", "SCHEDULE_INTERRUPTED", "SYNC_OUTCOME_UNCONFIRMED":
+				default:
+					reason := "SUBMISSION_ERROR"
+					code = &reason
+				}
+			}
+			items = append(items, api.ScheduleSubmissionResponse{
+				Status: item.Status, RunID: item.RunID, AttemptCount: item.AttemptCount,
+				StartedAt: item.StartedAt, UpdatedAt: item.UpdatedAt, ErrorCode: code,
+			})
+		}
+		writeJSON(w, http.StatusOK, api.ListScheduleSubmissionsResponse{
+			Items: items, Limit: page.Limit, NextMarker: page.NextMarker, From: page.From, To: page.To,
+		})
+	}
 }
 func (s *server) unauthenticated(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("WWW-Authenticate", "Bearer")

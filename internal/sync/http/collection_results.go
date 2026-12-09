@@ -64,11 +64,11 @@ func collectionResultsQuery(q url.Values, now time.Time) (int, collectionResults
 	if err != nil || !validFinishedStatus(q.Get("status")) {
 		return 0, c, errInvalid
 	}
-	from, err := collectionResultsTime(q, "from")
+	from, err := reportTime(q, "from")
 	if err != nil {
 		return 0, c, err
 	}
-	to, err := collectionResultsTime(q, "to")
+	to, err := reportTime(q, "to")
 	if err != nil {
 		return 0, c, err
 	}
@@ -117,7 +117,7 @@ func validFinishedStatus(status string) bool {
 	}
 }
 
-func collectionResultsTime(q url.Values, name string) (*time.Time, error) {
+func reportTime(q url.Values, name string) (*time.Time, error) {
 	if !q.Has(name) {
 		return nil, nil
 	}

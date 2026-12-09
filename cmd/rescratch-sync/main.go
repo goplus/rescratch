@@ -110,6 +110,11 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	_, err = db.ExecContext(check, `SELECT r.run_id, r.worker_count, r.worker_count_previous,
  t.receipt_json, t.retry_after, t.phase_updated_at, t.last_failure_reason,t.stage_stats,t.retry_since
  FROM sync.collection_runs r JOIN sync.collection_run_results t USING(run_id) LIMIT 0`)
+	if err == nil {
+		_, err = db.ExecContext(check, `SELECT submission_id, requested_by, client_request_id, status, run_id,
+ attempt_count, started_at, updated_at, error_code, sent, prior_uncertain, deadline_at
+ FROM sync.schedule_submissions LIMIT 0`)
+	}
 	cancel()
 	if err != nil {
 		return errors.New("Sync database schema or permissions unavailable")

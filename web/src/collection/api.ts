@@ -64,6 +64,34 @@ const prefix = "/api/v1";
 export type CollectionRun = v.InferOutput<typeof run>;
 export type FailedResult = v.InferOutput<typeof result>;
 
+const submissionStatus = v.picklist(["submitting", "accepted", "failed", "unknown"]);
+const submission = v.object({
+  status: submissionStatus,
+  runId: v.nullable(runId),
+  attemptCount: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  startedAt: dateTime,
+  updatedAt: dateTime,
+  errorCode: v.nullable(v.string()),
+});
+const submissionsPage = v.object({
+  items: v.array(submission),
+  limit,
+  nextMarker,
+  from: v.nullable(dateTime),
+  to: dateTime,
+});
+export type Submission = v.InferOutput<typeof submission>;
+export type SubmissionStatus = v.InferOutput<typeof submissionStatus>;
+
+export async function listScheduleSubmissions(size: number, status: SubmissionStatus | "",
+  marker: string | null, signal: AbortSignal) {
+  const params = new URLSearchParams({ limit: String(size) });
+  if (status) params.set("status", status);
+  if (marker) params.set("marker", marker);
+  const { data } = await request(`${prefix}/schedule/submissions?${params}`, submissionsPage, signal);
+  return data;
+}
+
 type RecentWindow = Omit<v.InferOutput<typeof recentResults>, "items" | "limit" | "nextMarker">;
 type FailurePage = {
   items: (FailedResult & { runId?: string })[];

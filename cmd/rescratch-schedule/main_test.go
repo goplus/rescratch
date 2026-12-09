@@ -1,17 +1,23 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/sync"
@@ -32,6 +38,9 @@ func TestFixedFileSubmissionAndDigest(t *testing.T) {
 	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-file-token")
 	var calls int
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if acknowledgeSubmission(t, w, r) {
+			return
+		}
 		if r.Method != "POST" || r.URL.Path != api.RunsPath || r.Header.Get("Authorization") != "Bearer test-schedule-file-token" {
 			t.Error("unexpected endpoint or credentials")
 		}
@@ -68,6 +77,9 @@ func TestCommandSubmitsBundledList(t *testing.T) {
 	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-file-token")
 	id := uuid.New()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if acknowledgeSubmission(t, w, r) {
+			return
+		}
 		var req api.SubmitRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.ProjectIDs) != 1000 || req.ClientRequestID != "fixed-run" || len(req.ConfigSHA256) != 64 {
 			t.Errorf("unexpected fixed list: count=%d request=%q error=%v", len(req.ProjectIDs), req.ClientRequestID, err)
@@ -98,11 +110,14 @@ func TestCommandSubmitsBundledList(t *testing.T) {
 
 func TestScheduleRejectsInvalidListBeforeSubmit(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-file-token")
 	if err := os.Mkdir("config", 0700); err != nil {
 		t.Fatal(err)
 	}
-	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Error("invalid submission reached Sync")
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !acknowledgeSubmission(t, w, r) {
+			t.Error("invalid submission reached the Sync run endpoint")
+		}
 	}))
 	defer s.Close()
 	if err := schedule(s.URL, defaultIDs, "", ""); err == nil || !strings.Contains(err.Error(), "request-id") {
@@ -128,4 +143,143 @@ func TestScheduleRejectsInvalidListBeforeSubmit(t *testing.T) {
 	if err := schedule(s.URL, defaultIDs, "", "fixed"); err == nil || !strings.Contains(err.Error(), "1000 IDs") {
 		t.Fatalf("accepted oversized bundled list: %v", err)
 	}
+}
+
+func TestScheduleSubmissionErrors(t *testing.T) {
+	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-file-token")
+	list := filepath.Join(t.TempDir(), "ids.txt")
+	if err := os.WriteFile(list, []byte("1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runID := uuid.New()
+	for _, test := range []struct {
+		name       string
+		failAction api.SubmissionAction
+		wantStatus api.SubmissionStatus
+		wantCode   string
+		wantError  string
+	}{
+		{"prepare failed", api.SubmissionSend, api.SubmissionFailed, "SUBMISSION_PREPARE_FAILED", "prepare Schedule submission"},
+		{"accepted but recording failed", api.SubmissionFinish, api.SubmissionAccepted, "", runID.String()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			finishes := make(chan api.SubmissionUpdate, 2)
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == api.RunsPath {
+					if test.failAction == api.SubmissionSend {
+						t.Error("run submitted after failing to mark the submission")
+					}
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(api.Run{RunID: runID, Status: "running", ProjectCount: 1})
+					return
+				}
+				var update api.SubmissionUpdate
+				if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if update.Action == api.SubmissionFinish {
+					finishes <- update
+				}
+				if update.Action == test.failAction {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(api.SubmissionAttempt{Attempt: 1})
+			}))
+			defer endpoint.Close()
+			if err := schedule(endpoint.URL, list, "", "test"); err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("schedule error = %v, want %q", err, test.wantError)
+			}
+			if len(finishes) != 1 {
+				t.Fatalf("finish calls = %d, want 1", len(finishes))
+			}
+			finish := <-finishes
+			if finish.Status != test.wantStatus || finish.ErrorCode != test.wantCode ||
+				test.wantStatus == api.SubmissionAccepted && (finish.RunID == nil || *finish.RunID != runID) {
+				t.Fatalf("finish = %+v", finish)
+			}
+		})
+	}
+}
+
+func TestScheduleRecordsSIGTERM(t *testing.T) {
+	if endpoint := os.Getenv("RESCRATCH_TEST_SIGNAL_ENDPOINT"); endpoint != "" {
+		if err := schedule(endpoint, os.Getenv("RESCRATCH_TEST_SIGNAL_LIST"), "", "interrupted"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupted schedule error = %v", err)
+		}
+		return
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("sending SIGTERM to a subprocess requires Unix signals")
+	}
+	list := filepath.Join(t.TempDir(), "ids.txt")
+	if err := os.WriteFile(list, []byte("1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sending := make(chan struct{})
+	finished := make(chan api.SubmissionUpdate, 1)
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var update api.SubmissionUpdate
+		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch update.Action {
+		case api.SubmissionSend:
+			close(sending)
+			<-r.Context().Done()
+			return
+		case api.SubmissionFinish:
+			finished <- update
+		}
+		_ = json.NewEncoder(w).Encode(api.SubmissionAttempt{Attempt: 1})
+	}))
+	defer endpoint.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestScheduleRecordsSIGTERM$")
+	cmd.Env = append(os.Environ(), "RESCRATCH_TEST_SIGNAL_ENDPOINT="+endpoint.URL,
+		"RESCRATCH_TEST_SIGNAL_LIST="+list, "RESCRATCH_SCHEDULE_TOKEN=test-schedule-file-token")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-sending:
+	case err := <-done:
+		t.Fatalf("Schedule exited before send: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case finish := <-finished:
+		if finish.Status != api.SubmissionFailed || finish.ErrorCode != "SCHEDULE_INTERRUPTED" {
+			t.Fatalf("finish = %+v", finish)
+		}
+	default:
+		t.Fatal("Schedule did not record the interruption")
+	}
+}
+
+func acknowledgeSubmission(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
+	t.Helper()
+	if r.URL.Path != api.ScheduleSubmissionsPath {
+		return false
+	}
+	var update api.SubmissionUpdate
+	if err := json.NewDecoder(r.Body).Decode(&update); err != nil || r.Method != http.MethodPost {
+		t.Errorf("invalid submission update: %v", err)
+	}
+	_ = json.NewEncoder(w).Encode(api.SubmissionAttempt{Attempt: 1})
+	return true
 }

@@ -10,6 +10,15 @@ export function Time({ value }: { value: string }) {
   return <time dateTime={value}>{utc.format(new Date(value))} UTC</time>;
 }
 
+const local = new Intl.DateTimeFormat("sv-SE", {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  timeZoneName: "shortOffset",
+});
+
+export function LocalTime({ value }: { value: string }) {
+  return <time dateTime={value}>{local.format(new Date(value))}</time>;
+}
+
 export function StatusLink({ href, navigate, ...props }: Omit<ComponentProps<"a">, "href" | "onClick"> & {
   href: string;
   navigate: (href: string) => void;

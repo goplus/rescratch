@@ -3,6 +3,7 @@ package web
 import (
 	"time"
 
+	"github.com/google/uuid"
 	syncapi "github.com/goplus/rescratch/api/sync"
 )
 
@@ -15,6 +16,23 @@ type CollectionRunItemResponse = syncapi.CollectionRunItemResponse
 type ListCollectionRunResultsResponse = syncapi.ReportPage[CollectionRunItemResponse]
 
 type ListCollectionResultsResponse = syncapi.CollectionResultsResponse
+
+type ScheduleSubmissionResponse struct {
+	Status       syncapi.SubmissionStatus `json:"status"`
+	RunID        *uuid.UUID               `json:"runId"`
+	AttemptCount int                      `json:"attemptCount"`
+	StartedAt    time.Time                `json:"startedAt"`
+	UpdatedAt    time.Time                `json:"updatedAt"`
+	ErrorCode    *string                  `json:"errorCode"`
+}
+
+type ListScheduleSubmissionsResponse struct {
+	Items      []ScheduleSubmissionResponse `json:"items"`
+	Limit      int                          `json:"limit"`
+	NextMarker string                       `json:"nextMarker,omitempty"`
+	From       *time.Time                   `json:"from"`
+	To         time.Time                    `json:"to"`
+}
 
 type RunRequestStatsItemResponse = syncapi.RunRequestStatsItemResponse
 type GetRunRequestStatsResponse = syncapi.RequestStatsReport[[]RunRequestStatsItemResponse]

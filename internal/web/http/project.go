@@ -102,6 +102,7 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 		mux.Handle("/api/v1/admin/", s.adminHandler())
 		mux.HandleFunc("/api/v1/archive-events", s.query(s.archiveEvents(true)))
 		mux.HandleFunc("/api/v1/collection-results", s.query(s.collectionResults(true)))
+		mux.HandleFunc("/api/v1/schedule/submissions", s.query(s.scheduleSubmissions(true)))
 		mux.HandleFunc("/api/v1/collection-runs", s.query(s.runList(true)))
 		mux.HandleFunc("/api/v1/collection-runs/{runId}", s.query(s.runDetail(true)))
 		mux.HandleFunc("/api/v1/collection-runs/{runId}/results", s.query(s.runResults(true)))
