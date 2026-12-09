@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/sync"
@@ -31,6 +35,27 @@ func TestRangeBatching(t *testing.T) {
 	}
 	if _, _, err := parseRange("0", "1"); err == nil {
 		t.Fatal("accepted non-positive start")
+	}
+	if _, _, err := parseRange("1", "bad"); err == nil {
+		t.Fatal("accepted invalid end")
+	}
+	if _, _, err := parseRange("+1", "2"); err == nil {
+		t.Fatal("accepted non-canonical start")
+	}
+}
+
+func TestRunRangeRejectsInvalidSettings(t *testing.T) {
+	for _, tc := range []struct {
+		start, end int64
+		poll       time.Duration
+	}{
+		{0, 1, 0},
+		{2, 1, 0},
+		{1, 1, -time.Second},
+	} {
+		if err := runRange(t.Context(), http.DefaultClient, "http://127.0.0.1:1", "token", tc.start, tc.end, tc.poll, ioDiscard{}); err == nil {
+			t.Fatalf("accepted settings %+v", tc)
+		}
 	}
 }
 
@@ -129,6 +154,131 @@ func TestRunRangeStopsAfterFailedBatch(t *testing.T) {
 	}
 }
 
+func TestSubmitRangeBatchFailures(t *testing.T) {
+	batch := nextRangeBatch(1, 1, 1)
+	for _, tc := range []struct {
+		name       string
+		failAction api.SubmissionAction
+		runStatus  int
+		runCode    string
+		want       string
+	}{
+		{"register", api.SubmissionStart, 0, "", "register batch 1"},
+		{"prepare", api.SubmissionSend, 0, "", "prepare batch 1"},
+		{"known rejection", "", http.StatusBadRequest, "INVALID_ARGUMENT", "submit batch 1"},
+		{"unknown rejection", "", http.StatusServiceUnavailable, "SYNC_UNAVAILABLE", "submit batch 1"},
+		{"record accepted", api.SubmissionFinish, http.StatusAccepted, "", "record accepted batch 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var finishes []api.SubmissionUpdate
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == api.ScheduleSubmissionsPath {
+					var update api.SubmissionUpdate
+					if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+						t.Error(err)
+						return
+					}
+					if update.Action == api.SubmissionFinish {
+						finishes = append(finishes, update)
+					}
+					if update.Action == tc.failAction {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(api.SubmissionAttempt{Attempt: 1})
+					return
+				}
+				if r.URL.Path == api.RunsPath {
+					if tc.runStatus != 0 {
+						w.WriteHeader(tc.runStatus)
+					}
+					if tc.runStatus >= 400 {
+						_ = json.NewEncoder(w).Encode(api.ErrorResponse{Code: tc.runCode})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(api.Run{RunID: uuid.New(), Status: "running", ProjectCount: 1})
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer s.Close()
+			logger := logForTest()
+			_, err := submitRangeBatch(t.Context(), s.Client(), s.URL, "token", "request", 1, 1, batch, logger)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if tc.name == "known rejection" && (len(finishes) != 1 || finishes[0].Status != api.SubmissionFailed || finishes[0].ErrorCode != "INVALID_ARGUMENT") {
+				t.Fatalf("known rejection finish = %+v", finishes)
+			}
+			if tc.name == "unknown rejection" && (len(finishes) != 1 || finishes[0].Status != api.SubmissionUnknown || finishes[0].ErrorCode != "SYNC_OUTCOME_UNCONFIRMED") {
+				t.Fatalf("unknown rejection finish = %+v", finishes)
+			}
+		})
+	}
+}
+
+func TestSubmitRangeBatchCancelledDuringPrepare(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var update api.SubmissionUpdate
+		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+			t.Error(err)
+			return
+		}
+		if update.Action == api.SubmissionSend {
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.SubmissionAttempt{Attempt: 1})
+	}))
+	defer s.Close()
+	_, err := submitRangeBatch(ctx, s.Client(), s.URL, "token", "request", 1, 1, nextRangeBatch(1, 1, 1), logForTest())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel error = %v", err)
+	}
+}
+
+func TestWaitForRunTerminalAndErrorStates(t *testing.T) {
+	id := uuid.New()
+	for _, tc := range []struct {
+		name, status string
+		httpStatus   int
+		want         string
+	}{
+		{"failed", "failed", http.StatusOK, "status failed"},
+		{"cancelled", "cancelled", http.StatusOK, "status cancelled"},
+		{"unknown", "paused", http.StatusOK, `unknown status "paused"`},
+		{"query failure", "", http.StatusServiceUnavailable, "SYNC_UNAVAILABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.httpStatus)
+				if tc.httpStatus != http.StatusOK {
+					_ = json.NewEncoder(w).Encode(api.ErrorResponse{Code: "SYNC_UNAVAILABLE"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(api.Run{RunID: id, Status: tc.status})
+			}))
+			defer s.Close()
+			err := waitForRun(t.Context(), s.Client(), s.URL, "token", id, 0, logForTest(), nextRangeBatch(1, 1, 1))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.Run{RunID: id, Status: "running"})
+		cancel()
+	}))
+	defer s.Close()
+	if err := waitForRun(ctx, s.Client(), s.URL, "token", id, time.Hour, logForTest(), nextRangeBatch(1, 1, 1)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait cancellation = %v", err)
+	}
+}
+
 func TestRangeRequestIDsAreGenerated(t *testing.T) {
 	var requestIDs []string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -168,3 +318,5 @@ func TestRangeRequestIDsAreGenerated(t *testing.T) {
 type ioDiscard struct{}
 
 func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
+
+func logForTest() *log.Logger { return log.New(ioDiscard{}, "", 0) }

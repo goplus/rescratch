@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,6 +107,47 @@ func TestCommandSubmitsBundledList(t *testing.T) {
 	var result api.Run
 	if err = json.NewDecoder(output).Decode(&result); err != nil || result.RunID != id || result.ProjectCount != 1000 {
 		t.Fatalf("scheduler output: %+v, %v", result, err)
+	}
+}
+
+func TestCommandSchedulesRange(t *testing.T) {
+	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", "test-schedule-range-token")
+	runID := uuid.New()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == api.ScheduleSubmissionsPath:
+			_ = json.NewEncoder(w).Encode(api.SubmissionAttempt{Attempt: 1})
+		case r.URL.Path == api.RunsPath && r.Method == http.MethodPost:
+			var req api.SubmitRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !reflect.DeepEqual(req.ProjectIDs, []int64{100, 101}) {
+				t.Errorf("range request = %+v, %v", req, err)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(api.Run{RunID: runID, Status: "running", ProjectCount: 2})
+		case r.URL.Path == api.RunPath(runID) && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(api.Run{RunID: runID, Status: "succeeded", ProjectCount: 2})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	output, err := os.CreateTemp(t.TempDir(), "range-output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	savedFlags, savedArgs, savedOutput := flag.CommandLine, os.Args, os.Stdout
+	defer func() { flag.CommandLine, os.Args, os.Stdout = savedFlags, savedArgs, savedOutput }()
+	flag.CommandLine = flag.NewFlagSet("rescratch-schedule", flag.ContinueOnError)
+	os.Args = []string{"rescratch-schedule", "-sync-url", s.URL, "-start-id", "100", "-end-id", "101"}
+	os.Stdout = output
+	main()
+	if _, err = output.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(output)
+	if err != nil || !bytes.Contains(raw, []byte("scheduler completed")) {
+		t.Fatalf("range output = %q, %v", raw, err)
 	}
 }
 
