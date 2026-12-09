@@ -65,8 +65,7 @@
 .schedule-controls select {
   max-inline-size: 100%;
   padding: .3rem .5rem;
-  border: 1px solid var(--border);
-  border-radius: .375rem;
-  background: var(--background);
-  color: inherit;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
 }

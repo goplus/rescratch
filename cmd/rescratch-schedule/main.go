@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	api "github.com/goplus/rescratch/api/sync"
@@ -37,7 +38,7 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 	if requestID == "" {
 		return errors.New("-request-id is required")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	client := &http.Client{Timeout: 30 * time.Second}
 	token := os.Getenv("RESCRATCH_SCHEDULE_TOKEN")
@@ -51,9 +52,9 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 		Action: api.SubmissionFinish, ClientRequestID: requestID, Attempt: attempt,
 		Status: api.SubmissionFailed, ErrorCode: "SCHEDULE_INTERRUPTED",
 	}
-	finished := false
+	finishAttempted := false
 	finish := func() error {
-		finished = true
+		finishAttempted = true
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if _, err := api.RecordSubmission(writeCtx, client, url, token, outcome); err != nil {
@@ -62,7 +63,7 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 		return nil
 	}
 	defer func() {
-		if !finished {
+		if !finishAttempted {
 			if err := finish(); err != nil {
 				scheduleErr = errors.Join(scheduleErr, err)
 			}
@@ -102,6 +103,9 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 	if _, err = api.RecordSubmission(ctx, client, url, token, api.SubmissionUpdate{
 		Action: api.SubmissionSend, ClientRequestID: requestID, Attempt: attempt,
 	}); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			outcome.ErrorCode = "SUBMISSION_PREPARE_FAILED"
+		}
 		return fmt.Errorf("prepare Schedule submission: %w", err)
 	}
 	run, err := api.Submit(ctx, client, url, token, api.SubmitRequest{
@@ -122,7 +126,7 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 	}
 	outcome.Status, outcome.RunID, outcome.ErrorCode = api.SubmissionAccepted, &run.RunID, ""
 	if err := finish(); err != nil {
-		return err
+		return fmt.Errorf("Sync accepted run %s: %w", run.RunID, err)
 	}
 	return json.NewEncoder(os.Stdout).Encode(run)
 }

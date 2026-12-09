@@ -129,9 +129,18 @@ func (s *server) scheduleSubmissions(public bool) http.HandlerFunc {
 		}
 		items := make([]api.ScheduleSubmissionResponse, 0, len(page.Items))
 		for _, item := range page.Items {
+			code := item.ErrorCode
+			if code != nil {
+				switch *code {
+				case "INVALID_PROJECT_LIST", "RUN_ACTIVE", "SCHEDULE_INTERRUPTED", "SYNC_OUTCOME_UNCONFIRMED":
+				default:
+					reason := "SUBMISSION_ERROR"
+					code = &reason
+				}
+			}
 			items = append(items, api.ScheduleSubmissionResponse{
 				Status: item.Status, RunID: item.RunID, AttemptCount: item.AttemptCount,
-				StartedAt: item.StartedAt, UpdatedAt: item.UpdatedAt, ErrorCode: item.ErrorCode,
+				StartedAt: item.StartedAt, UpdatedAt: item.UpdatedAt, ErrorCode: code,
 			})
 		}
 		writeJSON(w, http.StatusOK, api.ListScheduleSubmissionsResponse{

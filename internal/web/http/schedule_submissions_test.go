@@ -119,6 +119,19 @@ func TestScheduleSubmissionsThroughSync(t *testing.T) {
 		string(publicPage.Items[0]["status"]) != `"accepted"` || publicPage.Items[0]["clientRequestId"] != nil {
 		t.Fatalf("public submission list = %d %s (%v)", resPublic.Code, resPublic.Body, err)
 	}
+	if _, err := db.Exec(`UPDATE sync.schedule_submissions SET error_code = 'UNAUTHENTICATED'
+		WHERE client_request_id = 'outside'`); err != nil {
+		t.Fatal(err)
+	}
+	failed := url.Values{"status": {"failed"}}
+	if page := list(failed); len(page.Items) != 1 || page.Items[0].ErrorCode == nil || *page.Items[0].ErrorCode != "UNAUTHENTICATED" {
+		t.Fatalf("admin diagnostics = %+v", page)
+	}
+	resPublic = do(public, "GET", publicPath+"?"+failed.Encode(), "", "")
+	if err := json.Unmarshal(resPublic.Body.Bytes(), &publicPage); resPublic.Code != 200 || err != nil ||
+		len(publicPage.Items) != 1 || string(publicPage.Items[0]["errorCode"]) != `"SUBMISSION_ERROR"` {
+		t.Fatalf("public diagnostics = %d %s (%v)", resPublic.Code, resPublic.Body, err)
+	}
 
 	for _, id := range []string{"interrupted", "unconfirmed"} {
 		res := do(handler, "POST", syncapi.ScheduleSubmissionsPath, writeToken,

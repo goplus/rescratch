@@ -115,7 +115,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 
 ## 采集状态页
 
-「采集状态」与作品页共享访问权限，打开后直接加载最新轮次、最近失败和调度提交。页面在前台时默认每 5 分钟更新最近失败，并在返回页面时刷新。每次刷新以服务端当前时间重新查询过去 24 小时，分页沿用该次查询的时间窗，页面用浏览器所在时区展示窗口。点击失败记录的轮次编号可查看该轮的失败列表。收到 `404 COLLECTION_RUN_NOT_FOUND` 时显示「采集轮次不存在。」并隐藏重试按钮。其他 404 或 503 显示「采集状态加载失败。」并提供重试按钮。
+「采集状态」与作品页共享访问权限，打开后直接加载最新轮次、最近失败和调度提交。页面在前台时默认每 5 分钟更新最近失败，返回页面或恢复网络连接时也会刷新。每次刷新以服务端当前时间重新查询过去 24 小时的首屏。再次加载更多时沿用该次查询的时间窗。页面用浏览器所在时区展示窗口。点击失败记录的轮次编号可查看该轮的失败列表。收到 `404 COLLECTION_RUN_NOT_FOUND` 时显示「采集轮次不存在。」并隐藏重试按钮。其他 404 或 503 显示「采集状态加载失败。」并提供重试按钮。
 
 | GET 路径 | 返回内容 |
 | --- | --- |
@@ -133,6 +133,8 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 `GET /api/v1/admin/schedule/submissions` 使用现有管理端 Bearer 认证。按 `startedAt` 从新到旧排序，同一时刻按内部提交 ID 倒序。每条记录按调用方和 `clientRequestId` 去重。重试更新 `attemptCount`、`updatedAt` 和未确认的结果，保留首次的 `startedAt` 和已确认的轮次。
 
 `GET /api/v1/schedule/submissions` 与其他公开采集状态查询共用访问权限，支持同一组查询参数。内部请求标识 `clientRequestId` 仅由管理接口返回。
+
+公开接口直接返回 `INVALID_PROJECT_LIST`、`RUN_ACTIVE`、`SCHEDULE_INTERRUPTED` 和 `SYNC_OUTCOME_UNCONFIRMED`，其他非空错误码统一返回 `SUBMISSION_ERROR`。管理接口返回原始诊断码。
 
 | 参数 | 含义 |
 | --- | --- |

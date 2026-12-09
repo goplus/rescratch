@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { SidebarTrigger } from "../components/ui/sidebar";
@@ -55,7 +55,7 @@ function Reports({ runId, navigate }: {
 }) {
   const client = useQueryClient();
   const summaryKey = ["collection-summary", runId ?? null];
-  const failuresKey = ["collection-failures", runId ?? null];
+  const failuresKey = useMemo(() => ["collection-failures", runId ?? null], [runId]);
   const summary = useQuery({
     queryKey: summaryKey,
     queryFn: async ({ signal }) => ({
@@ -67,15 +67,26 @@ function Reports({ runId, navigate }: {
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => collectionApi.failures(pageParam, signal, runId),
     getNextPageParam: last => last.nextMarker,
-    refetchInterval: !runId && 5 * 60_000,
-    refetchOnWindowFocus: !runId,
-    refetchOnReconnect: !runId,
   });
+  const resetFailures = useCallback(() => void client.resetQueries({ queryKey: failuresKey, exact: true }), [client, failuresKey]);
+  useEffect(() => {
+    if (runId) return;
+    const refreshFailures = () => {
+      if (focusManager.isFocused() && onlineManager.isOnline()) resetFailures();
+    };
+    const timer = window.setInterval(refreshFailures, 5 * 60_000);
+    const stopFocus = focusManager.subscribe(focused => { if (focused) refreshFailures(); });
+    const stopOnline = onlineManager.subscribe(online => { if (online) refreshFailures(); });
+    return () => {
+      window.clearInterval(timer);
+      stopFocus();
+      stopOnline();
+    };
+  }, [resetFailures, runId]);
   const first = failures.data?.pages[0];
-  const window = first?.window;
+  const failureWindow = first?.window;
   const items = failures.data?.pages.flatMap(page => page.items) ?? [];
   const authError = [summary.error, failures.error].find(error => error instanceof ApiError && (error.status === 401 || error.status === 403));
-  const resetFailures = () => void client.resetQueries({ queryKey: failuresKey, exact: true });
 
   if (authError) return <StatusError error={authError} />;
 
@@ -99,9 +110,9 @@ function Reports({ runId, navigate }: {
         {failures.isPending && <p role="status">正在读取失败明细…</p>}
         {!failures.error || failures.isFetchNextPageError ? (
           <>
-            {window && <div className="collection-window">
-              <p>过去 24 小时失败 <strong>{formatCount(window.counts.failed)}</strong> 次</p>
-              <p><LocalTime value={window.from} /> 至 <LocalTime value={window.to} /></p>
+            {failureWindow && <div className="collection-window">
+              <p>过去 24 小时失败 <strong>{formatCount(failureWindow.counts.failed)}</strong> 次</p>
+              <p><LocalTime value={failureWindow.from} /> 至 <LocalTime value={failureWindow.to} /></p>
             </div>}
             {items.length > 0 && <FailuresTable items={items} navigate={navigate} />}
             {first && !items.length && <p className="empty-note">{runId ? "本轮暂无失败" : "过去 24 小时无失败"}</p>}

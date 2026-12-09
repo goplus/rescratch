@@ -68,7 +68,7 @@ Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号�
 
 ## Schedule 提交登记
 
-使用同一个 `clientRequestId` 完成以下操作。每步成功返回 `200` 和 `{"attempt":1}`，后续操作使用 `start` 返回的编号。
+使用同一个 `clientRequestId` 完成以下操作。每步成功返回 `200` 和本次尝试编号 `attempt`，首次登记的响应为 `{"attempt":1}`。`send` 和 `finish` 都须传入本次 `start` 返回的编号。
 
 | 操作 | 请求字段 | 时机 |
 | --- | --- | --- |
@@ -76,7 +76,11 @@ Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号�
 | `send` | 上述字段及 `attempt` | 调用 `POST /internal/v1/sync/runs` 前。 |
 | `finish` | 上述字段及 `status`。受理时附 `runId`，失败或待确认时附 `errorCode`。 | Schedule 取得有效回执或结束尝试后。 |
 
-清单校验失败时直接写 `failed`。关联轮次必须属于同一提交方和请求 ID。过期后标记发送，或更新已被较新尝试替代、与提交不匹配的记录，会返回 `409 SUBMISSION_ATTEMPT_MISMATCH`。如果 Schedule 中断，查询在登记后 5 分钟或标记发送后 1 分钟显示推断结果。未准备发送且之前没有待确认结果时显示 `failed/SCHEDULE_INTERRUPTED`，仍可能已受理时显示 `unknown/SYNC_OUTCOME_UNCONFIRMED`。在新尝试开始前，当前尝试仍可写入迟到的确认结果。
+读取清单、读取校验文件、摘要不符和清单格式不合法分别写入 `PROJECT_LIST_READ_FAILED`、`CHECKSUM_READ_FAILED`、`CHECKSUM_MISMATCH` 和 `INVALID_PROJECT_LIST`。无法登记发送时写入 `SUBMISSION_PREPARE_FAILED`，因取消中断时写入 `SCHEDULE_INTERRUPTED`。
+
+Schedule 收到有效轮次回执时写入 `accepted`。Sync 的轮次接口明确拒绝时，Schedule 写入 `failed` 及拒绝码（`INVALID_ARGUMENT`、`UNAUTHENTICATED`、`PERMISSION_DENIED`、`REQUEST_MISMATCH`、`RUN_ACTIVE` 或 `UNSUPPORTED_MEDIA_TYPE`）。请求发出后若无法确认受理结果，则写入 `unknown/SYNC_OUTCOME_UNCONFIRMED`。如果更早的一次尝试仍可能已受理，本次失败也保留 `unknown/SYNC_OUTCOME_UNCONFIRMED`。已有的受理结果会保留。
+
+关联轮次必须属于同一提交方和请求 ID。过期后标记发送，或更新已被较新尝试替代、与提交不匹配的记录，会返回 `409 SUBMISSION_ATTEMPT_MISMATCH`。Schedule 未能写入最终结果时，查询在登记后 5 分钟或标记发送后 1 分钟显示推断结果。未准备发送且之前没有待确认结果时显示 `failed/SCHEDULE_INTERRUPTED`，仍可能已受理时显示 `unknown/SYNC_OUTCOME_UNCONFIRMED`。在新尝试开始前，当前尝试仍可写入迟到的确认结果。
 
 ## 采集阶段耗时
 

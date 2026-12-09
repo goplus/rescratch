@@ -118,6 +118,7 @@ def fixed(page, base):
     archive_empty = True
     latest_to = TO
     failures_to = TO
+    failure_markers = []
     page.clock.install()
 
     def serve(route):
@@ -139,6 +140,7 @@ def fixed(page, base):
         elif path == "/collection-results":
             assert q.get("status") == ["failed"]
             more = q.get("marker") == ["next"]
+            failure_markers.append(q.get("marker"))
             if down:
                 return route.fulfill(status=404, body="Not Found")
             if more and page_error:
@@ -252,6 +254,13 @@ def fixed(page, base):
     page.clock.fast_forward(5 * 60_000)
     expect(recent.locator(f'time[datetime="{LATER_TO}"]')).to_contain_text("17:00:00")
     expect(recent.get_by_text("过去 24 小时失败 3 次")).to_be_visible()
+    recent.get_by_role("button", name="加载更多").click()
+    expect(recent.get_by_role("link", name=OLD_RUN)).to_be_visible()
+    failure_markers.clear()
+    page.clock.fast_forward(5 * 60_000)
+    expect(recent.get_by_role("button", name="加载更多")).to_be_enabled()
+    expect(recent.get_by_role("link", name=OLD_RUN)).to_have_count(0)
+    assert failure_markers == [None], failure_markers
 
     verify_submissions(page, base)
     page.goto(f"{base}/collection-status/runs/{OLD_RUN}")
