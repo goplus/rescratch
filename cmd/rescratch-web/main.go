@@ -107,12 +107,17 @@ func openReader(ctx context.Context, cfg config.Config) (web.Ports, func(), erro
 		if err == nil {
 			err = reader.CheckExport(check)
 		}
+		if err == nil {
+			if err = reader.CheckArchiveEvents(check); err != nil {
+				err = fmt.Errorf("check archive events: %w", err)
+			}
+		}
 	}
 	if err != nil {
 		_ = db.Close()
 		return web.Ports{}, nil, fmt.Errorf("project database is unavailable or mirror schema is not ready: %w", err)
 	}
-	return web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader}, func() { _ = db.Close() }, nil
+	return web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, ArchiveEvents: reader}, func() { _ = db.Close() }, nil
 }
 
 func administratorAuthorizer(env string) (web.AdminAuthorizer, error) {

@@ -226,19 +226,19 @@ func TestAssetsShareOneRoundPool(t *testing.T) {
 	p := Postgres{DB: db}
 	run := seedPipelineRound(t, db, 2)
 
-	const perProject = 3
 	projectJSON := map[string][]byte{}
 	type assetFile struct {
 		data    []byte
 		project int
 	}
 	assetBytes := map[string]assetFile{}
-	for _, id := range []int64{1, 2} {
-		costumes := make([]map[string]string, 0, perProject)
-		for i := range perProject {
+	for project, count := range []int{1, 2} {
+		id := project + 1
+		costumes := make([]map[string]string, 0, count)
+		for i := range count {
 			content := fmt.Appendf(nil, "project-%d-asset-%d", id, i)
 			name := fmt.Sprintf("%x.svg", md5.Sum(content))
-			assetBytes[name] = assetFile{data: content, project: int(id)}
+			assetBytes[name] = assetFile{data: content, project: id}
 			costumes = append(costumes, map[string]string{"md5ext": name})
 		}
 		raw, err := json.Marshal(map[string]any{"targets": []any{map[string]any{"costumes": costumes}}})
@@ -248,15 +248,22 @@ func TestAssetsShareOneRoundPool(t *testing.T) {
 		projectJSON[fmt.Sprintf("/project/%d", id)] = raw
 	}
 
-	var mu sync.Mutex
-	inFlight := map[int]int{}
-	peak, running := 0, 0
-	mixedProjects := false
+	firstAssetStarted := make(chan struct{})
+	signalFirstAsset := sync.OnceFunc(func() { close(firstAssetStarted) })
+	assetRequests := make(chan int, len(assetBytes))
+	releaseAssets := make(chan struct{})
 	fixtureServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/metadata/"):
 			fmt.Fprintf(w, `{"id":%s,"public":true,"history":{"modified":"2026-01-01T00:00:00Z"}}`, r.URL.Path[len("/metadata/"):])
 		case projectJSON[r.URL.Path] != nil:
+			if r.URL.Path == "/project/2" {
+				select {
+				case <-firstAssetStarted:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			_, _ = w.Write(projectJSON[r.URL.Path])
 		default:
 			segments := strings.Split(r.URL.Path, "/")
@@ -271,25 +278,19 @@ func TestAssetsShareOneRoundPool(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			mu.Lock()
-			inFlight[asset.project]++
-			running++
-			if running > peak {
-				peak = running
+			select {
+			case assetRequests <- asset.project:
+			case <-r.Context().Done():
+				return
 			}
-			if len(inFlight) == 2 {
-				mixedProjects = true
+			if asset.project == 1 {
+				signalFirstAsset()
 			}
-			mu.Unlock()
-			time.Sleep(20 * time.Millisecond)
-			mu.Lock()
-			inFlight[asset.project]--
-			if inFlight[asset.project] == 0 {
-				delete(inFlight, asset.project)
+			select {
+			case <-releaseAssets:
+				_, _ = w.Write(asset.data)
+			case <-r.Context().Done():
 			}
-			running--
-			mu.Unlock()
-			_, _ = w.Write(asset.data)
 		}
 	}))
 	defer fixtureServer.Close()
@@ -297,16 +298,39 @@ func TestAssetsShareOneRoundPool(t *testing.T) {
 	collector := pipelineCollector(t, db, fixtureServer, &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}})
 	collector.Checkers = 2
 	collector.AssetWorkers = 2
-	if err := collector.RunRound(t.Context(), p, run, 4, 2); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	done := make(chan struct{})
+	var roundErr error
+	go func() {
+		defer close(done)
+		roundErr = collector.RunRound(ctx, p, run, 4, 2)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	for _, want := range []int{1, 2} {
+		select {
+		case got := <-assetRequests:
+			if got != want {
+				t.Fatalf("asset request from project %d, want project %d", got, want)
+			}
+		case <-done:
+			t.Fatalf("round finished before project %d started an asset: %v", want, roundErr)
+		case <-ctx.Done():
+			t.Fatalf("project %d never started an asset: %v", want, ctx.Err())
+		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if peak > 2 {
-		t.Fatalf("peak asset concurrency = %d, want at most the round pool size 2", peak)
+	select {
+	case project := <-assetRequests:
+		t.Fatalf("project %d started a third request while both asset workers were busy", project)
+	case <-time.After(200 * time.Millisecond):
 	}
-	if !mixedProjects {
-		t.Fatal("assets from both projects were never in flight together")
+	close(releaseAssets)
+	<-done
+	if roundErr != nil {
+		t.Fatal(roundErr)
 	}
 	for _, id := range []int64{1, 2} {
 		var status archiveapi.CollectionResultStatus

@@ -220,18 +220,25 @@ type readinessReader struct {
 	HistoryReader
 	ExportReader
 	AdminReader
-	calls [3]int
-	err   error
+	ArchiveEventsReader
+	calls      [4]int
+	archiveErr error
 }
 
-func (r *readinessReader) Check(context.Context) error        { r.calls[0]++; return r.err }
-func (r *readinessReader) CheckHistory(context.Context) error { r.calls[1]++; return r.err }
-func (r *readinessReader) CheckExport(context.Context) error  { r.calls[2]++; return r.err }
+func (r *readinessReader) Check(context.Context) error        { r.calls[0]++; return nil }
+func (r *readinessReader) CheckHistory(context.Context) error { r.calls[1]++; return nil }
+func (r *readinessReader) CheckExport(context.Context) error  { r.calls[2]++; return nil }
+func (r *readinessReader) CheckArchiveEvents(context.Context) error {
+	r.calls[3]++
+	return r.archiveErr
+}
 
 func TestReadinessCacheIncludesAllDependencies(t *testing.T) {
 	r := &readinessReader{}
 	var s *server
-	h, err := testHandler(r, false, func(value *server) { s = value })
+	ports := testPorts(r, nil)
+	ports.ArchiveEvents = r
+	h, err := newHandler(ports, false, false, func(value *server) { s = value })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,16 +252,16 @@ func TestReadinessCacheIncludesAllDependencies(t *testing.T) {
 			t.Fatal("probe did not cache the complete dependency check")
 		}
 	}
-	r.err = errors.New("database down")
+	r.archiveErr = errors.New("archive events dependency unavailable")
 	s.readyCache.mu.Lock()
 	s.readyCache.entries["ready"].expires = time.Time{}
 	s.readyCache.mu.Unlock()
 	assertError(t, request(t, h, "GET", "/health/ready"), 503, "SERVICE_UNAVAILABLE")
 	assertError(t, request(t, h, "GET", "/health/ready"), 503, "SERVICE_UNAVAILABLE")
-	if r.calls[0] != 2 {
+	if r.calls[3] != 2 {
 		t.Fatal("failed probe should be retried after expiry and then briefly cached")
 	}
-	r.err = nil
+	r.archiveErr = nil
 	s.readyCache.mu.Lock()
 	s.readyCache.entries["ready"].expires = time.Time{}
 	s.readyCache.mu.Unlock()

@@ -19,6 +19,8 @@ GRANT SELECT ON
     mirror.observations, mirror.version_history, mirror.project_attribute_history,
     mirror.project_metric_history, mirror.raw_metadata_snapshots,
     mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs TO rescratch_web;
+GRANT SELECT (project_id, receipt_json, published_at, observation_id, source_run_id)
+    ON mirror.catalog_publication_operations TO rescratch_web;
 
 -- 已有库可能给 PUBLIC 或账号继承的角色授权。部署时发现越权应回滚整份授权。
 DO $$
@@ -45,8 +47,13 @@ BEGIN
         OR ((n.nspname = 'sync' OR c.relname NOT IN (
             'projects', 'assets', 'project_versions', 'project_version_assets', 'observations',
             'version_history', 'project_attribute_history', 'project_metric_history', 'raw_metadata_snapshots',
-            'repository_commits', 'commit_file_paths', 'repository_objects', 'blobs'))
-          AND has_any_column_privilege('rescratch_web', c.oid, 'SELECT')))
+            'repository_commits', 'commit_file_paths', 'repository_objects', 'blobs', 'catalog_publication_operations'))
+          AND has_any_column_privilege('rescratch_web', c.oid, 'SELECT'))
+        OR (n.nspname = 'mirror' AND c.relname = 'catalog_publication_operations' AND EXISTS (
+            SELECT 1 FROM pg_attribute a
+            WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+              AND a.attname NOT IN ('project_id', 'receipt_json', 'published_at', 'observation_id', 'source_run_id')
+              AND has_column_privilege('rescratch_web', c.oid, a.attnum, 'SELECT'))))
     LIMIT 1;
     IF FOUND THEN
         RAISE EXCEPTION 'unexpected access for rescratch_web on %.%; check existing grants', unexpected.nspname, unexpected.relname;

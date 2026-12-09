@@ -37,10 +37,11 @@ type FileMarker interface {
 }
 type Ports struct {
 	ProjectReader
-	Objects BlobReader
-	Files   HistoryReader
-	Marker  FileMarker
-	Exports ExportReader
+	Objects       BlobReader
+	Files         HistoryReader
+	Marker        FileMarker
+	Exports       ExportReader
+	ArchiveEvents ArchiveEventsReader
 }
 
 func absent(p any) bool {
@@ -82,6 +83,9 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 		streamIdleTimeout: 30 * time.Second,
 		statsTTL:          5 * time.Second,
 	}
+	if !absent(ports.ArchiveEvents) {
+		s.archiveReports = ports.ArchiveEvents
+	}
 
 	for _, option := range options {
 		option(s)
@@ -96,6 +100,7 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 	if !preview {
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/export", s.exportVersion)
 		mux.Handle("/api/v1/admin/", s.adminHandler())
+		mux.HandleFunc("/api/v1/archive-events", s.query(s.archiveEvents(true)))
 		mux.HandleFunc("/api/v1/collection-results", s.query(s.collectionResults(true)))
 		mux.HandleFunc("/api/v1/collection-runs", s.query(s.runList(true)))
 		mux.HandleFunc("/api/v1/collection-runs/{runId}", s.query(s.runDetail(true)))
@@ -136,6 +141,7 @@ type server struct {
 	archive           BlobReader
 	exports           ExportReader
 	admin             AdminReader
+	archiveReports    ArchiveEventsReader
 	authorizer        AdminAuthorizer
 	preview           bool
 	queryTimeout      time.Duration
@@ -346,6 +352,9 @@ func (s *server) checkReady(ctx context.Context) error {
 		}
 		if s.exports != nil {
 			checks = append(checks, s.exports.CheckExport)
+		}
+		if s.archiveReports != nil {
+			checks = append(checks, s.archiveReports.CheckArchiveEvents)
 		}
 		for _, check := range checks {
 			if err := check(ctx); err != nil {

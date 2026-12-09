@@ -128,7 +128,16 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		if _, err := db.ExecContext(t.Context(), "SELECT 1 FROM mirror.projects WHERE false"); err != nil {
 			t.Fatal(err)
 		}
-		for _, stmt := range []string{"UPDATE mirror.projects SET project_id=project_id WHERE false", "SELECT 1 FROM sync.collection_runs WHERE false", "SELECT 1 FROM mirror.collection_runs WHERE false"} {
+		if _, err := db.ExecContext(t.Context(), "SELECT project_id, receipt_json, published_at, observation_id, source_run_id FROM mirror.catalog_publication_operations WHERE false"); err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			"UPDATE mirror.projects SET project_id=project_id WHERE false",
+			"SELECT 1 FROM sync.collection_runs WHERE false",
+			"SELECT 1 FROM mirror.collection_runs WHERE false",
+			"SELECT request_sha256 FROM mirror.catalog_publication_operations WHERE false",
+			"UPDATE mirror.catalog_publication_operations SET receipt_json='{}' WHERE false",
+		} {
 			_, err := db.ExecContext(t.Context(), stmt)
 			var denied *pq.Error
 			if !errors.As(err, &denied) || denied.Code != "42501" {

@@ -42,6 +42,23 @@ const recentResults = v.object({
 
 const runList = v.object({ items: v.array(run), limit, nextMarker });
 const runResults = v.object({ items: v.array(result), limit, nextMarker });
+const archiveKind = v.picklist(["first_archive", "new_version"]);
+const archiveEvents = v.object({
+  from: v.nullable(dateTime),
+  to: dateTime,
+  items: v.array(v.object({
+    kind: archiveKind,
+    projectId,
+    versionId: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)),
+    publishedAt: dateTime,
+    collectionStatus: v.picklist(["complete", "partial", "failed"]),
+  })),
+  limit,
+  nextMarker,
+});
+
+export type ArchiveKind = v.InferOutput<typeof archiveKind>;
+
 const prefix = "/api/v1";
 
 export type CollectionRun = v.InferOutput<typeof run>;
@@ -55,6 +72,13 @@ type FailurePage = {
 };
 
 export const collectionApi = {
+  archiveEvents: async (kind: ArchiveKind, marker: string | undefined, to: string | undefined, signal: AbortSignal) => {
+    const params = new URLSearchParams({ kind, limit: "15" });
+    if (marker) params.set("marker", marker);
+    if (to) params.set("to", to);
+    const { data } = await request(`${prefix}/archive-events?${params}`, archiveEvents, signal);
+    return data;
+  },
   latest: (signal: AbortSignal) => request(`${prefix}/collection-runs?limit=1`, runList, signal),
   run: (id: string, signal: AbortSignal) =>
     request(`${prefix}/collection-runs/${encodeURIComponent(id)}`, run, signal),

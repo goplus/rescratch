@@ -2,10 +2,14 @@
 
 Fixed responses: python web/e2e/collection_status_e2e.py http://127.0.0.1:5173
 Live responses: apply collection_status_seed.sql to a fresh, migrated test database.
-Start Web and Sync against that database, and point Vite's API_PROXY_TARGET at Web.
+Start archive with local Storage and start Web with its read-only archive token.
+Start Sync against the same database, and point Vite's API_PROXY_TARGET at Web.
+Set RESCRATCH_STORAGE_TOKEN and publish the archive fixture:
+python web/e2e/collection_status_publish.py http://127.0.0.1:8092
 Add --live to use the local services.
 """
 import argparse
+import hashlib
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,7 +21,9 @@ NEW_RUN = "00000000-0000-0000-0000-000000000012"
 PROJECT_ID = 9007199254740993
 FROM = "2026-12-06T08:00:00Z"
 TO = "2026-12-07T08:00:00Z"
+LATER_TO = "2026-12-07T09:00:00Z"
 PREFIX = "/api/v1"
+VERSION_A, VERSION_B = (hashlib.sha256(raw).hexdigest() for raw in (b"{}", b"{ }"))
 
 OLD_FAILURE = dict(projectId=PROJECT_ID, status="failed", phase="downloading",
                    attemptCount=3, finishedAt="2026-12-07T06:20:10Z",
@@ -37,6 +43,7 @@ def open_status(page, base):
     page.goto(base)
     page.get_by_role("link", name="采集状态", exact=True).click()
     expect(page.get_by_role("heading", name="采集状态", exact=True)).to_be_visible()
+    expect(page.get_by_role("banner").get_by_text("采集状态", exact=True)).to_have_count(0)
 
 
 def verify_old_run(page):
@@ -51,9 +58,12 @@ def fixed(page, base):
     down = False
     empty = False
     page_error = True
+    pending_archive = None
+    archive_empty = True
+    latest_to = TO
 
     def serve(route):
-        nonlocal page_error
+        nonlocal page_error, pending_archive
         url = urlsplit(route.request.url)
         q = parse_qs(url.query)
         path = url.path.removeprefix(PREFIX)
@@ -84,24 +94,83 @@ def fixed(page, base):
             }
             if not more and not empty:
                 data["nextMarker"] = "next"
+        elif path == "/archive-events":
+            kind = q["kind"][0]
+            more = q.get("marker") == ["archive-next"]
+            if more and pending_archive is None:
+                pending_archive = route
+                return
+            until = q.get("to", [latest_to])[0]
+            data = {"from": None, "to": until, "limit": 1, "items": []}
+            if kind == "first_archive" or not archive_empty:
+                project = 42 if more else 99 if kind == "first_archive" and until == LATER_TO else PROJECT_ID
+                data["items"] = [dict(kind=kind, projectId=project,
+                                      versionId=VERSION_A if kind == "first_archive" else VERSION_B,
+                                      publishedAt=OLD_FAILURE["finishedAt"],
+                                      collectionStatus="partial" if kind == "first_archive" else "complete")]
+            if kind == "first_archive" and not more:
+                data["nextMarker"] = "archive-next"
         else:
             raise AssertionError(path)
         route.fulfill(json=data)
 
-    page.route(re.compile(r"/api/v1/collection-(runs|results)(?:[/?]|$)"), serve)
+    page.route(re.compile(r"/api/v1/(?:collection-(?:runs|results)|archive-events)(?:[/?]|$)"), serve)
     open_status(page, base)
     expect(page.get_by_label("管理令牌")).to_have_count(0)
+    archives = page.get_by_role("region", name="最近收录")
+    first = archives.get_by_role("table", name="首次收录")
+    expect(first).to_contain_text("部分缺件")
+    expect(first).to_contain_text(str(PROJECT_ID))
+    pagination = archives.get_by_role("navigation", name="最近收录分页")
+    expect(pagination.get_by_label("第 1 页", exact=True)).to_have_attribute("aria-current", "page")
+    pagination.get_by_role("link", name="第 2 页", exact=True).click()
+    expect(first.get_by_role("columnheader", name="作品 ID")).to_be_visible()
+    expect(first.get_by_role("status")).to_have_text("正在读取最近收录…")
+    expect(first.get_by_role("link")).to_have_count(0)
+    assert pending_archive is not None
+    pending_archive.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE"})
+    expect(archives.get_by_role("alert")).to_contain_text("采集状态加载失败")
+    archives.get_by_role("button", name="重试").click()
+    expect(first.get_by_role("cell", name="42", exact=True)).to_be_visible()
+    expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_have_count(0)
+    expect(pagination.get_by_label("第 2 页", exact=True)).to_have_attribute("aria-current", "page")
+    latest_to = LATER_TO
+    page.go_back()
+    page.reload()
+    expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_be_visible()
+    assert parse_qs(urlsplit(page.url).query)["archiveTo"] == [TO]
+    pagination.get_by_role("link", name="下一页", exact=True).click()
+    first.get_by_role("link", name=VERSION_A[:12]).click()
+    expect(page).to_have_url(re.compile(f"/projects/42/versions/{VERSION_A}\\?"))
+    assert parse_qs(urlsplit(page.url).query)["archiveTo"] == [TO]
+    page.get_by_role("link", name="返回最近收录", exact=True).click()
+    expect(pagination.get_by_label("第 2 页", exact=True)).to_have_attribute("aria-current", "page")
+    expect(first.get_by_role("cell", name="42", exact=True)).to_be_visible()
+    page.reload()
+    pagination.get_by_role("link", name="上一页").click()
+    expect(first.get_by_role("cell", name=str(PROJECT_ID), exact=True)).to_be_visible()
+    archives.get_by_role("button", name="刷新收录").click()
+    expect(first.get_by_role("cell", name="99", exact=True)).to_be_visible()
+    archives.get_by_role("button", name="新版本").click()
+    expect(archives.get_by_text("暂无新版本")).to_be_visible()
+    archive_empty = False
+    archives.get_by_role("button", name="刷新收录").click()
+    expect(archives.get_by_role("link", name=VERSION_B[:12])).to_have_attribute(
+        "href", re.compile(f"^/projects/{PROJECT_ID}/versions/{VERSION_B}\\?archiveKind=new_version&archiveTo="))
+    archives.get_by_role("button", name="首次收录").click()
+    expect(first.get_by_role("row")).to_have_count(2)
 
     expect(page.get_by_text("已处理 3 / 4 个作品")).to_be_visible()
     expect(page.get_by_text("过去 24 小时失败 3 次")).to_be_visible()
     table = page.get_by_role("table", name="最近失败明细")
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
-    page.get_by_role("button", name="加载更多").click()
-    expect(page.get_by_role("alert")).to_contain_text("采集状态加载失败")
+    failures = page.get_by_role("region", name="最近失败")
+    failures.get_by_role("button", name="加载更多").click()
+    expect(failures.get_by_role("alert")).to_contain_text("采集状态加载失败")
     expect(table.get_by_role("cell", name="42", exact=True)).to_be_visible()
-    page.get_by_role("button", name="重试").click()
+    failures.get_by_role("button", name="重试").click()
     table.get_by_role("link", name=OLD_RUN).click()
-    expect(page).to_have_url(re.compile(f"/collection-status/runs/{OLD_RUN}$"))
+    assert urlsplit(page.url).path == f"/collection-status/runs/{OLD_RUN}"
     verify_old_run(page)
     page.get_by_role("navigation", name="面包屑").get_by_role("link", name="采集状态").click()
 
@@ -131,6 +200,20 @@ def live(page, base):
     expect(table.get_by_role("row")).to_have_count(4)
     table.get_by_role("link", name=OLD_RUN).click()
     verify_old_run(page)
+    page.go_back()
+    archives = page.get_by_role("region", name="最近收录")
+    first = archives.get_by_role("table", name="首次收录")
+    expect(first.get_by_role("row")).to_have_count(2)
+    expect(first).to_contain_text("部分缺件")
+    archives.get_by_role("button", name="新版本").click()
+    versions = archives.get_by_role("table", name="新版本")
+    expect(versions.get_by_role("row")).to_have_count(2)
+    versions.get_by_role("link", name=VERSION_B[:12]).click()
+    expect(page).to_have_url(re.compile(f"/projects/{PROJECT_ID}/versions/{VERSION_B}\\?archiveKind=new_version&archiveTo="))
+    expect(page.get_by_role("heading", name="归档验收作品", exact=True)).to_be_visible()
+    page.get_by_role("link", name="作品信息", exact=True).click()
+    page.get_by_role("link", name="返回最近收录", exact=True).click()
+    expect(versions.get_by_role("link", name=VERSION_B[:12])).to_be_visible()
 
 
 def main():
