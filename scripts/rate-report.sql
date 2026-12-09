@@ -47,10 +47,12 @@ WHERE run_id = :'run_id'::uuid
 GROUP BY 1
 ORDER BY reqs DESC;
 
-\echo '== 3. 逐秒请求数（含零请求的秒） =='
+\echo '== 3. 逐秒请求数（含零请求的秒，只保留与轮次重叠的秒） =='
+-- 秒桶按左闭右开计入：桶起点早于轮次结束时刻才保留，
+-- 否则轮次恰好整秒结束时会把结束那一秒算成尾部空窗。
 WITH span AS (
-    SELECT date_trunc('second', started_at) AS t0,
-           date_trunc('second', coalesce(finished_at, now())) AS t1
+    SELECT started_at AS t0,
+           coalesce(finished_at, now()) AS t1
     FROM sync.collection_runs
     WHERE run_id = :'run_id'::uuid
 ), per_second AS (
@@ -61,8 +63,11 @@ WITH span AS (
 )
 SELECT g.sec, coalesce(p.reqs, 0) AS reqs
 FROM span s,
-     generate_series(s.t0, s.t1, interval '1 second') AS g(sec)
+     generate_series(date_trunc('second', s.t0),
+                     date_trunc('second', s.t1),
+                     interval '1 second') AS g(sec)
 LEFT JOIN per_second p ON p.sec = g.sec
+WHERE g.sec < s.t1
 ORDER BY g.sec;
 
 \echo '== 4. 阶段统计：整轮加权均值 =='
