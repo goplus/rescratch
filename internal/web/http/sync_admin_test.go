@@ -56,7 +56,7 @@ func TestAdminReportsThroughSync(t *testing.T) {
  VALUES ($1,20,'metadata','private-source',now(),0,429,1,false)`, recent); err != nil {
 		t.Fatal(err)
 	}
-	reports, err := NewSyncReports(upstream.URL, readToken)
+	reports, err := NewSyncReports(upstream.URL, readToken, "SYNC_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,8 +221,10 @@ func TestSyncReportCredentialsAndRedirect(t *testing.T) {
 	for _, tc := range []struct{ url, token string }{
 		{"http://sync.example.test", token}, {"https://sync.example.test/path", token}, {"https://sync.example.test", "short"},
 	} {
-		if _, err := NewSyncReports(tc.url, tc.token); err == nil {
+		if _, err := NewSyncReports(tc.url, tc.token, "CUSTOM_SYNC_READ_TOKEN"); err == nil {
 			t.Fatalf("invalid private endpoint or credential accepted for %s", tc.url)
+		} else if tc.token == "short" && !strings.Contains(err.Error(), "CUSTOM_SYNC_READ_TOKEN") {
+			t.Fatalf("token error does not name configured environment variable: %v", err)
 		}
 	}
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +233,7 @@ func TestSyncReportCredentialsAndRedirect(t *testing.T) {
 	defer destination.Close()
 	upstream := httptest.NewServer(http.RedirectHandler(destination.URL, 307))
 	defer upstream.Close()
-	reports, err := NewSyncReports(upstream.URL, token)
+	reports, err := NewSyncReports(upstream.URL, token, "SYNC_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}

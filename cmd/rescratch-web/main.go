@@ -59,7 +59,7 @@ func run(ctx context.Context, args []string) error {
 		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: &http.Client{Transport: transport}, BaseURL: cfg.Archive.URL, Token: token}
 		reader.Objects = objects
 		if cfg.Sync.URL != "" {
-			reports, err := web.NewSyncReports(cfg.Sync.URL, os.Getenv(cfg.Sync.ReaderTokenEnv))
+			reports, err := web.NewSyncReports(cfg.Sync.URL, os.Getenv(cfg.Sync.ReaderTokenEnv), cfg.Sync.ReaderTokenEnv)
 			if err != nil {
 				return err
 			}

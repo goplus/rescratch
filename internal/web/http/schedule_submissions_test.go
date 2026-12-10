@@ -27,7 +27,7 @@ func TestScheduleSubmissionsThroughSync(t *testing.T) {
 	}
 	private := httptest.NewServer(handler)
 	defer private.Close()
-	reports, err := NewSyncReports(private.URL, readToken)
+	reports, err := NewSyncReports(private.URL, readToken, "SYNC_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
