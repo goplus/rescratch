@@ -195,19 +195,14 @@ func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, r
 		}
 		// 已有目标引用优先，避免协商时改写旧快照所依赖的对象映射。
 		// 发布路径先锁 repository 再锁 blob；复用也遵循相同顺序，避免
-		// 外键检查反向持有 blob 锁时与并发发布形成死锁。
-		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		var targetRepo string
-		if err := tx.QueryRowContext(ctx, `
-SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE`, repoID).Scan(&targetRepo); err != nil {
-			return nil, err
-		}
-		result, err := tx.ExecContext(ctx, `
-INSERT INTO mirror.repository_objects (repo_id, sha256, blob_id) VALUES ($1, $2, $3)
+		// 外键检查反向持有 blob 锁时与并发发布形成死锁。CTE 必须物化，
+		// 确保目标仓库在写入引用前已被锁定。
+		result, err := db.ExecContext(ctx, `
+WITH target_repo AS MATERIALIZED (
+    SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE
+)
+INSERT INTO mirror.repository_objects (repo_id, sha256, blob_id)
+SELECT repo_id, $2, $3 FROM target_repo
 ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, candidate.id)
 		if err != nil {
 			return nil, err
@@ -217,13 +212,10 @@ ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, candidate.i
 			return nil, err
 		}
 		if count == 1 {
-			if err := tx.Commit(); err != nil {
-				return nil, err
-			}
 			return &candidate.AvailableObject, nil
 		}
 		var target indexedObject
-		err = tx.QueryRowContext(ctx, `
+		err = db.QueryRowContext(ctx, `
 SELECT blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
 FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
 WHERE object.repo_id = $1 AND object.sha256 = $2
@@ -232,15 +224,9 @@ WHERE object.repo_id = $1 AND object.sha256 = $2
        OR EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$4))`,
 			repoID, candidate.SHA256, query.Algorithm, query.Digest).Scan(&target.id, &target.key, &target.size, &target.verifiedAt)
 		if errors.Is(err, sql.ErrNoRows) {
-			if err := tx.Commit(); err != nil {
-				return nil, err
-			}
 			continue
 		}
 		if err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(); err != nil {
 			return nil, err
 		}
 		available, err = s.checkIndexedObject(ctx, target)

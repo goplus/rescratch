@@ -223,15 +223,26 @@ func replaceFile(source, target string, rename func(string, string) error) error
 	if err := os.Remove(backup); err != nil {
 		return errors.Join(firstErr, fmt.Errorf("prepare backup: %w", err))
 	}
-	defer os.Remove(backup)
+	removeBackup := true
+	defer func() {
+		if removeBackup {
+			_ = os.Remove(backup)
+		}
+	}()
 	if err := rename(target, backup); err != nil {
 		return errors.Join(firstErr, fmt.Errorf("back up existing target: %w", err))
 	}
 	if err := rename(source, target); err != nil {
 		if restoreErr := rename(backup, target); restoreErr != nil {
-			return errors.Join(err, fmt.Errorf("restore existing target: %w", restoreErr))
+			removeBackup = false
+			return errors.Join(err, fmt.Errorf("restore existing target (backup preserved at %s): %w", backup, restoreErr))
 		}
 		return err
 	}
+	if err := os.Remove(backup); err != nil {
+		removeBackup = false
+		return fmt.Errorf("remove backup %s: %w", backup, err)
+	}
+	removeBackup = false
 	return nil
 }

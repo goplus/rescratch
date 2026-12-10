@@ -112,6 +112,45 @@ func TestReplaceFileRestoresExistingTarget(t *testing.T) {
 	assertFile(t, target, "old")
 }
 
+func TestReplaceFilePreservesBackupWhenRestoreFails(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "service.new")
+	target := filepath.Join(dir, "service")
+	if err := os.WriteFile(source, []byte("new"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	installErr := errors.New("install failed")
+	restoreErr := errors.New("restore failed")
+	rename := func(from, to string) error {
+		switch {
+		case from == source && to == target:
+			return installErr
+		case filepath.Base(from) != "service.new" && to == target:
+			return restoreErr
+		default:
+			return os.Rename(from, to)
+		}
+	}
+	err := replaceFile(source, target, rename)
+	if !errors.Is(err, installErr) || !errors.Is(err, restoreErr) {
+		t.Fatalf("got %v, want install and restore failures", err)
+	}
+	backups, globErr := filepath.Glob(filepath.Join(dir, ".service.backup-*"))
+	if globErr != nil || len(backups) != 1 {
+		t.Fatalf("backup files = %v, err = %v", backups, globErr)
+	}
+	if !strings.Contains(err.Error(), backups[0]) {
+		t.Fatalf("error %q does not name preserved backup %q", err, backups[0])
+	}
+	assertFile(t, backups[0], "old")
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("target after failed restore: %v", err)
+	}
+}
+
 func TestModulePathAcceptsStandardFormatting(t *testing.T) {
 	for _, input := range []string{
 		"module github.com/goplus/rescratch\r\n\r\ngo 1.26\r\n",
