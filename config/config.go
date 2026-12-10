@@ -354,13 +354,18 @@ func (d Database) Password() (string, error) {
 
 func validateListen(name, address string, loopback bool) error {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil || !validPort(port) {
+	if err != nil || !validListenPort(port) {
 		return fmt.Errorf("%s must be an address with a valid port", name)
 	}
 	if loopback && host != "localhost" && !net.ParseIP(host).IsLoopback() {
 		return fmt.Errorf("%s must be a loopback address", name)
 	}
 	return nil
+}
+
+func validListenPort(port string) bool {
+	_, err := strconv.ParseUint(port, 10, 16)
+	return err == nil
 }
 
 func validPort(port string) bool {

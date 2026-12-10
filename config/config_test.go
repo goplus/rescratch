@@ -171,6 +171,26 @@ func TestWebEndpointValidation(t *testing.T) {
 	}
 }
 
+func TestListenPortZero(t *testing.T) {
+	archive := DefaultArchive()
+	archive.Server.Listen = "127.0.0.1:0"
+	if err := archive.Validate(); err != nil {
+		t.Fatalf("archive dynamic listen port: %v", err)
+	}
+
+	sync := DefaultSync()
+	sync.Server.Listen = "127.0.0.1:0"
+	if err := sync.Validate(); err != nil {
+		t.Fatalf("sync dynamic listen port: %v", err)
+	}
+
+	web := DefaultWeb()
+	web.Archive.URL = "http://127.0.0.1:0"
+	if err := web.Validate(); err == nil || !strings.Contains(err.Error(), "archive.url port") {
+		t.Fatalf("archive endpoint port zero: %v", err)
+	}
+}
+
 func writeConfig(t *testing.T, dir, name, data string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)

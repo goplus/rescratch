@@ -1,35 +1,58 @@
 # rescratch-web 的完整配置。打包时复制为 rescratch-web.yaml。
+# HTTP 服务配置。
 server:
+  # 公开 API 和页面使用的监听地址。
   listen: 127.0.0.1:8080
   # 留空表示不启动独立内容域监听。
   content_listen: ""
 
+# PostgreSQL 只读连接和连接池配置。
 database:
+  # PostgreSQL 主机名或 IP 地址。
   host: localhost
+  # PostgreSQL 端口。
   port: 5432
+  # 数据库名称。
   name: rescratch
+  # Web 使用的只读数据库账号。
   user: rescratch_web
+  # 保存数据库密码的环境变量名称；不要在 YAML 中填写密码。
   password_env: RESCRATCH_WEB_DATABASE_PASSWORD
+  # PostgreSQL SSL 模式：disable、allow、prefer、require、verify-ca 或 verify-full。
   ssl_mode: disable
+  # verify-ca 或 verify-full 使用的根证书路径；其他模式留空。
   ssl_root_cert: ""
+  # 建立数据库连接的超时时间。
   connect_timeout: 5s
+  # 连接池允许同时打开的最大连接数。
   max_open_conns: 10
+  # 连接池保留的最大空闲连接数。
   max_idle_conns: 5
+  # 单个连接可复用的最长时间；0s 表示不限制。
   conn_max_lifetime: 30m
+  # 单个连接允许空闲的最长时间；0s 表示不限制。
   conn_max_idle_time: 5m
 
+# archive 私有读取接口配置。
 archive:
+  # archive 服务地址；生产环境使用 HTTPS，本机回环地址可使用 HTTP。
   url: http://127.0.0.1:8092
+  # 保存 archive 只读令牌的环境变量名称。
   reader_token_env: RESCRATCH_READ_TOKEN
 
+# Sync 采集报告接口配置。
 sync:
   # 留空表示不提供采集报告和运行状态。
   url: http://127.0.0.1:8091
+  # 保存 Sync 只读令牌的环境变量名称。
   reader_token_env: RESCRATCH_SYNC_READ_TOKEN
 
+# Web 管理接口配置。
 admin:
+  # 保存管理令牌的环境变量名称。
   token_env: RESCRATCH_ADMIN_TOKEN
 
+# 离线前端联调样例配置。
 fixture:
   # 留空使用 PostgreSQL；相对路径以本 YAML 所在目录为基准。
   path: ""
