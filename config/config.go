@@ -206,6 +206,7 @@ func LoadArchive(path string) (ArchiveConfig, error) {
 	if err := decode(path, &cfg); err != nil {
 		return ArchiveConfig{}, err
 	}
+	resolveDatabasePaths(path, &cfg.Database)
 	if cfg.Storage.Driver == "local" {
 		cfg.Storage.Local.Dir = resolvePath(path, cfg.Storage.Local.Dir)
 	}
@@ -220,6 +221,7 @@ func LoadWeb(path string) (WebConfig, error) {
 	if err := decode(path, &cfg); err != nil {
 		return WebConfig{}, err
 	}
+	resolveDatabasePaths(path, &cfg.Database)
 	if cfg.Fixture.Path != "" {
 		cfg.Fixture.Path = resolvePath(path, cfg.Fixture.Path)
 	}
@@ -234,10 +236,15 @@ func LoadSync(path string) (SyncConfig, error) {
 	if err := decode(path, &cfg); err != nil {
 		return SyncConfig{}, err
 	}
+	resolveDatabasePaths(path, &cfg.Database)
 	if err := cfg.Validate(); err != nil {
 		return SyncConfig{}, err
 	}
 	return cfg, nil
+}
+
+func resolveDatabasePaths(configPath string, database *Database) {
+	database.SSLRootCert = resolvePath(configPath, database.SSLRootCert)
 }
 
 func resolvePath(configPath, value string) string {
@@ -262,7 +269,7 @@ func decode(path string, target any) error {
 		if errors.Is(err, io.EOF) {
 			return errors.New("configuration must not be empty")
 		}
-		return errors.New("decode configuration: invalid YAML or unknown field")
+		return safeDecodeError(err)
 	}
 	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
 		return errors.New("configuration must be a mapping")
@@ -277,9 +284,28 @@ func decode(path string, target any) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err = decoder.Decode(target); err != nil {
-		return errors.New("decode configuration: invalid YAML or unknown field")
+		return safeDecodeError(err)
 	}
 	return nil
+}
+
+func safeDecodeError(err error) error {
+	var typeError *yaml.TypeError
+	if errors.As(err, &typeError) {
+		for _, issue := range typeError.Errors {
+			line, detail, ok := strings.Cut(issue, ": ")
+			if !ok || !strings.HasPrefix(line, "line ") {
+				continue
+			}
+			if field, _, found := strings.Cut(strings.TrimPrefix(detail, "field "), " not found in type "); strings.HasPrefix(detail, "field ") && found {
+				return fmt.Errorf("decode configuration: %s: unknown field %s", line, field)
+			}
+			if strings.HasPrefix(detail, "mapping key ") && strings.Contains(detail, " already defined at line ") {
+				return fmt.Errorf("decode configuration: %s: duplicate mapping key", line)
+			}
+		}
+	}
+	return errors.New("decode configuration: invalid YAML or field type")
 }
 
 func validateNodes(node *yaml.Node, path []string) error {
@@ -364,6 +390,7 @@ func validateListen(name, address string, loopback bool) error {
 }
 
 func validListenPort(port string) bool {
+	// Port zero requests an ephemeral listener and is used by local/test deployments.
 	_, err := strconv.ParseUint(port, 10, 16)
 	return err == nil
 }
@@ -376,7 +403,9 @@ func validPort(port string) bool {
 func listenersOverlap(a, b string) bool {
 	ah, ap, _ := net.SplitHostPort(a)
 	bh, bp, _ := net.SplitHostPort(b)
-	if strings.TrimLeft(ap, "0") != strings.TrimLeft(bp, "0") {
+	aPort, _ := strconv.ParseUint(ap, 10, 16)
+	bPort, _ := strconv.ParseUint(bp, 10, 16)
+	if aPort == 0 || bPort == 0 || aPort != bPort {
 		return false
 	}
 	ai, bi := net.ParseIP(ah), net.ParseIP(bh)
@@ -390,7 +419,9 @@ func listenersOverlap(a, b string) bool {
 
 func listenOverlapsEndpoint(address, target, port string) bool {
 	host, listenPort, _ := net.SplitHostPort(address)
-	if strings.TrimLeft(listenPort, "0") != strings.TrimLeft(port, "0") {
+	listenPortNumber, _ := strconv.ParseUint(listenPort, 10, 16)
+	targetPortNumber, _ := strconv.ParseUint(port, 10, 16)
+	if listenPortNumber == 0 || listenPortNumber != targetPortNumber {
 		return false
 	}
 	local := func(value string) bool {
@@ -524,6 +555,10 @@ func (cfg SyncConfig) Validate() error {
 	c := cfg.Collection
 	if c.Workers < 1 || c.Workers > 64 || c.MetadataWorkers < 1 || c.MetadataWorkers > 64 || c.AssetWorkers < 1 || c.AssetWorkers > 64 {
 		return errors.New("collection worker counts must be between 1 and 64")
+	}
+	minimumOpenConnections := c.Workers + c.MetadataWorkers + c.AssetWorkers + 8
+	if cfg.Database.MaxOpenConns < minimumOpenConnections {
+		return fmt.Errorf("database.max_open_conns must be at least %d for the configured collection workers", minimumOpenConnections)
 	}
 	if c.RequestsPerSecond <= 0 || math.IsInf(c.RequestsPerSecond, 0) || math.IsNaN(c.RequestsPerSecond) {
 		return errors.New("collection.requests_per_second must be finite and positive")

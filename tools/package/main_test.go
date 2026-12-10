@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,10 +21,30 @@ func TestPackagePreservesConfigurationUnlessClean(t *testing.T) {
 	if err := os.WriteFile(configuration, []byte("edited: true\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	objects := filepath.Join(output, "rescratch-archive", "data", "objects", "object")
+	if err := os.MkdirAll(filepath.Dir(objects), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(objects, []byte("archive data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	unknown := filepath.Join(output, "rescratch-web", "operator-notes.txt")
+	if err := os.WriteFile(unknown, []byte("keep me"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := packageServices(root, output, false, build); err != nil {
 		t.Fatal(err)
 	}
 	assertFile(t, configuration, "edited: true\n")
+	buildFailure := errors.New("build failed")
+	if err := packageServices(root, output, true, func(string, string, string) error {
+		return buildFailure
+	}); !errors.Is(err, buildFailure) {
+		t.Fatalf("clean build failure = %v", err)
+	}
+	assertFile(t, configuration, "edited: true\n")
+	assertFile(t, objects, "archive data")
+	assertFile(t, unknown, "keep me")
 	if err := packageServices(root, output, true, build); err != nil {
 		t.Fatal(err)
 	}
@@ -31,6 +53,105 @@ func TestPackagePreservesConfigurationUnlessClean(t *testing.T) {
 		assertFile(t, filepath.Join(output, name, name), "binary:"+name)
 		assertFile(t, filepath.Join(output, name, name+".yaml"), "template: "+name+"\n")
 	}
+	assertFile(t, objects, "archive data")
+	assertFile(t, unknown, "keep me")
+}
+
+func TestCopyIfAbsentDoesNotRequireTemplateForExistingConfiguration(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(target, []byte("edited\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyIfAbsent(filepath.Join(t.TempDir(), "missing.yaml"), target); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, target, "edited\n")
+}
+
+func TestCopyIfAbsentRemovesIncompleteTarget(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "service.yaml")
+	if err := copyIfAbsent(filepath.Join(t.TempDir(), "missing.yaml"), target); err == nil {
+		t.Fatal("missing template was accepted")
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("incomplete target remains: %v", err)
+	}
+}
+
+func TestCopyReplacingPreservesTargetWhenTemplateIsMissing(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(target, []byte("edited\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyReplacing(filepath.Join(t.TempDir(), "missing.yaml"), target); err == nil {
+		t.Fatal("missing template was accepted")
+	}
+	assertFile(t, target, "edited\n")
+}
+
+func TestReplaceFileRestoresExistingTarget(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "service.new")
+	target := filepath.Join(dir, "service")
+	if err := os.WriteFile(source, []byte("new"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	installErr := errors.New("install failed")
+	rename := func(from, to string) error {
+		if from == source && to == target {
+			return installErr
+		}
+		return os.Rename(from, to)
+	}
+	if err := replaceFile(source, target, rename); !errors.Is(err, installErr) {
+		t.Fatalf("got %v, want install failure", err)
+	}
+	assertFile(t, target, "old")
+}
+
+func TestModulePathAcceptsStandardFormatting(t *testing.T) {
+	for _, input := range []string{
+		"module github.com/goplus/rescratch\r\n\r\ngo 1.26\r\n",
+		"// repository module\n\nmodule\tgithub.com/goplus/rescratch\n",
+		"module \"github.com/goplus/rescratch\"\n",
+		"module github.com/goplus/rescratch",
+	} {
+		if got := modulePath([]byte(input)); got != "github.com/goplus/rescratch" {
+			t.Fatalf("modulePath(%q) = %q", input, got)
+		}
+	}
+	if got := modulePath([]byte("module github.com/example/rescratch-extra\n")); strings.HasPrefix(got, "github.com/goplus/rescratch") {
+		t.Fatalf("accepted another module: %q", got)
+	}
+}
+
+func TestReplaceFileRetriesAfterBackingUpTarget(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "service.new")
+	target := filepath.Join(dir, "service")
+	if err := os.WriteFile(source, []byte("new"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	rename := func(from, to string) error {
+		if from == source && to == target {
+			attempts++
+			if attempts == 1 {
+				return errors.New("target cannot be replaced in place")
+			}
+		}
+		return os.Rename(from, to)
+	}
+	if err := replaceFile(source, target, rename); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, target, "new")
 }
 
 func TestPackageRejectsOtherOutput(t *testing.T) {

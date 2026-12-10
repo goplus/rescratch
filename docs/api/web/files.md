@@ -71,7 +71,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --outpu
 
 ## 独立内容域
 
-在 Web 配置中设置 `web.content_listen: 127.0.0.1:8082` 并重启，独立监听器仅提供素材和缩略图预览。将公开内容源转发到该监听器，移除 Cookie 和 Authorization 请求头，并为业务页面来源设置 `Access-Control-Allow-Origin`。构建前端时将 `VITE_CONTENT_ORIGIN` 设为浏览器能访问的内容源，与业务页面使用不同源。留空 `web.content_listen` 可关闭预览监听。
+在 Web 配置中设置 `server.content_listen: 127.0.0.1:8082` 并重启，独立监听器仅提供素材和缩略图预览。将公开内容源转发到该监听器，移除 Cookie 和 Authorization 请求头，并为业务页面来源设置 `Access-Control-Allow-Origin`。构建前端时将 `VITE_CONTENT_ORIGIN` 设为浏览器能访问的内容源，与业务页面使用不同源。留空 `server.content_listen` 可关闭预览监听。
 
 代理与 Web 分属不同容器时，可在两者共用的私有网络内监听 `0.0.0.0:8082`。仅对外发布代理端口，预览端口只允许代理访问。
 

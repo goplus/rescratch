@@ -18,7 +18,7 @@ database:
   password_env: RESCRATCH_ARCHIVE_DATABASE_PASSWORD
   # PostgreSQL SSL 模式：disable、allow、prefer、require、verify-ca 或 verify-full。
   ssl_mode: disable
-  # verify-ca 或 verify-full 使用的根证书路径；其他模式留空。
+  # verify-ca 或 verify-full 使用的根证书路径；相对路径以本 YAML 所在目录为基准，其他模式留空。
   ssl_root_cert: ""
   # 建立数据库连接的超时时间。
   connect_timeout: 5s

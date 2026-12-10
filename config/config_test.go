@@ -15,7 +15,11 @@ func TestExampleConfigs(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantArchive := DefaultArchive()
-	wantArchive.Storage.Local.Dir = resolvePath("rescratch-archive.example.yaml", wantArchive.Storage.Local.Dir)
+	wantStorageDir, err := filepath.Abs(wantArchive.Storage.Local.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArchive.Storage.Local.Dir = wantStorageDir
 	if !reflect.DeepEqual(archive, wantArchive) {
 		t.Fatal("archive example and defaults differ")
 	}
@@ -41,7 +45,7 @@ func TestServiceOverridesAndRelativePaths(t *testing.T) {
   host: db.example.test
   port: 5433
   ssl_mode: verify-full
-  ssl_root_cert: /certs/ca.pem
+  ssl_root_cert: certs/archive-ca.pem
   connect_timeout: 750ms
   max_open_conns: 3
   max_idle_conns: 0
@@ -58,17 +62,24 @@ storage:
 	if archive.Database.Host != "db.example.test" || archive.Database.Port != 5433 ||
 		archive.Database.ConnectTimeout != 750*time.Millisecond || archive.Database.MaxIdleConns != 0 ||
 		archive.Database.ConnMaxLifetime != 0 || archive.Database.ConnMaxIdleTime != time.Minute ||
+		archive.Database.SSLRootCert != filepath.Join(dir, "certs", "archive-ca.pem") ||
 		archive.Storage.Local.Dir != filepath.Join(dir, "objects") {
 		t.Fatal("archive overrides or relative storage path were not preserved")
 	}
 
-	webPath := writeConfig(t, dir, "web.yaml", "fixture:\n  path: fixtures/projects.json\n")
+	webPath := writeConfig(t, dir, "web.yaml", `database:
+  ssl_mode: verify-ca
+  ssl_root_cert: certs/web-ca.pem
+fixture:
+  path: fixtures/projects.json
+`)
 	web, err := LoadWeb(webPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if web.Fixture.Path != filepath.Join(dir, "fixtures/projects.json") {
-		t.Fatalf("fixture path = %q", web.Fixture.Path)
+	if web.Fixture.Path != filepath.Join(dir, "fixtures/projects.json") ||
+		web.Database.SSLRootCert != filepath.Join(dir, "certs", "web-ca.pem") {
+		t.Fatalf("web paths = fixture %q, certificate %q", web.Fixture.Path, web.Database.SSLRootCert)
 	}
 
 	syncPath := writeConfig(t, dir, "sync.yaml", `collection:
@@ -78,13 +89,18 @@ storage:
   requests_per_second: 1.5
   max_projects_per_run: 2000
   project_time_budget: 30m
+database:
+  ssl_mode: verify-full
+  ssl_root_cert: certs/sync-ca.pem
+  max_open_conns: 27
 `)
 	sync, err := LoadSync(syncPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sync.Collection.Workers != 4 || sync.Collection.RequestsPerSecond != 1.5 ||
-		sync.Collection.MaxProjectsPerRun != 2000 || sync.Collection.ProjectTimeBudget != 30*time.Minute {
+		sync.Collection.MaxProjectsPerRun != 2000 || sync.Collection.ProjectTimeBudget != 30*time.Minute ||
+		sync.Database.SSLRootCert != filepath.Join(dir, "certs", "sync-ca.pem") {
 		t.Fatal("sync collection overrides were not preserved")
 	}
 }
@@ -94,21 +110,23 @@ func TestServiceSchemasAreStrict(t *testing.T) {
 		name, input, want string
 		load              func(string) error
 	}{
-		{"archive rejects Web", "web: {}", "invalid YAML", loadArchiveError},
-		{"web rejects storage", "storage: {driver: local}", "invalid YAML", loadWebError},
-		{"sync rejects archive auth", "auth: {publisher_token_env: SECRET}", "invalid YAML", loadSyncError},
+		{"archive rejects Web", "web: {}", "line 1: unknown field web", loadArchiveError},
+		{"web rejects storage", "storage: {driver: local}", "line 1: unknown field storage", loadWebError},
+		{"sync rejects archive auth", "auth: {publisher_token_env: SECRET}", "unknown field publisher_token_env", loadSyncError},
 		{"empty", "", "must not be empty", loadWebError},
 		{"null document", "null", "must be a mapping", loadWebError},
-		{"unknown field", "database: {porrt: 5432}", "invalid YAML", loadWebError},
-		{"duplicate key", "database: {port: 5432, port: 5433}", "invalid YAML", loadWebError},
+		{"unknown field", "database: {porrt: 5432}", "line 1: unknown field porrt", loadWebError},
+		{"duplicate key", "database: {port: 5432, port: 5433}", "duplicate mapping key", loadWebError},
 		{"multiple documents", "database: {}\n---\ndatabase: {}\n", "exactly one", loadWebError},
 		{"null section", "database: null", "database must not be null", loadWebError},
-		{"inline password", "database: {password: secret-inline}", "invalid YAML", loadWebError},
+		{"inline password", "database: {password: secret-inline}", "unknown field password", loadWebError},
 		{"fractional port", "database: {port: 5432.5}", "must be an integer", loadWebError},
 		{"fractional workers", "collection: {workers: 1.5}", "must be an integer", loadSyncError},
 		{"public archive bind", "server: {listen: '0.0.0.0:8092'}", "loopback", loadArchiveError},
 		{"plain Sync archive", "archive: {url: 'http://127.0.0.1:8092'}", "HTTPS", loadSyncError},
 		{"bad rate", "collection: {requests_per_second: 0}", "finite and positive", loadSyncError},
+		{"NaN rate", "collection: {requests_per_second: .nan}", "finite and positive", loadSyncError},
+		{"undersized Sync pool", "database: {max_open_conns: 19}", "at least 20", loadSyncError},
 		{"cross-service token", "auth: {reader_token_env: ''}", "must not be empty", loadSyncError},
 	}
 	for _, tc := range tests {
@@ -185,9 +203,15 @@ func TestListenPortZero(t *testing.T) {
 	}
 
 	web := DefaultWeb()
+	web.Server.Listen = "127.0.0.1:0"
+	web.Server.ContentListen = "localhost:0"
 	web.Archive.URL = "http://127.0.0.1:0"
 	if err := web.Validate(); err == nil || !strings.Contains(err.Error(), "archive.url port") {
 		t.Fatalf("archive endpoint port zero: %v", err)
+	}
+	web.Archive.URL = "http://127.0.0.1:8092"
+	if err := web.Validate(); err != nil {
+		t.Fatalf("independent dynamic Web listen ports: %v", err)
 	}
 }
 

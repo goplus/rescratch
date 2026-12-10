@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -16,7 +17,7 @@ var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync"}
 
 func main() {
 	flags := flag.NewFlagSet("package", flag.ExitOnError)
-	clean := flags.Bool("clean", false, "remove existing packages, including edited YAML, before rebuilding")
+	clean := flags.Bool("clean", false, "rebuild binaries and restore default YAML while preserving runtime data")
 	flags.Parse(os.Args[1:])
 	if flags.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "unexpected command arguments")
@@ -38,8 +39,7 @@ func findRoot() (string, error) {
 		return "", fmt.Errorf("get working directory: %w", err)
 	}
 	for {
-		module, err := os.ReadFile(filepath.Join(dir, "go.mod"))
-		if err == nil && strings.HasPrefix(string(module), "module github.com/goplus/rescratch\n") {
+		if isRepositoryRoot(dir) {
 			return dir, nil
 		}
 		parent := filepath.Dir(dir)
@@ -54,11 +54,6 @@ func packageServices(root, output string, clean bool, build func(string, string,
 	if err := validateOutput(root, output); err != nil {
 		return err
 	}
-	if clean {
-		if err := os.RemoveAll(output); err != nil {
-			return fmt.Errorf("clean package directory: %w", err)
-		}
-	}
 	for _, name := range services {
 		dir := filepath.Join(output, name)
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -70,7 +65,13 @@ func packageServices(root, output string, clean bool, build func(string, string,
 		}
 		template := filepath.Join(root, "config", name+".example.yaml")
 		configuration := filepath.Join(dir, name+".yaml")
-		if err := copyIfAbsent(template, configuration); err != nil {
+		var err error
+		if clean {
+			err = copyReplacing(template, configuration)
+		} else {
+			err = copyIfAbsent(template, configuration)
+		}
+		if err != nil {
 			return fmt.Errorf("package %s configuration: %w", name, err)
 		}
 	}
@@ -89,43 +90,56 @@ func validateOutput(root, output string) error {
 	if output != filepath.Join(root, "_package") {
 		return errors.New("package output must be the repository _package directory")
 	}
-	module, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil || !strings.HasPrefix(string(module), "module github.com/goplus/rescratch\n") {
+	if !isRepositoryRoot(root) {
 		return errors.New("package output is not inside a rescratch repository")
 	}
 	return nil
 }
 
+func isRepositoryRoot(root string) bool {
+	module, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	return err == nil && modulePath(module) == "github.com/goplus/rescratch"
+}
+
+func modulePath(goMod []byte) string {
+	for _, line := range strings.Split(string(goMod), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "module" {
+			continue
+		}
+		if path, err := strconv.Unquote(fields[1]); err == nil {
+			return path
+		}
+		return fields[1]
+	}
+	return ""
+}
+
 func buildService(root, name, target string) error {
-	temporary := target + ".tmp"
-	_ = os.Remove(temporary)
+	temp, err := os.CreateTemp(filepath.Dir(target), "."+name+"-*")
+	if err != nil {
+		return fmt.Errorf("prepare %s binary: %w", name, err)
+	}
+	temporary := temp.Name()
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(temporary)
+		return fmt.Errorf("prepare %s binary: %w", name, err)
+	}
+	defer os.Remove(temporary)
 	command := exec.Command("go", "build", "-trimpath", "-o", temporary, "./cmd/"+name)
 	command.Dir = root
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 	if err := command.Run(); err != nil {
-		_ = os.Remove(temporary)
 		return fmt.Errorf("build %s: %w", name, err)
 	}
-	if err := os.Rename(temporary, target); err != nil {
-		if removeErr := os.Remove(target); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			_ = os.Remove(temporary)
-			return fmt.Errorf("replace %s binary: %w", name, removeErr)
-		}
-		if err = os.Rename(temporary, target); err != nil {
-			_ = os.Remove(temporary)
-			return fmt.Errorf("install %s binary: %w", name, err)
-		}
+	if err := replaceFile(temporary, target, os.Rename); err != nil {
+		return fmt.Errorf("install %s binary: %w", name, err)
 	}
 	return nil
 }
 
 func copyIfAbsent(source, target string) error {
-	input, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer input.Close()
 	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if errors.Is(err, os.ErrExist) {
 		return nil
@@ -134,18 +148,90 @@ func copyIfAbsent(source, target string) error {
 		return err
 	}
 	ok := false
+	closed := false
 	defer func() {
-		_ = output.Close()
+		if !closed {
+			_ = output.Close()
+		}
 		if !ok {
 			_ = os.Remove(target)
 		}
 	}()
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
 	if _, err := io.Copy(output, input); err != nil {
 		return err
 	}
-	if err := output.Close(); err != nil {
+	err = output.Close()
+	closed = true
+	if err != nil {
 		return err
 	}
 	ok = true
+	return nil
+}
+
+func copyReplacing(source, target string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	temporary, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+"-*")
+	if err != nil {
+		return err
+	}
+	temporaryName := temporary.Name()
+	defer os.Remove(temporaryName)
+	if err := temporary.Chmod(0644); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := io.Copy(temporary, input); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	return replaceFile(temporaryName, target, os.Rename)
+}
+
+func replaceFile(source, target string, rename func(string, string) error) error {
+	firstErr := rename(source, target)
+	if firstErr == nil {
+		return nil
+	}
+	if _, err := os.Stat(target); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return firstErr
+		}
+		return errors.Join(firstErr, fmt.Errorf("inspect existing target: %w", err))
+	}
+	backupFile, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".backup-*")
+	if err != nil {
+		return errors.Join(firstErr, fmt.Errorf("prepare backup: %w", err))
+	}
+	backup := backupFile.Name()
+	if closeErr := backupFile.Close(); closeErr != nil {
+		_ = os.Remove(backup)
+		return errors.Join(firstErr, fmt.Errorf("prepare backup: %w", closeErr))
+	}
+	if err := os.Remove(backup); err != nil {
+		return errors.Join(firstErr, fmt.Errorf("prepare backup: %w", err))
+	}
+	defer os.Remove(backup)
+	if err := rename(target, backup); err != nil {
+		return errors.Join(firstErr, fmt.Errorf("back up existing target: %w", err))
+	}
+	if err := rename(source, target); err != nil {
+		if restoreErr := rename(backup, target); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restore existing target: %w", restoreErr))
+		}
+		return err
+	}
 	return nil
 }

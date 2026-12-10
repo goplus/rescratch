@@ -1,7 +1,9 @@
 -- 采集速率与容量报表（sync 账号执行）。只读。
 --
 -- 用法：
---   psql "$RESCRATCH_SYNC_DATABASE_URL" -v run_id=<uuid> -f scripts/rate-report.sql
+--   按 rescratch-sync.yaml 的 database 字段设置 PGHOST、PGPORT、PGDATABASE、PGUSER；
+--   将 database.password_env 指定变量的值传给 PGPASSWORD，再执行：
+--   psql -X -v run_id=<uuid> -f scripts/rate-report.sql
 --
 -- 输出五段：概览、分接口、逐秒（补零）、阶段统计（加权）、限速等待与尝试次数。
 -- 归档上传字节需要 mirror 权限，sync 账号没有，见 scripts/archive-upload-report.sql。

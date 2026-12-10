@@ -17,7 +17,7 @@ func NewHandler(service projectService, objects objectService, token, importToke
 }
 
 func NewHandlerWithReader(service projectService, objects objectService, token, importToken, readToken string, repos []string) (http.Handler, error) {
-	if err := validateToken("archive.publisher_token_env", token); err != nil {
+	if err := validateToken("auth.publisher_token_env", token); err != nil {
 		return nil, err
 	}
 	if err := validateRepositories(repos); err != nil {
@@ -29,7 +29,7 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 		if token == importToken {
 			return nil, fmt.Errorf("%w: publisher tokens must differ", archive.ErrInvalidArgument)
 		}
-		if err := validateToken("archive.importer_token_env", importToken); err != nil {
+		if err := validateToken("auth.importer_token_env", importToken); err != nil {
 			return nil, err
 		}
 		credentials[importer] = importToken
@@ -38,7 +38,7 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 		if readToken == token || readToken == importToken {
 			return nil, fmt.Errorf("%w: reader and publisher tokens must differ", archive.ErrInvalidArgument)
 		}
-		if err := validateToken("archive.reader_token_env", readToken); err != nil {
+		if err := validateToken("auth.reader_token_env", readToken); err != nil {
 			return nil, err
 		}
 		credentials["reader"] = readToken
@@ -87,7 +87,7 @@ func NewStorageHandler(objects objectService, token string, repositories []strin
 	if err := validateRepositories(repositories); err != nil {
 		return nil, err
 	}
-	if err := validateToken("archive.publisher_token_env", token); err != nil {
+	if err := validateToken("auth.publisher_token_env", token); err != nil {
 		return nil, err
 	}
 	if len(repositories) == 0 {

@@ -18,11 +18,11 @@ database:
   password_env: RESCRATCH_SYNC_DATABASE_PASSWORD
   # PostgreSQL SSL 模式：disable、allow、prefer、require、verify-ca 或 verify-full。
   ssl_mode: disable
-  # verify-ca 或 verify-full 使用的根证书路径；其他模式留空。
+  # verify-ca 或 verify-full 使用的根证书路径；相对路径以本 YAML 所在目录为基准，其他模式留空。
   ssl_root_cert: ""
   # 建立数据库连接的超时时间。
   connect_timeout: 5s
-  # 默认并发需要为作品、元数据、素材 Worker 和管理请求保留连接。
+  # 至少为 workers + metadata_workers + asset_workers + 8。
   max_open_conns: 20
   # 连接池保留的最大空闲连接数。
   max_idle_conns: 5
