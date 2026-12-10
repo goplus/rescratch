@@ -58,6 +58,56 @@ func TestSubmitResponse(t *testing.T) {
 	}
 }
 
+func TestGetRunResponse(t *testing.T) {
+	id := uuid.New()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != RunPath(id) || r.Header.Get("Authorization") != "Bearer scheduler" {
+			t.Errorf("unexpected run query: %s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(CollectionRunSummaryResponse{
+			RunID: id.String(), Status: "succeeded", ConfiguredProjectCount: 3, CompleteCount: 2, InaccessibleCount: 1,
+		})
+	}))
+	defer s.Close()
+	run, err := GetRun(t.Context(), s.Client(), s.URL, "scheduler", id)
+	if err != nil || run.RunID != id.String() || run.Status != "succeeded" || run.ConfiguredProjectCount != 3 || run.CompleteCount != 2 || run.InaccessibleCount != 1 {
+		t.Fatalf("unexpected run response: %+v, %v", run, err)
+	}
+}
+
+func TestGetRunRejectsInvalidResponses(t *testing.T) {
+	id := uuid.New()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		code   string
+	}{
+		{"service error", http.StatusServiceUnavailable, `{"code":"SYNC_UNAVAILABLE","requestId":"query-1"}`, "SYNC_UNAVAILABLE"},
+		{"different run", http.StatusOK, `{"runId":"` + uuid.NewString() + `","status":"succeeded","configuredProjectCount":1}`, "different runId"},
+		{"malformed body", http.StatusOK, `{"runId":`, "unexpected EOF"},
+		{"trailing body", http.StatusOK, `{"runId":"` + id.String() + `","status":"succeeded","configuredProjectCount":1}{}`, "invalid Sync response body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer s.Close()
+			_, err := GetRun(t.Context(), s.Client(), s.URL, "scheduler", id)
+			if err == nil || !strings.Contains(err.Error(), tc.code) {
+				t.Fatalf("GetRun error = %v, want %q", err, tc.code)
+			}
+		})
+	}
+	if _, err := GetRun(t.Context(), nil, "http://127.0.0.1:1", "", id); err == nil || !strings.Contains(err.Error(), "missing scheduler") {
+		t.Fatalf("missing client error = %v", err)
+	}
+	if _, err := GetRun(t.Context(), http.DefaultClient, "http://remote.invalid", "scheduler", id); err == nil || !strings.Contains(err.Error(), "private service") {
+		t.Fatalf("invalid service URL error = %v", err)
+	}
+}
+
 func TestSubmitRejectsRedirect(t *testing.T) {
 	destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("client followed a redirect with a private scheduler request")

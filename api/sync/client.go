@@ -38,6 +38,18 @@ func Submit(ctx context.Context, client *http.Client, baseURL, token string, req
 	return run, nil
 }
 
+// GetRun 读取 Sync 轮次详情，供调度端判断批次状态和逐项结果计数。
+func GetRun(ctx context.Context, client *http.Client, baseURL, token string, id uuid.UUID) (CollectionRunSummaryResponse, error) {
+	var run CollectionRunSummaryResponse
+	if err := get(ctx, client, baseURL, token, RunPath(id), &run); err != nil {
+		return CollectionRunSummaryResponse{}, err
+	}
+	if run.RunID != id.String() {
+		return CollectionRunSummaryResponse{}, errors.New("Sync response contains a different runId")
+	}
+	return run, nil
+}
+
 type HTTPError struct {
 	Status    int
 	Code      string
@@ -83,6 +95,40 @@ func post(ctx context.Context, client *http.Client, baseURL, token, path string,
 	}
 	if dec.Decode(new(any)) != io.EOF {
 		return errors.New("invalid Sync acknowledgement body")
+	}
+	return nil
+}
+
+func get(ctx context.Context, client *http.Client, baseURL, token, path string, result any) error {
+	if _, err := ServiceURL(baseURL); err != nil {
+		return err
+	}
+	if client == nil || token == "" {
+		return errors.New("missing scheduler client or token")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	private := *client
+	private.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := private.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		var failure ErrorResponse
+		_ = dec.Decode(&failure)
+		return &HTTPError{Status: resp.StatusCode, Code: failure.Code, RequestID: failure.RequestID}
+	}
+	if err := dec.Decode(result); err != nil {
+		return err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return errors.New("invalid Sync response body")
 	}
 	return nil
 }

@@ -21,3 +21,8 @@ type Run struct {
 	ProjectCount int       `json:"projectCount"`
 	ResultsPath  string    `json:"resultsPath"`
 }
+
+// RunPath 返回指定 Sync 轮次的详情路径。
+func RunPath(id uuid.UUID) string {
+	return RunsPath + "/" + id.String()
+}

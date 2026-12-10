@@ -32,6 +32,16 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 
 默认使用 `config/m1-project-ids.txt` 并核对同目录的 SHA-256 清单和 1,000 条记录。小样本可用 `-ids testdata/project-ids.txt` 或其他每行一个正整数的文件，`-sha256-file` 可指定预期摘要。Schedule 在读清单前向 Sync 登记提交，登记失败时退出。首次成功后输出轮次编号和结果路径。超时重试用原请求编号和原清单，发起新一轮用新编号。
 
+基础区间模式只需要提供闭区间两端：
+
+```sh
+go run ./cmd/rescratch-schedule -start-id 10000 -end-id 200000
+```
+
+CLI 固定按每批 1,000 个连续 ID 顺序提交，最后一批直接提交剩余 ID，因此 Sync 必须以 `-max-projects >= 1000` 启动。它等待当前 Sync 轮次进入终态后再提交下一批。`partial` 和 `inaccessible` 是有效终态，会记录计数并继续；轮次为 `failed/cancelled` 或轮次详情的 `failedCount` 大于零时停止后续批次。
+
+每次 CLI 执行自动生成 execution UUID，并用于该次执行的全部批次请求 ID；重新执行同一区间会创建新一组轮次，可以重试已失败的批次。需要从失败点继续时，将 `-start-id` 设为失败批次的起始 ID。输出为文本日志。轮次查询从 2 秒开始退避到最多 30 秒，网络错误、429 和 5xx 最多连续重试 5 次，其他 4xx 立即停止。Scratch 的 429、`Retry-After` 和上游降速仍由 Sync 负责，Scheduler 不修改采集速率。
+
 ## 请求与返回
 
 请求使用 `Authorization: Bearer <token>`。令牌确定提交方身份。调度令牌可以读写任务，只读令牌只允许查询。

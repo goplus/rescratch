@@ -27,11 +27,48 @@ func main() {
 	file := flag.String("ids", defaultIDs, "one project ID per line")
 	checksum := flag.String("sha256-file", "", "expected SHA-256 file; the bundled list is checked by default")
 	requestID := flag.String("request-id", "", "stable request ID for this submission and its retries")
+	startID := flag.String("start-id", "", "inclusive first project ID for range mode")
+	endID := flag.String("end-id", "", "inclusive last project ID for range mode")
 	flag.Parse()
+	if *startID != "" || *endID != "" {
+		if *startID == "" || *endID == "" {
+			fmt.Fprintln(os.Stderr, "start-id and end-id must be provided together")
+			os.Exit(1)
+		}
+		if anyFlagSet(flag.CommandLine, "ids", "sha256-file", "request-id") {
+			fmt.Fprintln(os.Stderr, "range mode cannot be combined with ids, sha256-file, or request-id")
+			os.Exit(1)
+		}
+		start, end, err := parseRange(*startID, *endID)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		token := os.Getenv("RESCRATCH_SCHEDULE_TOKEN")
+		if err := runRange(ctx, &http.Client{Timeout: 30 * time.Second}, *url, token, start, end, rangePollPeriod, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := schedule(*url, *file, *checksum, *requestID); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func anyFlagSet(flags *flag.FlagSet, names ...string) bool {
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		wanted[name] = true
+	}
+	found := false
+	flags.Visit(func(f *flag.Flag) {
+		found = found || wanted[f.Name]
+	})
+	return found
 }
 
 func schedule(url, file, checksum, requestID string) (scheduleErr error) {
@@ -103,6 +140,9 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 	if _, err = api.RecordSubmission(ctx, client, url, token, api.SubmissionUpdate{
 		Action: api.SubmissionSend, ClientRequestID: requestID, Attempt: attempt,
 	}); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if !errors.Is(err, context.Canceled) {
 			outcome.ErrorCode = "SUBMISSION_PREPARE_FAILED"
 		}
@@ -112,16 +152,7 @@ func schedule(url, file, checksum, requestID string) (scheduleErr error) {
 		ClientRequestID: requestID, Source: "fixed-list", ProjectIDs: ids, ConfigSHA256: digest,
 	})
 	if err != nil {
-		outcome.Status, outcome.ErrorCode = api.SubmissionUnknown, "SYNC_OUTCOME_UNCONFIRMED"
-		var rejection *api.HTTPError
-		if errors.As(err, &rejection) {
-			switch rejection.Code {
-			case "INVALID_ARGUMENT", "UNAUTHENTICATED", "PERMISSION_DENIED", "REQUEST_MISMATCH", "RUN_ACTIVE", "UNSUPPORTED_MEDIA_TYPE":
-				if rejection.Status >= 400 && rejection.Status < 500 {
-					outcome.Status, outcome.ErrorCode = api.SubmissionFailed, rejection.Code
-				}
-			}
-		}
+		outcome.Status, outcome.ErrorCode = submissionFailure(err)
 		return err
 	}
 	outcome.Status, outcome.RunID, outcome.ErrorCode = api.SubmissionAccepted, &run.RunID, ""
