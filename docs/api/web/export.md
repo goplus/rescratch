@@ -27,7 +27,7 @@ curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaa
 curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaaaaa/export?allowIncomplete=true' --output partial.zip
 ```
 
-示例仅展示调用形式，不表示样例服务中有对应归档。现有 `web.fixture` 没有 ExportReader，合法导出请求返回 503。
+示例仅展示调用形式，不表示样例服务中有对应归档。现有 `fixture.path` 模式没有 ExportReader，合法导出请求返回 503。
 
 | 条件 | HTTP / code | 行为 |
 | --- | --- | --- |

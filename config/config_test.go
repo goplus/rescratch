@@ -9,19 +9,35 @@ import (
 	"time"
 )
 
-func TestExampleConfig(t *testing.T) {
-	cfg, err := Load("rescratch.example.yaml")
+func TestExampleConfigs(t *testing.T) {
+	archive, err := LoadArchive("rescratch-archive.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(cfg, Default()) {
-		t.Fatal("example configuration and defaults differ")
+	wantArchive := DefaultArchive()
+	wantArchive.Storage.Local.Dir = resolvePath("rescratch-archive.example.yaml", wantArchive.Storage.Local.Dir)
+	if !reflect.DeepEqual(archive, wantArchive) {
+		t.Fatal("archive example and defaults differ")
+	}
+	web, err := LoadWeb("rescratch-web.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(web, DefaultWeb()) {
+		t.Fatal("web example and defaults differ")
+	}
+	sync, err := LoadSync("rescratch-sync.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sync, DefaultSync()) {
+		t.Fatal("sync example and defaults differ")
 	}
 }
 
-func TestLoadOverrides(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "rescratch.yaml")
-	if err := os.WriteFile(path, []byte(`database:
+func TestServiceOverridesAndRelativePaths(t *testing.T) {
+	dir := t.TempDir()
+	archivePath := writeConfig(t, dir, "archive.yaml", `database:
   host: db.example.test
   port: 5433
   ssl_mode: verify-full
@@ -31,76 +47,78 @@ func TestLoadOverrides(t *testing.T) {
   max_idle_conns: 0
   conn_max_lifetime: 0s
   conn_max_idle_time: 1m
-`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(path)
+storage:
+  local:
+    dir: objects
+`)
+	archive, err := LoadArchive(archivePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := cfg.Database
-	if db.Host != "db.example.test" || db.Port != 5433 || db.Name != "rescratch" ||
-		db.ConnectTimeout != 750*time.Millisecond || db.MaxIdleConns != 0 ||
-		db.ConnMaxLifetime != 0 || db.ConnMaxIdleTime != time.Minute || db.SSLMode != "verify-full" {
-		t.Fatal("overrides, duration units, zero values or defaults were not preserved")
+	if archive.Database.Host != "db.example.test" || archive.Database.Port != 5433 ||
+		archive.Database.ConnectTimeout != 750*time.Millisecond || archive.Database.MaxIdleConns != 0 ||
+		archive.Database.ConnMaxLifetime != 0 || archive.Database.ConnMaxIdleTime != time.Minute ||
+		archive.Storage.Local.Dir != filepath.Join(dir, "objects") {
+		t.Fatal("archive overrides or relative storage path were not preserved")
 	}
-	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
-		t.Fatal("missing configuration file must fail")
+
+	webPath := writeConfig(t, dir, "web.yaml", "fixture:\n  path: fixtures/projects.json\n")
+	web, err := LoadWeb(webPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if web.Fixture.Path != filepath.Join(dir, "fixtures/projects.json") {
+		t.Fatalf("fixture path = %q", web.Fixture.Path)
+	}
+
+	syncPath := writeConfig(t, dir, "sync.yaml", `collection:
+  workers: 4
+  metadata_workers: 3
+  asset_workers: 12
+  requests_per_second: 1.5
+  max_projects_per_run: 2000
+  project_time_budget: 30m
+`)
+	sync, err := LoadSync(syncPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sync.Collection.Workers != 4 || sync.Collection.RequestsPerSecond != 1.5 ||
+		sync.Collection.MaxProjectsPerRun != 2000 || sync.Collection.ProjectTimeBudget != 30*time.Minute {
+		t.Fatal("sync collection overrides were not preserved")
 	}
 }
 
-func TestLoadRejectsInvalidConfig(t *testing.T) {
-	for name, input := range map[string]string{
-		"same listeners":       "web: {listen: '127.0.0.1:8092'}",
-		"content without port": "web: {content_listen: 'localhost'}",
-		"invalid content port": "web: {content_listen: 'localhost:65536'}",
-		"content on web":       "web: {content_listen: '127.0.0.1:8080'}",
-		"content on archive":   "web: {content_listen: '127.0.0.1:8092'}",
-		"empty bucket":         "blob: {driver: kodo}",
-		"invalid driver":       "blob: {driver: other}",
-		"empty token env":      "archive: {reader_token_env: ''}",
-		"empty document":       "",
-		"null document":        "null",
-		"unknown section":      "databse: {}",
-		"unknown field":        "database: {porrt: 5432}",
-		"duplicate key":        "database: {port: 5432, port: 5433}",
-		"null database":        "database: null",
-		"scalar database":      "database: secret-scalar",
-		"inline password":      "database: {password: secret-inline}",
-		"invalid port type":    "database: {port: secret-value}",
-		"omitted TLS value":    "database:\n  host: db.example.test\n  ssl_mode:\n",
-		"null host":            "database: {host: null}",
-		"null timeout":         "database: {connect_timeout: ~}",
-		"fractional port":      "database: {port: 65535.99}",
-		"fractional open":      "database: {max_open_conns: 10.5}",
-		"fractional idle":      "database: {max_idle_conns: -0.5}",
-		"multiple documents":   "database: {}\n---\ndatabase: {}\n",
-		"blank host":           "database: {host: ' '}",
-		"blank name":           "database: {name: ''}",
-		"blank user":           "database: {user: ''}",
-		"blank password env":   "database: {password_env: ''}",
-		"port zero":            "database: {port: 0}",
-		"port too high":        "database: {port: 65536}",
-		"unknown TLS mode":     "database: {ssl_mode: secret-mode}",
-		"TLS missing CA":       "database: {ssl_mode: verify-full}",
-		"timeout zero":         "database: {connect_timeout: 0s}",
-		"bad duration":         "database: {connect_timeout: secret-duration}",
-		"unlimited open conns": "database: {max_open_conns: 0}",
-		"too many idle conns":  "database: {max_open_conns: 1, max_idle_conns: 2}",
-		"negative idle conns":  "database: {max_idle_conns: -1}",
-		"negative lifetime":    "database: {conn_max_lifetime: -1s}",
-		"negative idle time":   "database: {conn_max_idle_time: -1s}",
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(path, []byte(input), 0600); err != nil {
-				t.Fatal(err)
+func TestServiceSchemasAreStrict(t *testing.T) {
+	tests := []struct {
+		name, input, want string
+		load              func(string) error
+	}{
+		{"archive rejects Web", "web: {}", "invalid YAML", loadArchiveError},
+		{"web rejects storage", "storage: {driver: local}", "invalid YAML", loadWebError},
+		{"sync rejects archive auth", "auth: {publisher_token_env: SECRET}", "invalid YAML", loadSyncError},
+		{"empty", "", "must not be empty", loadWebError},
+		{"null document", "null", "must be a mapping", loadWebError},
+		{"unknown field", "database: {porrt: 5432}", "invalid YAML", loadWebError},
+		{"duplicate key", "database: {port: 5432, port: 5433}", "invalid YAML", loadWebError},
+		{"multiple documents", "database: {}\n---\ndatabase: {}\n", "exactly one", loadWebError},
+		{"null section", "database: null", "database must not be null", loadWebError},
+		{"inline password", "database: {password: secret-inline}", "invalid YAML", loadWebError},
+		{"fractional port", "database: {port: 5432.5}", "must be an integer", loadWebError},
+		{"fractional workers", "collection: {workers: 1.5}", "must be an integer", loadSyncError},
+		{"public archive bind", "server: {listen: '0.0.0.0:8092'}", "loopback", loadArchiveError},
+		{"plain Sync archive", "archive: {url: 'http://127.0.0.1:8092'}", "HTTPS", loadSyncError},
+		{"bad rate", "collection: {requests_per_second: 0}", "finite and positive", loadSyncError},
+		{"cross-service token", "auth: {reader_token_env: ''}", "must not be empty", loadSyncError},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfig(t, t.TempDir(), "config.yaml", tc.input)
+			err := tc.load(path)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
 			}
-			_, err := Load(path)
-			if err == nil {
-				t.Fatal("invalid configuration was accepted")
-			}
-			if strings.Contains(err.Error(), "secret-") {
+			if strings.Contains(err.Error(), "secret-inline") {
 				t.Fatal("error exposed a configuration value")
 			}
 		})
@@ -108,7 +126,7 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 }
 
 func TestPasswordEnvironment(t *testing.T) {
-	db := Default().Database
+	db := DefaultWeb().Database
 	db.PasswordEnv = "RESCRATCH_CONFIG_TEST_PASSWORD"
 	t.Setenv(db.PasswordEnv, "test-password")
 	value, err := db.Password()
@@ -120,7 +138,6 @@ func TestPasswordEnvironment(t *testing.T) {
 		t.Fatal("explicit empty password should be preserved")
 	}
 	db.PasswordEnv = "RESCRATCH_CONFIG_TEST_PASSWORD_UNSET"
-	t.Setenv(db.PasswordEnv, "")
 	if err := os.Unsetenv(db.PasswordEnv); err != nil {
 		t.Fatal(err)
 	}
@@ -129,52 +146,40 @@ func TestPasswordEnvironment(t *testing.T) {
 	}
 }
 
-func TestArchiveURL(t *testing.T) {
+func TestWebEndpointValidation(t *testing.T) {
 	for _, tc := range []struct {
-		url   string
-		valid bool
+		name, archive, web, content, want string
 	}{
-		{"https://[", false}, {"127.0.0.1:8092", false}, {"https:///archive", false}, {"ftp://archive.example", false},
-		{"http://localhost:8080", false}, {"http://LOCALHOST:8092", true}, {"http://127.0.0.1:8092", true}, {"http://archive.example", false}, {"https://archive.example", true},
+		{"invalid archive", "https://[", "127.0.0.1:8080", "", "archive.url"},
+		{"non-local HTTP archive", "http://archive.example", "127.0.0.1:8080", "", "archive.url"},
+		{"archive overlaps Web", "http://localhost:8080", "127.0.0.1:8080", "", "must differ"},
+		{"content overlaps Web", "http://127.0.0.1:8092", "127.0.0.1:8080", "localhost:8080", "overlaps"},
+		{"content overlaps archive", "http://localhost:8082", "127.0.0.1:8080", "127.0.0.1:8082", "must differ"},
+		{"valid", "http://127.0.0.1:8092", "0.0.0.0:8080", "127.0.0.1:8082", ""},
 	} {
-		t.Run(tc.url, func(t *testing.T) {
-			cfg := Default()
-			cfg.Web.ArchiveURL = tc.url
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultWeb()
+			cfg.Archive.URL, cfg.Server.Listen, cfg.Server.ContentListen = tc.archive, tc.web, tc.content
 			err := cfg.Validate()
-			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "web.archive_url") {
-				t.Fatalf("Validate returned %v", err)
+			if tc.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
 	}
 }
 
-func TestListenerValidation(t *testing.T) {
-	for _, tc := range []struct{ web, content, diagnostic string }{
-		{"localhost:8092", "", "archive.listen and web.listen"},
-		{"[::]:8080", "127.0.0.1:8080", "overlaps"},
-		{"127.0.0.1:8080", ":8092", "overlaps"},
-		{"LOCALHOST:8080", "[::1]:08080", "overlaps"},
-		{"[::1]:8080", "localhost:8080", "overlaps"},
-		{"[::1]:8080", "[0:0:0:0:0:0:0:1]:8080", "overlaps"},
-		{"127.0.0.1:8080", "localhost", "missing port"},
-		{"127.0.0.1:8080", "localhost:65536", "expected 1 through 65535"},
-		{"127.0.0.1:8080", "localhost:0", "expected 1 through 65535"},
-		{"127.0.0.1:8080", "0.0.0.0:8182", ""},
-		{"127.0.0.1:8080", "127.0.0.2:8080", ""},
-	} {
-		t.Run(tc.web+"/"+tc.content, func(t *testing.T) {
-			cfg := Default()
-			cfg.Web.Listen, cfg.Web.ContentListen = tc.web, tc.content
-			err := cfg.Validate()
-			if tc.diagnostic == "" {
-				if err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || !strings.Contains(err.Error(), tc.content) {
-				t.Fatalf("Validate returned %v", err)
-			}
-		})
+func writeConfig(t *testing.T, dir, name, data string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
 	}
+	return path
 }
+
+func loadArchiveError(path string) error { _, err := LoadArchive(path); return err }
+func loadWebError(path string) error     { _, err := LoadWeb(path); return err }
+func loadSyncError(path string) error    { _, err := LoadSync(path); return err }

@@ -1,0 +1,39 @@
+# rescratch-archive 的完整配置。打包时复制为 rescratch-archive.yaml。
+server:
+  # 私有归档接口只监听回环地址，由部署网关按需提供 HTTPS。
+  listen: 127.0.0.1:8092
+
+database:
+  host: localhost
+  port: 5432
+  name: rescratch
+  user: rescratch_git
+  # 这里填写环境变量名称，不填写密码。
+  password_env: RESCRATCH_ARCHIVE_DATABASE_PASSWORD
+  ssl_mode: disable
+  ssl_root_cert: ""
+  connect_timeout: 5s
+  max_open_conns: 10
+  max_idle_conns: 5
+  conn_max_lifetime: 30m
+  conn_max_idle_time: 5m
+
+auth:
+  publisher_token_env: RESCRATCH_STORAGE_TOKEN
+  reader_token_env: RESCRATCH_READ_TOKEN
+  importer_token_env: RESCRATCH_IMPORT_TOKEN
+
+# 普通仓库需要显式列出；编号作品仓库由归档协议授权。
+repositories: []
+
+storage:
+  driver: local
+  local:
+    # 相对路径以本 YAML 所在目录为基准。
+    dir: data/objects
+  kodo:
+    bucket: ""
+    region: ""
+    prefix: ""
+    access_key_env: QINIU_ACCESS_KEY
+    secret_key_env: QINIU_SECRET_KEY

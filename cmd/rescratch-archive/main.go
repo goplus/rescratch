@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
@@ -32,7 +33,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	cfg, err := server.Config("rescratch-archive", args)
+	cfg, err := server.Config("rescratch-archive", args, config.LoadArchive)
 	if err != nil {
 		return err
 	}
@@ -43,10 +44,14 @@ func run(ctx context.Context, args []string) error {
 	defer db.Close()
 	snapshots := storage.NewSnapshots(db)
 	var backend archive.Backend
-	if cfg.Blob.Driver == "local" {
-		backend, err = blob.OpenLocal(cfg.Blob.Dir)
+	if cfg.Storage.Driver == "local" {
+		backend, err = blob.OpenLocal(cfg.Storage.Local.Dir)
 	} else {
-		backend, err = blob.OpenKodo(blob.KodoConfig{Bucket: cfg.Blob.Bucket, Region: cfg.Blob.Region, Prefix: cfg.Blob.Prefix}, os.Getenv("QINIU_ACCESS_KEY"), os.Getenv("QINIU_SECRET_KEY"))
+		backend, err = blob.OpenKodo(blob.KodoConfig{
+			Bucket: cfg.Storage.Kodo.Bucket,
+			Region: cfg.Storage.Kodo.Region,
+			Prefix: cfg.Storage.Kodo.Prefix,
+		}, os.Getenv(cfg.Storage.Kodo.AccessKeyEnv), os.Getenv(cfg.Storage.Kodo.SecretKeyEnv))
 	}
 	if err != nil {
 		return fmt.Errorf("open archive storage: %w", err)
@@ -54,9 +59,9 @@ func run(ctx context.Context, args []string) error {
 	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
 	handler, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects,
-		os.Getenv(cfg.Archive.PublisherTokenEnv), os.Getenv(cfg.Archive.ImporterTokenEnv), os.Getenv(cfg.Archive.ReaderTokenEnv), cfg.Archive.Repositories)
+		os.Getenv(cfg.Auth.PublisherTokenEnv), os.Getenv(cfg.Auth.ImporterTokenEnv), os.Getenv(cfg.Auth.ReaderTokenEnv), cfg.Repositories)
 	if err != nil {
 		return err
 	}
-	return server.Serve(ctx, "archive", cfg.Archive.Listen, handler)
+	return server.Serve(ctx, "archive", cfg.Server.Listen, handler)
 }

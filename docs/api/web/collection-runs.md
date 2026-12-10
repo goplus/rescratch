@@ -269,4 +269,4 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 | 500 | `INTERNAL_ERROR` | 授权器或运行查询返回未归类错误，响应不含原始错误信息 |
 | 503 | SERVICE_UNAVAILABLE | 查询读取器未装配、已确认的查询或认证依赖故障、请求超时 |
 
-Web 通过 `web.sync_url` 配置 Sync 地址，以 `RESCRATCH_SYNC_READ_TOKEN` 查询轮次和跨轮次结果。管理 API 客户端使用 `RESCRATCH_ADMIN_TOKEN`。Sync 停机时，依赖 Sync 的轮次、结果和统计查询返回 503。最近收录仍从 Web 的只读数据库查询。
+Web 通过 `sync.url` 配置 Sync 地址，以 `sync.reader_token_env` 指定的环境变量查询轮次和跨轮次结果。管理 API 客户端使用 `admin.token_env` 指定的环境变量。Sync 停机时，依赖 Sync 的轮次、结果和统计查询返回 503。最近收录仍从 Web 的只读数据库查询。

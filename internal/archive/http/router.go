@@ -77,7 +77,7 @@ func validateToken(field, token string) error {
 func validateRepositories(repositories []string) error {
 	for _, repoID := range repositories {
 		if !archive.ValidIdentifier(repoID) {
-			return fmt.Errorf("%w: invalid repository ID %q in archive.repositories", archive.ErrInvalidArgument, repoID)
+			return fmt.Errorf("%w: invalid repository ID %q in repositories", archive.ErrInvalidArgument, repoID)
 		}
 	}
 	return nil
@@ -91,7 +91,7 @@ func NewStorageHandler(objects objectService, token string, repositories []strin
 		return nil, err
 	}
 	if len(repositories) == 0 {
-		return nil, fmt.Errorf("%w: archive.repositories must list at least one repository ID", archive.ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: repositories must list at least one repository ID", archive.ErrInvalidArgument)
 	}
 	access := NewAccess(map[string]string{"repository": token}, repositories, nil)
 	return NewRepositoryHandler(objects, access), nil

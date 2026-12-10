@@ -85,7 +85,7 @@ func DatabaseConfig(t *testing.T, db *sql.DB) config.Database {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Default().Database
+	cfg := config.DefaultWeb().Database
 	cfg.Host = u.Hostname()
 	if port := u.Port(); port != "" {
 		cfg.Port, err = strconv.Atoi(port)

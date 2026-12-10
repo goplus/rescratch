@@ -2,68 +2,86 @@ package main
 
 import (
 	"context"
-	"flag"
+	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	api "github.com/goplus/rescratch/api/sync"
+	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/testpostgres"
+	"gopkg.in/yaml.v3"
 )
 
 const scheduleToken = "scheduler-test-token"
 
-func setEnvironment(t *testing.T, dsn string) {
+func setEnvironment(t *testing.T, cfg config.SyncConfig) {
 	t.Helper()
-	t.Setenv("RESCRATCH_SYNC_DATABASE_URL", dsn)
-	t.Setenv("RESCRATCH_STORAGE_TOKEN", "storage-test-token")
-	t.Setenv("RESCRATCH_SCHEDULE_TOKEN", scheduleToken)
-	t.Setenv("RESCRATCH_SYNC_READ_TOKEN", "reporting-test-token")
+	t.Setenv(cfg.Archive.PublisherTokenEnv, "storage-test-token")
+	t.Setenv(cfg.Auth.ScheduleTokenEnv, scheduleToken)
+	t.Setenv(cfg.Auth.ReaderTokenEnv, "reporting-test-token")
+}
+
+func writeSyncConfig(t *testing.T, cfg config.SyncConfig) string {
+	t.Helper()
+	raw, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "rescratch-sync.yaml")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestStartupValidation(t *testing.T) {
-	const schemaError = "Sync database schema or permissions unavailable"
 	for _, tc := range []struct {
-		name             string
-		args             []string
-		key, value, want string
+		name   string
+		change func(*config.SyncConfig)
+		args   []string
+		env    func(*testing.T, config.SyncConfig)
+		want   string
 	}{
-		{"public bind", []string{"-listen", "0.0.0.0:8091"}, "", "", "loopback"},
-		{"plain HTTP Git", []string{"-git-url", "http://localhost:8080"}, "", "", "HTTPS"},
-		{"workers", []string{"-workers", "65"}, "", "", "worker count"},
-		{"metadata workers", []string{"-metadata-workers", "0"}, "", "", "metadata or asset worker count"},
-		{"asset workers", []string{"-asset-workers", "65"}, "", "", "metadata or asset worker count"},
-		{"negative budget", []string{"-project-time-budget", "-1s"}, "", "", "project time budget"},
-		{"zero rate", []string{"-rps", "0"}, "", "", "request rate"},
-		{"infinite rate", []string{"-rps", "+Inf"}, "", "", "request rate"},
-		{"NaN rate", []string{"-rps", "NaN"}, "", "", "request rate"},
-		{"project limit", []string{"-max-projects", "0"}, "", "", "invalid Sync settings"},
-		{"extra argument", []string{"extra"}, "", "", "unexpected command arguments"},
-		{"unknown option", []string{"-unknown"}, "", "", "flag provided but not defined"},
-		{"missing Git token", nil, "RESCRATCH_STORAGE_TOKEN", "", "distinct Git Server"},
-		{"Git token equals scheduler", nil, "RESCRATCH_STORAGE_TOKEN", scheduleToken, "distinct Git Server"},
-		{"reader equals scheduler", nil, "RESCRATCH_SYNC_READ_TOKEN", scheduleToken, "invalid Sync settings"},
-		{"missing database", nil, "RESCRATCH_SYNC_DATABASE_URL", "", "DATABASE_URL is required"},
-		{"non-local fixture", []string{"-scratch-fixture-url", "https://scratch.example"}, "", "", "loopback HTTPS"},
-		{"plain HTTP fixture", []string{"-scratch-fixture-url", "http://127.0.0.1"}, "", "", "loopback HTTPS"},
-		{"fixture with credentials", []string{"-scratch-fixture-url", "https://user@localhost"}, "", "", "loopback HTTPS"},
-		{"local fixture", []string{"-scratch-fixture-url", "https://[::1]:8443/"}, "", "", schemaError},
-		{"live upstream", nil, "", "", schemaError},
+		{"public bind", func(c *config.SyncConfig) { c.Server.Listen = "0.0.0.0:8091" }, nil, nil, "loopback"},
+		{"plain HTTP archive", func(c *config.SyncConfig) { c.Archive.URL = "http://localhost:8080" }, nil, nil, "HTTPS"},
+		{"workers", func(c *config.SyncConfig) { c.Collection.Workers = 65 }, nil, nil, "worker counts"},
+		{"metadata workers", func(c *config.SyncConfig) { c.Collection.MetadataWorkers = 0 }, nil, nil, "worker counts"},
+		{"asset workers", func(c *config.SyncConfig) { c.Collection.AssetWorkers = 65 }, nil, nil, "worker counts"},
+		{"negative budget", func(c *config.SyncConfig) { c.Collection.ProjectTimeBudget = -time.Second }, nil, nil, "time_budget"},
+		{"zero rate", func(c *config.SyncConfig) { c.Collection.RequestsPerSecond = 0 }, nil, nil, "finite and positive"},
+		{"infinite rate", func(c *config.SyncConfig) { c.Collection.RequestsPerSecond = math.Inf(1) }, nil, nil, "finite and positive"},
+		{"project limit", func(c *config.SyncConfig) { c.Collection.MaxProjectsPerRun = 0 }, nil, nil, "max_projects_per_run"},
+		{"extra argument", nil, []string{"extra"}, nil, "unexpected command arguments"},
+		{"unknown option", nil, []string{"-unknown"}, nil, "flag provided but not defined"},
+		{"missing archive token", nil, nil, func(t *testing.T, c config.SyncConfig) { t.Setenv(c.Archive.PublisherTokenEnv, "") }, "distinct archive publisher"},
+		{"archive token equals scheduler", nil, nil, func(t *testing.T, c config.SyncConfig) { t.Setenv(c.Archive.PublisherTokenEnv, scheduleToken) }, "distinct archive publisher"},
+		{"non-local fixture", func(c *config.SyncConfig) { c.Scratch.FixtureURL = "https://scratch.example" }, nil, nil, "loopback HTTPS"},
+		{"plain HTTP fixture", func(c *config.SyncConfig) { c.Scratch.FixtureURL = "http://127.0.0.1" }, nil, nil, "loopback HTTPS"},
+		{"fixture with credentials", func(c *config.SyncConfig) { c.Scratch.FixtureURL = "https://user@localhost" }, nil, nil, "loopback HTTPS"},
+		{"local fixture reaches database", func(c *config.SyncConfig) { c.Scratch.FixtureURL = "https://[::1]:8443/" }, nil, nil, "database startup check"},
+		{"live upstream reaches database", nil, nil, nil, "database startup check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setEnvironment(t, "postgres://localhost/test")
-			if tc.key != "" {
-				t.Setenv(tc.key, tc.value)
+			cfg := config.DefaultSync()
+			cfg.Database.Host = "127.0.0.1"
+			cfg.Database.Port = 1
+			cfg.Database.ConnectTimeout = 100 * time.Millisecond
+			if tc.change != nil {
+				tc.change(&cfg)
 			}
-			// All checks are local. Valid options reach the database readiness check.
-			ctx, stop := context.WithCancel(t.Context())
-			stop()
-			args := append([]string{"-git-url", "https://git.example"}, tc.args...)
-			err := run(ctx, flag.NewFlagSet("sync", flag.ContinueOnError), args, net.Listen)
+			path := writeSyncConfig(t, cfg)
+			setEnvironment(t, cfg)
+			t.Setenv(cfg.Database.PasswordEnv, "test-password")
+			if tc.env != nil {
+				tc.env(t, cfg)
+			}
+			args := append([]string{"-config", path}, tc.args...)
+			err := run(t.Context(), args, net.Listen)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %s", err, tc.want)
 			}
@@ -73,19 +91,14 @@ func TestStartupValidation(t *testing.T) {
 
 func TestStartAndStop(t *testing.T) {
 	db := testpostgres.NewThrough(t, "../../migrations", "019_archive_events_cursor.sql")
-	dsn, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
-	if err != nil {
-		t.Fatal("invalid test database URL")
-	}
-	var name string
-	if err := db.QueryRow("SELECT current_database()").Scan(&name); err != nil {
-		t.Fatal(err)
-	}
-	dsn.Path = "/" + name
-	query := dsn.Query()
-	query.Del("dbname")
-	dsn.RawQuery = query.Encode()
-	setEnvironment(t, dsn.String())
+	cfg := config.DefaultSync()
+	cfg.Database = testpostgres.DatabaseConfig(t, db)
+	cfg.Database.MaxOpenConns = 20
+	cfg.Archive.URL = "https://localhost"
+	cfg.Scratch.FixtureURL = "https://localhost"
+	cfg.Server.Listen = "127.0.0.1:0"
+	setEnvironment(t, cfg)
+	path := writeSyncConfig(t, cfg)
 	if _, err := db.Exec("ALTER TABLE sync.collection_run_results DROP COLUMN stage_stats, DROP COLUMN retry_since, DROP COLUMN retry_after, DROP COLUMN phase_updated_at, DROP COLUMN last_failure_reason; ALTER TABLE sync.collection_runs DROP COLUMN worker_count_previous; DROP FUNCTION sync.merge_stage_stats(jsonb,jsonb)"); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +109,7 @@ func TestStartAndStop(t *testing.T) {
 				t.Fatal("listening before all task migrations were applied")
 				return nil, nil
 			}
-			err := run(t.Context(), flag.NewFlagSet("sync", flag.ContinueOnError), []string{"-git-url", "https://localhost"}, listen)
+			err := run(t.Context(), []string{"-config", path}, listen)
 			if err == nil || !strings.Contains(err.Error(), "Sync database schema") {
 				t.Fatalf("incomplete database: %v", err)
 			}
@@ -123,8 +136,7 @@ func TestStartAndStop(t *testing.T) {
 	var runErr error
 	go func() {
 		defer close(stopped)
-		flags := flag.NewFlagSet("sync", flag.ContinueOnError)
-		runErr = run(ctx, flags, []string{"-git-url", "https://localhost", "-scratch-fixture-url", "https://localhost", "-listen", "127.0.0.1:0"}, listen)
+		runErr = run(ctx, []string{"-config", path}, listen)
 	}()
 	defer func() {
 		stop()

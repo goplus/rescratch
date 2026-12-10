@@ -22,7 +22,7 @@ type Worker struct {
 	archive   Archive
 	catalog   Catalog
 	collector Collector
-	// ProjectBudget 是单个作品的时间上限，由启动参数 -project-time-budget 决定。
+	// ProjectBudget 是单个作品的时间上限，由 collection.project_time_budget 决定。
 	ProjectBudget time.Duration
 	// Checkers 与 AssetWorkers 分别是元数据检查和共享素材池的并发数。
 	Checkers     int

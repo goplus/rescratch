@@ -92,7 +92,7 @@ func TestPackageLayout(t *testing.T) {
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres
 	internal/integration/syncarchive internal/integration/webarchive internal/postgres internal/server
 	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http
-	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream`)
+	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream tools/package`)
 	for _, pkg := range strings.Fields(goList(t, "./...")) {
 		if !slices.Contains(allowed, strings.TrimPrefix(pkg, module)) {
 			t.Errorf("unexpected package %s", pkg)

@@ -43,7 +43,7 @@
 
 fixture 是显式离线合成数据；真实查询失败不会自动回退到 fixture。文档成功示例基于 [离线样例](../../testdata/web/projects.json)，不是真实 Scratch 归档。
 
-Web 的 `web.fixture` 提供离线作品列表、详情和健康检查。生产配置启动时校验历史查询、对象读取、文件校验状态及导出依赖。
+Web 的 `fixture.path` 提供离线作品列表、详情和健康检查。生产配置启动时校验历史查询、对象读取、文件校验状态及导出依赖。
 
 fixture 也不提供导出或采集运行假数据：合法导出请求因没有 ExportReader 返回 503；管理请求未认证为 401，有效认证后因没有 AdminReader 返回 503。
 

@@ -63,7 +63,7 @@ func (s Service) drive(ctx context.Context, worker RunWorker) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// 启动参数是持续生效的并发入口：恢复已存在的轮次同样以本次启动的 -workers 为准，
+	// 启动配置是持续生效的并发入口：恢复已存在的轮次同样以本次启动读取的 workers 为准，
 	// 被替换的旧值留在 worker_count_previous 里便于核对。
 	if recorded != s.Workers {
 		if _, err = conn.ExecContext(ctx, `UPDATE sync.collection_runs
