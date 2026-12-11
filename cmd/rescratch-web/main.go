@@ -56,8 +56,9 @@ func run(ctx context.Context, args []string) error {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.MaxIdleConnsPerHost = 32
 		defer transport.CloseIdleConnections()
-		objects := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, Client: &http.Client{Transport: transport}, BaseURL: cfg.Web.ArchiveURL, Token: token}
+		objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Web.ArchiveURL, Token: token}
 		reader.Objects = objects
+		slog.Info("Web upstreams", "archive_url", cfg.Web.ArchiveURL, "sync_url", cfg.Web.SyncURL)
 		if cfg.Web.SyncURL != "" {
 			reports, err := web.NewSyncReports(cfg.Web.SyncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
 			if err != nil {

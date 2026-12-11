@@ -49,10 +49,10 @@ func TestHTTPArchiveContract(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := HTTPArchive{Client: srv.Client(), BaseURL: srv.URL, Token: "test-token", MaxObjectBytes: 100}
-	insecure := a
-	insecure.BaseURL = "http" + srv.URL[len("https"):]
-	if err := insecure.EnsureRepo(t.Context(), "scratch-1"); err == nil || err.Error() != "Storage requires HTTPS" {
-		t.Fatalf("plaintext Storage URL: %v", err)
+	unsupported := a
+	unsupported.BaseURL = "ftp" + srv.URL[len("https"):]
+	if err := unsupported.EnsureRepo(t.Context(), "scratch-1"); err == nil || err.Error() != "Storage requires HTTP or HTTPS" {
+		t.Fatalf("unsupported Storage URL: %v", err)
 	}
 	if err := a.EnsureRepo(t.Context(), "scratch-1"); err != nil {
 		t.Fatal(err)

@@ -3,7 +3,7 @@
 -- 用法：
 --   psql "$RESCRATCH_SYNC_DATABASE_URL" -v run_id=<uuid> -f scripts/rate-report.sql
 --
--- 输出五段：概览、分接口、逐秒（补零）、阶段统计（加权）、限速等待与尝试次数。
+-- 输出五段：概览、分接口、逐秒（补零）、阶段统计（含限速等待）、尝试次数。
 -- 归档上传字节需要 mirror 权限，sync 账号没有，见 scripts/archive-upload-report.sql。
 
 \echo '== 1. 概览 =='
@@ -83,29 +83,7 @@ WHERE r.run_id = :'run_id'::uuid
 GROUP BY 1
 ORDER BY 1;
 
-\echo '== 5. 限速等待（waitGate）=='
--- 逐请求记录，可直接算分位数。019 之前的轮次该列为空。
-SELECT count(gate_wait_ms) AS samples,
-       count(*) - count(gate_wait_ms) AS unrecorded,
-       round(avg(gate_wait_ms)) AS avg_ms,
-       round(percentile_disc(0.50) WITHIN GROUP (ORDER BY gate_wait_ms)) AS p50_ms,
-       round(percentile_disc(0.95) WITHIN GROUP (ORDER BY gate_wait_ms)) AS p95_ms,
-       max(gate_wait_ms) AS max_ms
-FROM sync.request_attempts
-WHERE run_id = :'run_id'::uuid;
-
-\echo '== 5b. 限速等待按接口 =='
-SELECT endpoint_kind,
-       count(gate_wait_ms) AS samples,
-       round(avg(gate_wait_ms)) AS avg_ms,
-       round(percentile_disc(0.95) WITHIN GROUP (ORDER BY gate_wait_ms)) AS p95_ms,
-       max(gate_wait_ms) AS max_ms
-FROM sync.request_attempts
-WHERE run_id = :'run_id'::uuid AND gate_wait_ms IS NOT NULL
-GROUP BY 1
-ORDER BY 1;
-
-\echo '== 6. 尝试次数分布 =='
+\echo '== 5. 尝试次数分布 =='
 SELECT attempt_count, count(*) AS projects
 FROM sync.collection_run_results
 WHERE run_id = :'run_id'::uuid

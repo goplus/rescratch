@@ -79,7 +79,7 @@ func TestDirectImportWebUsesObservationCommitAfterRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	role := "web_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT ON ALL TABLES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON mirror.collection_runs,mirror.collection_run_results,mirror.request_attempts,mirror.crawl_state,mirror.pending_source_retries,mirror.sync_commit_plans FROM " + role + "; SET ROLE " + role); err != nil {
+	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT ON ALL TABLES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON ALL TABLES IN SCHEMA sync FROM " + role + "; SET ROLE " + role); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

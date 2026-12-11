@@ -201,7 +201,7 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	db.SetMaxOpenConns(1)
 	role := "archive_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA mirror TO " + role + "; GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON mirror.collection_run_results,mirror.collection_runs,mirror.request_attempts,mirror.crawl_state,mirror.pending_source_retries,mirror.sync_commit_plans FROM " + role + "; SET ROLE " + role); err != nil {
+	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA mirror TO " + role + "; GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON ALL TABLES IN SCHEMA sync FROM " + role + "; SET ROLE " + role); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

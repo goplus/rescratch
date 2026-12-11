@@ -95,7 +95,7 @@ flowchart LR
 
 ### 源码水位与素材校验
 
-采用 #15 的 `THUMBNAIL_UNAVAILABLE` 轮次口径，独立计算文件快照完整性。源码已核验且已写入业务映射时，即使本轮缺件或缩略图失败，也可推进对应的 `verified_modified_at`。源码失败、映射未提交或迟到观察早于当前有效源码观察时保留当前水位。
+采用 #15 的 `THUMBNAIL_UNAVAILABLE` 轮次口径，独立计算文件快照完整性。源码已核验且已成功发布时，即使本轮缺件或缩略图失败，也可更新 archive 已发布源码观察的 `modified`，供下轮复用。源码失败、发布未提交或迟到观察早于当前有效源码观察时，保留当前已发布源码观察。
 
 Scratch 3 造型或声音省略 `md5ext` 时，从 `assetId` 和 `dataFormat` 生成该值。素材必须在拼 URL 或使用文件名之前校验 `md5ext` 完整匹配 `^[a-f0-9]{32}[.][a-z0-9]{1,16}$`，并核验下载字节 MD5。非法引用提交 `failed/INVALID_ASSET_REFERENCE`。网络或 Kodo 故障按故障记，只有已核实的上游缺件才可登记 `partial`。源码已校验并存储，但素材因暂态故障无法确认时，按第 4 节保存可复用的源码引用。 [#10](https://github.com/goplus/rescratch/pull/10) · [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) · [#15](https://github.com/goplus/rescratch/pull/15/files) · [#16 §7](https://github.com/goplus/rescratch/issues/16)
 
@@ -105,7 +105,7 @@ Scratch 3 造型或声音省略 `md5ext` 时，从 `assetId` 和 `dataFormat` �
 
 ### 3.1 私有 Storage HTTP 路由
 
-以下路径相对于 `/internal/v1/repos/{repoId}`。服务间经 HTTPS 调用，使用 `Authorization: Bearer <service-token>`。Storage 校验调用方身份与仓库权限。JSON 使用 lower camelCase，错误响应沿用 #19 的 `code`、`message`、`requestId` 和可选 `details`。对象响应返回原字节，类型为 `application/octet-stream`。Kodo 地址和凭据由 Storage 管理。Web 在 Git Server 内按固定提交读取文件清单和字节。 [#19 §1–2](M1接口文档设计.md)
+以下路径相对于 `/internal/v1/repos/{repoId}`。服务间按显式配置的 HTTP/HTTPS 地址调用，不自动降级。回环默认 HTTP；跨机推荐 HTTPS，由网关或内部 CA 提供证书。使用明文 HTTP 时，部署方须保护内部链路，防止令牌和数据被窃听。使用 `Authorization: Bearer <service-token>`。Storage 校验调用方身份与仓库权限。JSON 使用 lower camelCase，错误响应沿用 #19 的 `code`、`message`、`requestId` 和可选 `details`。对象响应返回原字节，类型为 `application/octet-stream`。Kodo 地址和凭据由 Storage 管理。Web 在 Git Server 内按固定提交读取文件清单和字节。 [#19 §1–2](M1接口文档设计.md)
 
 | 方法与相对路径 | 请求 | 成功响应 |
 | --- | --- | --- |
@@ -244,7 +244,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 ### 素材暂态失败
 
-原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中按项目写入 `pending_source_retries`。已有记录时，仅当本次 `observed_at` 严格晚于已有记录才原子替换。同一时间和更早的观察均保留已有记录。该表以 `project_id` 为主键，保存 `observed_at`、`modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
+原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中按项目写入 `pending_source_retries`。已有记录时，仅当本次 `observed_at` 严格晚于已有记录才原子替换。同一时间和更早的观察均保留已有记录。该表以 `project_id` 为主键，保存 `observed_at`、`modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本保持原值。
 
 下一轮先重新确认公开性。若当前 `modified` 非空、与该记录一致且对象可用，复用原件并只请求缺少的素材。若 `modified` 变化、为空或对象不可用，则重新获取原件。Discover 发现待补件记录时将公开项目交给 Sync 处理。Sync 收到回执后，在采集任务结算事务内，仅当待补记录的 `project_id`、`repo_id`、`modified` 和 `source_sha256` 均与本次成功发布的源码匹配时删除。`modified` 使用 PostgreSQL `IS NOT DISTINCT FROM` 比较。该记录仅供 Sync 恢复，其引用的对象纳入保留范围。
 
@@ -276,9 +276,9 @@ Sync 在下载前从校验过格式的 `md5ext` 提取 MD5，通过 `POST /objec
 
 ### 数据库表调整
 
-| 现有十四张表 | 处理 |
+| 业务表 | 处理 |
 | --- | --- |
-| `collection_runs`、`collection_run_results`、`request_attempts`、`crawl_state` | 复用运行、逐项结果、请求审计和源码水位。 |
+| `collection_runs`、`collection_run_results`、`request_attempts` | 复用运行、逐项结果和请求审计。 |
 | `project_attribute_history`、`project_metric_history`、`raw_metadata_snapshots` | 复用，分别保存元数据与指标历史。 |
 | `projects`、`project_versions`、`observations`、`version_history` | 保留原业务身份。增加项目仓库映射、版本当前可用提交和观察对应固定提交。历史事件经触发观察定位归档。保留 `project_versions.project_blob_id` 和 `observations.project_blob_id` 的现有约束。 |
 | `blobs`、`assets`、`project_version_assets` | 保留 `assets.blob_id` 和素材引用、查找及缺件诊断。共享 `blobs` 物理索引并扩充素材 SHA-256。 |

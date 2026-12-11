@@ -26,6 +26,12 @@ import (
 )
 
 func TestWorkerRecoversAcceptedPublication(t *testing.T) {
+	for _, protocol := range []string{"https", "http"} {
+		t.Run(protocol, func(t *testing.T) { testWorkerRecoversAcceptedPublication(t, protocol) })
+	}
+}
+
+func testWorkerRecoversAcceptedPublication(t *testing.T, protocol string) {
 	ctx := t.Context()
 	db := testpostgres.New(t, "../../../migrations")
 	const id = 382035329
@@ -53,7 +59,7 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 	sourceObject := "/objects/" + objectOf(source).SHA256
 	drop.Store(true)
 	lostUpload.Store(true)
-	archive := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	archive := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, sourceObject) && lostUpload.CompareAndSwap(true, false) {
 			// Storage acknowledged this upload, but the referenced object is missing at publish time.
 			w.WriteHeader(http.StatusCreated)
@@ -77,6 +83,11 @@ func TestWorkerRecoversAcceptedPublication(t *testing.T) {
 		}
 		git.ServeHTTP(w, r)
 	}))
+	if protocol == "http" {
+		archive.Start()
+	} else {
+		archive.StartTLS()
+	}
 	defer archive.Close()
 	const name = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
 	asset, err := os.ReadFile("../../../testdata/m1/scratch/assets/" + name)

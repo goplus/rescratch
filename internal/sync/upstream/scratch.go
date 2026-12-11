@@ -88,11 +88,9 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 		if s.UserAgent != "" {
 			req.Header.Set("User-Agent", s.UserAgent)
 		}
-		gateStart := time.Now()
 		_, endGate := measure(ctx, "waitGate")
 		err = s.Gate.Wait(ctx)
 		endGate()
-		gateWait := time.Since(gateStart).Milliseconds()
 		if err != nil {
 			return Result{}, err
 		}
@@ -128,7 +126,6 @@ func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.En
 			}
 		}
 		a.FirstByteMS = firstByte.Load()
-		a.GateWaitMS = &gateWait
 		a.DurationMS = time.Since(start).Milliseconds()
 		a.Succeeded = out.OK()
 		if !a.Succeeded {
@@ -266,7 +263,6 @@ type RequestAttempt struct {
 	TargetIdentifier string                  // 脱敏目标，例如 project:1444034134。
 	RequestedAt      time.Time               // 请求发起时间。
 	FirstByteMS      *int64                  // 首字节耗时（毫秒），未知时为空。
-	GateWaitMS       *int64                  // 等待限速放行的耗时（毫秒），旧记录为空。
 	DurationMS       int64                   // 请求总耗时（毫秒）。
 	HTTPStatus       *int16                  // HTTP 状态码，网络错误时可为空。
 	ResponseBytes    *int64                  // 响应字节数，未知时为空。

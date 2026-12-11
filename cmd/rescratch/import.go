@@ -54,7 +54,7 @@ func importPublication(ctx context.Context, args []string, out io.Writer) error 
 	if p.Provenance != nil && p.Provenance.RunID != nil {
 		return invalid("直接导入不能指定 Sync 轮次")
 	}
-	repo := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *url, Token: os.Getenv("RESCRATCH_IMPORT_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	repo := archiveapi.RepositoryClient{BaseURL: *url, Token: os.Getenv("RESCRATCH_IMPORT_TOKEN"), Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
 	client := archiveapi.Client{Repository: repo}
 	state, err := client.State(ctx, id)
 	if err != nil {

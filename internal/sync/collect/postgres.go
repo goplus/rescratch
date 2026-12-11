@@ -247,9 +247,9 @@ func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64)
 func (p Postgres) Audit(ctx context.Context, a upstream.RequestAttempt) error {
 	_, err := p.DB.ExecContext(ctx, `
 		INSERT INTO sync.request_attempts (run_id,project_id,endpoint_kind,target_identifier,requested_at,
-			first_byte_ms,gate_wait_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, a.RunID, a.ProjectID, a.EndpointKind, a.TargetIdentifier,
-		a.RequestedAt, a.FirstByteMS, a.GateWaitMS, a.DurationMS, a.HTTPStatus, a.ResponseBytes, a.RetryNumber, a.ErrorCode, a.CacheStatus, a.Succeeded)
+			first_byte_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, a.RunID, a.ProjectID, a.EndpointKind, a.TargetIdentifier,
+		a.RequestedAt, a.FirstByteMS, a.DurationMS, a.HTTPStatus, a.ResponseBytes, a.RetryNumber, a.ErrorCode, a.CacheStatus, a.Succeeded)
 	return err
 }
 

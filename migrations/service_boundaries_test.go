@@ -72,12 +72,12 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 	legacy := connect(t, &legacyURL)
 	checkLegacy := func(t *testing.T) {
 		t.Helper()
-		for _, stmt := range []string{"SELECT * FROM mirror.collection_runs LIMIT 0", "SELECT project_id FROM mirror.crawl_state LIMIT 0"} {
+		for _, stmt := range []string{"SELECT * FROM mirror.collection_runs LIMIT 0", "SELECT project_id FROM mirror.request_attempts LIMIT 0"} {
 			if _, err := legacy.ExecContext(t.Context(), stmt); err != nil {
 				t.Fatalf("%s: %v", stmt, err)
 			}
 		}
-		for _, stmt := range []string{"SELECT fail_count FROM mirror.crawl_state LIMIT 0", "UPDATE mirror.crawl_state SET fail_count=0 WHERE false"} {
+		for _, stmt := range []string{"SELECT first_byte_ms FROM mirror.request_attempts LIMIT 0", "UPDATE mirror.request_attempts SET first_byte_ms=0 WHERE false"} {
 			_, err := legacy.ExecContext(t.Context(), stmt)
 			var denied *pq.Error
 			if !errors.As(err, &denied) || denied.Code != "42501" {
@@ -93,7 +93,7 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 				t.Fatal(err)
 			}
 			role := pq.QuoteIdentifier(legacyRole)
-			if _, err := owner.ExecContext(t.Context(), "GRANT USAGE ON SCHEMA mirror TO "+role+"; GRANT SELECT ON mirror.collection_runs TO "+role+"; GRANT SELECT(project_id) ON mirror.crawl_state TO "+role); err != nil {
+			if _, err := owner.ExecContext(t.Context(), "GRANT USAGE ON SCHEMA mirror TO "+role+"; GRANT SELECT ON mirror.collection_runs TO "+role+"; GRANT SELECT(project_id) ON mirror.request_attempts TO "+role); err != nil {
 				t.Fatal(err)
 			}
 			t.Run("legacy_before_upgrade", checkLegacy)
@@ -102,7 +102,15 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 			t.Fatalf("apply %s: %v", name, err)
 		}
 	}
-	t.Run("legacy_after_upgrade", checkLegacy)
+	t.Run("legacy_after_upgrade", func(t *testing.T) {
+		for _, table := range []string{"collection_runs", "collection_run_results", "request_attempts", "sync_commit_plans", "pending_source_retries", "schedule_submissions"} {
+			_, err := legacy.ExecContext(t.Context(), "SELECT 1 FROM sync."+table+" LIMIT 0")
+			var denied *pq.Error
+			if !errors.As(err, &denied) || denied.Code != "42501" {
+				t.Fatalf("legacy access to %s: %v", table, err)
+			}
+		}
+	})
 	grants := strings.NewReplacer("rescratch_sync", syncRole, "rescratch_git", gitRole, "rescratch_web", webRole).Replace(migrationSQL(t, "../config/service-grants.sql"))
 	if _, err := owner.ExecContext(t.Context(), grants); err != nil {
 		t.Fatal(err)
@@ -134,7 +142,6 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		for _, stmt := range []string{
 			"UPDATE mirror.projects SET project_id=project_id WHERE false",
 			"SELECT 1 FROM sync.collection_runs WHERE false",
-			"SELECT 1 FROM mirror.collection_runs WHERE false",
 			"SELECT request_sha256 FROM mirror.catalog_publication_operations WHERE false",
 			"UPDATE mirror.catalog_publication_operations SET receipt_json='{}' WHERE false",
 		} {
@@ -186,7 +193,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 		role, password, schema string
 		own, foreign           int
 	}{
-		{syncRole, syncPassword, "sync", 7, 16}, {gitRole, gitPassword, "mirror", 16, 7},
+		{syncRole, syncPassword, "sync", 6, 16}, {gitRole, gitPassword, "mirror", 16, 6},
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			loginURL := dbURL
@@ -220,7 +227,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 					}
 				}
 			}
-			if own != tc.own || foreign != tc.foreign || views != 6 {
+			if own != tc.own || foreign != tc.foreign || views != 0 {
 				t.Fatalf("checked %d own, %d foreign, %d views", own, foreign, views)
 			}
 			ids, err := os.ReadFile("../testdata/project-ids.txt")
@@ -234,7 +241,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 			for _, id := range projects {
 				var stored string
 				if tc.schema == "sync" {
-					err = db.QueryRow("INSERT INTO sync.crawl_state(project_id) VALUES ($1) RETURNING project_id", id).Scan(&stored)
+					err = db.QueryRow("INSERT INTO sync.collection_run_results(run_id,project_id,status) VALUES (md5('pre-cutover')::uuid,$1,'pending') RETURNING project_id", id).Scan(&stored)
 				} else {
 					err = db.QueryRow("INSERT INTO mirror.repositories(repo_id) VALUES ($1) RETURNING repo_id", "scratch-"+id).Scan(&stored)
 					stored = strings.TrimPrefix(stored, "scratch-")
@@ -257,7 +264,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 		t.Fatalf("grant check accepted foreign column access: %v", err)
 	}
 
-	t.Run("retire_compatibility_views", func(t *testing.T) {
+	t.Run("retire_legacy_role", func(t *testing.T) {
 		if err := legacy.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -271,34 +278,14 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 		var oldLogin, oldTable, oldColumn bool
 		if err := owner.QueryRowContext(t.Context(), `SELECT rolcanlogin,
 			has_table_privilege(oid, 'sync.collection_runs', 'SELECT'),
-			has_column_privilege(oid, 'sync.crawl_state', 'project_id', 'SELECT')
+			has_column_privilege(oid, 'sync.request_attempts', 'project_id', 'SELECT')
 			FROM pg_roles WHERE rolname=$1`, legacyRole).Scan(&oldLogin, &oldTable, &oldColumn); err != nil || oldLogin || oldTable || oldColumn {
 			t.Fatalf("legacy login=%t, table=%t, column=%t: %v", oldLogin, oldTable, oldColumn, err)
 		}
-		cleanupSQL := migrationSQL(t, "../config/retire-sync-views.sql")
-		if _, err := owner.ExecContext(t.Context(), "CREATE VIEW public.old_report AS SELECT run_id FROM mirror.collection_runs"); err != nil {
-			t.Fatal(err)
+		var views int
+		if err := owner.QueryRowContext(t.Context(), "SELECT count(*) FROM pg_views WHERE schemaname='mirror'").Scan(&views); err != nil || views != 0 {
+			t.Fatalf("compatibility views=%d: %v", views, err)
 		}
-		_, err := owner.ExecContext(t.Context(), cleanupSQL)
-		var dependency *pq.Error
-		if !errors.As(err, &dependency) || dependency.Code != "2BP01" {
-			t.Fatalf("expected dependent view to prevent cleanup: %v", err)
-		}
-		mirrorViews := func(want int) {
-			t.Helper()
-			var count int
-			if err := owner.QueryRowContext(t.Context(), "SELECT count(*) FROM pg_views WHERE schemaname='mirror'").Scan(&count); err != nil || count != want {
-				t.Fatalf("expected %d compatibility views, got %d: %v", want, count, err)
-			}
-		}
-		mirrorViews(6)
-		if _, err := owner.ExecContext(t.Context(), "DROP VIEW public.old_report"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := owner.ExecContext(t.Context(), cleanupSQL); err != nil {
-			t.Fatal(err)
-		}
-		mirrorViews(0)
 		var status string
 		if err := owner.QueryRowContext(t.Context(), `SELECT status FROM sync.collection_runs
 			WHERE run_id=md5('pre-cutover')::uuid AND config_path='old-worker'`).Scan(&status); err != nil || status != "succeeded" {

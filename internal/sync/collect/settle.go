@@ -180,14 +180,6 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	if n == 0 {
 		return fmt.Errorf("unsettled publication %s has no active task", key)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO sync.crawl_state(project_id,last_checked_at,verified_modified_at,last_file_verified_at,fail_count)
- VALUES($1,$2,$3,$4,CASE WHEN $5 THEN 1 ELSE 0 END) ON CONFLICT(project_id) DO UPDATE SET last_checked_at=greatest(crawl_state.last_checked_at,excluded.last_checked_at),
- verified_modified_at=CASE WHEN excluded.last_file_verified_at>=crawl_state.last_file_verified_at OR crawl_state.last_file_verified_at IS NULL THEN excluded.verified_modified_at ELSE crawl_state.verified_modified_at END,
- last_file_verified_at=greatest(crawl_state.last_file_verified_at,excluded.last_file_verified_at),updated_at=now(),
- fail_count=CASE WHEN excluded.last_checked_at<crawl_state.last_checked_at THEN crawl_state.fail_count WHEN $5 THEN crawl_state.fail_count+1 ELSE 0 END`, id, saved.ObservedAt, receipt.SourceModifiedAt, receipt.SourceObservedAt, receipt.Status == "failed")
-	if err != nil {
-		return err
-	}
 	if saved.KeepSource {
 		_, err = tx.ExecContext(ctx, `INSERT INTO sync.pending_source_retries(project_id,repo_id,source_sha256,observed_at,modified) VALUES($1,$2,$3,$4,$5)
  ON CONFLICT(project_id) DO UPDATE SET repo_id=excluded.repo_id,source_sha256=excluded.source_sha256,observed_at=excluded.observed_at,modified=excluded.modified

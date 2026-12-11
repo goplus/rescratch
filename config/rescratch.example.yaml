@@ -56,6 +56,7 @@ web:
   content_listen: ""
   listen: 127.0.0.1:8080
   admin_token_env: RESCRATCH_ADMIN_TOKEN
+  # 支持 HTTP/HTTPS；跨机推荐 HTTPS，明文 HTTP 仅用于部署方保护的内部链路。
   archive_url: http://127.0.0.1:8092
   # 启用采集报告时设置 RESCRATCH_SYNC_READ_TOKEN。仅浏览作品时将 sync_url 设为 ""。
   sync_url: http://127.0.0.1:8091
