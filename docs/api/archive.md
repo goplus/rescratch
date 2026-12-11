@@ -108,7 +108,7 @@ go run ./cmd/rescratch-archive -config config/archive.local.yaml
 
 | 方法和路径 | 结果 |
 | --- | --- |
-| GET `/sync-state` | 在同一数据库读视图中返回 `repoId`、`headCommitId`、作品版本、水位、文件和附件引用。未收录返回 200、`exists=false` 及目标 `repoId`。调用方按返回的仓库 ID 上传对象。 |
+| GET `/sync-state` | 在同一数据库读视图中返回 `repoId`、`headCommitId`、作品版本及其 `upstreamModifiedAt`、文件和附件引用。未收录返回 200、`exists=false` 及目标 `repoId`。调用方按返回的仓库 ID 上传对象。 |
 | PUT `/publications/{publicationId}` | 首次接受返回 201。相同发布方以原编号重放返回 200 和原回执；同键异参返回 409 `PUBLICATION_MISMATCH`。 |
 | GET `/publications/{publicationId}` | 返回该发布方的固定回执。未找到返回 404 `PUBLICATION_NOT_FOUND`。 |
 

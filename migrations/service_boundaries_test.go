@@ -101,6 +101,9 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		if _, err := owner.ExecContext(t.Context(), migrationSQL(t, name)); err != nil {
 			t.Fatalf("apply %s: %v", name, err)
 		}
+		if name == "006_service_boundaries.sql" {
+			t.Run("legacy_after_006", checkLegacy)
+		}
 	}
 	t.Run("legacy_after_upgrade", func(t *testing.T) {
 		for _, table := range []string{"collection_runs", "collection_run_results", "request_attempts", "sync_commit_plans", "pending_source_retries", "schedule_submissions"} {

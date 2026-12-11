@@ -59,7 +59,9 @@ func run(ctx context.Context, args []string) error {
 		objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Web.ArchiveURL, Token: token}
 		reader.Objects = objects
 		slog.Info("Web upstreams", "archive_url", cfg.Web.ArchiveURL, "sync_url", cfg.Web.SyncURL)
+		server.WarnInsecureHTTP("archive", cfg.Web.ArchiveURL)
 		if cfg.Web.SyncURL != "" {
+			server.WarnInsecureHTTP("sync", cfg.Web.SyncURL)
 			reports, err := web.NewSyncReports(cfg.Web.SyncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
 			if err != nil {
 				return err

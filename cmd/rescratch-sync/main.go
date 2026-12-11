@@ -16,6 +16,7 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/sync"
+	"github.com/goplus/rescratch/internal/server"
 	"github.com/goplus/rescratch/internal/sync/collect"
 	"github.com/goplus/rescratch/internal/sync/http"
 	"github.com/goplus/rescratch/internal/sync/upstream"
@@ -66,6 +67,7 @@ func run(ctx context.Context, flags *flag.FlagSet, args []string, listen func(st
 	if _, err := api.ServiceURL(*gitURL); err != nil {
 		return errors.New("-git-url must be the private Git Server HTTP or HTTPS URL")
 	}
+	server.WarnInsecureHTTP("git", *gitURL)
 	gitToken, scheduleToken, readToken := os.Getenv("RESCRATCH_STORAGE_TOKEN"), os.Getenv("RESCRATCH_SCHEDULE_TOKEN"), os.Getenv("RESCRATCH_SYNC_READ_TOKEN")
 	if gitToken == "" || gitToken == scheduleToken || gitToken == readToken {
 		return errors.New("a distinct Git Server service token is required")
