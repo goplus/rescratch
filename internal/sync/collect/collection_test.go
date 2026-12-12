@@ -201,13 +201,15 @@ func TestCollectorOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	var oversizedThumbnail bytes.Buffer
-	if err = png.Encode(&oversizedThumbnail, image.NewRGBA(image.Rect(0, 0, 481, 1))); err != nil {
+	if err = png.Encode(&oversizedThumbnail, image.NewRGBA(image.Rect(0, 0, 4097, 1))); err != nil {
 		t.Fatal(err)
 	}
+	svgThumbnail := []byte("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"544\" height=\"404\"/>")
+	unknownThumbnail := []byte("BM\x00\x00\x00\x00")
 
 	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable",
 		"existing-not-found", "unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only", "asset-upload-unavailable",
-		"truncated-thumbnail", "oversized-thumbnail", "asset-network-error", "project-network-error", "metadata-network-error", "thumbnail-network-error"} {
+		"truncated-thumbnail", "oversized-thumbnail", "dtd-thumbnail", "svg-thumbnail", "unknown-thumbnail", "asset-network-error", "project-network-error", "metadata-network-error", "thumbnail-network-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			modified := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 			archive := &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}
@@ -293,6 +295,10 @@ func TestCollectorOffline(t *testing.T) {
 					}
 					_, _ = w.Write(asset)
 				case "thumbnail":
+					if scenario == "dtd-thumbnail" {
+						_, _ = w.Write([]byte(`<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"/>`))
+						return
+					}
 					if scenario == "truncated-thumbnail" {
 						_, _ = w.Write(thumbnail.Bytes()[:33])
 						return
@@ -308,6 +314,14 @@ func TestCollectorOffline(t *testing.T) {
 					}
 					if scenario == "thumbnail-network-error" {
 						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					if scenario == "svg-thumbnail" {
+						_, _ = w.Write(svgThumbnail)
+						return
+					}
+					if scenario == "unknown-thumbnail" {
+						_, _ = w.Write(unknownThumbnail)
 						return
 					}
 					_, _ = w.Write(thumbnail.Bytes())
@@ -502,12 +516,22 @@ func TestCollectorOffline(t *testing.T) {
 				if result.Status != archiveapi.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" || !result.FilesComplete {
 					t.Fatalf("file completeness was lost: %+v", result)
 				}
-			case "truncated-thumbnail", "oversized-thumbnail":
+			case "truncated-thumbnail", "oversized-thumbnail", "dtd-thumbnail":
 				lastAttempt := audit[len(audit)-1]
 				if result.Status != archiveapi.CollectionResultFailed || result.ErrorCode != "THUMBNAIL_UNAVAILABLE" ||
 					!result.FilesComplete || result.Thumbnail.SHA256 != "" || lastAttempt.ErrorCode == nil ||
 					*lastAttempt.ErrorCode != "INVALID_THUMBNAIL" {
 					t.Fatalf("invalid thumbnail: result = %+v, thumbnail = %v, last attempt = %+v", result, result.Thumbnail, lastAttempt)
+				}
+			case "svg-thumbnail":
+				if result.Status != archiveapi.CollectionResultComplete || result.Thumbnail.SHA256 == "" ||
+					!bytes.Equal(archive.sha[result.Thumbnail.SHA256], svgThumbnail) {
+					t.Fatalf("SVG thumbnail: %+v", result)
+				}
+			case "unknown-thumbnail":
+				if result.Status != archiveapi.CollectionResultComplete || result.Thumbnail.SHA256 == "" ||
+					!bytes.Equal(archive.sha[result.Thumbnail.SHA256], unknownThumbnail) {
+					t.Fatalf("unknown thumbnail: %+v", result)
 				}
 			case "invalid-reference":
 				if result.ErrorCode != "INVALID_ASSET_REFERENCE" || len(archive.sha) != 0 || endpoints["asset"] != 0 {

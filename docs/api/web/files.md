@@ -67,7 +67,7 @@ GET /api/v1/projects/{projectId}/thumbnail
 curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --output thumbnail.bin
 ```
 
-按文件签名识别 PNG、JPEG、GIF、WebP；其他格式（包括 SVG、HTML）使用 application/octet-stream。业务 API 的缩略图端点始终 attachment，并设置 nosniff。
+按文件签名识别 PNG、JPEG、GIF、WebP；其他格式（包括 SVG、HTML）使用 application/octet-stream。归档接受的 SVG 和未知图片容器保留原始字节，仅供附件下载。业务 API 的缩略图端点始终 attachment，并设置 nosniff。
 
 ## 独立内容域
 
@@ -75,7 +75,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --outpu
 
 代理与 Web 分属不同容器时，可在两者共用的私有网络内监听 `0.0.0.0:8082`。仅对外发布代理端口，预览端口只允许代理访问。
 
-内容 handler 保留相同的版本/素材引用校验。只有签名匹配扩展名白名单时使用 inline，否则作为 application/octet-stream 下载。缩略图只允许上述四类栅格图片 inline。
+内容 handler 保留相同的版本/素材引用校验。只有签名匹配扩展名白名单时使用 inline，否则作为 application/octet-stream 下载。缩略图只允许上述四类栅格图片 inline；SVG 缩略图不进入素材 SVG 的预览校验，始终作为附件下载。
 
 MP3 预览同时识别 ID3 标签和文件开头的 MPEG Layer III 帧头，支持 MPEG-1、MPEG-2、MPEG-2.5。帧头校验同步位、版本、音频层、比特率、采样率和保留字段；截断或非法帧头不内联，正文中偶然出现的同步字节也不作为识别依据。此处做格式识别，不执行完整音频解码。
 

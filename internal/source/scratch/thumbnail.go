@@ -3,23 +3,33 @@ package scratch
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/xml"
 	"errors"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
 )
 
-// Scratch 的缩略图端点在响应头里标 PNG，实际会直接返回 PNG、GIF 或 WebP，
-// 甚至用 application/octet-stream 包裹 WebP，因此一律按内容而不是响应头识别。
+// 缩略图 URL 中的 _480x360.png 只是请求意图；上游可能返回更大的动画 WebP。
 const (
-	MaxThumbnailWidth  = 480
-	MaxThumbnailHeight = 360
+	MaxThumbnailPixels = 4 << 20
+	MaxThumbnailSide   = 4096
+	MaxThumbnailSVG    = 2 << 20
 )
 
-// ErrInvalidThumbnail 表示缩略图不是受支持的容器，或尺寸超出接口上限。
+// ErrInvalidThumbnail 表示缩略图内容损坏、尺寸超限或 SVG 结构不符合归档要求。
 var ErrInvalidThumbnail = errors.New("invalid thumbnail")
 
-// Thumbnail 描述已校验缩略图的容器格式与像素尺寸。
+// ErrUnsupportedThumbnail 表示内容像图片但容器暂不支持解析。调用方可以保存原始字节，
+// 但不得把它作为可内联的图片返回。
+var ErrUnsupportedThumbnail = errors.New("unsupported thumbnail")
+
+// Thumbnail 描述缩略图的容器格式与像素尺寸。未知容器或无法判定的 SVG 尺寸为零。
 type Thumbnail struct {
 	Format string
 	Width  int
@@ -28,14 +38,17 @@ type Thumbnail struct {
 
 // CheckThumbnail 校验缩略图容器和画布尺寸。PNG、JPEG 和 GIF 完整解码；
 // WebP 只解析头部，标准库不支持解码 WebP，动画缩略图也无法逐帧校验。
+// SVG 只做结构校验并永不内联；未知但像图片的容器返回 ErrUnsupportedThumbnail。
 func CheckThumbnail(data []byte) (Thumbnail, error) {
+	if isSVGCandidate(data) {
+		return checkSVG(data)
+	}
 	switch {
 	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
 		config, err := png.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
 			return Thumbnail{}, ErrInvalidThumbnail
 		}
-		// 先按声明的画布尺寸拒绝，再完整解码：否则超尺寸的图片会在解码时占满内存。
 		thumbnail, err := thumbnailOf("png", config.Width, config.Height)
 		if err != nil {
 			return Thumbnail{}, err
@@ -76,16 +89,133 @@ func CheckThumbnail(data []byte) (Thumbnail, error) {
 			return Thumbnail{}, err
 		}
 		return thumbnailOf("webp", width, height)
+	case looksLikeUnsupportedImage(data):
+		return Thumbnail{Format: "unknown"}, ErrUnsupportedThumbnail
 	default:
 		return Thumbnail{}, ErrInvalidThumbnail
 	}
 }
 
 func thumbnailOf(format string, width, height int) (Thumbnail, error) {
-	if width <= 0 || height <= 0 || width > MaxThumbnailWidth || height > MaxThumbnailHeight {
+	if width <= 0 || height <= 0 || width > MaxThumbnailSide || height > MaxThumbnailSide || width > MaxThumbnailPixels/height {
 		return Thumbnail{}, ErrInvalidThumbnail
 	}
 	return Thumbnail{Format: format, Width: width, Height: height}, nil
+}
+
+func isSVGCandidate(data []byte) bool {
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	data = bytes.TrimSpace(data)
+	return bytes.HasPrefix(data, []byte("<"))
+}
+
+func checkSVG(data []byte) (Thumbnail, error) {
+	if len(data) > MaxThumbnailSVG {
+		return Thumbnail{}, ErrInvalidThumbnail
+	}
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	d := xml.NewDecoder(bytes.NewReader(data))
+	depth := 0
+	root := false
+	var width, height int
+	for {
+		offset := d.InputOffset()
+		token, err := d.Token()
+		if err == io.EOF {
+			if !root || depth != 0 {
+				return Thumbnail{}, ErrInvalidThumbnail
+			}
+			return Thumbnail{Format: "svg", Width: width, Height: height}, nil
+		}
+		if err != nil {
+			return Thumbnail{}, ErrInvalidThumbnail
+		}
+		switch t := token.(type) {
+		case xml.Directive:
+			// encoding/xml 不展开 DTD 或外部实体；这里仍拒绝，避免下游解析器加载它们。
+			return Thumbnail{}, ErrInvalidThumbnail
+		case xml.StartElement:
+			attrs := make(map[xml.Name]struct{}, len(t.Attr))
+			for _, attr := range t.Attr {
+				if _, exists := attrs[attr.Name]; exists {
+					return Thumbnail{}, ErrInvalidThumbnail
+				}
+				attrs[attr.Name] = struct{}{}
+			}
+			if depth == 0 {
+				if root || t.Name.Local != "svg" || t.Name.Space != "http://www.w3.org/2000/svg" {
+					return Thumbnail{}, ErrInvalidThumbnail
+				}
+				root = true
+				var viewBox string
+				for _, attr := range t.Attr {
+					if attr.Name.Space != "" {
+						continue
+					}
+					switch attr.Name.Local {
+					case "width":
+						width = svgLength(attr.Value)
+					case "height":
+						height = svgLength(attr.Value)
+					case "viewBox":
+						viewBox = attr.Value
+					}
+				}
+				if width == 0 || height == 0 {
+					width, height = svgViewBox(viewBox)
+				}
+			}
+			depth++
+		case xml.EndElement:
+			if depth == 0 {
+				return Thumbnail{}, ErrInvalidThumbnail
+			}
+			depth--
+		case xml.CharData:
+			if depth == 0 && strings.TrimSpace(string(t)) != "" {
+				return Thumbnail{}, ErrInvalidThumbnail
+			}
+		case xml.ProcInst:
+			if t.Target != "xml" || offset != 0 {
+				return Thumbnail{}, ErrInvalidThumbnail
+			}
+		}
+	}
+}
+
+func svgLength(value string) int {
+	value = strings.TrimSpace(value)
+	if strings.HasSuffix(value, "px") {
+		value = strings.TrimSpace(strings.TrimSuffix(value, "px"))
+	}
+	n, err := strconv.ParseFloat(value, 64)
+	// SVG 不解码为像素，只受字节上限约束；超出 int 可表达范围的尺寸记为未知。
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 || n >= float64(math.MaxInt) {
+		return 0
+	}
+	return int(n + 0.5)
+}
+
+func svgViewBox(value string) (int, int) {
+	parts := strings.Fields(strings.ReplaceAll(value, ",", " "))
+	if len(parts) != 4 {
+		return 0, 0
+	}
+	return svgLength(parts[2]), svgLength(parts[3])
+}
+
+func looksLikeUnsupportedImage(data []byte) bool {
+	if strings.HasPrefix(http.DetectContentType(data), "image/") {
+		return true
+	}
+	// ISO-BMFF image brands cover AVIF/HEIF variants that net/http does not sniff.
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		switch string(data[8:12]) {
+		case "avif", "avis", "heic", "heix", "hevc", "hevx", "mif1", "msf1":
+			return true
+		}
+	}
+	return false
 }
 
 func isWebP(data []byte) bool {

@@ -3,10 +3,12 @@ package scratch
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"strings"
 	"testing"
 )
 
@@ -101,27 +103,52 @@ func TestCheckThumbnail(t *testing.T) {
 		{"gif at the interface limit", gifBytes(t, 480, 360), "gif", 480, 360},
 		{"jpeg at the interface limit", jpegBytes(t, 480, 360), "jpeg", 480, 360},
 		{"animated webp at the interface limit", animated, "webp", 480, 360},
+		{"animated webp above URL dimensions", webpFile(vp8xChunk(960, 720), webpChunk("ANIM", make([]byte, 6)), webpChunk("ANMF", make([]byte, 16))), "webp", 960, 720},
+		{"webp large upstream canvas", webpFile(vp8xChunk(1793, 1346)), "webp", 1793, 1346},
+		{"png at pixel limit", pngBytes(t, 2048, 2048), "png", 2048, 2048},
+		{"png above pixel limit", pngBytes(t, 2049, 2048), "", 0, 0},
+		{"webp above pixel limit", webpFile(vp8xChunk(2049, 2048)), "", 0, 0},
 		{"lossy webp", webpFile(vp8Chunk(320, 240)), "webp", 320, 240},
 		{"lossless webp", webpFile(vp8lChunk(200, 150)), "webp", 200, 150},
-		{"png too wide", pngBytes(t, 481, 10), "", 0, 0},
-		{"png too tall", pngBytes(t, 10, 361), "", 0, 0},
-		{"gif too wide", gifBytes(t, 481, 10), "", 0, 0},
-		{"jpeg too tall", jpegBytes(t, 10, 361), "", 0, 0},
+		{"png too wide", pngBytes(t, 4097, 1), "", 0, 0},
+		{"png too tall", pngBytes(t, 1, 4097), "", 0, 0},
+		{"gif too wide", gifBytes(t, 4097, 1), "", 0, 0},
+		{"jpeg too tall", jpegBytes(t, 1, 4097), "", 0, 0},
 		{"truncated png", pngBytes(t, 10, 10)[:20], "", 0, 0},
 		{"truncated gif", gifBytes(t, 10, 10)[:20], "", 0, 0},
 		{"jpeg header without payload", []byte("\xff\xd8\xff\xe0\x00\x10JFIF"), "", 0, 0},
-		{"webp canvas too wide", webpFile(vp8xChunk(481, 360)), "", 0, 0},
-		{"webp canvas too tall", webpFile(vp8xChunk(480, 361)), "", 0, 0},
+		{"webp canvas too wide", webpFile(vp8xChunk(4097, 1)), "", 0, 0},
+		{"webp canvas too tall", webpFile(vp8xChunk(1, 4097)), "", 0, 0},
 		{"webp chunk beyond payload", webpFile(vp8xChunk(10, 10))[:20], "", 0, 0},
 		{"webp without dimensions", webpFile(webpChunk("ANIM", make([]byte, 6))), "", 0, 0},
 		{"riff container that is not webp", append([]byte("RIFF\x10\x00\x00\x00WAVE"), make([]byte, 8)...), "", 0, 0},
+		{"svg", []byte("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"544px\" height=\"404px\"/>"), "svg", 544, 404},
+		{"svg viewBox", []byte("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 960 720\"/>"), "svg", 960, 720},
+		{"svg without dimensions", []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), "svg", 0, 0},
+		{"svg viewBox before relative dimensions", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 720" width="100%" height="100%"/>`), "svg", 960, 720},
+		{"svg absolute dimensions before viewBox", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="544px" height="404px" viewBox="0 0 960 720"/>`), "svg", 544, 404},
+		{"svg viewBox before absolute dimensions", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 720" width="544" height="404"/>`), "svg", 544, 404},
+		{"svg large canvas without raster decoding", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="8000"/>`), "svg", 8000, 8000},
+		{"svg BOM and XML declaration", []byte("\xef\xbb\xbf" + `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>`), "svg", 0, 0},
+		{"svg active content is retained for download", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script><foreignObject/><image href="https://example.com/image"/></svg>`), "svg", 0, 0},
+		{"svg invalid XML", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><g></svg>`), "", 0, 0},
+		{"svg truncated", []byte(`<svg xmlns="http://www.w3.org/2000/svg">`), "", 0, 0},
+		{"svg DTD", []byte(`<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"/>`), "", 0, 0},
+		{"svg external entity", []byte(`<!DOCTYPE svg [<!ENTITY ext SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&ext;</svg>`), "", 0, 0},
+		{"svg stylesheet", []byte(`<?xml-stylesheet href="https://example.com/style"?><svg xmlns="http://www.w3.org/2000/svg"/>`), "", 0, 0},
+		{"svg wrong namespace", []byte(`<svg xmlns="https://example.com"/>`), "", 0, 0},
+		{"svg extra root", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/><svg xmlns="http://www.w3.org/2000/svg"/>`), "", 0, 0},
+		{"svg duplicate attribute", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="1" width="2"/>`), "", 0, 0},
+		{"svg XML declaration inside root", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><?xml version="1.0"?></svg>`), "", 0, 0},
+		{"svg above byte limit", []byte(`<svg xmlns="http://www.w3.org/2000/svg">` + strings.Repeat(" ", MaxThumbnailSVG) + `</svg>`), "", 0, 0},
+		{"html", []byte(`<html>error</html>`), "", 0, 0},
 		{"empty", nil, "", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := CheckThumbnail(tc.data)
 			if tc.wantFormat == "" {
-				if err == nil {
-					t.Fatalf("want rejection, got %+v", got)
+				if !errors.Is(err, ErrInvalidThumbnail) {
+					t.Fatalf("want invalid thumbnail, got %+v, %v", got, err)
 				}
 				return
 			}
@@ -132,5 +159,8 @@ func TestCheckThumbnail(t *testing.T) {
 				t.Fatalf("got %+v, want %s %dx%d", got, tc.wantFormat, tc.wantWidth, tc.wantHeight)
 			}
 		})
+	}
+	if _, err := CheckThumbnail([]byte("BM\x00\x00\x00\x00")); !errors.Is(err, ErrUnsupportedThumbnail) {
+		t.Fatalf("unknown image container: %v", err)
 	}
 }

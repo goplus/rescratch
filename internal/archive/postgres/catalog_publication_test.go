@@ -155,7 +155,7 @@ func testPublicationAttachmentsAndReplay(t *testing.T, db *sql.DB) {
 		{"incorrect object size", &archive.Object{SHA256: thumbnail.SHA256, Size: thumbnail.Size + 1}, nil, ErrInvalidArgument},
 		{"oversized reference", &archive.Object{SHA256: thumbnail.SHA256, Size: 17 << 20}, nil, ErrInvalidArgument},
 		{"not PNG", metadata, nil, ErrInvalidArgument},
-		{"oversized dimensions", upload(imageBytes(481)), nil, ErrInvalidArgument},
+		{"oversized dimensions", upload(imageBytes(4097)), nil, ErrInvalidArgument},
 		{"truncated PNG", upload(smallPNG[:len(smallPNG)-12]), nil, ErrInvalidArgument},
 		{"unknown metadata field", thumbnail, badMeta, ErrInvalidArgument},
 		{"wrong metadata project", nil, upload([]byte(`{"id":1,"public":true}`)), ErrInvalidArgument},
