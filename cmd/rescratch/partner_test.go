@@ -55,15 +55,15 @@ func TestPartnerRepository(t *testing.T) {
 	snapshots := storage.NewSnapshots(db)
 	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
-	newHandler := func() http.Handler {
-		h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", []string{"owned"}, snapshots, "admin", false)
+	newHandler := func(public bool) http.Handler {
+		h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", []string{"owned"}, snapshots, "admin", public)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return h
 	}
-	manager := newHandler()
-	api := newHandler()
+	manager := newHandler(false)
+	api := newHandler(true)
 	server := httptest.NewServer(api)
 	defer server.Close()
 	t.Setenv("RESCRATCH_GIT_URL", server.URL)
@@ -153,6 +153,67 @@ func TestPartnerRepository(t *testing.T) {
 	if first == second {
 		t.Fatal("head did not advance")
 	}
+	t.Run("public browser", func(t *testing.T) {
+		const root = "/internal/v1/partner/public/repos"
+		get := func(path string, status int) string {
+			t.Helper()
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, httptest.NewRequest("GET", root+path, nil))
+			if w.Code != status {
+				t.Fatalf("%s: got %d want %d", path, w.Code, status)
+			}
+			return w.Body.String()
+		}
+		off := httptest.NewRecorder()
+		manager.ServeHTTP(off, httptest.NewRequest("GET", root, nil))
+		if off.Code == 200 {
+			t.Fatal("public listing enabled in managed mode")
+		}
+		var list struct {
+			Items []struct {
+				RepoID, Head string
+				FileCount    int
+			}
+			Next string
+		}
+		if json.Unmarshal([]byte(get("?q=OWN", 200)), &list) != nil || len(list.Items) != 1 || list.Items[0].Head != second || list.Items[0].FileCount != 1 {
+			t.Fatal("incorrect head summary")
+		}
+		var history struct {
+			Head  string
+			Items []struct{ CommitID, Parent, Message string }
+		}
+		if json.Unmarshal([]byte(get("/owned/history", 200)), &history) != nil || history.Head != second || len(history.Items) != 2 || history.Items[0].Parent != first || history.Items[1].Message != "one" {
+			t.Fatal("wrong history")
+		}
+		if strings.Contains(get("/owned/history?start="+first, 200), `"commitId":"`+second+`"`) {
+			t.Fatal("pagination repeated newer commit")
+		}
+		for id, value := range map[string]string{first: "one", second: "two"} {
+			prefix := "/owned/commits/" + id
+			if !strings.Contains(get(prefix+"/files", 200), "hello.txt") || get(prefix+"/file?path=hello.txt", 200) != value {
+				t.Fatal("snapshot did not match selected commit")
+			}
+		}
+		get("/owned/history?start=missing", 404)
+		get("/owned/commits/missing/files", 404)
+		get("/owned/history?start=bad.id", 400)
+		if _, err := db.Exec(`INSERT INTO mirror.repositories(repo_id) VALUES('private');
+ INSERT INTO mirror.repositories(repo_id,owner_id) SELECT 'page-'||n,'a' FROM generate_series(1,51) n`); err != nil {
+			t.Fatal(err)
+		}
+		get("/private/history", 404)
+		if strings.Contains(get("?q=private", 200), "private") {
+			t.Fatal("listed internal repo")
+		}
+		if json.Unmarshal([]byte(get("?q=page-", 200)), &list) != nil || len(list.Items) != 50 || list.Next != list.Items[49].RepoID {
+			t.Fatal("invalid cursor")
+		}
+		cursor := list.Next
+		if json.Unmarshal([]byte(get("?q=page-&after="+cursor, 200)), &list) != nil || len(list.Items) != 1 || list.Next != "" || list.Items[0].RepoID == cursor {
+			t.Fatal("invalid last page")
+		}
+	})
 	t.Chdir(readerDir)
 	call(b.Token, "", "pull")
 	check("two")

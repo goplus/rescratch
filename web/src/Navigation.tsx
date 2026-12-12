@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, KeyRound, Layers, Moon, Settings, Sun, Users } from "lucide-react";
+import { Activity, BookOpen, KeyRound, Layers, Moon, Settings, Sun, Users } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail } from "./components/ui/sidebar";
 
 type Theme = "light" | "dark" | "system";
@@ -23,7 +23,7 @@ function applyTheme(preference: Theme) {
 const initialPreference = savedTheme();
 const initialTheme = applyTheme(initialPreference);
 
-export function AppSidebar({ onList, onCollectionStatus, onPartners }: { onPartners: boolean; onList: boolean; onCollectionStatus: boolean }) {
+export function AppSidebar({ onList, onCollectionStatus, onPartners, onRepos }: { onRepos: boolean; onPartners: boolean; onList: boolean; onCollectionStatus: boolean }) {
   const [preference, setPreference] = useState(initialPreference);
   const [theme, setTheme] = useState(initialTheme);
 
@@ -52,8 +52,11 @@ export function AppSidebar({ onList, onCollectionStatus, onPartners }: { onPartn
       <SidebarGroup>
         <SidebarGroupLabel>归档</SidebarGroupLabel>
         <SidebarMenu>
-          <SidebarMenuItem><SidebarMenuButton asChild isActive={!onCollectionStatus && !onPartners} tooltip="作品">
-            <a href="/" aria-label="作品" aria-current={onList ? "page" : onCollectionStatus || onPartners ? undefined : "location"}><Layers /><span>作品</span></a>
+          <SidebarMenuItem><SidebarMenuButton asChild isActive={!onCollectionStatus && !onPartners && !onRepos} tooltip="作品">
+            <a href="/" aria-label="作品" aria-current={onList ? "page" : onCollectionStatus || onPartners || onRepos ? undefined : "location"}><Layers /><span>作品</span></a>
+          </SidebarMenuButton></SidebarMenuItem>
+          <SidebarMenuItem><SidebarMenuButton asChild isActive={onRepos} tooltip="仓库">
+            <a href="/repositories" aria-current={onRepos ? "page" : undefined}><BookOpen /><span>仓库</span></a>
           </SidebarMenuButton></SidebarMenuItem>
           <SidebarMenuItem><SidebarMenuButton disabled aria-label="作者，即将上线"><Users /><span>作者</span></SidebarMenuButton></SidebarMenuItem>
           <SidebarMenuItem><SidebarMenuButton asChild isActive={onCollectionStatus} tooltip="采集状态">

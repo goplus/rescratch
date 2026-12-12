@@ -116,7 +116,7 @@ blob:
     Write-Host 'PASS: one Archive process throughout the CLI demo.'
     if ($Web) {
         $port = Get-DemoPort
-        $vite = Start-Process node -WorkingDirectory (Resolve-Path web) -WindowStyle Hidden -PassThru -Environment @{ARCHIVE_PROXY_TARGET=$base} -ArgumentList "node_modules/vite/bin/vite.js --host 127.0.0.1 --port $port --strictPort"
+        $vite = Start-Process node -WorkingDirectory (Resolve-Path web) -WindowStyle Hidden -PassThru -Environment @{ARCHIVE_PROXY_TARGET=$base; ARCHIVE_BROWSE_TARGET=$base} -ArgumentList "node_modules/vite/bin/vite.js --host 127.0.0.1 --port $port --strictPort"
         $page = "http://127.0.0.1:$port/partners"
         for ($i=0; $i -lt 50; $i++) {
             if ($vite.HasExited) { throw 'Vite failed. Install web dependencies first.' }

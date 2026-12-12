@@ -1,0 +1,24 @@
+.repos { max-width: 960px; margin: 32px auto; overflow-wrap: anywhere; font-size: var(--text-ui); }
+.repos h1 { font-size: var(--text-title); font-weight: 700; }
+.repos h2 { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 600; }
+.repos p, .repos small { color: var(--text-muted); margin: 8px 0; }
+.repos .repo-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
+.repos .repo-search { margin: 24px 0; flex-wrap: nowrap; }
+.repos .repo-list, .repo-grid article { border: 1px solid var(--control-border); border-radius: 12px; margin: 16px 0; overflow: hidden; }
+.repos .repo-list:empty { display: none; }
+.repos .repo-list > * { padding: 14px 16px; width: 100%; justify-content: flex-start; text-align: left; cursor: pointer; }
+.repos .repo-list > * + * { border-top: 1px solid var(--border); }
+.repos .repo-list p { margin: 3px 0 0; }
+.repos .repo-list small { margin-left: auto; }
+.repos .repo-list > :hover, .repo-grid aside button:hover { background: var(--hover); }
+.repo-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 30px; margin-top: 28px; }
+.repo-grid aside h2 { margin-bottom: 12px; }
+.repo-grid aside button[aria-pressed] { display: block; text-align: left; width: 100%; padding: 12px; border-radius: 9px; cursor: pointer; }
+.repo-grid aside small { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; font-family: var(--font-mono); }
+.repo-grid [aria-pressed=true] { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--accent); }
+.repo-grid article { padding: 18px; }
+.repo-grid article a { color: var(--accent); }
+.repo-grid pre { white-space: pre-wrap; overflow: auto; max-height: 50vh; margin: 16px 0; padding: 18px; background: var(--surface-secondary); border-radius: 8px; }
+.repo-grid code { font-size: 12px; }
+.repos .repo-ok { color: var(--good-text); background: var(--good-bg); border-radius: 5px; padding: 3px 8px; }
+@media(max-width: 760px) { .repo-grid { grid-template-columns: minmax(0, 1fr); } .repo-grid aside { max-height: 230px; overflow: auto; } }

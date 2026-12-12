@@ -59,6 +59,21 @@ $issued = Invoke-RestMethod -Method Post -Uri "$uri/tokens" -Headers $headers -B
 
 格式错误返回 400，凭据无效或应用停用返回 401，凭据编号不存在返回 404，超额返回 429。全站每分钟最多创建 60 个匿名应用。每个匿名应用最多 100 个仓库、1 GiB 内容，单个上传对象最多 50 MiB。上传和导入按应用内 SHA-256 去重，包含历史版本。写入对象存储前预留额度，后端写入失败仍可能占用额度，重试相同内容不重复计费。配额不含提交元数据，也不限制多应用累计用量。
 
+## 公开仓库浏览
+
+开启 `RESCRATCH_SELF_SERVICE=1` 时，`/repositories` 和 `/repositories/{repoId}` 允许访客直接浏览应用仓库，无需在网页填写 Token。开发者中心的仓库名也可直接进入详情页。只有 `owner_id` 非空的仓库及其主线提交公开。不会展示内部仓库、官方归档、未提交对象和 detached 快照。开放前应确认应用历史提交和提交说明均适合公开。写入和 CLI 仍需凭据。
+
+只读 GET 接口位于 `/internal/v1/partner/public/repos`，前端路由由单页应用处理。开发时默认使用 `ARCHIVE_PROXY_TARGET`，独立只读实例可用 `ARCHIVE_BROWSE_TARGET` 指定。
+
+| 请求示例（相对路径） | 200 响应 |
+| --- | --- |
+| `?q=demo&after=abc` | `items` 中包含 `repoId`、`head`、`message`、`fileCount`。可选名称搜索，不区分大小写。按仓库名每页最多 50 条，下一页将 `next` 传入 `after`，空字符串表示结束 |
+| `/demo/history` | `head` 与 `items`，每项含 `commitId`、`parent`、`message`，从最新向前最多 50 条。用最后一项非空的 `parent` 作为下一页 `start` |
+| `/demo/commits/{commitId}/files` | `files` 中包含 `path`、`size` 和 `sha256` |
+| `/demo/commits/{commitId}/file?path=hello.txt` | 已提交的文件字节，按附件返回 |
+
+参数不合法返回 400，找不到公开仓库、提交或文件返回 404。浏览器预览不超过 256 KiB 的 UTF-8 文本。点击「下载此版本」时按选定提交逐文件校验大小和 SHA-256，在浏览器中生成 ZIP。大型版本需要相应的本机内存。
+
 ## 网站端 CLI
 
 在网站后端配置 `RESCRATCH_GIT_URL` 和 `RESCRATCH_PARTNER_TOKEN`。仓库命令优先使用接入身份，认证失败不会改用静态服务凭据。以下命令从空目录开始，假定该网站尚未创建 `site-a-demo`。

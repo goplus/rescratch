@@ -123,7 +123,7 @@ export function PartnerAccess() {
         <p>{auth.appId}</p>
         <strong>仓库 {details.repositories.length} / {details.repoLimit} · 存储 {details.usedBytes.toLocaleString()} 字节 / {details.byteLimit / 2 ** 30} GiB</strong>
         <progress aria-label="存储用量" value={details.usedBytes} max={details.byteLimit} />
-        <details><summary>我的公开仓库</summary>{details.repositories.length ? details.repositories.map(repo => <p key={repo}><code>{repo}</code></p>) : <p>尚未创建仓库。</p>}</details>
+        <details><summary>我的公开仓库</summary>{details.repositories.length ? details.repositories.map(repo => <p key={repo}><a href={`/repositories/${encodeURIComponent(repo)}`}><code>{repo}</code> →</a></p>) : <p>尚未创建仓库。</p>}</details>
       </section>
       <section>
         <div className="app-row"><h2>Access Token</h2><Button disabled={pending} onClick={() => run(async () => setIssued(await request<Issued>("POST", auth, "/tokens")))}><Plus />生成新 Token</Button></div>

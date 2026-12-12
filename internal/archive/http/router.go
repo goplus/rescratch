@@ -71,6 +71,7 @@ func NewHandlerWithPartners(service projectService, objects objectService, token
 			return nil, archive.ErrInvalidArgument
 		}
 		storage.registerApps(mux)
+		storage.registerBrowse(mux)
 	}
 	if admin != "" || selfService {
 		storage.registerPartners(mux)

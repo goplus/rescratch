@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SidebarProvider, SidebarTrigger } from "./components/ui/sidebar";
+import { Repositories } from "./Repositories";
 import { PartnerAccess } from "./PartnerAccess";
 import { AppSidebar } from "./Navigation";
 import { CollectionStatus } from "./collection/CollectionStatus";
@@ -32,6 +33,8 @@ function App() {
     else window.history.pushState(null, "", href);
     setLocation(currentLocation());
   }, []);
+  const repos = /^\/repositories(?:\/([A-Za-z0-9_-]+))?\/?$/.exec(path);
+  const repoTitle = repos ? repos[1] || "仓库" : "";
   const partners = /^\/partners\/?$/.test(path);
   const collectionRun = /^\/collection-status\/runs\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/.exec(path);
   const collectionStatus = /^\/collection-status\/?$/.test(path) || Boolean(collectionRun);
@@ -55,13 +58,13 @@ function App() {
     }
   }, [path, search, hash]);
   useEffect(() => {
-    document.title = partners ? "开发者中心 · Scratch Mirror" : collectionStatus ? "采集状态 · Scratch Mirror"
+    document.title = repoTitle ? `${repoTitle} · Scratch Mirror` : partners ? "开发者中心 · Scratch Mirror" : collectionStatus ? "采集状态 · Scratch Mirror"
       : projectId ? `作品 #${projectId} · Scratch Mirror` : "Scratch Mirror";
-  }, [partners, collectionStatus, projectId]);
+  }, [repoTitle, partners, collectionStatus, projectId]);
   return (
     <SidebarProvider defaultOpen={!document.cookie.split("; ").includes("sidebar_state=false")}>
       <a className="skip-link" href="#main-content">跳到主要内容</a>
-      <AppSidebar onPartners={partners} onList={path === "/"} onCollectionStatus={collectionStatus} />
+      <AppSidebar onRepos={Boolean(repos)} onPartners={partners} onList={path === "/"} onCollectionStatus={collectionStatus} />
       <div className={path === "/" ? "route-pane" : "route-pane detail-pane"}>
         {path === "/" ? <ProjectList /> : collectionStatus ? (
           <CollectionStatus runId={collectionRun?.[1]} search={search} navigate={navigate} />
@@ -75,18 +78,18 @@ function App() {
               </Button>}
               <Breadcrumb aria-label="面包屑">
                 <BreadcrumbList>
-                  <BreadcrumbItem><BreadcrumbLink href={listUrl}>作品列表</BreadcrumbLink></BreadcrumbItem>
+                  <BreadcrumbItem><BreadcrumbLink href={repos ? "/repositories" : listUrl}>{repos ? "仓库" : "作品列表"}</BreadcrumbLink></BreadcrumbItem>
                   <BreadcrumbSeparator />
                   {(event || version) && <>
                     <BreadcrumbItem><BreadcrumbLink href={`/projects/${projectId}${window.location.search}`}>作品详情</BreadcrumbLink></BreadcrumbItem>
                     <BreadcrumbSeparator />
                   </>}
-                  <BreadcrumbItem><BreadcrumbPage>{partners ? "开发者中心" : event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
+                  <BreadcrumbItem><BreadcrumbPage>{repos ? repos[1] || "全部仓库" : partners ? "开发者中心" : event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
                 </BreadcrumbList>
               </Breadcrumb>
             </header>
             <main id="main-content" className="detail-content" tabIndex={-1}>
-            {partners ? <PartnerAccess /> : projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> : <h1>找不到这个页面</h1>}
+            {repos ? <Repositories repo={repos[1]} /> : partners ? <PartnerAccess /> : projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> : <h1>找不到这个页面</h1>}
             </main>
           </>
         )}
