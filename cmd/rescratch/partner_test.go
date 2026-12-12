@@ -80,6 +80,9 @@ func TestPartnerRepository(t *testing.T) {
 		return strings.TrimSpace(out.String())
 	}
 	partnerRequest(t, manager, "admin", "PUT", management+"a", "", 201)
+	partnerRequest(t, manager, "admin", "PUT", management+"a", "", 409)
+	partnerRequest(t, manager, "admin", "GET", management+"missing", "", 404)
+	partnerRequest(t, manager, "admin", "PUT", management+"bad.id", "", 400)
 	a := issue(t, manager, "a")
 	call(a.Token, "", "repo", "create", "owned")
 	ownerDir := t.TempDir()
@@ -94,6 +97,9 @@ func TestPartnerRepository(t *testing.T) {
 	first := call(a.Token, "", "push", "-m", "one")
 	partnerRequest(t, manager, "admin", "PUT", management+"b", "", 201)
 	b := issue(t, manager, "b")
+	partnerRequest(t, manager, "admin", "DELETE", management+"b/tokens/"+a.TokenID, "", 404)
+	partnerRequest(t, manager, "admin", "DELETE", management+"b/tokens/bad", "", 400)
+	call(a.Token, "", "pull")
 	call(b.Token, "409", "repo", "create", "owned")
 	call(b.Token, "403", "repo", "create", "scratch-12")
 	call(b.Token, "", "repo", "create", "another")
@@ -159,6 +165,7 @@ func TestPartnerRepository(t *testing.T) {
 	}
 	partnerRequest(t, manager, "admin", "DELETE", management+"a", "", 204)
 	call(next.Token, "401", "pull")
+	partnerRequest(t, manager, "admin", "POST", management+"a/tokens", `{"expiresAt":"2099-01-01T00:00:00Z"}`, 404)
 	call(b.Token, "", "pull")
 	t.Log("A 建仓并推送两版，B 拉取与回读成功，跨站写入被拒绝，跨实例轮换和停用生效")
 }
@@ -249,11 +256,18 @@ func TestAnonymousApp(t *testing.T) {
 	const apps = "/internal/v1/partner/apps"
 	const repos = "/internal/v1/partner/repos/"
 	partnerRequest(t, h, "", "POST", apps, `{"name":" "}`, 400)
+	partnerRequest(t, h, "", "POST", apps, `{"name":"demo","appId":"chosen"}`, 400)
 	var a struct{ AppID, Token, TokenID, RecoveryKey string }
 	if json.Unmarshal(partnerRequest(t, h, "", "POST", apps, `{"name":"测试网站"}`, 201), &a) != nil || a.Token == a.RecoveryKey || a.AppID == "" {
 		t.Fatal("missing credentials")
 	}
 	app := apps + "/" + a.AppID
+	partnerRequest(t, h, "", "GET", app, "", 401)
+	partnerRequest(t, h, "", "PUT", repos+"anonymous", "", 401)
+	partnerRequest(t, h, a.Token, "PUT", repos+"bad.id", "", 400)
+	partnerRequest(t, h, a.Token, "PUT", repos+"body", `{}`, 400)
+	partnerRequest(t, h, a.Token, "PUT", "/internal/v1/partner/imports/id", `{"projectId":42,"versionId":"short"}`, 400)
+	partnerRequest(t, h, a.Token, "PUT", "/internal/v1/partner/imports/id", `{"projectId":42}`, 404)
 	partnerRequest(t, h, a.Token, "GET", app, "", 401)
 	partnerRequest(t, h, a.RecoveryKey, "PUT", repos+"wrong-key", "", 401)
 	partnerRequest(t, h, a.Token, "PUT", repos+"my-app", "", 201)
@@ -272,6 +286,15 @@ func TestAnonymousApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	partnerRequest(t, h, next.Token, "PUT", repos+"overflow", "", 429)
+	large := httptest.NewRequest("PUT", repos+"my-app/objects/"+strings.Repeat("a", 64), nil)
+	large.ContentLength = (50 << 20) + 1
+	large.Header.Set("Authorization", "Bearer "+next.Token)
+	large.Header.Set("Content-Type", "application/octet-stream")
+	denied := httptest.NewRecorder()
+	h.ServeHTTP(denied, large)
+	if denied.Code != 429 {
+		t.Fatalf("oversized object returned %d", denied.Code)
+	}
 	if _, err = db.Exec(`UPDATE mirror.partners SET used_bytes=1073741824 WHERE partner_id=$1`, a.AppID); err != nil {
 		t.Fatal(err)
 	}
@@ -287,4 +310,50 @@ func TestAnonymousApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	partnerRequest(t, h, a.RecoveryKey, "POST", app+"/tokens", "", 401)
+	t.Run("registration window", func(t *testing.T) {
+		if _, err := db.Exec(`INSERT INTO mirror.partners(partner_id,registered_at) SELECT 'recent-'||n, now() FROM generate_series(1,59) n`); err != nil {
+			t.Fatal(err)
+		}
+		partnerRequest(t, h, "", "POST", apps, `{"name":"limited"}`, 429)
+		if _, err := db.Exec(`UPDATE mirror.partners SET registered_at=now()-interval '61 seconds' WHERE partner_id='recent-1'`); err != nil {
+			t.Fatal(err)
+		}
+		partnerRequest(t, h, "", "POST", apps, `{"name":"accepted"}`, 201)
+	})
+}
+
+func TestPartnerImportErrors(t *testing.T) {
+	version := strings.Repeat("a", 64)
+	var status int
+	var reply string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PUT" || r.URL.Path != "/internal/v1/partner/imports/retry" {
+			t.Errorf("unexpected import endpoint %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(status)
+		fmt.Fprint(w, reply)
+	}))
+	defer server.Close()
+	t.Setenv("RESCRATCH_GIT_URL", server.URL)
+	t.Setenv("RESCRATCH_STORAGE_TOKEN", "internal")
+	t.Setenv("RESCRATCH_PARTNER_TOKEN", "")
+	check := func(want string, args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		err := run(t.Context(), append([]string{"repo", "import", "42"}, args...), &out)
+		if err == nil || !strings.Contains(err.Error(), want) || out.Len() != 0 {
+			t.Fatalf("expected %q with no receipt, got %v", want, err)
+		}
+	}
+	check("RESCRATCH_PARTNER_TOKEN")
+	t.Setenv("RESCRATCH_PARTNER_TOKEN", "partner")
+	check("--request-id")
+	check("invalid partner import request", "--request-id", "retry", "--version", "short")
+	args := []string{"--request-id", "retry", "--version", version}
+	status = 409
+	check("请核对请求编号", args...)
+	status, reply = 201, `{`
+	check("unexpected EOF", args...)
+	status, reply = 200, fmt.Sprintf(`{"repoId":"copy","commitId":"one","sourceVersion":%q}`, strings.Repeat("b", 64))
+	check("invalid import receipt", args...)
 }
