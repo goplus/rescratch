@@ -1,0 +1,219 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
+	"github.com/goplus/rescratch/internal/testpostgres"
+)
+
+const management = "/internal/v1/admin/partners/"
+
+func partnerRequest(t *testing.T, h http.Handler, auth, method, path, body string, want int) []byte {
+	t.Helper()
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+auth)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != want {
+		t.Fatalf("%s %s: got %d want %d", method, path, w.Code, want)
+	}
+	return w.Body.Bytes()
+}
+
+type issuedToken struct{ TokenID, Token string }
+
+func issue(t *testing.T, h http.Handler, id string) issuedToken {
+	t.Helper()
+	body := fmt.Sprintf(`{"expiresAt":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	var result issuedToken
+	if err := json.Unmarshal(partnerRequest(t, h, "admin", "POST", management+id+"/tokens", body, 201), &result); err != nil || result.Token == "" || result.TokenID == "" {
+		t.Fatal("missing credential")
+	}
+	return result
+}
+
+func TestPartnerRepository(t *testing.T) {
+	db := testpostgres.New(t, "../../migrations")
+	backend, err := blob.OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshots := storage.NewSnapshots(db)
+	objects := storage.NewObjects(snapshots, backend)
+	defer objects.Close()
+	newHandler := func() http.Handler {
+		h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", []string{"owned"}, snapshots, "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	manager := newHandler()
+	api := newHandler()
+	server := httptest.NewServer(api)
+	defer server.Close()
+	t.Setenv("RESCRATCH_GIT_URL", server.URL)
+	t.Setenv("RESCRATCH_STORAGE_TOKEN", "sync")
+	t.Setenv("RESCRATCH_READ_TOKEN", "reader")
+	call := func(token string, want string, args ...string) string {
+		t.Helper()
+		t.Setenv("RESCRATCH_PARTNER_TOKEN", token)
+		var out bytes.Buffer
+		err := run(t.Context(), args, &out)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Fatalf("%v: %v want %s", args, err, want)
+		}
+		return strings.TrimSpace(out.String())
+	}
+	partnerRequest(t, manager, "admin", "PUT", management+"a", "", 201)
+	a := issue(t, manager, "a")
+	call(a.Token, "", "repo", "create", "owned")
+	ownerDir := t.TempDir()
+	t.Chdir(ownerDir)
+	call(a.Token, "", "init", "--repo", "owned")
+	put := func(s string) {
+		if err := os.WriteFile("hello.txt", []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("one")
+	first := call(a.Token, "", "push", "-m", "one")
+	partnerRequest(t, manager, "admin", "PUT", management+"b", "", 201)
+	b := issue(t, manager, "b")
+	call(b.Token, "409", "repo", "create", "owned")
+	call(b.Token, "403", "repo", "create", "scratch-12")
+	call(b.Token, "", "repo", "create", "another")
+	partnerRequest(t, manager, "admin", "POST", management+"a/tokens", `{"expiresAt":"2001-01-01T00:00:00Z"}`, 400)
+	expired := issue(t, manager, "b")
+	if _, err := db.Exec("UPDATE mirror.partner_tokens SET expires_at=now() WHERE token_id=$1", expired.TokenID); err != nil {
+		t.Fatal(err)
+	}
+	call(expired.Token, "401", "repo", "create", "expired")
+	readerDir := t.TempDir()
+	t.Chdir(readerDir)
+	call(b.Token, "", "init", "--repo", "owned")
+	check := func(want string) {
+		t.Helper()
+		data, err := os.ReadFile("hello.txt")
+		if err != nil || string(data) != want {
+			t.Fatalf("file=%q %v", data, err)
+		}
+	}
+	check("one")
+	put("foreign")
+	call(b.Token, "403", "push", "-m", "foreign")
+	put("one")
+	for _, suffix := range []string{"operations/op", "objects/" + strings.Repeat("0", 64)} {
+		partnerRequest(t, api, b.Token, "PUT", "/internal/v1/partner/repos/owned/"+suffix, "", 403)
+		partnerRequest(t, api, "sync", "PUT", "/internal/v1/repos/owned/"+suffix, "", 403)
+	}
+	partnerRequest(t, manager, b.Token, "GET", management+"a", "", 401)
+	partnerRequest(t, api, b.Token, "PUT", "/internal/v1/catalog/projects/12/publications/no", "", 401)
+	race := func(token string) int {
+		req := httptest.NewRequest("PUT", "/internal/v1/partner/repos/race", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, req)
+		return w.Code
+	}
+	codes := make(chan int, 2)
+	for _, token := range []string{a.Token, b.Token} {
+		go func() { codes <- race(token) }()
+	}
+	if x, y := <-codes, <-codes; !(x == 201 && y == 409 || x == 409 && y == 201) {
+		t.Fatalf("concurrent create %d %d", x, y)
+	}
+
+	t.Chdir(ownerDir)
+	next := issue(t, manager, "a")
+	partnerRequest(t, manager, "admin", "DELETE", management+"a/tokens/"+a.TokenID, "", 204)
+	call(a.Token, "401", "pull")
+	put("two")
+	second := call(next.Token, "", "push", "-m", "two")
+	if first == second {
+		t.Fatal("head did not advance")
+	}
+	t.Chdir(readerDir)
+	call(b.Token, "", "pull")
+	check("two")
+	if call(b.Token, "", "repo", "cat", "hello.txt", "--commit", first) != "one" {
+		t.Fatal("old version changed")
+	}
+	status := partnerRequest(t, manager, "admin", "GET", management+"a", "", 200)
+	if bytes.Contains(status, []byte(next.Token)) || !bytes.Contains(status, []byte("revokedAt")) {
+		t.Fatal("invalid status response")
+	}
+	partnerRequest(t, manager, "admin", "DELETE", management+"a", "", 204)
+	call(next.Token, "401", "pull")
+	call(b.Token, "", "pull")
+	t.Log("A 建仓并推送两版，B 拉取与回读成功，跨站写入被拒绝，跨实例轮换和停用生效")
+}
+
+func checkPartnerImport(t *testing.T, h http.Handler, id, version, content string) {
+	t.Helper()
+	partnerRequest(t, h, "admin", "PUT", management+"demo", "", 201)
+	p := issue(t, h, "demo")
+	t.Setenv("RESCRATCH_PARTNER_TOKEN", p.Token)
+	runImport := func(key string) archiveapi.ImportResult {
+		t.Helper()
+		var out bytes.Buffer
+		var result archiveapi.ImportResult
+		if err := run(t.Context(), []string{"repo", "import", id, "--request-id", key, "--version", version}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	type response struct {
+		status int
+		body   string
+	}
+	responses := make(chan response, 2)
+	for range 2 {
+		go func() {
+			req := httptest.NewRequest("PUT", "/internal/v1/partner/imports/race", strings.NewReader(`{"projectId":`+id+`}`))
+			req.Header.Set("Authorization", "Bearer "+p.Token)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			responses <- response{w.Code, w.Body.String()}
+		}()
+	}
+	if x, y := <-responses, <-responses; x.body != y.body || !(x.status == 201 && y.status == 200 || y.status == 201 && x.status == 200) {
+		t.Fatalf("import race: %+v %+v", x, y)
+	}
+	first := runImport("first")
+	if first != runImport("first") || first.RepoID == runImport("second").RepoID || first.SourceVersion != version {
+		t.Fatal("incorrect import replay")
+	}
+	partnerRequest(t, h, p.Token, "PUT", "/internal/v1/partner/imports/first", `{"projectId":1}`, 409)
+	t.Chdir(t.TempDir())
+	if err := run(t.Context(), []string{"init", "--repo", first.RepoID}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile("project.json"); err != nil || string(b) != content {
+		t.Fatal("imported source differs", err)
+	}
+	if err := os.WriteFile("project.json", []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"push", "-m", "change copy"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("导入副本可推送，同一请求返回原回执，独立导入创建不同仓库")
+}

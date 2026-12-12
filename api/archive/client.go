@@ -17,6 +17,7 @@ import (
 )
 
 type RepositoryClient struct {
+	Partner        bool
 	Client         *http.Client
 	BaseURL        string
 	Token          string
@@ -97,6 +98,12 @@ func (a RepositoryClient) send(ctx context.Context, method, path, contentType, m
 	}
 	if base.Scheme != "https" && !(a.AllowLoopbackHTTP && base.Scheme == "http" && (strings.EqualFold(base.Hostname(), "localhost") || net.ParseIP(base.Hostname()).IsLoopback())) {
 		return nil, errors.New("Storage requires HTTPS")
+	}
+	if a.Partner {
+		if !strings.HasPrefix(path, "/internal/v1/repos/") && !strings.HasPrefix(path, "/internal/v1/imports/") {
+			return nil, errors.New("unsupported partner operation")
+		}
+		path = "/internal/v1/partner/" + strings.TrimPrefix(path, "/internal/v1/")
 	}
 	endpoint := strings.TrimRight(base.String(), "/") + path
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
@@ -250,4 +257,39 @@ func (a RepositoryClient) Upload(ctx context.Context, repo string, object Object
 		return nil
 	}
 	return storageStatus("object upload", resp)
+}
+
+type ImportResult struct {
+	RepoID        string `json:"repoId"`
+	CommitID      string `json:"commitId"`
+	SourceVersion string `json:"sourceVersion"`
+}
+
+func (a RepositoryClient) ImportProject(ctx context.Context, id int64, version, key string) (ImportResult, error) {
+	var result ImportResult
+	if !a.Partner || id <= 0 || !repositoryID.MatchString(key) || len(key) > 128 || (version != "" && !objectDigest.MatchString(version)) {
+		return result, errors.New("invalid partner import request")
+	}
+	body, err := json.Marshal(struct {
+		ProjectID int64  `json:"projectId"`
+		Version   string `json:"versionId,omitempty"`
+	}{id, version})
+	if err != nil {
+		return result, err
+	}
+	resp, err := a.ServiceRequest(ctx, http.MethodPut, "/internal/v1/imports/"+key, "application/json", "", body)
+	if err != nil {
+		return result, err
+	}
+	defer closeSmallResponse(resp.Body)
+	if resp.StatusCode != 200 && resp.StatusCode != 201 {
+		return result, storageStatus("repository import", resp)
+	}
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result); err != nil {
+		return result, err
+	}
+	if !repositoryID.MatchString(result.RepoID) || !repositoryID.MatchString(result.CommitID) || !objectDigest.MatchString(result.SourceVersion) || (version != "" && result.SourceVersion != version) {
+		return result, errors.New("invalid import receipt")
+	}
+	return result, nil
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gofrs/flock"
@@ -46,7 +47,7 @@ func archiveURL() string {
 	return "http://127.0.0.1:8092"
 }
 
-func runRepository(ctx context.Context, args []string, out io.Writer) error {
+func runRepository(ctx context.Context, args []string, out io.Writer) (err error) {
 	command := args[0]
 	args = args[1:]
 	if command == "repo" {
@@ -54,8 +55,8 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 			_, err := io.WriteString(out, help)
 			return err
 		}
-		if len(args) == 0 || (args[0] != "create" && args[0] != "cat") {
-			return invalid("repo 需要 create 或 cat")
+		if len(args) == 0 || (args[0] != "create" && args[0] != "cat" && args[0] != "import") {
+			return invalid("repo 需要 create、import 或 cat")
 		}
 		command = "repo " + args[0]
 		args = args[1:]
@@ -63,8 +64,11 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	flags := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	address := flags.String("git-url", archiveURL(), "")
-	var repo, commit, message string
+	var repo, commit, message, version, key string
 	switch command {
+	case "repo import":
+		flags.StringVar(&version, "version", "", "")
+		flags.StringVar(&key, "request-id", "", "")
 	case "init":
 		flags.StringVar(&repo, "repo", "", "")
 	case "ls", "repo cat":
@@ -80,7 +84,7 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 		return invalid(err.Error())
 	}
 	want := 0
-	if command == "repo cat" || command == "repo create" {
+	if command == "repo cat" || command == "repo create" || command == "repo import" {
 		want = 1
 	}
 	if flags.NArg() != want {
@@ -91,6 +95,45 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 		token = reader
 	}
 	client := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *address, Token: token, Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	if partner, set := os.LookupEnv("RESCRATCH_PARTNER_TOKEN"); set {
+		if partner == "" {
+			return invalid("RESCRATCH_PARTNER_TOKEN 为空")
+		}
+		client.Partner = true
+		client.Token = partner
+		defer func() {
+			var response interface{ HTTPStatus() int }
+			if !errors.As(err, &response) {
+				return
+			}
+			switch response.HTTPStatus() {
+			case 401:
+				err = fmt.Errorf("请检查接入凭据是否已过期或撤销：%w", err)
+			case 403:
+				err = fmt.Errorf("只能写入自己创建的仓库，官方作品请先用 repo import 导入副本：%w", err)
+			case 409:
+				switch command {
+				case "repo create":
+					err = fmt.Errorf("仓库名已存在，请换一个名称：%w", err)
+				case "push":
+					err = fmt.Errorf("请先检查远端版本并拉取变更：%w", err)
+				case "repo import":
+					err = fmt.Errorf("请核对请求编号与来源版本是否一致，以及归档是否完整：%w", err)
+				}
+			}
+		}()
+	}
+	if command == "repo import" {
+		id, err := strconv.ParseInt(flags.Arg(0), 10, 64)
+		if !client.Partner || err != nil || id <= 0 || key == "" {
+			return invalid("repo import 需要 RESCRATCH_PARTNER_TOKEN、作品 ID 和 --request-id")
+		}
+		result, err := client.ImportProject(ctx, id, version, key)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(result)
+	}
 	if command == "repo create" {
 		return client.EnsureRepo(ctx, flags.Arg(0))
 	}

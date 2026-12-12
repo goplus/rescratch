@@ -27,7 +27,12 @@ func (h *storageHTTP) check(w http.ResponseWriter, r *http.Request, repoID, call
 	if !ReadJSON(w, r, &body) {
 		return archive.ErrInvalidArgument
 	}
-	result, err := h.objects.CheckScoped(r.Context(), repoID, mapValues(body.Objects, func(q archiveapi.ObjectQuery) archive.ObjectQuery { return archive.ObjectQuery(q) }), h.access.Repositories(), h.access.NumberedPrefix(caller))
+	repos, prefix := h.access.Repositories(), h.access.NumberedPrefix(caller)
+	if _, ok := archive.PartnerFromContext(r.Context()); ok {
+		repos = nil
+		prefix = ""
+	}
+	result, err := h.objects.CheckScoped(r.Context(), repoID, mapValues(body.Objects, func(q archiveapi.ObjectQuery) archive.ObjectQuery { return archive.ObjectQuery(q) }), repos, prefix)
 	if err != nil {
 		return err
 	}

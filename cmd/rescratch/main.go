@@ -20,10 +20,12 @@ const help = `用法：rescratch log <作品 ID> [选项]
       rescratch cat <作品 ID 或版本引用> [选项]
       rescratch export <作品 ID 或版本引用> [目录] [选项]
       rescratch repo create <repoId> | init --repo <repoId> | status
+      rescratch repo import <作品 ID> --request-id <编号> [--version <完整版本 ID>]
       rescratch push -m <说明> | pull | ls [--commit ID] | repo cat <路径> [--commit ID]
       rescratch import <作品 ID> --publication <JSON> --publication-id <编号> [--objects <对象目录>]
 
-仓库命令读取 RESCRATCH_STORAGE_TOKEN，Scratch 导入命令读取 RESCRATCH_IMPORT_TOKEN。
+第三方仓库命令优先读取 RESCRATCH_PARTNER_TOKEN，repo import 创建独立副本。
+内部仓库命令读取 RESCRATCH_STORAGE_TOKEN，Scratch 导入命令读取 RESCRATCH_IMPORT_TOKEN。
 两者均可用 --git-url 或环境变量 RESCRATCH_GIT_URL 指定 Git Server 地址。
 
   --date YYYY-MM-DD       列出 UTC 当日全部记录，每页取 200 条

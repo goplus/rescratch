@@ -17,6 +17,10 @@ func NewHandler(service projectService, objects objectService, token, importToke
 }
 
 func NewHandlerWithReader(service projectService, objects objectService, token, importToken, readToken string, repos []string) (http.Handler, error) {
+	return NewHandlerWithPartners(service, objects, token, importToken, readToken, repos, nil, "")
+}
+
+func NewHandlerWithPartners(service projectService, objects objectService, token, importToken, readToken string, repos []string, partners PartnerStore, admin string) (http.Handler, error) {
 	if err := validateToken("archive.publisher_token_env", token); err != nil {
 		return nil, err
 	}
@@ -54,7 +58,14 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 	}).WithNumberedRepositories("sync", archive.ProjectRepoPrefix).WithNumberedRepositories("reader", archive.ProjectRepoPrefix)
 	h := catalogHTTP{service: service, access: access}
 	mux := http.NewServeMux()
-	mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
+	storage := &storageHTTP{objects: objects, access: access, partners: partners, idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout}
+	mux.Handle(InternalPrefix, storage.routes())
+	if admin != "" {
+		if partners == nil || admin == token || admin == readToken || admin == importToken || validateToken("RESCRATCH_PARTNER_ADMIN_TOKEN", admin) != nil {
+			return nil, fmt.Errorf("%w: invalid partner administration configuration", archive.ErrInvalidArgument)
+		}
+		storage.registerPartners(mux, admin)
+	}
 	const project = CatalogPrefix + "{projectId}"
 	mux.HandleFunc("GET "+project+"/sync-state", h.handle(h.state))
 	mux.HandleFunc("PUT "+project+"/publications/{publicationId}", h.handle(h.publication))
@@ -120,6 +131,7 @@ func (h *storageHTTP) routes() http.Handler {
 type storageHTTP struct {
 	objects     objectService
 	access      *Access
+	partners    PartnerStore
 	idleTimeout time.Duration
 	jsonTimeout time.Duration
 }
@@ -147,6 +159,14 @@ func (h *storageHTTP) handle(operation Operation, endpoint repositoryEndpoint) h
 		}
 		if !h.access.Allow(w, r, repoID, caller, operation) {
 			return
+		}
+		if h.partners != nil && r.Method != "GET" && r.Method != "HEAD" {
+			// 旧名单不能给服务身份授予第三方仓库的写权限。
+			err := h.partners.CheckOwner(r.Context(), "", repoID)
+			if err != nil && !(err == archive.ErrRepoAbsent && r.Method == http.MethodPut && r.PathValue("sha256") == "" && r.PathValue("operationId") == "") {
+				writeErr(w, err)
+				return
+			}
 		}
 		if err := endpoint(w, r, repoID, caller); err != nil {
 			writeErr(w, err)

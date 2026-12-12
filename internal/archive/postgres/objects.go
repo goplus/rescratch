@@ -378,6 +378,9 @@ func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size i
 		return 0, "", false, err
 	}
 	defer tx.Rollback()
+	if err := verifyPartnerWrite(ctx, tx, repoID); err != nil {
+		return 0, "", false, err
+	}
 	var blobID int64
 	var encoding string
 	var indexedSize int64
@@ -410,6 +413,9 @@ func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID
 		return false, err
 	}
 	defer tx.Rollback()
+	if err := verifyPartnerWrite(ctx, tx, repoID); err != nil {
+		return false, err
+	}
 	if _, err := tx.ExecContext(ctx, `SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE`, repoID); err != nil {
 		return false, err
 	}

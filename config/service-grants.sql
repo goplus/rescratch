@@ -9,7 +9,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     mirror.observations, mirror.version_history, mirror.project_attribute_history,
     mirror.project_metric_history, mirror.raw_metadata_snapshots, mirror.catalog_publication_operations,
     mirror.repositories, mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs,
-    mirror.blob_digests TO rescratch_git;
+    mirror.partners, mirror.partner_tokens, mirror.partner_imports, mirror.blob_digests TO rescratch_git;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO rescratch_git;
 
 -- Web 通过 archive HTTP 下载字节，通过 Sync HTTP 查询轮次。

@@ -40,7 +40,7 @@ func TestImportWithoutSync(t *testing.T) {
 	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
 	repo := storage.RepoID(id)
-	private, err := archivehttp.NewHandler(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", []string{repo})
+	private, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", "", []string{repo}, storage.NewSnapshots(db), "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +154,7 @@ func TestImportWithoutSync(t *testing.T) {
 	if err := json.Unmarshal(first, &receipt); err != nil || receipt.HistoryID == nil || receipt.CommitID == nil {
 		t.Fatalf("receipt %s: %v", first, err)
 	}
+	checkPartnerImport(t, private, idText, source.SHA256, sourceData)
 	var history historyPage
 	if err := json.Unmarshal(call("log", idText, "--api-url", server.URL, "--json"), &history); err != nil || len(history.Items) != 1 || history.Items[0].HistoryID != *receipt.HistoryID {
 		t.Fatalf("history %+v: %v", history, err)

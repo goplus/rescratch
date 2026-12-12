@@ -53,8 +53,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
-	handler, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects,
-		os.Getenv(cfg.Archive.PublisherTokenEnv), os.Getenv(cfg.Archive.ImporterTokenEnv), os.Getenv(cfg.Archive.ReaderTokenEnv), cfg.Archive.Repositories)
+	handler, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects,
+		os.Getenv(cfg.Archive.PublisherTokenEnv), os.Getenv(cfg.Archive.ImporterTokenEnv), os.Getenv(cfg.Archive.ReaderTokenEnv), cfg.Archive.Repositories, snapshots, os.Getenv("RESCRATCH_PARTNER_ADMIN_TOKEN"))
 	if err != nil {
 		return err
 	}

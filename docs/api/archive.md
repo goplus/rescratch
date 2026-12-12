@@ -6,7 +6,7 @@ archive 使用 `rescratch_git` 连接 PostgreSQL，默认监听 `127.0.0.1:8092`
 
 回环入口使用 HTTP，下例只启动归档接口。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
 
-复制 [YAML 示例](../../config/rescratch.example.yaml) 为 `config/archive.local.yaml`，设置 `database.user: rescratch_git`、`blob.driver: local` 和与数据库配套的 `blob.dir`。需要操作普通仓库或导入作品时，把允许的仓库 ID 写入 `archive.repositories` 数组。
+复制 [YAML 示例](../../config/rescratch.example.yaml) 为 `config/archive.local.yaml`，设置 `database.user: rescratch_git`、`blob.driver: local` 和与数据库配套的 `blob.dir`。第三方网站使用[独立接入身份](partners.md)。使用原有静态服务身份操作普通仓库或导入作品时，把允许的仓库 ID 写入 `archive.repositories` 数组。
 
 ```powershell
 go run ./cmd/rescratch-archive -config config/archive.local.yaml

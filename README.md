@@ -6,6 +6,8 @@ rescratch 是 Scratch 社区公开作品的镜像，为 XBuilder 的回归测试
 
 调度端把作品 ID 交给 Sync。Sync 采集后向 archive 发布，Web 用只读账号查询作品，并从 archive 下载文件。[启动与提交任务](docs/api/sync.md) · [archive 对外接入指南和示例](docs/api/archive-integration.md) · [普通仓库命令](docs/api/archive.md#在终端操作普通仓库)
 
+[第三方仓库接入与 Windows 验收演示](docs/api/partners.md)支持在线开通网站、跨站拉取、仅向自有仓库推送，以及从归档版本创建副本。
+
 **底线：不能影响 Scratch 官方网站的正常服务。** 采集前先测出上游的响应时间基线，采集时响应明显变慢就降速。
 
 - [产品定义](https://github.com/goplus/rescratch/issues/1)：是什么、给谁用、做到什么程度。

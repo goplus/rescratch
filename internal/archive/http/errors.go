@@ -12,6 +12,16 @@ func writeErr(w http.ResponseWriter, err error) {
 	status, code, message := 500, "INTERNAL_ERROR", "internal server error"
 	var details map[string]any
 	switch {
+	case errors.Is(err, archive.ErrPartnerInactive):
+		status, code, message = 401, "UNAUTHENTICATED", archive.ErrPartnerInactive.Error()
+	case errors.Is(err, archive.ErrPartnerDenied):
+		status, code, message = 403, "PERMISSION_DENIED", archive.ErrPartnerDenied.Error()
+	case errors.Is(err, archive.ErrNameTaken):
+		status, code, message = 409, "NAME_TAKEN", archive.ErrNameTaken.Error()
+	case errors.Is(err, archive.ErrPartnerAbsent):
+		status, code, message = 404, "PARTNER_NOT_FOUND", archive.ErrPartnerAbsent.Error()
+	case errors.Is(err, archive.ErrSourceAbsent):
+		status, code, message = 404, "VERSION_NOT_FOUND", archive.ErrSourceAbsent.Error()
 	case errors.Is(err, archive.ErrInvalidArgument):
 		status, code, message = 400, "INVALID_ARGUMENT", archive.ErrInvalidArgument.Error()
 	case errors.Is(err, archive.ErrHashMismatch):

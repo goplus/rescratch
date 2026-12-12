@@ -79,6 +79,9 @@ func (s *Snapshots) Commit(ctx context.Context, repoID, operationID string, requ
 	}
 	defer tx.Rollback()
 
+	if err := verifyPartnerWrite(ctx, tx, repoID); err != nil {
+		return archive.CommitReceipt{}, false, err
+	}
 	receipt, created, err := commitInTransaction(ctx, tx, repoID, operationID, request)
 	if err != nil {
 		return archive.CommitReceipt{}, false, err
