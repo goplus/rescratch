@@ -8,6 +8,7 @@ type Auth = { appId: string; recoveryKey: string };
 type TokenInfo = { tokenId: string; expiresAt: string; revokedAt?: string };
 type Issued = TokenInfo & { token: string };
 type Details = { name: string; repositories: string[]; tokens: TokenInfo[]; usedBytes: number; repoLimit: number; byteLimit: number };
+const localPreview = /^(?:localhost\.?|127\..*|0\.0\.0\.0|\[::1\])$/.test(window.location.hostname);
 const apps = "/internal/v1/partner/apps";
 
 async function request<T>(method: string, auth?: Auth, suffix = "", name?: string): Promise<T> {
@@ -144,7 +145,8 @@ export function PartnerAccess() {
     <section>
       <h2><Server size={19} />配置网站后端</h2>
       <p>在运行 CLI 的后端设置环境变量。请勿将密钥放入前端代码或提交到仓库。</p>
-      <pre>RESCRATCH_GIT_URL={window.location.origin}{"\n"}RESCRATCH_PARTNER_TOKEN=&lt;Access Token&gt;</pre>
+      {localPreview && <p>请填写网站后端可访问的 Rescratch 服务根地址（含协议和端口）。在同一台电脑测试时，可使用当前页面地址去掉 /partners。</p>}
+      <pre>RESCRATCH_GIT_URL={localPreview ? "<Rescratch 服务地址>" : window.location.origin}{"\n"}RESCRATCH_PARTNER_TOKEN=&lt;Access Token&gt;</pre>
       <p>加载配置后，在空目录中使用一个未被占用的仓库名。</p>
       <pre>rescratch repo create my-game{"\n"}rescratch init --repo my-game</pre>
     </section>

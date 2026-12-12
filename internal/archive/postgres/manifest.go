@@ -5,14 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/goplus/rescratch/internal/archive"
 )
-
-var sha256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // ValidateManifest 使用与提交快照相同的文件清单规则。
 func ValidateManifest(files []archive.File) error {
@@ -30,7 +27,7 @@ func canonicalManifest(files []archive.File) ([]byte, string, error) {
 	})
 	paths := make(map[string]struct{}, len(sorted))
 	for _, file := range sorted {
-		if !archive.ValidPath(file.Path) || !sha256Pattern.MatchString(file.SHA256) || file.Size < 0 {
+		if !archive.ValidPath(file.Path) || !archive.ValidSHA256(file.SHA256) || file.Size < 0 {
 			return nil, "", fmt.Errorf("%w: invalid file entry", ErrInvalidArgument)
 		}
 		if _, exists := paths[file.Path]; exists {

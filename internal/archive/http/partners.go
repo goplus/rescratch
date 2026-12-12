@@ -59,14 +59,14 @@ func (h *storageHTTP) registerPartnerAdmin(mux *http.ServeMux, admin string) {
 
 func (h *storageHTTP) registerPartners(mux *http.ServeMux) {
 	const repo = partnerPrefix + "repos/{repoId}"
-	mux.HandleFunc("PUT "+repo, h.partner(h.createOwned))
-	mux.HandleFunc("POST "+repo+"/objects/check", h.partner(h.check))
-	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.partner(h.upload))
-	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.partner(h.head))
-	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.partner(h.commit))
-	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.partner(h.files))
-	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.partner(h.file))
-	mux.HandleFunc("PUT "+partnerPrefix+"imports/{requestId}", h.partner(h.importProject))
+	mux.HandleFunc("PUT "+repo, h.partner(repoCreate, h.createOwned))
+	mux.HandleFunc("POST "+repo+"/objects/check", h.partner(repoWrite, h.check))
+	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.partner(repoWrite, h.upload))
+	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.partner(repoRead, h.head))
+	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.partner(repoWrite, h.commit))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.partner(repoRead, h.files))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.partner(repoRead, h.file))
+	mux.HandleFunc("PUT "+partnerPrefix+"imports/{requestId}", h.partner(repoCreate, h.importProject))
 }
 
 func (h *storageHTTP) managePartner(w http.ResponseWriter, r *http.Request, id string) error {
@@ -117,7 +117,7 @@ func (h *storageHTTP) managePartner(w http.ResponseWriter, r *http.Request, id s
 }
 
 // 第三方只通过已提交文件读取内容，不开放原始对象和内部发布接口。
-func (h *storageHTTP) partner(endpoint repositoryEndpoint) http.HandlerFunc {
+func (h *storageHTTP) partner(mode repositoryMode, endpoint repositoryEndpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Request-ID", uuid.NewString())
 		w.Header().Set("Cache-Control", "no-store")
@@ -145,7 +145,7 @@ func (h *storageHTTP) partner(endpoint repositoryEndpoint) http.HandlerFunc {
 			return
 		}
 		// 对象检查可能登记复用关系，和上传、提交一样需要先检查归属。
-		if r.PathValue("sha256") != "" || r.PathValue("operationId") != "" || r.Method == "POST" {
+		if mode == repoWrite {
 			err = h.partners.CheckOwner(ctx, p.ID, repo)
 		}
 		if err == nil {
@@ -183,7 +183,7 @@ func (h *storageHTTP) importProject(w http.ResponseWriter, r *http.Request, _, i
 		ProjectID int64  `json:"projectId"`
 		Version   string `json:"versionId"`
 	}
-	if !archive.ValidIdentifier(key) || len(key) > 128 || !ReadJSON(w, r, &body) || body.ProjectID <= 0 || (body.Version != "" && !validVersion(body.Version)) {
+	if !archive.ValidIdentifier(key) || len(key) > 128 || !ReadJSON(w, r, &body) || body.ProjectID <= 0 || (body.Version != "" && !archive.ValidSHA256(body.Version)) {
 		return archive.ErrInvalidArgument
 	}
 	p, _ := archive.PartnerFromContext(r.Context())
@@ -194,8 +194,6 @@ func (h *storageHTTP) importProject(w http.ResponseWriter, r *http.Request, _, i
 	WriteJSON(w, CreatedStatus(created), result)
 	return nil
 }
-
-func validVersion(v string) bool { return len(v) == 64 && strings.Trim(v, "0123456789abcdef") == "" }
 
 func newPartnerSecret() (string, []byte) {
 	var raw [32]byte

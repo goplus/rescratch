@@ -373,3 +373,43 @@ func TestLocalStorageHTTP(t *testing.T) {
 		t.Fatalf("expected timeout to cancel backend check and return 503: %s", timedOut.Body)
 	}
 }
+
+type routeOwnerStore struct{ PartnerStore }
+
+func (routeOwnerStore) AuthenticatePartner(context.Context, []byte) (archive.Partner, error) {
+	return archive.Partner{ID: "app"}, nil
+}
+func (routeOwnerStore) CheckOwner(_ context.Context, id, repo string) error {
+	if id == "app" {
+		return archive.ErrPartnerDenied
+	}
+	return fmt.Errorf("lookup %s: %w", repo, archive.ErrRepoAbsent)
+}
+
+func TestRepositoryModes(t *testing.T) {
+	h := storageHTTP{partners: routeOwnerStore{}, access: NewAccess(map[string]string{"service": "test"}, []string{"demo"}, nil)}
+	endpoint := func(w http.ResponseWriter, _ *http.Request, _, _ string) error {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		status  int
+	}{
+		{"create with wrapped absence", h.handle(ArchiveOperation, repoCreate, endpoint), 204},
+		{"write requires existing repo", h.handle(ArchiveOperation, repoWrite, endpoint), 404},
+		{"partner write checks ownership", h.partner(repoWrite, endpoint), 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPut, "/repos/demo", nil)
+			req.Header.Set("Authorization", "Bearer test")
+			req.SetPathValue("repoId", "demo")
+			w := httptest.NewRecorder()
+			tc.handler(w, req)
+			if w.Code != tc.status {
+				t.Fatalf("status %d, want %d", w.Code, tc.status)
+			}
+		})
+	}
+}

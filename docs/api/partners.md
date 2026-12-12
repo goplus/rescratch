@@ -76,7 +76,7 @@ $issued = Invoke-RestMethod -Method Post -Uri "$uri/tokens" -Headers $headers -B
 
 ## 网站端 CLI
 
-在网站后端配置 `RESCRATCH_GIT_URL` 和 `RESCRATCH_PARTNER_TOKEN`。仓库命令优先使用接入身份，认证失败不会改用静态服务凭据。以下命令从空目录开始，假定该网站尚未创建 `site-a-demo`。
+在网站后端配置 `RESCRATCH_GIT_URL` 和 `RESCRATCH_PARTNER_TOKEN`。地址填写后端可访问的 Rescratch 服务根地址，包含协议及非默认端口，不含 `/partners`。开发者中心在本机预览时显示地址占位符，同源部署时显示当前站点地址。仓库命令优先使用接入身份，认证失败不会改用静态服务凭据。以下命令从空目录开始，假定该网站尚未创建 `site-a-demo`。
 
 ```powershell
 rescratch repo create site-a-demo

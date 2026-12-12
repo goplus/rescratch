@@ -80,7 +80,7 @@ func (s *Snapshots) AuthenticatePartner(ctx context.Context, digest []byte) (arc
 		return p, archive.ErrPartnerInactive
 	}
 	if err != nil {
-		return p, archive.ErrUnavailable
+		return p, errors.Join(archive.ErrUnavailable, err)
 	}
 	return p, nil
 }
@@ -104,7 +104,7 @@ func (s *Snapshots) CheckOwner(ctx context.Context, id, repo string) error {
 		return ErrRepoNotFound
 	}
 	if err != nil {
-		return archive.ErrUnavailable
+		return errors.Join(archive.ErrUnavailable, err)
 	}
 	if owner != id {
 		return archive.ErrPartnerDenied
@@ -126,7 +126,7 @@ func verifyPartnerWrite(ctx context.Context, tx *sql.Tx, repo string) error {
 		return archive.ErrPartnerInactive
 	}
 	if err != nil {
-		return archive.ErrUnavailable
+		return errors.Join(archive.ErrUnavailable, err)
 	}
 	if owner != p.ID {
 		return archive.ErrPartnerDenied

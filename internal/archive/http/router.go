@@ -2,6 +2,7 @@ package archivehttp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -127,14 +128,14 @@ func NewRepositoryHandler(objects objectService, access *Access) http.Handler {
 func (h *storageHTTP) routes() http.Handler {
 	mux := http.NewServeMux()
 	const repo = InternalPrefix + "{repoId}"
-	mux.HandleFunc("PUT "+repo, h.handleJSON(ArchiveOperation, h.create))
-	mux.HandleFunc("POST "+repo+"/objects/check", h.handleJSON(ArchiveOperation, h.check))
-	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.handle(ArchiveOperation, h.upload))
-	mux.HandleFunc("GET "+repo+"/objects/{sha256}", h.handle(ArchiveOperation, h.object))
-	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.handleJSON(RepositoryOperation, h.head))
-	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handleJSON(RepositoryOperation, h.commit))
-	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handleJSON(RepositoryOperation, h.files))
-	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.handle(RepositoryOperation, h.file))
+	mux.HandleFunc("PUT "+repo, h.handleJSON(ArchiveOperation, repoCreate, h.create))
+	mux.HandleFunc("POST "+repo+"/objects/check", h.handleJSON(ArchiveOperation, repoWrite, h.check))
+	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.handle(ArchiveOperation, repoWrite, h.upload))
+	mux.HandleFunc("GET "+repo+"/objects/{sha256}", h.handle(ArchiveOperation, repoRead, h.object))
+	mux.HandleFunc("GET "+repo+"/refs/heads/main", h.handleJSON(RepositoryOperation, repoRead, h.head))
+	mux.HandleFunc("PUT "+repo+"/operations/{operationId}", h.handleJSON(RepositoryOperation, repoWrite, h.commit))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/files", h.handleJSON(RepositoryOperation, repoRead, h.files))
+	mux.HandleFunc("GET "+repo+"/commits/{commitId}/file", h.handle(RepositoryOperation, repoRead, h.file))
 	return mux
 }
 
@@ -146,17 +147,25 @@ type storageHTTP struct {
 	jsonTimeout time.Duration
 }
 
+type repositoryMode uint8
+
+const (
+	repoWrite repositoryMode = iota
+	repoRead
+	repoCreate
+)
+
 type repositoryEndpoint func(w http.ResponseWriter, r *http.Request, repoID, caller string) error
 
-func (h *storageHTTP) handleJSON(operation Operation, endpoint repositoryEndpoint) http.HandlerFunc {
-	return h.handle(operation, func(w http.ResponseWriter, r *http.Request, repoID, caller string) error {
+func (h *storageHTTP) handleJSON(operation Operation, mode repositoryMode, endpoint repositoryEndpoint) http.HandlerFunc {
+	return h.handle(operation, mode, func(w http.ResponseWriter, r *http.Request, repoID, caller string) error {
 		ctx, cancel := context.WithTimeout(r.Context(), h.jsonTimeout)
 		defer cancel()
 		return endpoint(w, r.WithContext(ctx), repoID, caller)
 	})
 }
 
-func (h *storageHTTP) handle(operation Operation, endpoint repositoryEndpoint) http.HandlerFunc {
+func (h *storageHTTP) handle(operation Operation, mode repositoryMode, endpoint repositoryEndpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller := h.access.Authenticate(w, r)
 		if caller == "" {
@@ -170,10 +179,10 @@ func (h *storageHTTP) handle(operation Operation, endpoint repositoryEndpoint) h
 		if !h.access.Allow(w, r, repoID, caller, operation) {
 			return
 		}
-		if h.partners != nil && r.Method != "GET" && r.Method != "HEAD" {
+		if h.partners != nil && mode != repoRead {
 			// 旧名单不能给服务身份授予第三方仓库的写权限。
 			err := h.partners.CheckOwner(r.Context(), "", repoID)
-			if err != nil && !(err == archive.ErrRepoAbsent && r.Method == http.MethodPut && r.PathValue("sha256") == "" && r.PathValue("operationId") == "") {
+			if err != nil && !(mode == repoCreate && errors.Is(err, archive.ErrRepoAbsent)) {
 				writeErr(w, err)
 				return
 			}

@@ -55,7 +55,7 @@ const maxCheckObjects = 256
 
 func validObjectQuery(q ObjectQuery) bool {
 	return (q.Algorithm == archivebase.HashAlgorithmMD5 && archive.ValidMD5(q.Digest)) ||
-		(q.Algorithm == archivebase.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
+		(q.Algorithm == archivebase.HashAlgorithmSHA256 && archive.ValidSHA256(q.Digest))
 }
 
 func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string) (ObjectCheck, error) {
@@ -263,7 +263,7 @@ WHERE blob_id = $1 AND verification_status = 'verified'
 }
 
 func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader) (bool, error) {
-	if !sha256Pattern.MatchString(digest) || (md5Digest != "" && !archive.ValidMD5(md5Digest)) || size < 0 {
+	if !archive.ValidSHA256(digest) || (md5Digest != "" && !archive.ValidMD5(md5Digest)) || size < 0 {
 		return false, ErrInvalidArgument
 	}
 	if _, err := s.snapshots.MainHead(ctx, repoID); err != nil {
@@ -493,7 +493,7 @@ WHERE blob_kind = $1 AND hash_algorithm = $2 AND content_hash = $3 FOR UPDATE`,
 }
 
 func (s *Objects) OpenObject(ctx context.Context, repoID, digest string) (io.ReadCloser, int64, error) {
-	if !archive.ValidIdentifier(repoID) || !sha256Pattern.MatchString(digest) {
+	if !archive.ValidIdentifier(repoID) || !archive.ValidSHA256(digest) {
 		return nil, 0, ErrInvalidArgument
 	}
 	var key, encoding, status *string

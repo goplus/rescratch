@@ -1,3 +1,4 @@
+import { downloadBlob } from "./projects/saveVersionZip";
 import { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { BookOpen, ChevronRight, Download, FileText, GitCommitHorizontal, History, RefreshCw, Search } from "lucide-react";
@@ -86,7 +87,8 @@ function Snapshot({ repo, commit }: { repo: string; commit: Commit }) {
   const entries = files.data?.files ?? [];
   const [path, select] = useState("");
   const file = entries.find(f => f.path === path) ?? entries[0];
-  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
+  const busy = progress !== null;
   const [error, setError] = useState(false);
   const url = (f: Entry) => `${base}/file?path=${encodeURIComponent(f.path)}`;
   const preview = useQuery({queryKey: [base, file?.path], enabled: !!file && file.size <= 256 * 1024, queryFn: async ({signal}) => {
@@ -95,22 +97,26 @@ function Snapshot({ repo, commit }: { repo: string; commit: Commit }) {
     try { return new TextDecoder("utf-8", {fatal: true}).decode(bytes); } catch { return null; }
   }});
   async function download() {
-    setBusy(true); setError(false);
+    setProgress(0); setError(false);
     try {
       const { ZipWriter, BlobWriter, Uint8ArrayReader } = await import("@zip.js/zip.js/lib/zip-core-native.js");
       const zip = new ZipWriter(new BlobWriter("application/zip"), {useWebWorkers: false, level: 0});
-      for (const f of entries) {
-        if (f.path.split("/").some(part => !part || part === "." || part === ".." || /[\\:]/.test(part))) throw new Error("路径不安全");
-        await zip.add(f.path, new Uint8ArrayReader(await verified(url(f), f)));
+      for (let i = 0; i < entries.length; i += 4) {
+        const batch = entries.slice(i, i + 4);
+        const contents = await Promise.all(batch.map(async f => {
+          if (f.path.split("/").some(part => !part || part === "." || part === ".." || /[\\:]/.test(part))) throw new Error("路径不安全");
+          return verified(url(f), f);
+        }));
+        for (const [index, f] of batch.entries()) {
+          await zip.add(f.path, new Uint8ArrayReader(contents[index]));
+          setProgress(i + index + 1);
+        }
       }
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(await zip.close());
-      link.download = `${repo}-${commit.commitId.slice(0,8)}.zip`;
-      link.click(); window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-    } catch { setError(true); } finally { setBusy(false); }
+      downloadBlob(await zip.close(), `${repo}-${commit.commitId.slice(0,8)}.zip`);
+    } catch { setError(true); } finally { setProgress(null); }
   }
   return <section>
-    <div className="repo-row"><h2>{commit.message || "未填写提交说明"}</h2><Button disabled={!files.data || busy} onClick={download}><Download />{busy ? "打包中…" : "下载此版本"}</Button></div>
+    <div className="repo-row"><h2>{commit.message || "未填写提交说明"}</h2><Button disabled={!files.data || busy} onClick={download}><Download />{busy ? `正在打包 ${progress} / ${entries.length}` : "下载此版本"}</Button></div>
     <p><code>{commit.commitId}</code></p>
     {error && <p role="alert">下载或校验失败，未生成压缩包。</p>}
     {files.isError ? <p role="alert">文件列表读取失败。</p> : files.isPending ? <p>正在读取文件…</p> : <p>{entries.length} 个文件</p>}
