@@ -1,0 +1,22 @@
+.partner-access { width: min(100%, 680px); margin: clamp(16px, 5vh, 56px) auto; overflow-wrap: anywhere; }
+.partner-access h1 { font-size: var(--text-title); line-height: var(--leading-title); font-weight: 700; }
+.partner-access p { color: var(--text-muted); line-height: 1.7; margin: 12px 0; font-size: var(--text-ui); }
+.partner-access section { margin-top: 24px; border: 1px solid var(--control-border); border-radius: 14px; padding: clamp(16px, 4vw, 28px); background: var(--surface); }
+.partner-access h2, .partner-secret { display: flex; align-items: center; gap: 10px; }
+.partner-access h2 { font-size: var(--text-section); font-weight: 600; margin-bottom: 18px; }
+.partner-access label { display: block; margin-bottom: 8px; font-size: var(--text-ui); font-weight: 500; }
+.partner-access pre { font: 13px/1.8 var(--font-mono); white-space: pre-wrap; background: var(--surface-secondary); border-radius: 8px; padding: 16px; }
+.partner-access [role=alert] { background: var(--gone-bg); color: var(--gone-text); padding: 12px; border-radius: 8px; }
+.partner-secret input { flex: 1; font-family: var(--font-mono); }
+.partner-access .app-switch, .partner-access .app-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.partner-access .app-row { justify-content: space-between; }
+.partner-access .app-row h2 { margin: 0; }
+.partner-access .app-field, .partner-access label { margin-top: 18px; }
+.partner-access .partner-secret { margin-top: 6px; }
+.partner-access .app-notice { display: flex; gap: 12px; padding: 16px; margin-top: 20px; background: var(--surface-secondary); border-radius: 10px; line-height: 1.7; }
+.partner-access .app-notice svg { flex: none; margin-top: 3px; color: var(--accent); }
+.partner-access progress { display: block; width: 100%; margin: 12px 0; height: 8px; accent-color: var(--accent); }
+.partner-access summary { cursor: pointer; }
+.partner-access .app-token { border-top: 1px solid var(--border); padding: 14px 0; font-size: var(--text-meta); }
+.partner-access { font-size: var(--text-ui); }
+@media (max-width: 480px) { .partner-access .app-switch button { padding-inline: 8px; } }

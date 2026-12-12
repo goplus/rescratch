@@ -51,7 +51,7 @@ func (s *Snapshots) ImportProject(ctx context.Context, p archive.Partner, key st
 		return result, false, err
 	}
 	result.RepoID = "import-" + uuid.NewString()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO mirror.repositories(repo_id,owner_id) VALUES($1,$2)`, result.RepoID, p.ID); err != nil {
+	if err = insertOwned(ctx, tx, p, result.RepoID); err != nil {
 		return result, false, err
 	}
 	// 只复制选中提交引用的对象，仓库和首个提交同时对外可见。
@@ -59,6 +59,9 @@ func (s *Snapshots) ImportProject(ctx context.Context, p archive.Partner, key st
  SELECT $1,o.sha256,o.blob_id FROM mirror.repository_objects o WHERE o.repo_id=$2 AND o.sha256 IN
  (SELECT f.sha256 FROM mirror.repository_commits c CROSS JOIN LATERAL jsonb_to_recordset(c.files) AS f(sha256 text) WHERE c.repo_id=$2 AND c.commit_id=$3)`, result.RepoID, source, commit)
 	if err != nil {
+		return result, false, err
+	}
+	if err = reserveAppBytes(ctx, tx, p, result.RepoID, "", 0); err != nil {
 		return result, false, err
 	}
 	if err := verifyPartnerWrite(ctx, tx, result.RepoID); err != nil {

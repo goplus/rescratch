@@ -1,6 +1,6 @@
 # 第三方仓库接入与验收
 
-一个接入身份代表一个网站。管理员在线开通身份后，网站可创建仓库、读取所有仓库已提交的文件和历史，只能向自己创建或导入的仓库推送。每次新增网站无需修改仓库名单或重启 Archive。同一网站的用户权限由网站自行管理。公开作品查询和下载仍可匿名使用。
+一个接入身份代表一个网站。在开发者中心自助创建应用后，网站可创建仓库、读取所有仓库已提交的文件和历史，只能向自己创建或导入的仓库推送。每次新增网站无需修改仓库名单或重启 Archive。同一网站的用户权限由网站自行管理。公开作品查询和下载仍可匿名使用。
 
 ## Windows 本地验收
 
@@ -14,11 +14,11 @@
 
 ## 首次启用
 
-1. 应用[数据库迁移](../采集与归档数据库迁移.md)至 022，并重新执行 `config/service-grants.sql`。历史仓库的 `owner_id` 为空，只有原有服务身份可按旧规则写入。管理员应先确认全部历史提交和素材适合所有接入网站读取。旧仓库不能通过重复建仓认领。
-2. 为 Archive 进程独立设置 `RESCRATCH_PARTNER_ADMIN_TOKEN`，与采集、读取和内部导入凭据区分。未设置时不注册管理或第三方路由。首次发布需启动新版 Archive。多实例应先完成升级再开放第三方写入，回退前关闭第三方流量，避免旧实例绕过归属校验。
-3. 仅向接入方转发 HTTPS 下的 `/internal/v1/partner/`。管理接口只在受控管理网络开放。保留原有内部路由供受信任的服务调用。CLI 仅允许本机回环地址使用 HTTP。
+1. 应用[数据库迁移](../采集与归档数据库迁移.md)至 023，并重新执行 `config/service-grants.sql`。历史仓库的 `owner_id` 为空，只有原有服务身份可按旧规则写入。管理员应先确认全部历史提交和素材适合所有接入网站读取。旧仓库不能通过重复建仓认领。
+2. Archive 设置 `RESCRATCH_SELF_SERVICE=1` 后开放匿名创建和恢复管理，无需管理员凭据。默认关闭，避免已有站点升级后自动开放注册。可另设独立的 `RESCRATCH_PARTNER_ADMIN_TOKEN` 启用内部管理接口。只设管理员凭据时保留原受控接入模式。首次发布需启动新版 Archive。多实例应先完成升级再开放第三方写入，回退前关闭第三方流量，避免旧实例绕过归属校验。
+3. 将网站的 `/partners` 路由指向前端入口，在同一 HTTPS 域名下仅向 Archive 转发 `/internal/v1/partner/`。管理接口只在受控管理网络开放。保留原有内部路由供受信任的服务调用。CLI 仅允许本机回环地址使用 HTTP。
 
-## 在线开通和轮换
+## 可选的内部管理接口
 
 下表中的路径相对于 `/internal/v1/admin/partners`。管理端使用独立的 Bearer 凭据。网站 ID 由管理员指定，长度 1 至 128，允许 ASCII 字母、数字、下划线和连字符。
 
@@ -39,6 +39,25 @@ Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -MaximumRedirection 0
 $body = @{expiresAt = [DateTimeOffset]::UtcNow.AddDays(30).ToString('o')} | ConvertTo-Json
 $issued = Invoke-RestMethod -Method Post -Uri "$uri/tokens" -Headers $headers -Body $body -ContentType application/json -MaximumRedirection 0
 ```
+
+## 开发者中心
+
+本地运行 `pnpm --dir web install --frozen-lockfile` 和 `./scripts/demo-partners.ps1 -Web`。打开脚本输出的 `/partners` 地址，新建应用并保存应用 ID、恢复密钥和 Access Token。用页面提供的服务地址和 Token 在另一个终端读取仓库 `demo`。回车关闭演示时会清理临时数据。日常 `pnpm --dir web dev` 默认向 `http://127.0.0.1:8092` 转发第三方接口，使用 `ARCHIVE_PROXY_TARGET` 可切换本地 Archive。
+
+仓库默认公开。任何人都可自助获取访问凭据，读取所有仓库已提交的文件和历史。推送只允许所属应用。仓库名称仍全局唯一。应用名仅供展示，重名不授予已有应用权限。
+
+应用 ID 和恢复密钥用于「管理已有应用」。恢复密钥和 Access Token 的原文仅在生成时提供，服务端仅保存摘要。请分开保管，网站后端只配置 Access Token。密钥丢失不能自助恢复管理权。换发时先验证新 Token，再按编号撤销旧 Token。请勿记录授权头或请求和响应正文。
+
+以下路径相对于 `/internal/v1/partner/apps`。除创建外，管理操作使用恢复密钥作为 Bearer 凭据。仓库 API 使用 Access Token，两者不可互换。
+
+| 方法与路径 | 参数及返回值 |
+| --- | --- |
+| `POST /`（使用无尾斜杠的 `/apps`） | JSON `{"name":"编程课堂"}`，名称 1 至 80 个字符。201 返回 `appId`、`recoveryKey`、`tokenId`、`token`、`expiresAt` |
+| `GET /{appId}` | 200 返回 `name`、`repositories`、`tokens`、`usedBytes`、`repoLimit`、`byteLimit`，不含密钥原文 |
+| `POST /{appId}/tokens` | 201 返回 `tokenId`、`token` 和 `expiresAt`，每枚访问凭据有效 30 天 |
+| `DELETE /{appId}/tokens/{tokenId}` | 204 撤销指定凭据，其他凭据继续有效 |
+
+格式错误返回 400，凭据无效或应用停用返回 401，凭据编号不存在返回 404，超额返回 429。全站每分钟最多创建 60 个匿名应用。每个匿名应用最多 100 个仓库、1 GiB 内容，单个上传对象最多 50 MiB。上传和导入按应用内 SHA-256 去重，包含历史版本。写入对象存储前预留额度，后端写入失败仍可能占用额度，重试相同内容不重复计费。配额不含提交元数据，也不限制多应用累计用量。
 
 ## 网站端 CLI
 

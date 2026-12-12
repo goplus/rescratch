@@ -12,6 +12,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	status, code, message := 500, "INTERNAL_ERROR", "internal server error"
 	var details map[string]any
 	switch {
+	case errors.Is(err, archive.ErrQuota):
+		status, code, message = 429, "QUOTA_EXCEEDED", archive.ErrQuota.Error()
 	case errors.Is(err, archive.ErrPartnerInactive):
 		status, code, message = 401, "UNAUTHENTICATED", archive.ErrPartnerInactive.Error()
 	case errors.Is(err, archive.ErrPartnerDenied):

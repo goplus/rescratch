@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -55,7 +56,7 @@ func TestPartnerRepository(t *testing.T) {
 	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
 	newHandler := func() http.Handler {
-		h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", []string{"owned"}, snapshots, "admin")
+		h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", []string{"owned"}, snapshots, "admin", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,8 +165,18 @@ func TestPartnerRepository(t *testing.T) {
 
 func checkPartnerImport(t *testing.T, h http.Handler, id, version, content string) {
 	t.Helper()
-	partnerRequest(t, h, "admin", "PUT", management+"demo", "", 201)
-	p := issue(t, h, "demo")
+	const apps = "/internal/v1/partner/apps"
+	var p struct{ AppID, Token, RecoveryKey string }
+	if json.Unmarshal(partnerRequest(t, h, "", "POST", apps, `{"name":"import demo"}`, 201), &p) != nil {
+		t.Fatal("missing app")
+	}
+	usage := func() int64 {
+		var data struct{ UsedBytes int64 }
+		if json.Unmarshal(partnerRequest(t, h, p.RecoveryKey, "GET", apps+"/"+p.AppID, "", 200), &data) != nil {
+			t.Fatal("missing usage")
+		}
+		return data.UsedBytes
+	}
 	t.Setenv("RESCRATCH_PARTNER_TOKEN", p.Token)
 	runImport := func(key string) archiveapi.ImportResult {
 		t.Helper()
@@ -197,9 +208,13 @@ func checkPartnerImport(t *testing.T, h http.Handler, id, version, content strin
 	if x, y := <-responses, <-responses; x.body != y.body || !(x.status == 201 && y.status == 200 || y.status == 201 && x.status == 200) {
 		t.Fatalf("import race: %+v %+v", x, y)
 	}
+	used := usage()
 	first := runImport("first")
 	if first != runImport("first") || first.RepoID == runImport("second").RepoID || first.SourceVersion != version {
 		t.Fatal("incorrect import replay")
+	}
+	if used <= 0 || usage() != used {
+		t.Fatal("identical imports must count once")
 	}
 	partnerRequest(t, h, p.Token, "PUT", "/internal/v1/partner/imports/first", `{"projectId":1}`, 409)
 	t.Chdir(t.TempDir())
@@ -216,4 +231,60 @@ func checkPartnerImport(t *testing.T, h http.Handler, id, version, content strin
 		t.Fatal(err)
 	}
 	t.Log("导入副本可推送，同一请求返回原回执，独立导入创建不同仓库")
+}
+
+func TestAnonymousApp(t *testing.T) {
+	db := testpostgres.New(t, "../../migrations")
+	backend, err := blob.OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshots := storage.NewSnapshots(db)
+	objects := storage.NewObjects(snapshots, backend)
+	defer objects.Close()
+	h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", nil, snapshots, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const apps = "/internal/v1/partner/apps"
+	const repos = "/internal/v1/partner/repos/"
+	partnerRequest(t, h, "", "POST", apps, `{"name":" "}`, 400)
+	var a struct{ AppID, Token, TokenID, RecoveryKey string }
+	if json.Unmarshal(partnerRequest(t, h, "", "POST", apps, `{"name":"测试网站"}`, 201), &a) != nil || a.Token == a.RecoveryKey || a.AppID == "" {
+		t.Fatal("missing credentials")
+	}
+	app := apps + "/" + a.AppID
+	partnerRequest(t, h, a.Token, "GET", app, "", 401)
+	partnerRequest(t, h, a.RecoveryKey, "PUT", repos+"wrong-key", "", 401)
+	partnerRequest(t, h, a.Token, "PUT", repos+"my-app", "", 201)
+	details := partnerRequest(t, h, a.RecoveryKey, "GET", app, "", 200)
+	if !bytes.Contains(details, []byte(`"my-app"`)) || bytes.Contains(details, []byte(a.Token)) || bytes.Contains(details, []byte(a.RecoveryKey)) {
+		t.Fatal("unexpected management response")
+	}
+	var next issuedToken
+	if json.Unmarshal(partnerRequest(t, h, a.RecoveryKey, "POST", app+"/tokens", "", 201), &next) != nil {
+		t.Fatal("issue failed")
+	}
+	partnerRequest(t, h, a.RecoveryKey, "DELETE", app+"/tokens/"+a.TokenID, "", 204)
+	partnerRequest(t, h, a.Token, "PUT", repos+"revoked", "", 401)
+	partnerRequest(t, h, next.Token, "PUT", repos+"renewed", "", 201)
+	if _, err = db.Exec(`INSERT INTO mirror.repositories(repo_id,owner_id) SELECT 'r'||n,$1 FROM generate_series(1,98) n`, a.AppID); err != nil {
+		t.Fatal(err)
+	}
+	partnerRequest(t, h, next.Token, "PUT", repos+"overflow", "", 429)
+	if _, err = db.Exec(`UPDATE mirror.partners SET used_bytes=1073741824 WHERE partner_id=$1`, a.AppID); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("PUT", repos+"my-app/objects/"+fmt.Sprintf("%x", sha256.Sum256([]byte("x"))), strings.NewReader("x"))
+	r.Header.Set("Content-Type", "application/octet-stream")
+	r.Header.Set("Authorization", "Bearer "+next.Token)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 429 {
+		t.Fatalf("over-quota upload returned %d", w.Code)
+	}
+	if _, err = db.Exec(`UPDATE mirror.partners SET disabled=true WHERE partner_id=$1`, a.AppID); err != nil {
+		t.Fatal(err)
+	}
+	partnerRequest(t, h, a.RecoveryKey, "POST", app+"/tokens", "", 401)
 }

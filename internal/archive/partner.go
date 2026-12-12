@@ -7,6 +7,7 @@ import (
 )
 
 var (
+	ErrQuota           = errors.New("application quota exceeded")
 	ErrPartnerDenied   = errors.New("repository is read-only for this identity")
 	ErrPartnerInactive = errors.New("invalid or inactive partner credential")
 	ErrNameTaken       = errors.New("name already taken")
@@ -16,8 +17,9 @@ var (
 
 // Partner 的 ID 标识仓库所有者，TokenID 仅用于复核当前请求的凭据。
 type Partner struct {
-	ID      string
-	TokenID string
+	ID          string
+	TokenID     string
+	SelfService bool
 }
 
 type PartnerToken struct {
@@ -45,4 +47,24 @@ func WithPartner(ctx context.Context, p Partner) context.Context {
 func PartnerFromContext(ctx context.Context) (Partner, bool) {
 	p, ok := ctx.Value(partnerKey{}).(Partner)
 	return p, ok
+}
+
+const (
+	AppRepoLimit = 100
+	AppByteLimit = 1 << 30
+)
+
+type AppRegistration struct {
+	ID, Name, TokenID           string
+	RecoveryDigest, TokenDigest []byte
+	ExpiresAt                   time.Time
+}
+
+type AppDetails struct {
+	Name         string         `json:"name"`
+	Repositories []string       `json:"repositories"`
+	UsedBytes    int64          `json:"usedBytes"`
+	ByteLimit    int64          `json:"byteLimit"`
+	RepoLimit    int            `json:"repoLimit"`
+	Tokens       []PartnerToken `json:"tokens"`
 }

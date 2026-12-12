@@ -17,10 +17,10 @@ func NewHandler(service projectService, objects objectService, token, importToke
 }
 
 func NewHandlerWithReader(service projectService, objects objectService, token, importToken, readToken string, repos []string) (http.Handler, error) {
-	return NewHandlerWithPartners(service, objects, token, importToken, readToken, repos, nil, "")
+	return NewHandlerWithPartners(service, objects, token, importToken, readToken, repos, nil, "", false)
 }
 
-func NewHandlerWithPartners(service projectService, objects objectService, token, importToken, readToken string, repos []string, partners PartnerStore, admin string) (http.Handler, error) {
+func NewHandlerWithPartners(service projectService, objects objectService, token, importToken, readToken string, repos []string, partners PartnerStore, admin string, selfService bool) (http.Handler, error) {
 	if err := validateToken("archive.publisher_token_env", token); err != nil {
 		return nil, err
 	}
@@ -64,7 +64,16 @@ func NewHandlerWithPartners(service projectService, objects objectService, token
 		if partners == nil || admin == token || admin == readToken || admin == importToken || validateToken("RESCRATCH_PARTNER_ADMIN_TOKEN", admin) != nil {
 			return nil, fmt.Errorf("%w: invalid partner administration configuration", archive.ErrInvalidArgument)
 		}
-		storage.registerPartners(mux, admin)
+		storage.registerPartnerAdmin(mux, admin)
+	}
+	if selfService {
+		if partners == nil {
+			return nil, archive.ErrInvalidArgument
+		}
+		storage.registerApps(mux)
+	}
+	if admin != "" || selfService {
+		storage.registerPartners(mux)
 	}
 	const project = CatalogPrefix + "{projectId}"
 	mux.HandleFunc("GET "+project+"/sync-state", h.handle(h.state))

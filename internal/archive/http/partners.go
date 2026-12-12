@@ -17,6 +17,8 @@ import (
 type PartnerStore interface {
 	CreatePartner(context.Context, string) error
 	DisablePartner(context.Context, string) error
+	RegisterApp(context.Context, archive.AppRegistration) error
+	AppDetails(context.Context, string, []byte) (archive.AppDetails, error)
 	IssueToken(context.Context, string, string, []byte, time.Time) error
 	RevokeToken(context.Context, string, string) error
 	PartnerStatus(context.Context, string) (archive.PartnerStatus, error)
@@ -28,7 +30,7 @@ type PartnerStore interface {
 
 const partnerPrefix = "/internal/v1/partner/"
 
-func (h *storageHTTP) registerPartners(mux *http.ServeMux, admin string) {
+func (h *storageHTTP) registerPartnerAdmin(mux *http.ServeMux, admin string) {
 	const manage = "/internal/v1/admin/partners/{partner}"
 	access := NewAccess(map[string]string{"admin": admin}, nil, nil)
 	for _, pattern := range []string{"PUT " + manage, "GET " + manage, "DELETE " + manage, "POST " + manage + "/tokens", "DELETE " + manage + "/tokens/{token}"} {
@@ -50,6 +52,9 @@ func (h *storageHTTP) registerPartners(mux *http.ServeMux, admin string) {
 			}
 		})
 	}
+}
+
+func (h *storageHTTP) registerPartners(mux *http.ServeMux) {
 	const repo = partnerPrefix + "repos/{repoId}"
 	mux.HandleFunc("PUT "+repo, h.partner(h.createOwned))
 	mux.HandleFunc("POST "+repo+"/objects/check", h.partner(h.check))
@@ -91,18 +96,16 @@ func (h *storageHTTP) managePartner(w http.ResponseWriter, r *http.Request, id s
 		}
 		w.WriteHeader(204)
 	case "POST":
+		w.Header().Set("Cache-Control", "no-store")
 		var body struct {
 			ExpiresAt time.Time `json:"expiresAt"`
 		}
 		if !ReadJSON(w, r, &body) || !body.ExpiresAt.After(time.Now()) {
 			return archive.ErrInvalidArgument
 		}
-		var bytes [32]byte
-		rand.Read(bytes[:])
-		secret := base64.RawURLEncoding.EncodeToString(bytes[:])
-		digest := sha256.Sum256([]byte(secret))
+		secret, digest := newPartnerSecret()
 		token := uuid.NewString()
-		if err := store.IssueToken(ctx, id, token, digest[:], body.ExpiresAt); err != nil {
+		if err := store.IssueToken(ctx, id, token, digest, body.ExpiresAt); err != nil {
 			return err
 		}
 		WriteJSON(w, 201, map[string]string{"tokenId": token, "token": secret})
@@ -127,6 +130,10 @@ func (h *storageHTTP) partner(endpoint repositoryEndpoint) http.HandlerFunc {
 		p, err := h.partners.AuthenticatePartner(ctx, digest[:])
 		if err != nil {
 			writeErr(w, err)
+			return
+		}
+		if p.SelfService && r.PathValue("sha256") != "" && r.ContentLength > 50<<20 {
+			writeErr(w, archive.ErrQuota)
 			return
 		}
 		repo := r.PathValue("repoId")
@@ -159,7 +166,8 @@ func (h *storageHTTP) createOwned(w http.ResponseWriter, r *http.Request, repo, 
 	if strings.HasPrefix(repo, archive.ProjectRepoPrefix) {
 		return archive.ErrPartnerDenied
 	}
-	if err := h.partners.CreateOwned(r.Context(), archive.Partner{ID: id}, repo); err != nil {
+	p, _ := archive.PartnerFromContext(r.Context())
+	if err := h.partners.CreateOwned(r.Context(), p, repo); err != nil {
 		return err
 	}
 	WriteJSON(w, 201, map[string]string{"repoId": repo})
@@ -175,7 +183,8 @@ func (h *storageHTTP) importProject(w http.ResponseWriter, r *http.Request, _, i
 	if !archive.ValidIdentifier(key) || len(key) > 128 || !ReadJSON(w, r, &body) || body.ProjectID <= 0 || (body.Version != "" && !validVersion(body.Version)) {
 		return archive.ErrInvalidArgument
 	}
-	result, created, err := h.partners.ImportProject(r.Context(), archive.Partner{ID: id}, key, body.ProjectID, body.Version)
+	p, _ := archive.PartnerFromContext(r.Context())
+	result, created, err := h.partners.ImportProject(r.Context(), p, key, body.ProjectID, body.Version)
 	if err != nil {
 		return err
 	}
@@ -184,3 +193,11 @@ func (h *storageHTTP) importProject(w http.ResponseWriter, r *http.Request, _, i
 }
 
 func validVersion(v string) bool { return len(v) == 64 && strings.Trim(v, "0123456789abcdef") == "" }
+
+func newPartnerSecret() (string, []byte) {
+	var raw [32]byte
+	rand.Read(raw[:])
+	secret := base64.RawURLEncoding.EncodeToString(raw[:])
+	digest := sha256.Sum256([]byte(secret))
+	return secret, digest[:]
+}

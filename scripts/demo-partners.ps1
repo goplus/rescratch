@@ -1,4 +1,5 @@
 #requires -Version 7.4
+param([switch]$Web)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path $PSScriptRoot
@@ -18,18 +19,15 @@ function Invoke-DemoCLI {
     } elseif ($LASTEXITCODE -ne 0) { throw "$output" }
     else { $output }
 }
-function New-DemoCredential([string]$Partner) {
-    $body = @{expiresAt = [DateTimeOffset]::UtcNow.AddHours(1).ToString('o')} | ConvertTo-Json
-    Invoke-RestMethod -Method Post -Uri "$manage/$Partner/tokens" -Headers $headers -ContentType application/json -Body $body -MaximumRedirection 0
-}
 $pgPort = Get-DemoPort
 $apiPort = Get-DemoPort
 $cluster = Join-Path $demo 'pg'
 $cli = Join-Path $demo 'rescratch.exe'
 $binary = Join-Path $demo 'rescratch-archive.exe'
 $base = "http://127.0.0.1:$apiPort"
-$manage = "$base/internal/v1/admin/partners"
+$apps = "$base/internal/v1/partner/apps"
 $server = $null
+$vite = $null
 $started = $false
 $original = @{}
 foreach ($name in 'RESCRATCH_GIT_URL','RESCRATCH_PARTNER_TOKEN','TEST_DATABASE_URL') { $original[$name] = [Environment]::GetEnvironmentVariable($name) }
@@ -65,20 +63,17 @@ blob:
   driver: local
   dir: objects
 "@ | Set-Content -LiteralPath $config
-    $admin = [guid]::NewGuid().ToString('N')
-    $headers = @{Authorization = "Bearer $admin"}
     $server = Start-Process -FilePath $binary -WorkingDirectory $demo -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $demo 'archive.log') -Environment @{
-        RESCRATCH_CONFIG=$config; RESCRATCH_PARTNER_ADMIN_TOKEN=$admin; RESCRATCH_DATABASE_PASSWORD=[guid]::NewGuid().ToString('N')
+        RESCRATCH_CONFIG=$config; RESCRATCH_SELF_SERVICE="1"; RESCRATCH_DATABASE_PASSWORD=[guid]::NewGuid().ToString('N')
         RESCRATCH_STORAGE_TOKEN=[guid]::NewGuid().ToString('N'); RESCRATCH_READ_TOKEN=[guid]::NewGuid().ToString('N'); RESCRATCH_IMPORT_TOKEN=[guid]::NewGuid().ToString('N')
     }
     $env:RESCRATCH_GIT_URL = $base
     for ($i=0; $i -lt 50; $i++) {
         if ($server.HasExited) { throw (Get-Content -LiteralPath (Join-Path $demo 'archive.log') -Raw) }
-        try { Invoke-RestMethod -Method Put -Uri "$manage/site-a" -Headers $headers -MaximumRedirection 0 | Out-Null; break }
+        try { $a = Invoke-RestMethod -Method Post -Uri $apps -ContentType application/json -Body '{"name":"Site A"}' -MaximumRedirection 0; break }
         catch { if ($i -eq 49 -or $_.Exception.Response) { throw }; Start-Sleep -Milliseconds 100 }
     }
     Write-Host '2/5  Site A creates a repository and pushes version one'
-    $a = New-DemoCredential site-a
     $env:RESCRATCH_PARTNER_TOKEN = $a.token
     $dirA = New-Item -ItemType Directory -Path (Join-Path $demo 'a')
     $dirB = New-Item -ItemType Directory -Path (Join-Path $demo 'b')
@@ -89,8 +84,7 @@ blob:
     $first = Invoke-DemoCLI @('push','-m','one')
     Write-Host $first
     Write-Host '3/5  Onboard site B without a restart. Read succeeds, write fails'
-    Invoke-RestMethod -Method Put -Uri "$manage/site-b" -Headers $headers -MaximumRedirection 0 | Out-Null
-    $b = New-DemoCredential site-b
+    $b = Invoke-RestMethod -Method Post -Uri $apps -ContentType application/json -Body '{"name":"Site B"}' -MaximumRedirection 0
     $env:RESCRATCH_PARTNER_TOKEN = $b.token
     Set-Location $dirB
     Invoke-DemoCLI @('init','--repo','demo')
@@ -99,8 +93,9 @@ blob:
     Invoke-DemoCLI @('push','-m','foreign') '403'
     Set-Content hello.txt 'version one'
     Write-Host '4/5  Rotate credentials, push again and read both versions'
-    $next = New-DemoCredential site-a
-    Invoke-RestMethod -Method Delete -Uri "$manage/site-a/tokens/$($a.tokenId)" -Headers $headers -MaximumRedirection 0 | Out-Null
+    $headers = @{Authorization="Bearer $($a.recoveryKey)"}
+    $next = Invoke-RestMethod -Method Post -Uri "$apps/$($a.appId)/tokens" -Headers $headers -MaximumRedirection 0
+    Invoke-RestMethod -Method Delete -Uri "$apps/$($a.appId)/tokens/$($a.tokenId)" -Headers $headers -MaximumRedirection 0 | Out-Null
     Set-Location $dirA
     $env:RESCRATCH_PARTNER_TOKEN = $a.token
     Invoke-DemoCLI @('pull') '401'
@@ -116,12 +111,26 @@ blob:
     Write-Host "  $old -> $(Get-Content hello.txt)"
     Set-Location $root
     Write-Host '5/5  Verify import, concurrent retries and an independent copy with a local fixture'
-    go test -count=1 ./cmd/rescratch -run '^TestImportWithoutSync$'
+    go test -count=1 ./cmd/rescratch -run '^(TestImportWithoutSync|TestAnonymousApp|TestPartnerRepository)$'
     if ($LASTEXITCODE -or $server.HasExited) { throw 'Import or service failed' }
     Write-Host 'PASS: one Archive process throughout the CLI demo.'
+    if ($Web) {
+        $port = Get-DemoPort
+        $vite = Start-Process node -WorkingDirectory (Resolve-Path web) -WindowStyle Hidden -PassThru -Environment @{ARCHIVE_PROXY_TARGET=$base} -ArgumentList "node_modules/vite/bin/vite.js --host 127.0.0.1 --port $port --strictPort"
+        $page = "http://127.0.0.1:$port/partners"
+        for ($i=0; $i -lt 50; $i++) {
+            if ($vite.HasExited) { throw 'Vite failed. Install web dependencies first.' }
+            try { Invoke-WebRequest -Uri $page -MaximumRedirection 0 | Out-Null; break }
+            catch { if ($i -eq 49) { throw }; Start-Sleep -Milliseconds 100 }
+        }
+        Write-Host "请打开 $page 创建新应用，保存应用 ID、恢复密钥和 Access Token。"
+        Write-Host '可用已有仓库 demo 验证读取。请保持本窗口开启。'
+        Read-Host '验收完成后按回车关闭临时服务并清理数据' | Out-Null
+    }
 } finally {
     Pop-Location
     foreach ($name in $original.Keys) { [Environment]::SetEnvironmentVariable($name,$original[$name]) }
+    if ($vite -and !$vite.HasExited) { $vite.Kill(); $vite.WaitForExit() }
     if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
     if ($started) { pg_ctl -D $cluster -m fast -w stop | Out-Null }
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())

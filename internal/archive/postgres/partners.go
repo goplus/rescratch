@@ -74,8 +74,8 @@ func (s *Snapshots) PartnerStatus(ctx context.Context, id string) (archive.Partn
 
 func (s *Snapshots) AuthenticatePartner(ctx context.Context, digest []byte) (archive.Partner, error) {
 	var p archive.Partner
-	err := s.db.QueryRowContext(ctx, `SELECT partner_id,token_id FROM mirror.partner_tokens JOIN mirror.partners USING(partner_id)
- WHERE digest=$1 AND NOT disabled AND revoked_at IS NULL AND expires_at>now()`, digest).Scan(&p.ID, &p.TokenID)
+	err := s.db.QueryRowContext(ctx, `SELECT partner_id,token_id,recovery_digest IS NOT NULL FROM mirror.partner_tokens JOIN mirror.partners USING(partner_id)
+ WHERE digest=$1 AND NOT disabled AND revoked_at IS NULL AND expires_at>now()`, digest).Scan(&p.ID, &p.TokenID, &p.SelfService)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, archive.ErrPartnerInactive
 	}
@@ -86,15 +86,15 @@ func (s *Snapshots) AuthenticatePartner(ctx context.Context, digest []byte) (arc
 }
 
 func (s *Snapshots) CreateOwned(ctx context.Context, p archive.Partner, repo string) error {
-	result, err := s.db.ExecContext(ctx, `INSERT INTO mirror.repositories(repo_id,owner_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, repo, p.ID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
-		return archive.ErrNameTaken
+	defer tx.Rollback()
+	if err = insertOwned(ctx, tx, p, repo); err != nil {
+		return err
 	}
-	return err
+	return tx.Commit()
 }
 
 func (s *Snapshots) CheckOwner(ctx context.Context, id, repo string) error {

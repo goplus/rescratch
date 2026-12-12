@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SidebarProvider, SidebarTrigger } from "./components/ui/sidebar";
+import { PartnerAccess } from "./PartnerAccess";
 import { AppSidebar } from "./Navigation";
 import { CollectionStatus } from "./collection/CollectionStatus";
 import { StatusLink } from "./collection/reportPresentation";
@@ -31,6 +32,7 @@ function App() {
     else window.history.pushState(null, "", href);
     setLocation(currentLocation());
   }, []);
+  const partners = /^\/partners\/?$/.test(path);
   const collectionRun = /^\/collection-status\/runs\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/.exec(path);
   const collectionStatus = /^\/collection-status\/?$/.test(path) || Boolean(collectionRun);
   const detail = /^\/projects\/(\d+)\/?$/.exec(path);
@@ -53,13 +55,13 @@ function App() {
     }
   }, [path, search, hash]);
   useEffect(() => {
-    document.title = collectionStatus ? "采集状态 · Scratch Mirror"
+    document.title = partners ? "开发者中心 · Scratch Mirror" : collectionStatus ? "采集状态 · Scratch Mirror"
       : projectId ? `作品 #${projectId} · Scratch Mirror` : "Scratch Mirror";
-  }, [collectionStatus, projectId]);
+  }, [partners, collectionStatus, projectId]);
   return (
     <SidebarProvider defaultOpen={!document.cookie.split("; ").includes("sidebar_state=false")}>
       <a className="skip-link" href="#main-content">跳到主要内容</a>
-      <AppSidebar onList={path === "/"} onCollectionStatus={collectionStatus} />
+      <AppSidebar onPartners={partners} onList={path === "/"} onCollectionStatus={collectionStatus} />
       <div className={path === "/" ? "route-pane" : "route-pane detail-pane"}>
         {path === "/" ? <ProjectList /> : collectionStatus ? (
           <CollectionStatus runId={collectionRun?.[1]} search={search} navigate={navigate} />
@@ -79,12 +81,12 @@ function App() {
                     <BreadcrumbItem><BreadcrumbLink href={`/projects/${projectId}${window.location.search}`}>作品详情</BreadcrumbLink></BreadcrumbItem>
                     <BreadcrumbSeparator />
                   </>}
-                  <BreadcrumbItem><BreadcrumbPage>{event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
+                  <BreadcrumbItem><BreadcrumbPage>{partners ? "开发者中心" : event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
                 </BreadcrumbList>
               </Breadcrumb>
             </header>
             <main id="main-content" className="detail-content" tabIndex={-1}>
-            {projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> : <h1>找不到这个页面</h1>}
+            {partners ? <PartnerAccess /> : projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> : <h1>找不到这个页面</h1>}
             </main>
           </>
         )}

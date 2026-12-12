@@ -378,6 +378,11 @@ func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size i
 		return 0, "", false, err
 	}
 	defer tx.Rollback()
+	if p, ok := archive.PartnerFromContext(ctx); ok && p.SelfService {
+		if err := reserveAppBytes(ctx, tx, p, repoID, digest, size); err != nil {
+			return 0, "", false, err
+		}
+	}
 	if err := verifyPartnerWrite(ctx, tx, repoID); err != nil {
 		return 0, "", false, err
 	}
