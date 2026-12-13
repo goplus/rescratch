@@ -64,7 +64,7 @@ blob:
   dir: objects
 "@ | Set-Content -LiteralPath $config
     $server = Start-Process -FilePath $binary -WorkingDirectory $demo -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $demo 'archive.log') -Environment @{
-        RESCRATCH_CONFIG=$config; RESCRATCH_SELF_SERVICE="1"; RESCRATCH_DATABASE_PASSWORD=[guid]::NewGuid().ToString('N')
+        RESCRATCH_CONFIG=$config; RESCRATCH_SELF_SERVICE="1"; RESCRATCH_PUBLIC_BROWSE="1"; RESCRATCH_DATABASE_PASSWORD=[guid]::NewGuid().ToString('N')
         RESCRATCH_STORAGE_TOKEN=[guid]::NewGuid().ToString('N'); RESCRATCH_READ_TOKEN=[guid]::NewGuid().ToString('N'); RESCRATCH_IMPORT_TOKEN=[guid]::NewGuid().ToString('N')
     }
     $env:RESCRATCH_GIT_URL = $base

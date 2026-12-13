@@ -26,6 +26,7 @@ type PartnerStore interface {
 	RevokeToken(context.Context, string, string) error
 	PartnerStatus(context.Context, string) (archive.PartnerStatus, error)
 	AuthenticatePartner(context.Context, []byte) (archive.Partner, error)
+	CheckAppRead(context.Context, string, string, string) error
 	CheckOwner(context.Context, string, string) error
 	CreateOwned(context.Context, archive.Partner, string) error
 	ImportProject(context.Context, archive.Partner, string, int64, string) (archive.ImportResult, bool, error)
@@ -135,6 +136,10 @@ func (h *storageHTTP) partner(mode repositoryMode, endpoint repositoryEndpoint) 
 			writeErr(w, err)
 			return
 		}
+		if p.SelfService && !h.selfService {
+			writeErr(w, archive.ErrPartnerInactive)
+			return
+		}
 		if p.SelfService && r.PathValue("sha256") != "" && r.ContentLength > 50<<20 {
 			writeErr(w, archive.ErrQuota)
 			return
@@ -147,6 +152,8 @@ func (h *storageHTTP) partner(mode repositoryMode, endpoint repositoryEndpoint) 
 		// 对象检查可能登记复用关系，和上传、提交一样需要先检查归属。
 		if mode == repoWrite {
 			err = h.partners.CheckOwner(ctx, p.ID, repo)
+		} else if mode == repoRead && p.SelfService {
+			err = h.partners.CheckAppRead(ctx, p.ID, repo, r.PathValue("commitId"))
 		}
 		if err == nil {
 			if r.PathValue("sha256") == "" && r.PathValue("commitId") == "" {

@@ -56,7 +56,7 @@ func TestPartnerRepository(t *testing.T) {
 	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
 	newHandler := func(public bool) http.Handler {
-		h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", []string{"owned"}, snapshots, "admin", public)
+		h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", []string{"owned"}, snapshots, "admin", public, public)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,6 +169,25 @@ func TestPartnerRepository(t *testing.T) {
 		if off.Code == 200 {
 			t.Fatal("public listing enabled in managed mode")
 		}
+		var visitor issuedToken
+		if err := json.Unmarshal(partnerRequest(t, api, "", "POST", "/internal/v1/partner/apps", `{"name":"visitor"}`, 201), &visitor); err != nil {
+			t.Fatal(err)
+		}
+		const path = "/internal/v1/partner/repos/owned/"
+		partnerRequest(t, manager, visitor.Token, "GET", path+"refs/heads/main", "", 401)
+		get("/owned/history", 404)
+		get("/owned/commits/"+first+"/files", 404)
+		if strings.Contains(get("?q=owned", 200), `"repoId":"owned"`) {
+			t.Fatal("managed repository was listed")
+		}
+		for _, suffix := range []string{"refs/heads/main", "commits/" + first + "/files", "commits/" + first + "/file?path=hello.txt"} {
+			partnerRequest(t, api, visitor.Token, "GET", path+suffix, "", 404)
+		}
+		if _, err := db.Exec(`UPDATE mirror.repositories SET is_public=true WHERE repo_id='owned'`); err != nil {
+			t.Fatal(err)
+		}
+		partnerRequest(t, api, visitor.Token, "GET", path+"refs/heads/main", "", 200)
+		partnerRequest(t, api, visitor.Token, "GET", path+"commits/"+first+"/files", "", 200)
 		var list struct {
 			Items []struct {
 				RepoID, Head string
@@ -199,10 +218,11 @@ func TestPartnerRepository(t *testing.T) {
 		get("/owned/commits/missing/files", 404)
 		get("/owned/history?start=bad.id", 400)
 		if _, err := db.Exec(`INSERT INTO mirror.repositories(repo_id) VALUES('private');
- INSERT INTO mirror.repositories(repo_id,owner_id) SELECT 'page-'||n,'a' FROM generate_series(1,51) n`); err != nil {
+ INSERT INTO mirror.repositories(repo_id,owner_id,is_public) SELECT 'page-'||n,'a',true FROM generate_series(1,51) n`); err != nil {
 			t.Fatal(err)
 		}
 		get("/private/history", 404)
+		partnerRequest(t, api, visitor.Token, "GET", "/internal/v1/partner/repos/private/refs/heads/main", "", 404)
 		if strings.Contains(get("?q=private", 200), "private") {
 			t.Fatal("listed internal repo")
 		}
@@ -310,7 +330,7 @@ func TestAnonymousApp(t *testing.T) {
 	snapshots := storage.NewSnapshots(db)
 	objects := storage.NewObjects(snapshots, backend)
 	defer objects.Close()
-	h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", nil, snapshots, "", true)
+	h, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", nil, snapshots, "", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,6 +352,14 @@ func TestAnonymousApp(t *testing.T) {
 	partnerRequest(t, h, a.Token, "GET", app, "", 401)
 	partnerRequest(t, h, a.RecoveryKey, "PUT", repos+"wrong-key", "", 401)
 	partnerRequest(t, h, a.Token, "PUT", repos+"my-app", "", 201)
+	const publicRoot = "/internal/v1/partner/public/repos"
+	partnerRequest(t, h, "", "GET", publicRoot, "", 404)
+	browse, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync", "import", "reader", nil, snapshots, "", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partnerRequest(t, browse, "", "POST", apps, `{"name":"disabled"}`, 404)
+	partnerRequest(t, browse, "", "GET", publicRoot+"/my-app/history", "", 200)
 	details := partnerRequest(t, h, a.RecoveryKey, "GET", app, "", 200)
 	if !bytes.Contains(details, []byte(`"my-app"`)) || bytes.Contains(details, []byte(a.Token)) || bytes.Contains(details, []byte(a.RecoveryKey)) {
 		t.Fatal("unexpected management response")
@@ -340,7 +368,12 @@ func TestAnonymousApp(t *testing.T) {
 	if json.Unmarshal(partnerRequest(t, h, a.RecoveryKey, "POST", app+"/tokens", "", 201), &next) != nil {
 		t.Fatal("issue failed")
 	}
+	for range 30 {
+		partnerRequest(t, h, a.RecoveryKey, "POST", app+"/tokens", "", 201)
+	}
+	partnerRequest(t, h, a.RecoveryKey, "POST", app+"/tokens", "", 429)
 	partnerRequest(t, h, a.RecoveryKey, "DELETE", app+"/tokens/"+a.TokenID, "", 204)
+	partnerRequest(t, h, a.RecoveryKey, "POST", app+"/tokens", "", 201)
 	partnerRequest(t, h, a.Token, "PUT", repos+"revoked", "", 401)
 	partnerRequest(t, h, next.Token, "PUT", repos+"renewed", "", 201)
 	if _, err = db.Exec(`INSERT INTO mirror.repositories(repo_id,owner_id) SELECT 'r'||n,$1 FROM generate_series(1,98) n`, a.AppID); err != nil {
@@ -372,6 +405,21 @@ func TestAnonymousApp(t *testing.T) {
 	}
 	partnerRequest(t, h, a.RecoveryKey, "POST", app+"/tokens", "", 401)
 	t.Run("registration window", func(t *testing.T) {
+		if _, err := db.Exec(`UPDATE mirror.app_budget SET peer_per_minute=1`); err != nil {
+			t.Fatal(err)
+		}
+		partnerRequest(t, h, "", "POST", apps, `{"name":"same peer"}`, 429)
+		req := httptest.NewRequest("POST", apps, strings.NewReader(`{"name":"other peer"}`))
+		req.RemoteAddr = "192.0.2.10:1234"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 201 {
+			t.Fatalf("another source got %d", rec.Code)
+		}
+		if _, err := db.Exec(`UPDATE mirror.partners SET registered_at=now()-interval '2 minutes' WHERE registration_peer='192.0.2.1'`); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := db.Exec(`INSERT INTO mirror.partners(partner_id,registered_at) SELECT 'recent-'||n, now() FROM generate_series(1,59) n`); err != nil {
 			t.Fatal(err)
 		}
@@ -380,6 +428,10 @@ func TestAnonymousApp(t *testing.T) {
 			t.Fatal(err)
 		}
 		partnerRequest(t, h, "", "POST", apps, `{"name":"accepted"}`, 201)
+		if _, err := db.Exec(`UPDATE mirror.partners SET registered_at=now()-interval '2 minutes'; UPDATE mirror.app_budget SET max_apps=62`); err != nil {
+			t.Fatal(err)
+		}
+		partnerRequest(t, h, "", "POST", apps, `{"name":"at-capacity"}`, 429)
 	})
 }
 

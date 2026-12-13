@@ -55,7 +55,7 @@ const (
 )
 
 type AppRegistration struct {
-	ID, Name, TokenID           string
+	ID, Name, TokenID, Peer     string
 	RecoveryDigest, TokenDigest []byte
 	ExpiresAt                   time.Time
 }

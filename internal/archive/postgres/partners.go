@@ -27,8 +27,41 @@ func (s *Snapshots) DisablePartner(ctx context.Context, id string) error {
 }
 
 func (s *Snapshots) IssueToken(ctx context.Context, id, token string, digest []byte, expires time.Time) error {
-	return s.updatePartner(ctx, `INSERT INTO mirror.partner_tokens(partner_id,token_id,digest,expires_at)
- SELECT partner_id,$2,$3,$4 FROM mirror.partners WHERE partner_id=$1 AND NOT disabled FOR SHARE`, id, token, digest, expires)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var self bool
+	err = tx.QueryRowContext(ctx, `SELECT recovery_digest IS NOT NULL FROM mirror.partners WHERE partner_id=$1 AND NOT disabled FOR UPDATE`, id).Scan(&self)
+	if errors.Is(err, sql.ErrNoRows) {
+		return archive.ErrPartnerAbsent
+	}
+	if err != nil {
+		return err
+	}
+	if self {
+		// 仅在达到上限时淘汰失效记录，保留最近的轮换历史。
+		var count int
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM mirror.partner_tokens WHERE partner_id=$1`, id).Scan(&count); err != nil {
+			return err
+		}
+		if count >= 32 {
+			res, err := tx.ExecContext(ctx, `DELETE FROM mirror.partner_tokens WHERE token_id=(SELECT token_id FROM mirror.partner_tokens WHERE partner_id=$1 AND (revoked_at IS NOT NULL OR expires_at<=now()) ORDER BY expires_at LIMIT 1 FOR UPDATE)`, id)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 {
+				return archive.ErrQuota
+			}
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO mirror.partner_tokens(partner_id,token_id,digest,expires_at) VALUES($1,$2,$3,$4)`, id, token, digest, expires); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Snapshots) RevokeToken(ctx context.Context, id, token string) error {

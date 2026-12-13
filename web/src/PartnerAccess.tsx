@@ -105,7 +105,7 @@ export function PartnerAccess() {
           <p>可查看仓库与用量、生成新 Token 或撤销旧 Token。恢复密钥丢失后无法找回。</p>
         </> : <>
           <label htmlFor="name">应用名称</label><Input id="name" name="name" required maxLength={80} placeholder="例如，我的编程课堂" />
-          <div className="app-notice"><Globe size={18} /><div><strong>仓库默认公开</strong><br />任何接入方都能读取已提交的文件和历史版本。只有你的应用能推送到自己的仓库。</div></div>
+          <div className="app-notice"><Globe size={18} /><div><strong>仓库默认公开</strong><br />其他应用可读取公开主线的文件和历史版本。开启公开浏览后，访客也能下载。只有你的应用能推送到自己的仓库。</div></div>
           <p>无需注册或审批。每个应用最多 100 个仓库、1 GiB 存储。恢复密钥仅显示一次，请自行保管，丢失后无法找回。</p>
         </>}
         <Button type="submit" disabled={pending}>{pending ? "处理中…" : manage ? "进入管理中心" : "创建并生成 Token"}</Button>

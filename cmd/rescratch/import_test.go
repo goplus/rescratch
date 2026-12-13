@@ -40,7 +40,7 @@ func TestImportWithoutSync(t *testing.T) {
 	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
 	defer objects.Close()
 	repo := storage.RepoID(id)
-	private, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", "", []string{repo}, storage.NewSnapshots(db), "admin", true)
+	private, err := archivehttp.NewHandlerWithPartners(storage.NewCatalog(db, objects), objects, "sync-token", "import-token", "", []string{repo}, storage.NewSnapshots(db), "admin", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}

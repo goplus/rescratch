@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 	"unicode"
@@ -46,9 +47,14 @@ func (h *storageHTTP) app(w http.ResponseWriter, r *http.Request) error {
 		if name == "" || utf8.RuneCountInString(name) > 80 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 			return archive.ErrInvalidArgument
 		}
+		// 只信任直接连接地址。代理部署由入口按真实来源另行限速。
+		peer, err := netip.ParseAddrPort(r.RemoteAddr)
+		if err != nil {
+			return archive.ErrInvalidArgument
+		}
 		secret, tokenDigest := newPartnerSecret()
 		key, recoveryDigest := newPartnerSecret()
-		a := archive.AppRegistration{ID: "app_" + uuid.NewString(), Name: name, TokenID: uuid.NewString(), RecoveryDigest: recoveryDigest, TokenDigest: tokenDigest, ExpiresAt: time.Now().UTC().Add(appLifetime)}
+		a := archive.AppRegistration{Peer: peer.Addr().Unmap().WithZone("").String(), ID: "app_" + uuid.NewString(), Name: name, TokenID: uuid.NewString(), RecoveryDigest: recoveryDigest, TokenDigest: tokenDigest, ExpiresAt: time.Now().UTC().Add(appLifetime)}
 		if err := h.partners.RegisterApp(ctx, a); err != nil {
 			return err
 		}

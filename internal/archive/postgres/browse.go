@@ -11,7 +11,7 @@ import (
 func (s *Snapshots) PublicRepositories(ctx context.Context, after, search string) ([]archive.PublicRepository, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.repo_id,coalesce(c.commit_id,''),coalesce(c.message,''),coalesce(jsonb_array_length(c.files),0)
  FROM mirror.repositories r LEFT JOIN mirror.repository_commits c ON c.repo_id=r.repo_id AND c.commit_id=r.main_commit_id
- WHERE r.owner_id IS NOT NULL AND r.repo_id>$1 AND strpos(lower(r.repo_id),lower($2))>0 ORDER BY r.repo_id LIMIT 51`, after, search)
+ WHERE r.is_public AND r.repo_id>$1 AND strpos(lower(r.repo_id),lower($2))>0 ORDER BY r.repo_id LIMIT 51`, after, search)
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +29,7 @@ func (s *Snapshots) PublicRepositories(ctx context.Context, after, search string
 
 func (s *Snapshots) PublicHistory(ctx context.Context, repo, start string) (string, []archive.PublicCommit, error) {
 	var head string
-	err := s.db.QueryRowContext(ctx, `SELECT coalesce(main_commit_id,'') FROM mirror.repositories WHERE repo_id=$1 AND owner_id IS NOT NULL`, repo).Scan(&head)
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(main_commit_id,'') FROM mirror.repositories WHERE repo_id=$1 AND is_public`, repo).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, archive.ErrRepoAbsent
 	}
@@ -68,9 +68,24 @@ func (s *Snapshots) PublicHistory(ctx context.Context, repo, start string) (stri
 func (s *Snapshots) CheckPublicCommit(ctx context.Context, repo, commit string) error {
 	var ok bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror.repositories r JOIN mirror.repository_commits c USING(repo_id)
- WHERE r.repo_id=$1 AND r.owner_id IS NOT NULL AND c.commit_id=$2 AND c.mode='main')`, repo, commit).Scan(&ok)
+ WHERE r.repo_id=$1 AND r.is_public AND c.commit_id=$2 AND c.mode='main')`, repo, commit).Scan(&ok)
 	if err == nil && !ok {
 		return archive.ErrCommitAbsent
 	}
 	return err
+}
+
+// 自助身份可读自己的仓库；跨应用只允许公开主线，不能凭提交 ID 读取其他快照。
+func (s *Snapshots) CheckAppRead(ctx context.Context, id, repo, commit string) error {
+	var allowed bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror.repositories r
+ WHERE r.repo_id=$1 AND (r.owner_id=$2 OR (r.is_public AND ($3::text='' OR EXISTS(
+ SELECT 1 FROM mirror.repository_commits c WHERE c.repo_id=r.repo_id AND c.commit_id=$3 AND c.mode='main')))))`, repo, id, commit).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return archive.ErrRepoAbsent
+	}
+	return nil
 }

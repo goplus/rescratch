@@ -18,10 +18,10 @@ func NewHandler(service projectService, objects objectService, token, importToke
 }
 
 func NewHandlerWithReader(service projectService, objects objectService, token, importToken, readToken string, repos []string) (http.Handler, error) {
-	return NewHandlerWithPartners(service, objects, token, importToken, readToken, repos, nil, "", false)
+	return NewHandlerWithPartners(service, objects, token, importToken, readToken, repos, nil, "", false, false)
 }
 
-func NewHandlerWithPartners(service projectService, objects objectService, token, importToken, readToken string, repos []string, partners PartnerStore, admin string, selfService bool) (http.Handler, error) {
+func NewHandlerWithPartners(service projectService, objects objectService, token, importToken, readToken string, repos []string, partners PartnerStore, admin string, selfService, publicBrowse bool) (http.Handler, error) {
 	if err := validateToken("archive.publisher_token_env", token); err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func NewHandlerWithPartners(service projectService, objects objectService, token
 	}).WithNumberedRepositories("sync", archive.ProjectRepoPrefix).WithNumberedRepositories("reader", archive.ProjectRepoPrefix)
 	h := catalogHTTP{service: service, access: access}
 	mux := http.NewServeMux()
-	storage := &storageHTTP{objects: objects, access: access, partners: partners, idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout}
+	storage := &storageHTTP{objects: objects, access: access, partners: partners, selfService: selfService, idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout}
 	mux.Handle(InternalPrefix, storage.routes())
 	if admin != "" {
 		if partners == nil || admin == token || admin == readToken || admin == importToken || validateToken("RESCRATCH_PARTNER_ADMIN_TOKEN", admin) != nil {
@@ -67,11 +67,13 @@ func NewHandlerWithPartners(service projectService, objects objectService, token
 		}
 		storage.registerPartnerAdmin(mux, admin)
 	}
+	if (selfService || publicBrowse) && partners == nil {
+		return nil, archive.ErrInvalidArgument
+	}
 	if selfService {
-		if partners == nil {
-			return nil, archive.ErrInvalidArgument
-		}
 		storage.registerApps(mux)
+	}
+	if publicBrowse {
 		storage.registerBrowse(mux)
 	}
 	if admin != "" || selfService {
@@ -143,6 +145,7 @@ type storageHTTP struct {
 	objects     objectService
 	access      *Access
 	partners    PartnerStore
+	selfService bool
 	idleTimeout time.Duration
 	jsonTimeout time.Duration
 }

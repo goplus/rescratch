@@ -611,3 +611,37 @@ type checkBackend struct {
 func (b checkBackend) Check(ctx context.Context, key string, size int64) error {
 	return b.checkObject(ctx, key, size)
 }
+
+func TestSharedAppBudget(t *testing.T) {
+	db := newSnapshotTestDB(t)
+	if _, err := db.Exec(`UPDATE mirror.app_budget SET max_bytes=5; INSERT INTO mirror.partners(partner_id) VALUES('alpha'),('beta')`); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(id string) error {
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := reserveAppBytes(t.Context(), tx, archive.Partner{ID: id, SelfService: true}, "", strings.Repeat("a", 64), 5); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	results := make(chan error, 2)
+	for _, id := range []string{"alpha", "beta"} {
+		go func() { results <- reserve(id) }()
+	}
+	a, b := <-results, <-results
+	if !(a == nil && errors.Is(b, archive.ErrQuota) || b == nil && errors.Is(a, archive.ErrQuota)) {
+		t.Fatalf("expected one reservation, one rejection: %v, %v", a, b)
+	}
+	var owner string
+	var used, total, records int
+	if err := db.QueryRow(`SELECT (SELECT partner_id FROM mirror.app_objects LIMIT 1),used_bytes,(SELECT sum(used_bytes) FROM mirror.partners),(SELECT count(*) FROM mirror.app_objects) FROM mirror.app_budget`).Scan(&owner, &used, &total, &records); err != nil || used != 5 || total != 5 || records != 1 {
+		t.Fatalf("budget=%d apps=%d objects=%d err=%v", used, total, records, err)
+	}
+	if err := reserve(owner); err != nil {
+		t.Fatalf("retry at capacity: %v", err)
+	}
+}

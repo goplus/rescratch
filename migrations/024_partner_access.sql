@@ -12,7 +12,9 @@ CREATE TABLE mirror.partner_tokens (
 );
 
 -- NULL 保留给官方采集和旧仓库，第三方不能通过重建同名仓库认领。
-ALTER TABLE mirror.repositories ADD COLUMN owner_id text REFERENCES mirror.partners;
+ALTER TABLE mirror.repositories ADD COLUMN owner_id text REFERENCES mirror.partners,
+    ADD COLUMN is_public boolean NOT NULL DEFAULT false,
+    ADD CHECK (NOT is_public OR owner_id IS NOT NULL);
 
 CREATE TABLE mirror.partner_imports (
     partner_id text NOT NULL REFERENCES mirror.partners,

@@ -15,11 +15,18 @@ func (s *Snapshots) RegisterApp(ctx context.Context, a archive.AppRegistration) 
 	}
 	defer tx.Rollback()
 	// 所有实例共用注册窗口，限制匿名身份的创建速度。
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(23,1)`); err != nil {
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(25,1)`); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO mirror.partners(partner_id,app_name,recovery_digest,registered_at)
- SELECT $1,$2,$3,clock_timestamp() WHERE (SELECT count(*) FROM mirror.partners WHERE registered_at>now()-interval '1 minute')<60`, a.ID, a.Name, a.RecoveryDigest)
+	// 来源仅用于滚动窗口，后续注册时清除过期记录。
+	if _, err = tx.ExecContext(ctx, `UPDATE mirror.partners SET registration_peer=NULL WHERE registration_peer IS NOT NULL AND registered_at<=statement_timestamp()-interval '1 minute'`); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO mirror.partners(partner_id,app_name,recovery_digest,registered_at,registration_peer)
+ SELECT $1,$2,$3,clock_timestamp(),$4::inet FROM mirror.app_budget WHERE singleton
+ AND (SELECT count(*) FROM mirror.partners WHERE registration_peer=$4::inet)<peer_per_minute
+ AND (SELECT count(*) FROM mirror.partners WHERE registered_at IS NOT NULL)<max_apps
+ AND (SELECT count(*) FROM mirror.partners WHERE registered_at>statement_timestamp()-interval '1 minute')<60`, a.ID, a.Name, a.RecoveryDigest, a.Peer)
 	if err != nil {
 		return err
 	}
@@ -82,7 +89,7 @@ func insertOwned(ctx context.Context, tx *sql.Tx, p archive.Partner, repo string
 			return archive.ErrQuota
 		}
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO mirror.repositories(repo_id,owner_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, repo, p.ID)
+	res, err := tx.ExecContext(ctx, `INSERT INTO mirror.repositories(repo_id,owner_id,is_public) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, repo, p.ID, limited)
 	if err != nil {
 		return err
 	}
@@ -126,6 +133,18 @@ func reserveAppBytes(ctx context.Context, tx *sql.Tx, p archive.Partner, repo, d
 		return err
 	}
 	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return archive.ErrQuota
+	}
+	// 同一事务内扣减全站额度，超限时应用计费和去重记录一起回滚。
+	res, err = tx.ExecContext(ctx, `UPDATE mirror.app_budget SET used_bytes=used_bytes+$1 WHERE singleton AND $1<=max_bytes-used_bytes`, added)
+	if err != nil {
+		return err
+	}
+	n, err = res.RowsAffected()
 	if err == nil && n == 0 {
 		return archive.ErrQuota
 	}
