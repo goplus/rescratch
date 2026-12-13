@@ -29,7 +29,9 @@ var ErrInvalidThumbnail = errors.New("invalid thumbnail")
 // 但不得把它作为可内联的图片返回。
 var ErrUnsupportedThumbnail = errors.New("unsupported thumbnail")
 
-// Thumbnail 描述缩略图的容器格式与像素尺寸。未知容器或无法判定的 SVG 尺寸为零。
+// Thumbnail 描述缩略图的容器格式与尺寸。未知容器的尺寸为零。
+// SVG 按轴取可解析的声明值，再回退到 viewBox 对应轴；仍未知的轴为零。
+// SVG 返回值不是浏览器渲染尺寸，也不按宽高比例推算。
 type Thumbnail struct {
 	Format string
 	Width  int
@@ -162,7 +164,13 @@ func checkSVG(data []byte) (Thumbnail, error) {
 					}
 				}
 				if width == 0 || height == 0 {
-					width, height = svgViewBox(viewBox)
+					viewBoxWidth, viewBoxHeight := svgViewBox(viewBox)
+					if width == 0 {
+						width = viewBoxWidth
+					}
+					if height == 0 {
+						height = viewBoxHeight
+					}
 				}
 			}
 			depth++

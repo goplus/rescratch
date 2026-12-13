@@ -136,7 +136,6 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 			return s.recordPublicationAuthenticationFailure(ctx, run, id, key, err)
 		}
 		if errors.Is(err, archiveapi.Permission) || errors.Is(err, archiveapi.Conflict) {
-			// A definitive rejection never advances the source watermark. Retain the request for diagnosis.
 			return reject(taskCode(err, "TASK_REJECTED"))
 		}
 		return err
