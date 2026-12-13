@@ -164,3 +164,40 @@ func TestCheckThumbnail(t *testing.T) {
 		t.Fatalf("unknown image container: %v", err)
 	}
 }
+
+func TestCheckThumbnailISOBaseMedia(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		wantErr error
+	}{
+		{"truncated box header", []byte("\x00\x00\x00\x10fty"), ErrInvalidThumbnail},
+		{"header without brand", []byte("\x00\x00\x00\x08ftyp"), ErrInvalidThumbnail},
+		{"major brand without minor version", []byte("\x00\x00\x00\x0cftypavif"), ErrInvalidThumbnail},
+		{"declared 24 bytes but only 12 present", []byte("\x00\x00\x00\x18ftypavif"), ErrInvalidThumbnail},
+		{"declared box exceeds payload", []byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"), ErrInvalidThumbnail},
+		{"declared box smaller than header", []byte("\x00\x00\x00\x04ftypavif\x00\x00\x00\x00"), ErrInvalidThumbnail},
+		{"minor version outside declared box", []byte("\x00\x00\x00\x0cftypavif\x00\x00\x00\x00"), ErrInvalidThumbnail},
+		{"ordinary AVIF", []byte("\x00\x00\x00\x10ftypavif\x00\x00\x00\x00"), ErrUnsupportedThumbnail},
+		{"ordinary HEIF with compatible brands", []byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic"), ErrUnsupportedThumbnail},
+		{"size zero AVIF extends to EOF", []byte("\x00\x00\x00\x00ftypavif\x00\x00\x00\x00"), ErrUnsupportedThumbnail},
+		{"size zero missing minor version", []byte("\x00\x00\x00\x00ftypavif"), ErrInvalidThumbnail},
+		{"truncated extended size", []byte("\x00\x00\x00\x01ftypavif"), ErrInvalidThumbnail},
+		{"extended size smaller than header", []byte("\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x0cavif\x00\x00\x00\x00"), ErrInvalidThumbnail},
+		{"extended size exceeds payload", []byte("\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x20avif\x00\x00\x00\x00"), ErrInvalidThumbnail},
+		{"extended size missing minor version", []byte("\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x14avif"), ErrInvalidThumbnail},
+		{"extended size exceeds int64", []byte("\x00\x00\x00\x01ftyp\xff\xff\xff\xff\xff\xff\xff\xffavif\x00\x00\x00\x00"), ErrInvalidThumbnail},
+		{"extended size AVIF", []byte("\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x18avif\x00\x00\x00\x00"), ErrUnsupportedThumbnail},
+		{"extended size HEIF with compatible brands", []byte("\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x20heic\x00\x00\x00\x00mif1heic"), ErrUnsupportedThumbnail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := CheckThumbnail(tc.data)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("CheckThumbnail(%d bytes) = %+v, %v; want %v", len(tc.data), got, err, tc.wantErr)
+			}
+			if tc.wantErr == ErrUnsupportedThumbnail && got != (Thumbnail{Format: "unknown"}) {
+				t.Fatalf("unsupported thumbnail = %+v, want unknown format without dimensions", got)
+			}
+		})
+	}
+}
