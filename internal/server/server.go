@@ -47,7 +47,7 @@ func WarnInsecureHTTP(name, raw string) {
 	if host == "localhost" || net.ParseIP(host).IsLoopback() {
 		return
 	}
-	slog.Warn("private endpoint uses plain HTTP", "service", name, "url", raw)
+	slog.Warn("private endpoint uses plain HTTP", "service", name, "url", u.Scheme+"://"+u.Host)
 }
 
 func Serve(ctx context.Context, name, address string, handler http.Handler) error {

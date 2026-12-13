@@ -18,6 +18,7 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/sync"
+	"github.com/goplus/rescratch/internal/server"
 )
 
 const defaultIDs = "config/m1-project-ids.txt"
@@ -30,6 +31,7 @@ func main() {
 	startID := flag.String("start-id", "", "inclusive first project ID for range mode")
 	endID := flag.String("end-id", "", "inclusive last project ID for range mode")
 	flag.Parse()
+	server.WarnInsecureHTTP("sync", *url)
 	if *startID != "" || *endID != "" {
 		if *startID == "" || *endID == "" {
 			fmt.Fprintln(os.Stderr, "start-id and end-id must be provided together")

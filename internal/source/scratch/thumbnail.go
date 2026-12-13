@@ -209,11 +209,27 @@ func looksLikeUnsupportedImage(data []byte) bool {
 		return true
 	}
 	// ISO-BMFF image brands cover AVIF/HEIF variants that net/http does not sniff.
-	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
-		switch string(data[8:12]) {
-		case "avif", "avis", "heic", "heix", "hevc", "hevx", "mif1", "msf1":
-			return true
+	if len(data) < 8 || string(data[4:8]) != "ftyp" {
+		return false
+	}
+	header := 8
+	size := uint64(binary.BigEndian.Uint32(data[:4]))
+	switch size {
+	case 0:
+		size = uint64(len(data))
+	case 1:
+		header = 16
+		if len(data) < header {
+			return false
 		}
+		size = binary.BigEndian.Uint64(data[8:16])
+	}
+	if size < uint64(header+8) || size > uint64(len(data)) || (size-uint64(header))%4 != 0 {
+		return false
+	}
+	switch string(data[header : header+4]) {
+	case "avif", "avis", "heic", "heix", "hevc", "hevx", "mif1", "msf1":
+		return true
 	}
 	return false
 }
