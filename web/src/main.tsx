@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SidebarProvider, SidebarTrigger } from "./components/ui/sidebar";
 import { Repositories } from "./Repositories";
-import { PartnerAccess } from "./PartnerAccess";
+import { PartnerAccess, type Auth } from "./PartnerAccess";
 import { AppSidebar } from "./Navigation";
 import { CollectionStatus } from "./collection/CollectionStatus";
 import { StatusLink } from "./collection/reportPresentation";
@@ -19,6 +19,25 @@ import "./sidebar.css";
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 function App() {
+  const [session, setSession] = useState<Auth>();
+  useEffect(() => {
+    const clear = () => setSession(undefined);
+    const follow = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+      if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute("download") || link.origin !== window.location.origin) return;
+      if (!/^\/(?:partners|repositories(?:\/[A-Za-z0-9_-]+)?|collection-status)?\/?$/.test(link.pathname) || link.hash) return;
+      event.preventDefault();
+      window.history.pushState(null, "", link.href);
+      setLocation(currentLocation());
+    };
+    document.addEventListener("click", follow);
+    window.addEventListener("pagehide", clear);
+    return () => {
+      document.removeEventListener("click", follow);
+      window.removeEventListener("pagehide", clear);
+    };
+  }, []);
   const [location, setLocation] = useState(currentLocation);
   const { pathname: path, search, hash } = location;
   useEffect(() => {
@@ -84,12 +103,12 @@ function App() {
                     <BreadcrumbItem><BreadcrumbLink href={`/projects/${projectId}${window.location.search}`}>作品详情</BreadcrumbLink></BreadcrumbItem>
                     <BreadcrumbSeparator />
                   </>}
-                  <BreadcrumbItem><BreadcrumbPage>{repos ? repos[1] || "全部仓库" : partners ? "开发者中心" : event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
+                  <BreadcrumbItem><BreadcrumbPage>{repos ? repos[1] || (session ? "我的仓库" : "公开仓库") : partners ? "开发者中心" : event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
                 </BreadcrumbList>
               </Breadcrumb>
             </header>
             <main id="main-content" className="detail-content" tabIndex={-1}>
-            {repos ? <Repositories repo={repos[1]} /> : partners ? <PartnerAccess /> : projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> : <h1>找不到这个页面</h1>}
+            {repos ? <Repositories key={path} repo={repos[1]} auth={session} /> : partners ? <PartnerAccess key={session?.appId} session={session} onSession={setSession} /> : projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> : <h1>找不到这个页面</h1>}
             </main>
           </>
         )}

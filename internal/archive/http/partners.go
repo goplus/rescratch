@@ -15,9 +15,9 @@ import (
 )
 
 type PartnerStore interface {
-	PublicRepositories(context.Context, string, string) ([]archive.PublicRepository, error)
-	PublicHistory(context.Context, string, string) (string, []archive.PublicCommit, error)
-	CheckPublicCommit(context.Context, string, string) error
+	BrowseRepositories(context.Context, string, string, string) ([]archive.PublicRepository, error)
+	BrowseHistory(context.Context, string, string, string) (string, []archive.PublicCommit, error)
+	CheckBrowseCommit(context.Context, string, string, string) error
 	CreatePartner(context.Context, string) error
 	DisablePartner(context.Context, string) error
 	RegisterApp(context.Context, archive.AppRegistration) error

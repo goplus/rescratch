@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Check, Copy, Eye, EyeOff, KeyRound, Plus, Server, RefreshCw, Globe } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import "./partner-access.css";
 
-type Auth = { appId: string; recoveryKey: string };
+export type Auth = { appId: string; recoveryKey: string };
 type TokenInfo = { tokenId: string; expiresAt: string; revokedAt?: string };
 type Issued = TokenInfo & { token: string };
 type Details = { name: string; repositories: string[]; tokens: TokenInfo[]; usedBytes: number; repoLimit: number; byteLimit: number };
@@ -53,20 +54,22 @@ function Field({ label, value, secret = true }: { label: string; value: string; 
   </div>;
 }
 
-export function PartnerAccess() {
+export function PartnerAccess({ session, onSession }: { session?: Auth; onSession: (auth?: Auth) => void }) {
   const [manage, setManage] = useState(false);
-  const [auth, setAuth] = useState<Auth>();
+  const [auth, setAuth] = useState<Auth | undefined>(session);
   const [details, setDetails] = useState<Details>();
   const [issued, setIssued] = useState<Issued>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   function clear() {
-    setAuth(undefined); setDetails(undefined); setIssued(undefined); setError(""); setManage(false);
+    onSession(); setAuth(undefined); setDetails(undefined); setIssued(undefined); setError(""); setManage(false);
   }
-  useEffect(() => {
-    window.addEventListener("pagehide", clear);
-    return () => window.removeEventListener("pagehide", clear);
-  }, []);
+  const restored = useQuery({
+    queryKey: ["managed-app", session?.appId], gcTime: 0,
+    enabled: !!session && !details,
+    queryFn: () => request<Details>("GET", session),
+  });
+  const current = details ?? restored.data;
   async function run(action: () => Promise<void>) {
     if (pending) return;
     setError(""); setPending(true);
@@ -76,7 +79,7 @@ export function PartnerAccess() {
   }
   async function load(identity: Auth) {
     const data = await request<Details>("GET", identity);
-    setDetails(data); setAuth(identity); setIssued(undefined);
+    setDetails(data); setAuth(identity); onSession(identity); setIssued(undefined);
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -111,25 +114,25 @@ export function PartnerAccess() {
         <Button type="submit" disabled={pending}>{pending ? "处理中…" : manage ? "进入管理中心" : "创建并生成 Token"}</Button>
       </form>
     </section> : issued ? <section>
-      <h2><KeyRound size={19} />{details ? "新 Token 已生成" : "应用已创建"}</h2>
+      <h2><KeyRound size={19} />{current ? "新 Token 已生成" : "应用已创建"}</h2>
       <p>关闭或刷新后无法再次查看密钥。请将恢复密钥与网站后端的 Access Token 分开保存。</p>
       <Field label="应用 ID" value={auth.appId} secret={false} />
-      {!details && <Field label="恢复密钥" value={auth.recoveryKey} />}
+      {!current && <Field label="恢复密钥" value={auth.recoveryKey} />}
       <Field label="Access Token" value={issued.token} />
       <p>编号 {issued.tokenId} · 有效至 {new Date(issued.expiresAt).toLocaleString("zh-CN")}</p>
       <Button disabled={pending} onClick={() => run(() => load(auth))}>已保存，进入管理中心</Button>
-    </section> : details && <>
+    </section> : restored.isError && !current ? <p role="alert">应用信息加载失败，请退出后重新进入。</p> : !current ? <p>正在加载应用…</p> : <>
       <section>
-        <div className="app-row"><h2>{details.name}</h2><Button variant="outline" disabled={pending} onClick={() => run(() => load(auth))}><RefreshCw />刷新用量</Button></div>
+        <div className="app-row"><h2>{current.name}</h2><Button variant="outline" disabled={pending} onClick={() => run(() => load(auth))}><RefreshCw />刷新用量</Button></div>
         <p>{auth.appId}</p>
-        <strong>仓库 {details.repositories.length} / {details.repoLimit} · 存储 {details.usedBytes.toLocaleString()} 字节 / {details.byteLimit / 2 ** 30} GiB</strong>
-        <progress aria-label="存储用量" value={details.usedBytes} max={details.byteLimit} />
-        <details><summary>我的公开仓库</summary>{details.repositories.length ? details.repositories.map(repo => <p key={repo}><a href={`/repositories/${encodeURIComponent(repo)}`}><code>{repo}</code> →</a></p>) : <p>尚未创建仓库。</p>}</details>
+        <strong>仓库 {current.repositories.length} / {current.repoLimit} · 存储 {current.usedBytes.toLocaleString()} 字节 / {current.byteLimit / 2 ** 30} GiB</strong>
+        <progress aria-label="存储用量" value={current.usedBytes} max={current.byteLimit} />
+        <details><summary>我的仓库</summary>{current.repositories.length ? current.repositories.map(repo => <p key={repo}><a href={`/repositories/${encodeURIComponent(repo)}`}><code>{repo}</code> →</a></p>) : <p>尚未创建仓库。</p>}</details>
       </section>
       <section>
         <div className="app-row"><h2>Access Token</h2><Button disabled={pending} onClick={() => run(async () => setIssued(await request<Issued>("POST", auth, "/tokens")))}><Plus />生成新 Token</Button></div>
         <p>每枚 Token 有效期为 30 天。更新网站配置并验证后，再撤销旧 Token。</p>
-        {details.tokens.map(t => {
+        {current.tokens.map(t => {
           const status = t.revokedAt ? "已撤销" : Date.parse(t.expiresAt) <= Date.now() ? "已过期" : "有效";
           return <div className="app-row app-token" key={t.tokenId}><div><code>{t.tokenId}</code><br />{status} · {new Date(t.expiresAt).toLocaleString("zh-CN")} 到期</div>
             {status === "有效" && <Button variant="outline" disabled={pending} onClick={() => {
@@ -141,6 +144,7 @@ export function PartnerAccess() {
       </section>
     </>}
     {error && <p role="alert">{error}</p>}
+    {session && <p>在此标签页内切换页面会保留管理状态。刷新、关闭或退出后需重新验证。</p>}
     {auth && <Button variant="ghost" disabled={pending} onClick={clear}>退出并清除页面凭据</Button>}
     <section>
       <h2><Server size={19} />配置网站后端</h2>

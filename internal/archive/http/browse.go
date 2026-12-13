@@ -8,14 +8,26 @@ import (
 	"github.com/goplus/rescratch/internal/archive"
 )
 
-func (h *storageHTTP) registerBrowse(mux *http.ServeMux) {
-	const root = partnerPrefix + "public/repos"
-	const commit = root + "/{repoId}/commits/{commitId}"
+func (h *storageHTTP) registerBrowse(mux *http.ServeMux, managed bool) {
+	root := partnerPrefix + "public/repos"
+	if managed {
+		root = partnerPrefix + "apps/{app}/repos"
+	}
+	commit := root + "/{repoId}/commits/{commitId}"
 	register := func(path string, handler func(http.ResponseWriter, *http.Request) error) {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("X-Request-ID", uuid.NewString())
+			if managed {
+				ctx, cancel := context.WithTimeout(r.Context(), jsonRequestTimeout)
+				_, err := h.managedApp(r.WithContext(ctx))
+				cancel()
+				if err != nil {
+					writeErr(w, err)
+					return
+				}
+			}
 			if err := handler(w, r); err != nil {
 				writeErr(w, err)
 			}
@@ -23,8 +35,8 @@ func (h *storageHTTP) registerBrowse(mux *http.ServeMux) {
 	}
 	register(root, h.browse)
 	register(root+"/{repoId}/history", h.browse)
-	register(commit+"/files", h.publicCommit(h.files, false))
-	register(commit+"/file", h.publicCommit(h.file, true))
+	register(commit+"/files", h.browseCommit(h.files, false))
+	register(commit+"/file", h.browseCommit(h.file, true))
 }
 
 func (h *storageHTTP) browse(w http.ResponseWriter, r *http.Request) error {
@@ -42,7 +54,7 @@ func (h *storageHTTP) browse(w http.ResponseWriter, r *http.Request) error {
 		if len(q.Get("q")) > 128 {
 			return archive.ErrInvalidArgument
 		}
-		items, err := h.partners.PublicRepositories(ctx, after, q.Get("q"))
+		items, err := h.partners.BrowseRepositories(ctx, r.PathValue("app"), after, q.Get("q"))
 		if err != nil {
 			return err
 		}
@@ -54,7 +66,7 @@ func (h *storageHTTP) browse(w http.ResponseWriter, r *http.Request) error {
 		WriteJSON(w, 200, map[string]any{"items": items, "next": next})
 		return nil
 	}
-	head, items, err := h.partners.PublicHistory(ctx, repo, start)
+	head, items, err := h.partners.BrowseHistory(ctx, r.PathValue("app"), repo, start)
 	if err != nil {
 		return err
 	}
@@ -62,7 +74,7 @@ func (h *storageHTTP) browse(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (h *storageHTTP) publicCommit(endpoint repositoryEndpoint, attachment bool) func(http.ResponseWriter, *http.Request) error {
+func (h *storageHTTP) browseCommit(endpoint repositoryEndpoint, attachment bool) func(http.ResponseWriter, *http.Request) error {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		ctx, cancel := context.WithTimeout(r.Context(), jsonRequestTimeout)
 		defer cancel()
@@ -70,7 +82,7 @@ func (h *storageHTTP) publicCommit(endpoint repositoryEndpoint, attachment bool)
 		if !archive.ValidIdentifier(repo) || !archive.ValidIdentifier(commit) || len(repo) > 128 || len(commit) > 128 {
 			return archive.ErrInvalidArgument
 		}
-		if err := h.partners.CheckPublicCommit(ctx, repo, commit); err != nil {
+		if err := h.partners.CheckBrowseCommit(ctx, r.PathValue("app"), repo, commit); err != nil {
 			return err
 		}
 		if attachment {

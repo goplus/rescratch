@@ -188,6 +188,13 @@ func TestPartnerRepository(t *testing.T) {
 		}
 		partnerRequest(t, api, visitor.Token, "GET", path+"refs/heads/main", "", 200)
 		partnerRequest(t, api, visitor.Token, "GET", path+"commits/"+first+"/files", "", 200)
+		var other struct{ AppID, RecoveryKey string }
+		if err := json.Unmarshal(partnerRequest(t, api, "", "POST", "/internal/v1/partner/apps", `{"name":"other"}`, 201), &other); err != nil {
+			t.Fatal(err)
+		}
+		otherRoot := "/internal/v1/partner/apps/" + other.AppID + "/repos/owned"
+		partnerRequest(t, api, other.RecoveryKey, "GET", otherRoot+"/history", "", 404)
+		partnerRequest(t, api, other.RecoveryKey, "GET", otherRoot+"/commits/"+first+"/files", "", 404)
 		var list struct {
 			Items []struct {
 				RepoID, Head string
@@ -360,6 +367,15 @@ func TestAnonymousApp(t *testing.T) {
 	}
 	partnerRequest(t, browse, "", "POST", apps, `{"name":"disabled"}`, 404)
 	partnerRequest(t, browse, "", "GET", publicRoot+"/my-app/history", "", 200)
+	if _, err := db.Exec(`UPDATE mirror.repositories SET is_public=false WHERE repo_id='my-app'`); err != nil {
+		t.Fatal(err)
+	}
+	partnerRequest(t, browse, "", "GET", publicRoot+"/my-app/history", "", 404)
+	partnerRequest(t, h, a.Token, "GET", app+"/repos", "", 401)
+	if !bytes.Contains(partnerRequest(t, h, a.RecoveryKey, "GET", app+"/repos", "", 200), []byte(`"my-app"`)) {
+		t.Fatal("missing non-public repository")
+	}
+	partnerRequest(t, h, a.RecoveryKey, "GET", app+"/repos/my-app/history", "", 200)
 	details := partnerRequest(t, h, a.RecoveryKey, "GET", app, "", 200)
 	if !bytes.Contains(details, []byte(`"my-app"`)) || bytes.Contains(details, []byte(a.Token)) || bytes.Contains(details, []byte(a.RecoveryKey)) {
 		t.Fatal("unexpected management response")

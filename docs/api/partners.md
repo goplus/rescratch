@@ -61,6 +61,10 @@ $issued = Invoke-RestMethod -Method Post -Uri "$uri/tokens" -Headers $headers -B
 
 所有实例共用 `mirror.app_budget`，默认累计 1,000 个自助应用和 10 GiB 内容预算。不同应用分别计费，停用不返还额度。按部署容量调整 `max_apps` 和 `max_bytes`，不需重启。单个直接连接 IP 每分钟默认允许 5 次成功注册，独立于全站窗口；`registration_peer` 仅用于限速，在窗口结束后的下一次成功注册事务中清空。服务不读取客户端自报的转发头。反向代理部署时请在可信入口对 `POST /internal/v1/partner/apps` 按实际客户端 IP 限速（建议每分钟 5 次，超限返回 429），仅允许代理访问 Archive。确认入口生效后，可将 `peer_per_minute` 提高至 60，避免共享代理耗尽单来源额度。
 
+进入管理中心后，在同一标签页点击侧栏「仓库」即可查看该应用名下的仓库，包括未公开的历史仓库。返回开发者中心无需再次填写。管理状态仅保存在页面内存，退出、关闭或刷新页面后清除。
+
+管理视图的只读接口以 `/internal/v1/partner/apps/{appId}/repos` 为前缀，使用恢复密钥验证应用身份。列表、历史、文件清单和单文件的路径、参数与下方公开接口相同，只返回该应用的仓库和主线提交。其他应用的仓库返回 404。该入口随自助接入开启，不依赖匿名浏览开关。
+
 ## 公开仓库浏览
 
 开启 `RESCRATCH_PUBLIC_BROWSE=1` 时，`/repositories` 和 `/repositories/{repoId}` 允许访客直接浏览应用仓库，无需在网页填写 Token。开发者中心的仓库名也可直接进入详情页。只有 `is_public=true` 的仓库及其主线提交公开。不会展示内部仓库、官方归档、未提交对象和 detached 快照。开放前应确认应用历史提交和提交说明均适合公开。写入和 CLI 仍需凭据。

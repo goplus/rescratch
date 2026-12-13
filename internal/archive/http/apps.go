@@ -62,16 +62,12 @@ func (h *storageHTTP) app(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	// 恢复密钥只用于应用管理，不能用日常仓库凭据换取管理权。
-	scheme, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	if !strings.EqualFold(scheme, "Bearer") || len(key) != 43 || !archive.ValidIdentifier(id) || len(id) > 128 {
-		return archive.ErrPartnerInactive
-	}
-	digest := sha256.Sum256([]byte(key))
-	details, err := h.partners.AppDetails(ctx, id, digest[:])
+	details, err := h.managedApp(r)
 	if err != nil {
 		return err
 	}
 	switch r.Method {
+
 	case "GET":
 		WriteJSON(w, 200, details)
 	case "POST":
@@ -86,4 +82,14 @@ func (h *storageHTTP) app(w http.ResponseWriter, r *http.Request) error {
 		return h.managePartner(w, r, id)
 	}
 	return nil
+}
+
+func (h *storageHTTP) managedApp(r *http.Request) (archive.AppDetails, error) {
+	id := r.PathValue("app")
+	scheme, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !strings.EqualFold(scheme, "Bearer") || len(key) != 43 || !archive.ValidIdentifier(id) || len(id) > 128 {
+		return archive.AppDetails{}, archive.ErrPartnerInactive
+	}
+	digest := sha256.Sum256([]byte(key))
+	return h.partners.AppDetails(r.Context(), id, digest[:])
 }

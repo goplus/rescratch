@@ -8,10 +8,10 @@ import (
 	"github.com/goplus/rescratch/internal/archive"
 )
 
-func (s *Snapshots) PublicRepositories(ctx context.Context, after, search string) ([]archive.PublicRepository, error) {
+func (s *Snapshots) BrowseRepositories(ctx context.Context, owner, after, search string) ([]archive.PublicRepository, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.repo_id,coalesce(c.commit_id,''),coalesce(c.message,''),coalesce(jsonb_array_length(c.files),0)
  FROM mirror.repositories r LEFT JOIN mirror.repository_commits c ON c.repo_id=r.repo_id AND c.commit_id=r.main_commit_id
- WHERE r.is_public AND r.repo_id>$1 AND strpos(lower(r.repo_id),lower($2))>0 ORDER BY r.repo_id LIMIT 51`, after, search)
+ WHERE (($3='' AND r.is_public) OR r.owner_id=nullif($3,'')) AND r.repo_id>$1 AND strpos(lower(r.repo_id),lower($2))>0 ORDER BY r.repo_id LIMIT 51`, after, search, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -27,9 +27,9 @@ func (s *Snapshots) PublicRepositories(ctx context.Context, after, search string
 	return items, rows.Err()
 }
 
-func (s *Snapshots) PublicHistory(ctx context.Context, repo, start string) (string, []archive.PublicCommit, error) {
+func (s *Snapshots) BrowseHistory(ctx context.Context, owner, repo, start string) (string, []archive.PublicCommit, error) {
 	var head string
-	err := s.db.QueryRowContext(ctx, `SELECT coalesce(main_commit_id,'') FROM mirror.repositories WHERE repo_id=$1 AND is_public`, repo).Scan(&head)
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(main_commit_id,'') FROM mirror.repositories WHERE repo_id=$1 AND (($2='' AND is_public) OR owner_id=nullif($2,''))`, repo, owner).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, archive.ErrRepoAbsent
 	}
@@ -65,10 +65,10 @@ func (s *Snapshots) PublicHistory(ctx context.Context, repo, start string) (stri
 	return head, items, nil
 }
 
-func (s *Snapshots) CheckPublicCommit(ctx context.Context, repo, commit string) error {
+func (s *Snapshots) CheckBrowseCommit(ctx context.Context, owner, repo, commit string) error {
 	var ok bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror.repositories r JOIN mirror.repository_commits c USING(repo_id)
- WHERE r.repo_id=$1 AND r.is_public AND c.commit_id=$2 AND c.mode='main')`, repo, commit).Scan(&ok)
+ WHERE r.repo_id=$1 AND (($3='' AND r.is_public) OR r.owner_id=nullif($3,'')) AND c.commit_id=$2 AND c.mode='main')`, repo, commit, owner).Scan(&ok)
 	if err == nil && !ok {
 		return archive.ErrCommitAbsent
 	}
