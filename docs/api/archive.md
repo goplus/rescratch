@@ -6,31 +6,34 @@ archive 使用 `rescratch_git` 连接 PostgreSQL，默认监听 `127.0.0.1:8092`
 
 回环入口使用 HTTP，下例只启动归档接口。公网反向代理须排除 `/internal/`。客户端接受显式配置的 HTTP/HTTPS 地址，不自动降级。跨机器推荐由网关或内部 CA 提供 HTTPS；选择明文 HTTP 时，部署方须通过受控网络或加密隧道保护链路，防止 Bearer 令牌和数据被窃听。私有入口仅向调用方开放。
 
-复制 [YAML 示例](../../config/rescratch.example.yaml) 为 `config/archive.local.yaml`，设置 `database.user: rescratch_git`、`blob.driver: local` 和与数据库配套的 `blob.dir`。需要操作普通仓库或导入作品时，把允许的仓库 ID 写入 `archive.repositories` 数组。
+复制 [YAML 示例](../../config/rescratch-archive.example.yaml) 为 `config/rescratch-archive.local.yaml`，设置 `database.user: rescratch_git`、`storage.driver: local` 和与数据库配套的 `storage.local.dir`。需要操作普通仓库或导入作品时，把允许的仓库 ID 写入顶层 `repositories` 数组。
 
 ```powershell
-go run ./cmd/rescratch-archive -config config/archive.local.yaml
+go run ./cmd/rescratch-archive -config config/rescratch-archive.local.yaml
 ```
 
-只发布编号作品时，`archive.repositories` 可留空。持有发布令牌的程序可归档新发现的作品。普通仓库操作按名单授权。
+只发布编号作品时，`repositories` 可留空。持有发布令牌的程序可归档新发现的作品。普通仓库操作按名单授权。
 
 | 使用服务令牌访问的仓库 | 允许的操作 |
 | --- | --- |
-| `archive.repositories` 中明确列出的仓库 | 沿用原权限，包括通用快照提交 |
+| `repositories` 中明确列出的仓库 | 沿用原权限，包括通用快照提交 |
 | 名单外形如 `scratch-12345` 的作品仓库 | 查询作品状态、建仓、检查和读写对象，通过 Catalog 发布和查询回执 |
 
 作品编号采用正的 64 位整数的标准十进制写法，例如 `scratch-01` 不属于这个范围。向名单外的作品仓库直接提交通用快照会返回 `403 PERMISSION_DENIED`。可选导入令牌仍按显式名单授权。对象查重只从当前令牌可读取的仓库复用已验证的文件。
 
 ## Kodo 存储
 
-应用相同的 PostgreSQL 迁移，使用和目标 Bucket 及前缀配套的数据库。已有本地对象需要迁移字节后才能切换后端。环境变量 `QINIU_ACCESS_KEY` 和 `QINIU_SECRET_KEY` 提供 Kodo 凭据，`RESCRATCH_STORAGE_TOKEN` 提供私有 API 令牌。
+应用相同的 PostgreSQL 迁移，使用和目标 Bucket 及前缀配套的数据库。已有本地对象需要迁移字节后才能切换后端。`access_key_env` 和 `secret_key_env` 指定提供 Kodo 凭据的环境变量名称，`auth.publisher_token_env` 指定私有 API 令牌的环境变量名称。
 
 ```yaml
-blob:
+storage:
   driver: kodo
-  bucket: xscratch
-  region: na0
-  prefix: "<经确认的对象前缀>"
+  kodo:
+    bucket: xscratch
+    region: na0
+    prefix: "<经确认的对象前缀>"
+    access_key_env: QINIU_ACCESS_KEY
+    secret_key_env: QINIU_SECRET_KEY
 ```
 
 对象前缀由字母、数字、连字符、下划线和分隔符 `/` 组成。上传凭证限定到单个对象键，并允许按原摘要修复。协商读取 Kodo 对象元信息，下载通过 SDK 签名的源站地址。归档前缀应保留历史对象，参见 M1 规格的保留规则。
@@ -94,14 +97,14 @@ rescratch repo cat hello.txt
 
 使用 `rescratch_git` 数据库账号启动私有接口。[账号配置与验证](../采集与归档数据库迁移.md)
 
-进程监听回环地址，跨机调用由私有代理或隧道转发，按本页的链路保护要求配置 HTTP/HTTPS。`RESCRATCH_STORAGE_TOKEN` 对应发布方 `sync`，供 Sync 和普通仓库命令共用。可选的 `RESCRATCH_IMPORT_TOKEN` 对应发布方 `scratch-import`，须与前者不同，回执按发布方隔离。导入方只能访问 `archive.repositories` 列出的仓库，可建仓、读写对象、读取快照，通过成果发布接口更新作品。
+进程监听回环地址，跨机调用由私有代理或隧道转发，按本页的链路保护要求配置 HTTP/HTTPS。`RESCRATCH_STORAGE_TOKEN` 对应发布方 `sync`，供 Sync 和普通仓库命令共用。可选的 `RESCRATCH_IMPORT_TOKEN` 对应发布方 `scratch-import`，须与前者不同，回执按发布方隔离。导入方只能访问 `repositories` 列出的仓库，可建仓、读写对象、读取快照，通过成果发布接口更新作品。
 
 `RESCRATCH_READ_TOKEN` 是独立读令牌，可查询状态、下载对象、读取 `sync` 发布方的回执。读令牌与其他已配置令牌必须不同。发布客户端也可使用发布令牌读取。生产 Web 进程必须单独配置读令牌。
 
 Sync 可以直接查询任何合法作品 ID 的归档状态。作品尚未收录时返回 `exists=false`，需要保存文件时再建仓。
 
 ```sh
-go run ./cmd/rescratch-archive -config config/archive.local.yaml
+go run ./cmd/rescratch-archive -config config/rescratch-archive.local.yaml
 ```
 
 所有请求携带 `Authorization: Bearer <服务令牌>`。下表路径相对于 `/internal/v1/catalog/projects/{projectId}`，作品 ID 使用十进制正整数。

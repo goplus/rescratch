@@ -1,0 +1,65 @@
+# rescratch-archive 的完整配置。打包时复制为 rescratch-archive.yaml。
+# HTTP 服务配置。
+server:
+  # 私有归档接口监听地址；只能使用回环地址，由部署网关按需提供 HTTPS。
+  listen: 127.0.0.1:8092
+
+# PostgreSQL 连接和连接池配置。
+database:
+  # PostgreSQL 主机名或 IP 地址。
+  host: localhost
+  # PostgreSQL 端口。
+  port: 5432
+  # 数据库名称。
+  name: rescratch
+  # archive 使用的数据库账号。
+  user: rescratch_git
+  # 保存数据库密码的环境变量名称；不要在 YAML 中填写密码。
+  password_env: RESCRATCH_ARCHIVE_DATABASE_PASSWORD
+  # PostgreSQL SSL 模式：disable、allow、prefer、require、verify-ca 或 verify-full。
+  ssl_mode: disable
+  # verify-ca 或 verify-full 使用的根证书路径；相对路径以本 YAML 所在目录为基准，其他模式留空。
+  ssl_root_cert: ""
+  # 建立数据库连接的超时时间。
+  connect_timeout: 5s
+  # 连接池允许同时打开的最大连接数。
+  max_open_conns: 10
+  # 连接池保留的最大空闲连接数。
+  max_idle_conns: 5
+  # 单个连接可复用的最长时间；0s 表示不限制。
+  conn_max_lifetime: 30m
+  # 单个连接允许空闲的最长时间；0s 表示不限制。
+  conn_max_idle_time: 5m
+
+# 归档私有接口的令牌来源。
+auth:
+  # 保存发布方令牌的环境变量名称。
+  publisher_token_env: RESCRATCH_STORAGE_TOKEN
+  # 保存只读方令牌的环境变量名称。
+  reader_token_env: RESCRATCH_READ_TOKEN
+  # 保存导入方令牌的环境变量名称。
+  importer_token_env: RESCRATCH_IMPORT_TOKEN
+
+# 普通仓库需要显式列出；编号作品仓库由归档协议授权。
+repositories: []
+
+# 归档对象存储配置。
+storage:
+  # 存储驱动，可选 local 或 kodo。
+  driver: local
+  # 本地文件存储配置；driver 为 local 时生效。
+  local:
+    # 相对路径以本 YAML 所在目录为基准。
+    dir: data/objects
+  # 七牛 Kodo 存储配置；driver 为 kodo 时生效。
+  kodo:
+    # Kodo 空间名称。
+    bucket: ""
+    # Kodo 空间所在区域。
+    region: ""
+    # 对象键统一添加的前缀；留空表示不添加。
+    prefix: ""
+    # 保存 Kodo AccessKey 的环境变量名称。
+    access_key_env: QINIU_ACCESS_KEY
+    # 保存 Kodo SecretKey 的环境变量名称。
+    secret_key_env: QINIU_SECRET_KEY

@@ -34,7 +34,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	cfg, err := server.Config("rescratch-web", args)
+	cfg, err := server.Config("rescratch-web", args, config.LoadWeb)
 	if err != nil {
 		return err
 	}
@@ -43,12 +43,12 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer closeReader()
-	admin, err := administratorAuthorizer(cfg.Web.AdminTokenEnv)
+	admin, err := administratorAuthorizer(cfg.Admin.TokenEnv)
 	if err != nil {
 		return err
 	}
 	opts := []web.HandlerOption{web.WithAdminAuthorizer(admin)}
-	if cfg.Web.Fixture == "" {
+	if cfg.Fixture.Path == "" {
 		token := os.Getenv(cfg.Archive.ReaderTokenEnv)
 		if token == "" {
 			return errors.New("archive reader token is required")
@@ -56,39 +56,39 @@ func run(ctx context.Context, args []string) error {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.MaxIdleConnsPerHost = 32
 		defer transport.CloseIdleConnections()
-		objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Web.ArchiveURL, Token: token}
+		objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Archive.URL, Token: token}
 		reader.Objects = objects
-		slog.Info("Web upstreams", "archive_url", cfg.Web.ArchiveURL, "sync_url", cfg.Web.SyncURL)
-		server.WarnInsecureHTTP("archive", cfg.Web.ArchiveURL)
-		if cfg.Web.SyncURL != "" {
-			server.WarnInsecureHTTP("sync", cfg.Web.SyncURL)
-			reports, err := web.NewSyncReports(cfg.Web.SyncURL, os.Getenv("RESCRATCH_SYNC_READ_TOKEN"))
+		slog.Info("Web upstreams", "archive_url", cfg.Archive.URL, "sync_url", cfg.Sync.URL)
+		server.WarnInsecureHTTP("archive", cfg.Archive.URL)
+		if cfg.Sync.URL != "" {
+			server.WarnInsecureHTTP("sync", cfg.Sync.URL)
+			reports, err := web.NewSyncReports(cfg.Sync.URL, os.Getenv(cfg.Sync.ReaderTokenEnv), cfg.Sync.ReaderTokenEnv)
 			if err != nil {
 				return err
 			}
 			opts = append(opts, web.WithSyncReports(reports))
 		}
 	}
-	handler, err := web.NewHandler(reader, cfg.Web.Fixture != "", opts...)
+	handler, err := web.NewHandler(reader, cfg.Fixture.Path != "", opts...)
 	if err != nil {
 		return err
 	}
-	if cfg.Web.ContentListen == "" {
-		return server.Serve(ctx, "web", cfg.Web.Listen, handler)
+	if cfg.Server.ContentListen == "" {
+		return server.Serve(ctx, "web", cfg.Server.Listen, handler)
 	}
-	content, err := web.NewContentHandler(reader, cfg.Web.Fixture != "")
+	content, err := web.NewContentHandler(reader, cfg.Fixture.Path != "")
 	if err != nil {
 		return err
 	}
 	group, serveCtx := errgroup.WithContext(ctx)
-	group.Go(func() error { return server.Serve(serveCtx, "web", cfg.Web.Listen, handler) })
-	group.Go(func() error { return server.Serve(serveCtx, "content", cfg.Web.ContentListen, content) })
+	group.Go(func() error { return server.Serve(serveCtx, "web", cfg.Server.Listen, handler) })
+	group.Go(func() error { return server.Serve(serveCtx, "content", cfg.Server.ContentListen, content) })
 	return group.Wait()
 }
 
-func openReader(ctx context.Context, cfg config.Config) (web.Ports, func(), error) {
-	if cfg.Web.Fixture != "" {
-		reader, err := web.LoadFixture(cfg.Web.Fixture)
+func openReader(ctx context.Context, cfg config.WebConfig) (web.Ports, func(), error) {
+	if cfg.Fixture.Path != "" {
+		reader, err := web.LoadFixture(cfg.Fixture.Path)
 		if err != nil {
 			return web.Ports{}, nil, err
 		}

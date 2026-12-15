@@ -1,4 +1,4 @@
-// Package config 读取 rescratch YAML 配置并校验参数，不建立数据库连接。
+// Package config reads and validates the YAML configuration for each service.
 package config
 
 import (
@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
+	"math"
 	"net"
 	"os"
-	"slices"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -18,153 +18,325 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Archive configures the private listener and its credential environment variables.
-type Archive struct {
-	Listen            string   `yaml:"listen"`
-	PublisherTokenEnv string   `yaml:"publisher_token_env"`
-	ReaderTokenEnv    string   `yaml:"reader_token_env"`
-	ImporterTokenEnv  string   `yaml:"importer_token_env"`
-	Repositories      []string `yaml:"repositories"`
+type Server struct {
+	Listen string `yaml:"listen"`
 }
 
-type Web struct {
-	ContentListen string `yaml:"content_listen"`
-	ArchiveURL    string `yaml:"archive_url"`
+type WebServer struct {
 	Listen        string `yaml:"listen"`
-	AdminTokenEnv string `yaml:"admin_token_env"`
-	SyncURL       string `yaml:"sync_url"`
-	Fixture       string `yaml:"fixture"`
+	ContentListen string `yaml:"content_listen"`
 }
 
-type Blob struct {
-	Driver string `yaml:"driver"`
-	Dir    string `yaml:"dir"`
-	Bucket string `yaml:"bucket"`
-	Region string `yaml:"region"`
-	Prefix string `yaml:"prefix"`
-}
-
-type Config struct {
-	Archive  Archive  `yaml:"archive"`
-	Web      Web      `yaml:"web"`
-	Blob     Blob     `yaml:"blob"`
-	Database Database `yaml:"database"` // PostgreSQL 连接及连接池参数。
-}
-
-// Database 保存连接参数。密码只通过 PasswordEnv 指定的环境变量获取。
+// Database contains PostgreSQL connection and pool settings. PasswordEnv names
+// the environment variable holding the password; the password is never stored
+// in YAML.
 type Database struct {
-	Host            string        `yaml:"host"`               // 主机名或 IP。
-	Port            int           `yaml:"port"`               // PostgreSQL 端口。
-	Name            string        `yaml:"name"`               // 数据库名称。
-	User            string        `yaml:"user"`               // 数据库用户名。
-	PasswordEnv     string        `yaml:"password_env"`       // 密码环境变量名称，不保存密码本身。
-	SSLMode         string        `yaml:"ssl_mode"`           // PostgreSQL TLS 模式。
-	SSLRootCert     string        `yaml:"ssl_root_cert"`      // CA 根证书路径。
-	ConnectTimeout  time.Duration `yaml:"connect_timeout"`    // 建立连接的超时时间。
-	MaxOpenConns    int           `yaml:"max_open_conns"`     // 单进程最大打开连接数。
-	MaxIdleConns    int           `yaml:"max_idle_conns"`     // 单进程最大空闲连接数。
-	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime"`  // 连接最长复用时间，0 表示不限制。
-	ConnMaxIdleTime time.Duration `yaml:"conn_max_idle_time"` // 连接最长空闲时间，0 表示不限制。
+	Host            string        `yaml:"host"`
+	Port            int           `yaml:"port"`
+	Name            string        `yaml:"name"`
+	User            string        `yaml:"user"`
+	PasswordEnv     string        `yaml:"password_env"`
+	SSLMode         string        `yaml:"ssl_mode"`
+	SSLRootCert     string        `yaml:"ssl_root_cert"`
+	ConnectTimeout  time.Duration `yaml:"connect_timeout"`
+	MaxOpenConns    int           `yaml:"max_open_conns"`
+	MaxIdleConns    int           `yaml:"max_idle_conns"`
+	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime"`
+	ConnMaxIdleTime time.Duration `yaml:"conn_max_idle_time"`
 }
 
-// Default 返回与 YAML 示例一致的本地开发默认值。
-func Default() Config {
-	return Config{
-		Archive: Archive{Listen: "127.0.0.1:8092", PublisherTokenEnv: "RESCRATCH_STORAGE_TOKEN", ReaderTokenEnv: "RESCRATCH_READ_TOKEN", ImporterTokenEnv: "RESCRATCH_IMPORT_TOKEN", Repositories: []string{}},
-		Web:     Web{ArchiveURL: "http://127.0.0.1:8092", Listen: "127.0.0.1:8080", AdminTokenEnv: "RESCRATCH_ADMIN_TOKEN", SyncURL: "http://127.0.0.1:8091"},
-		Blob:    Blob{Driver: "local", Dir: "/var/lib/rescratch/objects"},
-		Database: Database{
-			Host:            "localhost",
-			Port:            5432,
-			Name:            "rescratch",
-			User:            "rescratch",
-			PasswordEnv:     "RESCRATCH_DATABASE_PASSWORD",
-			SSLMode:         "disable",
-			ConnectTimeout:  5 * time.Second,
-			MaxOpenConns:    10,
-			MaxIdleConns:    5,
-			ConnMaxLifetime: 30 * time.Minute,
-			ConnMaxIdleTime: 5 * time.Minute,
+type ArchiveAuth struct {
+	PublisherTokenEnv string `yaml:"publisher_token_env"`
+	ReaderTokenEnv    string `yaml:"reader_token_env"`
+	ImporterTokenEnv  string `yaml:"importer_token_env"`
+}
+
+type LocalStorage struct {
+	Dir string `yaml:"dir"`
+}
+
+type KodoStorage struct {
+	Bucket       string `yaml:"bucket"`
+	Region       string `yaml:"region"`
+	Prefix       string `yaml:"prefix"`
+	AccessKeyEnv string `yaml:"access_key_env"`
+	SecretKeyEnv string `yaml:"secret_key_env"`
+}
+
+type Storage struct {
+	Driver string       `yaml:"driver"`
+	Local  LocalStorage `yaml:"local"`
+	Kodo   KodoStorage  `yaml:"kodo"`
+}
+
+type ArchiveConfig struct {
+	Server       Server      `yaml:"server"`
+	Database     Database    `yaml:"database"`
+	Auth         ArchiveAuth `yaml:"auth"`
+	Repositories []string    `yaml:"repositories"`
+	Storage      Storage     `yaml:"storage"`
+}
+
+type ArchiveClient struct {
+	URL            string `yaml:"url"`
+	ReaderTokenEnv string `yaml:"reader_token_env"`
+}
+
+type SyncClient struct {
+	URL            string `yaml:"url"`
+	ReaderTokenEnv string `yaml:"reader_token_env"`
+}
+
+type Admin struct {
+	TokenEnv string `yaml:"token_env"`
+}
+
+type Fixture struct {
+	Path string `yaml:"path"`
+}
+
+type WebConfig struct {
+	Server   WebServer     `yaml:"server"`
+	Database Database      `yaml:"database"`
+	Archive  ArchiveClient `yaml:"archive"`
+	Sync     SyncClient    `yaml:"sync"`
+	Admin    Admin         `yaml:"admin"`
+	Fixture  Fixture       `yaml:"fixture"`
+}
+
+type SyncArchive struct {
+	URL               string `yaml:"url"`
+	PublisherTokenEnv string `yaml:"publisher_token_env"`
+}
+
+type SyncAuth struct {
+	ScheduleTokenEnv string `yaml:"schedule_token_env"`
+	ReaderTokenEnv   string `yaml:"reader_token_env"`
+}
+
+type Scratch struct {
+	FixtureURL string `yaml:"fixture_url"`
+}
+
+type Collection struct {
+	Workers           int           `yaml:"workers"`
+	MetadataWorkers   int           `yaml:"metadata_workers"`
+	AssetWorkers      int           `yaml:"asset_workers"`
+	RequestsPerSecond float64       `yaml:"requests_per_second"`
+	MaxProjectsPerRun int           `yaml:"max_projects_per_run"`
+	ProjectTimeBudget time.Duration `yaml:"project_time_budget"`
+}
+
+type SyncConfig struct {
+	Server     Server      `yaml:"server"`
+	Database   Database    `yaml:"database"`
+	Archive    SyncArchive `yaml:"archive"`
+	Auth       SyncAuth    `yaml:"auth"`
+	Scratch    Scratch     `yaml:"scratch"`
+	Collection Collection  `yaml:"collection"`
+}
+
+func defaultDatabase(user, passwordEnv string) Database {
+	return Database{
+		Host:            "localhost",
+		Port:            5432,
+		Name:            "rescratch",
+		User:            user,
+		PasswordEnv:     passwordEnv,
+		SSLMode:         "disable",
+		ConnectTimeout:  5 * time.Second,
+		MaxOpenConns:    10,
+		MaxIdleConns:    5,
+		ConnMaxLifetime: 30 * time.Minute,
+		ConnMaxIdleTime: 5 * time.Minute,
+	}
+}
+
+func DefaultArchive() ArchiveConfig {
+	return ArchiveConfig{
+		Server:   Server{Listen: "127.0.0.1:8092"},
+		Database: defaultDatabase("rescratch_git", "RESCRATCH_ARCHIVE_DATABASE_PASSWORD"),
+		Auth: ArchiveAuth{
+			PublisherTokenEnv: "RESCRATCH_STORAGE_TOKEN",
+			ReaderTokenEnv:    "RESCRATCH_READ_TOKEN",
+			ImporterTokenEnv:  "RESCRATCH_IMPORT_TOKEN",
+		},
+		Repositories: []string{},
+		Storage: Storage{
+			Driver: "local",
+			Local:  LocalStorage{Dir: "data/objects"},
+			Kodo: KodoStorage{
+				AccessKeyEnv: "QINIU_ACCESS_KEY",
+				SecretKeyEnv: "QINIU_SECRET_KEY",
+			},
 		},
 	}
 }
 
-// Load 加载一个 YAML 文档，以默认值填充省略字段并校验；不读取密码或连接数据库。
-func Load(path string) (Config, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Config{}, fmt.Errorf("read configuration: %w", err)
+func DefaultWeb() WebConfig {
+	return WebConfig{
+		Server:   WebServer{Listen: "127.0.0.1:8080"},
+		Database: defaultDatabase("rescratch_web", "RESCRATCH_WEB_DATABASE_PASSWORD"),
+		Archive:  ArchiveClient{URL: "http://127.0.0.1:8092", ReaderTokenEnv: "RESCRATCH_READ_TOKEN"},
+		Sync:     SyncClient{URL: "http://127.0.0.1:8091", ReaderTokenEnv: "RESCRATCH_SYNC_READ_TOKEN"},
+		Admin:    Admin{TokenEnv: "RESCRATCH_ADMIN_TOKEN"},
 	}
-	cfg := Default()
-	// 省略的配置段沿用默认值，显式 null 的配置段无效。
-	input := &struct {
-		Archive  *Archive  `yaml:"archive"`
-		Web      *Web      `yaml:"web"`
-		Blob     *Blob     `yaml:"blob"`
-		Database *Database `yaml:"database"`
-	}{Database: &cfg.Database, Archive: &cfg.Archive, Web: &cfg.Web, Blob: &cfg.Blob}
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&input); err != nil {
-		// YAML 类型错误可能包含输入值，因此不回显解析器的原始错误。
-		return Config{}, errors.New("decode configuration: invalid YAML or unknown field")
+}
+
+func DefaultSync() SyncConfig {
+	database := defaultDatabase("rescratch_sync", "RESCRATCH_SYNC_DATABASE_PASSWORD")
+	database.MaxOpenConns = 20
+	return SyncConfig{
+		Server:   Server{Listen: "127.0.0.1:8091"},
+		Database: database,
+		Archive:  SyncArchive{URL: "https://localhost:8443", PublisherTokenEnv: "RESCRATCH_STORAGE_TOKEN"},
+		Auth:     SyncAuth{ScheduleTokenEnv: "RESCRATCH_SCHEDULE_TOKEN", ReaderTokenEnv: "RESCRATCH_SYNC_READ_TOKEN"},
+		Collection: Collection{
+			Workers:           2,
+			MetadataWorkers:   2,
+			AssetWorkers:      8,
+			RequestsPerSecond: 1,
+			MaxProjectsPerRun: 1000,
+		},
 	}
-	if input == nil || input.Database == nil {
-		return Config{}, errors.New("database must be a mapping")
+}
+
+func LoadArchive(path string) (ArchiveConfig, error) {
+	cfg := DefaultArchive()
+	if err := decode(path, &cfg); err != nil {
+		return ArchiveConfig{}, err
 	}
-	if input.Archive == nil || input.Web == nil || input.Blob == nil {
-		return Config{}, errors.New("archive, web and blob must be mappings")
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return Config{}, errors.New("configuration must contain exactly one YAML document")
-	}
-	if err := validateScalars(data); err != nil {
-		return Config{}, err
+	resolveDatabasePaths(path, &cfg.Database)
+	if cfg.Storage.Driver == "local" {
+		cfg.Storage.Local.Dir = resolvePath(path, cfg.Storage.Local.Dir)
 	}
 	if err := cfg.Validate(); err != nil {
-		return Config{}, err
+		return ArchiveConfig{}, err
 	}
 	return cfg, nil
 }
 
-// YAML 解码到带默认值的结构体时会忽略 null、将小数截为整数；按原始标签检查显式配置。
-func validateScalars(data []byte) error {
-	var sections map[string]map[string]yaml.Node
-	if err := yaml.Unmarshal(data, &sections); err != nil {
-		return errors.New("decode configuration: invalid mapping")
+func LoadWeb(path string) (WebConfig, error) {
+	cfg := DefaultWeb()
+	if err := decode(path, &cfg); err != nil {
+		return WebConfig{}, err
 	}
-	for _, section := range slices.Sorted(maps.Keys(sections)) {
-		fields := sections[section]
-		for _, key := range slices.Sorted(maps.Keys(fields)) {
-			value := fields[key]
-			if value.ShortTag() == "!!null" {
-				return fmt.Errorf("%s.%s must not be null", section, key)
-			}
-			if section != "database" {
+	resolveDatabasePaths(path, &cfg.Database)
+	if cfg.Fixture.Path != "" {
+		cfg.Fixture.Path = resolvePath(path, cfg.Fixture.Path)
+	}
+	if err := cfg.Validate(); err != nil {
+		return WebConfig{}, err
+	}
+	return cfg, nil
+}
+
+func LoadSync(path string) (SyncConfig, error) {
+	cfg := DefaultSync()
+	if err := decode(path, &cfg); err != nil {
+		return SyncConfig{}, err
+	}
+	resolveDatabasePaths(path, &cfg.Database)
+	if err := cfg.Validate(); err != nil {
+		return SyncConfig{}, err
+	}
+	return cfg, nil
+}
+
+func resolveDatabasePaths(configPath string, database *Database) {
+	database.SSLRootCert = resolvePath(configPath, database.SSLRootCert)
+}
+
+func resolvePath(configPath, value string) string {
+	if value == "" || filepath.IsAbs(value) {
+		return value
+	}
+	abs, err := filepath.Abs(configPath)
+	if err != nil {
+		return filepath.Clean(filepath.Join(filepath.Dir(configPath), value))
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(abs), value))
+}
+
+func decode(path string, target any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read configuration: %w", err)
+	}
+	var document yaml.Node
+	nodes := yaml.NewDecoder(bytes.NewReader(data))
+	if err = nodes.Decode(&document); err != nil {
+		if errors.Is(err, io.EOF) {
+			return errors.New("configuration must not be empty")
+		}
+		return safeDecodeError(err)
+	}
+	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
+		return errors.New("configuration must be a mapping")
+	}
+	if err = validateNodes(document.Content[0], nil); err != nil {
+		return err
+	}
+	var extra yaml.Node
+	if err = nodes.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("configuration must contain exactly one YAML document")
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err = decoder.Decode(target); err != nil {
+		return safeDecodeError(err)
+	}
+	return nil
+}
+
+func safeDecodeError(err error) error {
+	var typeError *yaml.TypeError
+	if errors.As(err, &typeError) {
+		for _, issue := range typeError.Errors {
+			line, detail, ok := strings.Cut(issue, ": ")
+			if !ok || !strings.HasPrefix(line, "line ") {
 				continue
 			}
-			switch key {
-			case "port", "max_open_conns", "max_idle_conns":
-				if value.ShortTag() != "!!int" {
-					return fmt.Errorf("database.%s must be an integer", key)
-				}
+			if field, _, found := strings.Cut(strings.TrimPrefix(detail, "field "), " not found in type "); strings.HasPrefix(detail, "field ") && found {
+				return fmt.Errorf("decode configuration: %s: unknown field %s", line, field)
 			}
+			if strings.HasPrefix(detail, "mapping key ") && strings.Contains(detail, " already defined at line ") {
+				return fmt.Errorf("decode configuration: %s: duplicate mapping key", line)
+			}
+		}
+	}
+	return errors.New("decode configuration: invalid YAML or field type")
+}
+
+func validateNodes(node *yaml.Node, path []string) error {
+	if node.ShortTag() == "!!null" {
+		return fmt.Errorf("%s must not be null", strings.Join(path, "."))
+	}
+	if node.Kind != yaml.MappingNode {
+		return nil
+	}
+	integer := map[string]bool{
+		"database.port": true, "database.max_open_conns": true, "database.max_idle_conns": true,
+		"collection.workers": true, "collection.metadata_workers": true,
+		"collection.asset_workers": true, "collection.max_projects_per_run": true,
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		fieldPath := append(append([]string{}, path...), key.Value)
+		name := strings.Join(fieldPath, ".")
+		if integer[name] && value.ShortTag() != "!!int" {
+			return fmt.Errorf("%s must be an integer", name)
+		}
+		if err := validateNodes(value, fieldPath); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// Validate 校验静态参数，不检查证书文件、密码或数据库是否实际可用。
 func (d Database) Validate() error {
-	for _, field := range []struct {
-		name  string
-		value string
-	}{
-		{name: "host", value: d.Host},
-		{name: "name", value: d.Name},
-		{name: "user", value: d.User},
-		{name: "password_env", value: d.PasswordEnv},
+	for _, field := range []struct{ name, value string }{
+		{"host", d.Host}, {"name", d.Name}, {"user", d.User}, {"password_env", d.PasswordEnv},
 	} {
 		if strings.TrimSpace(field.value) == "" {
 			return fmt.Errorf("database.%s must not be empty", field.name)
@@ -197,8 +369,7 @@ func (d Database) Validate() error {
 	return nil
 }
 
-// Password 按需读取密码。缺失环境变量返回错误；显式设置为空允许无密码测试。
-// 返回值仅供数据库客户端使用，不得写入日志或错误消息。
+// Password resolves the password without exposing it through configuration errors.
 func (d Database) Password() (string, error) {
 	value, ok := os.LookupEnv(d.PasswordEnv)
 	if !ok {
@@ -207,12 +378,34 @@ func (d Database) Password() (string, error) {
 	return value, nil
 }
 
-// listenersOverlap compares validated bind addresses without resolving DNS.
+func validateListen(name, address string, loopback bool) error {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || !validListenPort(port) {
+		return fmt.Errorf("%s must be an address with a valid port", name)
+	}
+	if loopback && host != "localhost" && !net.ParseIP(host).IsLoopback() {
+		return fmt.Errorf("%s must be a loopback address", name)
+	}
+	return nil
+}
+
+func validListenPort(port string) bool {
+	// Port zero requests an ephemeral listener and is used by local/test deployments.
+	_, err := strconv.ParseUint(port, 10, 16)
+	return err == nil
+}
+
+func validPort(port string) bool {
+	value, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && value != 0
+}
+
 func listenersOverlap(a, b string) bool {
 	ah, ap, _ := net.SplitHostPort(a)
 	bh, bp, _ := net.SplitHostPort(b)
-	port := strings.TrimLeft(ap, "0")
-	if port == "" || port != strings.TrimLeft(bp, "0") {
+	aPort, _ := strconv.ParseUint(ap, 10, 16)
+	bPort, _ := strconv.ParseUint(bp, 10, 16)
+	if aPort == 0 || bPort == 0 || aPort != bPort {
 		return false
 	}
 	ai, bi := net.ParseIP(ah), net.ParseIP(bh)
@@ -224,39 +417,87 @@ func listenersOverlap(a, b string) bool {
 		(strings.EqualFold(bh, "localhost") && ai.IsLoopback())
 }
 
-func (cfg Config) Validate() error {
+func listenOverlapsEndpoint(address, target, port string) bool {
+	host, listenPort, _ := net.SplitHostPort(address)
+	listenPortNumber, _ := strconv.ParseUint(listenPort, 10, 16)
+	targetPortNumber, _ := strconv.ParseUint(port, 10, 16)
+	if listenPortNumber == 0 || listenPortNumber != targetPortNumber {
+		return false
+	}
+	local := func(value string) bool {
+		return strings.EqualFold(value, "localhost") || net.ParseIP(value).IsLoopback()
+	}
+	return strings.EqualFold(host, target) ||
+		(local(target) && (local(host) || host == "" || net.ParseIP(host).IsUnspecified()))
+}
+
+type namedValue struct {
+	name  string
+	value string
+}
+
+func requireEnvNames(fields ...namedValue) error {
+	for _, field := range fields {
+		if strings.TrimSpace(field.value) == "" {
+			return fmt.Errorf("%s must not be empty", field.name)
+		}
+	}
+	return nil
+}
+
+func (cfg ArchiveConfig) Validate() error {
 	if err := cfg.Database.Validate(); err != nil {
 		return err
 	}
-	validPort := func(port string) bool {
-		_, err := strconv.ParseUint(port, 10, 16)
-		return err == nil
+	if err := validateListen("server.listen", cfg.Server.Listen, true); err != nil {
+		return err
 	}
-	host, port, err := net.SplitHostPort(cfg.Archive.Listen)
-	if err != nil || !validPort(port) || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
-		return errors.New("archive.listen must be a loopback address with a port")
+	if err := requireEnvNames(
+		namedValue{"auth.publisher_token_env", cfg.Auth.PublisherTokenEnv},
+		namedValue{"auth.reader_token_env", cfg.Auth.ReaderTokenEnv},
+		namedValue{"auth.importer_token_env", cfg.Auth.ImporterTokenEnv},
+	); err != nil {
+		return err
 	}
-	if _, port, err := net.SplitHostPort(cfg.Web.Listen); err != nil || !validPort(port) {
-		return errors.New("invalid web.listen")
-	}
-	if listenersOverlap(cfg.Archive.Listen, cfg.Web.Listen) {
-		return errors.New("archive.listen and web.listen must differ")
-	}
-	if addr := cfg.Web.ContentListen; addr != "" {
-		_, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return fmt.Errorf("invalid web.content_listen %q: %w", addr, err)
+	switch cfg.Storage.Driver {
+	case "local":
+		if strings.TrimSpace(cfg.Storage.Local.Dir) == "" {
+			return errors.New("storage.local.dir is required for local storage")
 		}
-		if !validPort(port) || strings.TrimLeft(port, "0") == "" {
-			return fmt.Errorf("invalid web.content_listen port in %q: expected 1 through 65535", addr)
+	case "kodo":
+		if strings.TrimSpace(cfg.Storage.Kodo.Bucket) == "" || strings.TrimSpace(cfg.Storage.Kodo.Region) == "" {
+			return errors.New("storage.kodo.bucket and region are required for Kodo")
 		}
-		if listenersOverlap(addr, cfg.Web.Listen) || listenersOverlap(addr, cfg.Archive.Listen) {
-			return fmt.Errorf("web.content_listen %q overlaps web.listen or archive.listen", addr)
+		if err := requireEnvNames(
+			namedValue{"storage.kodo.access_key_env", cfg.Storage.Kodo.AccessKeyEnv},
+			namedValue{"storage.kodo.secret_key_env", cfg.Storage.Kodo.SecretKeyEnv},
+		); err != nil {
+			return err
+		}
+	default:
+		return errors.New("storage.driver must be local or kodo")
+	}
+	return nil
+}
+
+func (cfg WebConfig) Validate() error {
+	if err := cfg.Database.Validate(); err != nil {
+		return err
+	}
+	if err := validateListen("server.listen", cfg.Server.Listen, false); err != nil {
+		return err
+	}
+	if cfg.Server.ContentListen != "" {
+		if err := validateListen("server.content_listen", cfg.Server.ContentListen, false); err != nil {
+			return err
+		}
+		if listenersOverlap(cfg.Server.Listen, cfg.Server.ContentListen) {
+			return errors.New("server.content_listen overlaps server.listen")
 		}
 	}
-	archiveURL, err := syncapi.ServiceURL(cfg.Web.ArchiveURL)
+	archiveURL, err := syncapi.ServiceURL(cfg.Archive.URL)
 	if err != nil || archiveURL.ForceQuery {
-		return errors.New("web.archive_url requires an absolute HTTP or HTTPS URL")
+		return errors.New("archive.url requires an absolute HTTP or HTTPS URL")
 	}
 	archivePort := archiveURL.Port()
 	if archivePort == "" {
@@ -266,38 +507,66 @@ func (cfg Config) Validate() error {
 		}
 	}
 	if !validPort(archivePort) {
-		return errors.New("invalid web.archive_url port")
+		return errors.New("invalid archive.url port")
 	}
-	webHost, webPort, _ := net.SplitHostPort(cfg.Web.Listen)
 	target := archiveURL.Hostname()
-	local := func(h string) bool { return strings.EqualFold(h, "localhost") || net.ParseIP(h).IsLoopback() }
-	if webPort == archivePort && (strings.EqualFold(webHost, target) || (local(target) && (local(webHost) || webHost == "" || net.ParseIP(webHost).IsUnspecified()))) {
-		return errors.New("web.archive_url and web.listen must differ")
+	if listenOverlapsEndpoint(cfg.Server.Listen, target, archivePort) {
+		return errors.New("archive.url and server.listen must differ")
 	}
-	if cfg.Web.SyncURL != "" {
-		if _, err := syncapi.ServiceURL(cfg.Web.SyncURL); err != nil {
-			return errors.New("invalid web.sync_url")
-		}
+	if cfg.Server.ContentListen != "" && listenOverlapsEndpoint(cfg.Server.ContentListen, target, archivePort) {
+		return errors.New("archive.url and server.content_listen must differ")
 	}
-	for _, field := range []struct{ name, value string }{
-		{"archive.publisher_token_env", cfg.Archive.PublisherTokenEnv}, {"archive.reader_token_env", cfg.Archive.ReaderTokenEnv},
-		{"archive.importer_token_env", cfg.Archive.ImporterTokenEnv}, {"web.admin_token_env", cfg.Web.AdminTokenEnv},
-	} {
-		if strings.TrimSpace(field.value) == "" {
-			return fmt.Errorf("%s must not be empty", field.name)
+	if cfg.Sync.URL != "" {
+		if _, err := syncapi.ServiceURL(cfg.Sync.URL); err != nil {
+			return errors.New("invalid sync.url")
 		}
 	}
-	switch cfg.Blob.Driver {
-	case "local":
-		if strings.TrimSpace(cfg.Blob.Dir) == "" {
-			return errors.New("blob.dir is required for local storage")
+	return requireEnvNames(
+		namedValue{"archive.reader_token_env", cfg.Archive.ReaderTokenEnv},
+		namedValue{"sync.reader_token_env", cfg.Sync.ReaderTokenEnv},
+		namedValue{"admin.token_env", cfg.Admin.TokenEnv},
+	)
+}
+
+func (cfg SyncConfig) Validate() error {
+	if err := cfg.Database.Validate(); err != nil {
+		return err
+	}
+	if err := validateListen("server.listen", cfg.Server.Listen, true); err != nil {
+		return err
+	}
+	if _, err := syncapi.ServiceURL(cfg.Archive.URL); err != nil {
+		return errors.New("archive.url must be the private archive HTTP or HTTPS URL")
+	}
+	if fixture := cfg.Scratch.FixtureURL; fixture != "" {
+		u, err := syncapi.ServiceURL(fixture)
+		if err != nil || u.Scheme != "https" || (u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
+			return errors.New("scratch.fixture_url must be a loopback HTTPS origin")
 		}
-	case "kodo":
-		if strings.TrimSpace(cfg.Blob.Bucket) == "" {
-			return errors.New("blob.bucket is required for Kodo")
-		}
-	default:
-		return errors.New("blob.driver must be local or kodo")
+	}
+	if err := requireEnvNames(
+		namedValue{"archive.publisher_token_env", cfg.Archive.PublisherTokenEnv},
+		namedValue{"auth.schedule_token_env", cfg.Auth.ScheduleTokenEnv},
+		namedValue{"auth.reader_token_env", cfg.Auth.ReaderTokenEnv},
+	); err != nil {
+		return err
+	}
+	c := cfg.Collection
+	if c.Workers < 1 || c.Workers > 64 || c.MetadataWorkers < 1 || c.MetadataWorkers > 64 || c.AssetWorkers < 1 || c.AssetWorkers > 64 {
+		return errors.New("collection worker counts must be between 1 and 64")
+	}
+	minimumOpenConnections := c.Workers + c.MetadataWorkers + c.AssetWorkers + 8
+	if cfg.Database.MaxOpenConns < minimumOpenConnections {
+		return fmt.Errorf("database.max_open_conns must be at least %d for the configured collection workers", minimumOpenConnections)
+	}
+	if c.RequestsPerSecond <= 0 || math.IsInf(c.RequestsPerSecond, 0) || math.IsNaN(c.RequestsPerSecond) {
+		return errors.New("collection.requests_per_second must be finite and positive")
+	}
+	if c.MaxProjectsPerRun < 1 || c.MaxProjectsPerRun > 1_000_000 {
+		return errors.New("collection.max_projects_per_run must be between 1 and 1000000")
+	}
+	if c.ProjectTimeBudget < 0 {
+		return errors.New("collection.project_time_budget must not be negative")
 	}
 	return nil
 }

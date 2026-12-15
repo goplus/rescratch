@@ -66,7 +66,7 @@ func TestCollectionResultsThroughSync(t *testing.T) {
 		sync.ServeHTTP(w, r)
 	}))
 	t.Cleanup(upstream.Close)
-	reports, err := NewSyncReports(upstream.URL, readToken)
+	reports, err := NewSyncReports(upstream.URL, readToken, "SYNC_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}

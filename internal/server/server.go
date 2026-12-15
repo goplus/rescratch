@@ -11,30 +11,42 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/goplus/rescratch/config"
 )
 
-func Config(name string, args []string) (config.Config, error) {
-	path := os.Getenv("RESCRATCH_CONFIG")
-	if path == "" {
-		path = "config/rescratch.local.yaml"
+func Config[T any](name string, args []string, load func(string) (T, error)) (T, error) {
+	path, err := configPath(name, args, os.Getenv, os.Executable)
+	if err != nil {
+		var zero T
+		return zero, err
 	}
-	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	flags.StringVar(&path, "config", path, "configuration file")
-	if err := flags.Parse(args); err != nil {
-		return config.Config{}, err
-	}
-	if flags.NArg() != 0 {
-		return config.Config{}, errors.New("unexpected command arguments")
-	}
-	cfg, err := config.Load(path)
+	cfg, err := load(path)
 	if err != nil {
 		return cfg, fmt.Errorf("configuration could not be loaded: %w", err)
 	}
 	return cfg, nil
+}
+
+func configPath(name string, args []string, getenv func(string) string, executable func() (string, error)) (string, error) {
+	path := getenv("RESCRATCH_CONFIG")
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.StringVar(&path, "config", path, "configuration file")
+	if err := flags.Parse(args); err != nil {
+		return "", err
+	}
+	if flags.NArg() != 0 {
+		return "", errors.New("unexpected command arguments")
+	}
+	if path == "" {
+		program, err := executable()
+		if err != nil {
+			return "", fmt.Errorf("locate executable: %w", err)
+		}
+		path = filepath.Join(filepath.Dir(program), name+".yaml")
+	}
+	return path, nil
 }
 
 // WarnInsecureHTTP reports a non-loopback private endpoint configured without TLS.

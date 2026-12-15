@@ -91,6 +91,33 @@ func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 	}
 }
 
+func TestTokenValidationUsesCurrentConfigurationKeys(t *testing.T) {
+	tests := []struct {
+		name, want string
+		call       func() error
+	}{
+		{"publisher", "auth.publisher_token_env", func() error {
+			_, err := NewHandler(nil, nil, "", "import", nil)
+			return err
+		}},
+		{"importer", "auth.importer_token_env", func() error {
+			_, err := NewHandler(nil, nil, "publisher", "bad token", nil)
+			return err
+		}},
+		{"reader", "auth.reader_token_env", func() error {
+			_, err := NewHandlerWithReader(nil, nil, "publisher", "importer", "bad token", nil)
+			return err
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestReaderToken(t *testing.T) {
 	for _, token := range []string{"sync", "import", "bad token"} {
 		if _, err := NewHandlerWithReader(nil, nil, "sync", "import", token, nil); err == nil {

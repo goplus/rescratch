@@ -10,7 +10,7 @@ import (
 )
 
 func TestDatabaseURL(t *testing.T) {
-	db := config.Default().Database
+	db := config.DefaultWeb().Database
 	db.Host = "::1"
 	db.Name = "test db"
 	db.User = "user@name"

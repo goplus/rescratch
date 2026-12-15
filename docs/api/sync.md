@@ -1,28 +1,29 @@
 # Sync 私有任务接口
 
-调度端向 Sync 提交作品 ID，使用返回的轮次编号查询每个作品的结果。Git Server 的 Web 管理接口通过同一组只读接口查运行情况。两端使用各自的令牌。
+调度端向 Sync 提交作品 ID，使用返回的轮次编号查询每个作品的结果。Web 管理接口通过同一组只读接口查运行情况。两端使用各自的令牌。
 
 ## 启动与提交
 
-应用数据库迁移和服务授权后，在 Sync 的环境里设置 `RESCRATCH_SYNC_DATABASE_URL`（使用 `rescratch_sync` 数据库账号）、`RESCRATCH_STORAGE_TOKEN`（Git Server 给 Sync 的发布令牌）和 `RESCRATCH_SCHEDULE_TOKEN`（调度令牌）。令牌长度须在 16～4096 字节之间且不含空格、制表符、回车或换行；启用 Web 管理查询时，两边都要配置独立的 `RESCRATCH_SYNC_READ_TOKEN`，约束相同。真实上游请求使用固定 User-Agent `rescratch`。令牌仅从环境变量读取。
+应用数据库迁移和服务授权后，复制 [Sync YAML 示例](../../config/rescratch-sync.example.yaml) 为 `config/rescratch-sync.local.yaml`，使用 `rescratch_sync` 数据库账号，并将 `archive.url` 改为部署处 archive 的私有 HTTP/HTTPS 地址。在 Sync 的环境里设置 YAML 的 `database.password_env`、`archive.publisher_token_env` 和 `auth.*_token_env` 指定的变量。默认名称分别为 `RESCRATCH_SYNC_DATABASE_PASSWORD`、`RESCRATCH_STORAGE_TOKEN`、`RESCRATCH_SCHEDULE_TOKEN` 和 `RESCRATCH_SYNC_READ_TOKEN`。令牌长度须在 16～4096 字节之间且不含空格、制表符、回车或换行。真实上游请求使用固定 User-Agent `rescratch`，秘密只从环境变量读取。
 
 ```sh
-go run ./cmd/rescratch-sync -listen 127.0.0.1:8091 -git-url https://git.example.net
+go run ./cmd/rescratch-sync -config config/rescratch-sync.local.yaml
 ```
 
-上例的 `-git-url` 使用部署处 Git Server 的私有地址，支持显式配置 HTTP/HTTPS。Sync 默认监听回环 HTTP；跨机推荐由网关或内部 CA 提供 HTTPS，明文 HTTP 须经部署方保护的内部链路传输 Bearer 令牌，不自动降级。离线联调可用 `-scratch-fixture-url` 指向受信的本机 HTTPS 测试源。
+Sync 的 `archive.url` 使用部署处 archive 的私有地址，支持显式配置 HTTP/HTTPS。Sync 通过 `server.listen` 监听回环 HTTP；跨机推荐由网关或内部 CA 提供 HTTPS，明文 HTTP 须经部署方保护的内部链路传输 Bearer 令牌，不自动降级。离线联调可将 `scratch.fixture_url` 设为受信的本机 HTTPS 测试源。
 
-采集按三段流水线调度，各段并发由启动参数决定：
+采集按三段流水线调度，各段并发由 `collection` 配置决定：
 
-| 参数 | 默认 | 作用 |
+| YAML 字段 | 默认 | 作用 |
 | --- | ---: | --- |
-| `-workers` | 2 | 作品并发。启动参数是唯一入口：恢复已存在的轮次同样以本次启动值为准，写入该轮 `worker_count`，被替换的旧值记入 `worker_count_previous`。 |
-| `-metadata-workers` | 2 | 元数据检查并发。一个作品的元数据还没返回时，其他作品可以继续发出请求并进入采集。 |
-| `-asset-workers` | 8 | 全轮共享的素材并发。同一作品的素材和不同作品的素材共用这个池，作品只等自己的素材。 |
-| `-project-time-budget` | `0` | 单作品时间预算，Go duration 写法（例如 `30m`），`0` 表示不限制。超时的作品结算为 `failed/COLLECTION_BUDGET_EXCEEDED`；已保存发布计划的作品保留计划，按原发布编号等待重放。 |
-| `-rps` | 1 | Sync 实例发往 Scratch 的合计请求上限。三个并发参数只决定本机调度，所有阶段仍逐个经过同一个限速器，并发度不改变每秒请求上限。 |
+| `workers` | 2 | 作品并发。恢复已存在的轮次同样以本次启动读取的值为准，写入该轮 `worker_count`，被替换的旧值记入 `worker_count_previous`。 |
+| `metadata_workers` | 2 | 元数据检查并发。一个作品的元数据还没返回时，其他作品可以继续发出请求并进入采集。 |
+| `asset_workers` | 8 | 全轮共享的素材并发。同一作品的素材和不同作品的素材共用这个池，作品只等自己的素材。 |
+| `project_time_budget` | `0s` | 单作品时间预算，Go duration 写法（例如 `30m`），`0s` 表示不限制。超时的作品结算为 `failed/COLLECTION_BUDGET_EXCEEDED`；已保存发布计划的作品保留计划，按原发布编号等待重放。 |
+| `requests_per_second` | 1 | Sync 实例发往 Scratch 的合计请求上限。三个并发参数只决定本机调度，所有阶段仍逐个经过同一个限速器，并发度不改变每秒请求上限。 |
+| `max_projects_per_run` | 1,000 | 单轮允许提交的作品数上限。 |
 
-真实批量验收按 [#4 的上游基线](https://github.com/goplus/rescratch/issues/4) 执行；`-workers`、`-metadata-workers` 与 `-asset-workers` 取值 1～64。
+真实批量验收按 [#4 的上游基线](https://github.com/goplus/rescratch/issues/4) 执行；三个 worker 配置取值 1～64。YAML 在进程启动时读取一次，修改后须重启服务。
 
 在调度端设置 `RESCRATCH_SCHEDULE_TOKEN` 后，从仓库根目录提交固定清单：
 
@@ -38,7 +39,7 @@ go run ./cmd/rescratch-schedule -sync-url http://127.0.0.1:8091 -request-id fixe
 go run ./cmd/rescratch-schedule -start-id 10000 -end-id 200000
 ```
 
-CLI 固定按每批 1,000 个连续 ID 顺序提交，最后一批直接提交剩余 ID，因此 Sync 必须以 `-max-projects >= 1000` 启动。它等待当前 Sync 轮次进入终态后再提交下一批。`partial` 和 `inaccessible` 是有效终态，会记录计数并继续；轮次为 `failed/cancelled` 或轮次详情的 `failedCount` 大于零时停止后续批次。
+CLI 固定按每批 1,000 个连续 ID 顺序提交，最后一批直接提交剩余 ID，因此 Sync 的 `collection.max_projects_per_run` 必须至少为 1,000。它等待当前 Sync 轮次进入终态后再提交下一批。`partial` 和 `inaccessible` 是有效终态，会记录计数并继续；轮次为 `failed/cancelled` 或轮次详情的 `failedCount` 大于零时停止后续批次。
 
 每次 CLI 执行自动生成 execution UUID，并用于该次执行的全部批次请求 ID；重新执行同一区间会创建新一组轮次，可以重试已失败的批次。需要从失败点继续时，将 `-start-id` 设为失败批次的起始 ID。输出为文本日志。轮次查询从 2 秒开始退避到最多 30 秒，网络错误、429 和 5xx 最多连续重试 5 次，其他 4xx 立即停止。Scratch 的 429、`Retry-After` 和上游降速仍由 Sync 负责，Scheduler 不修改采集速率。
 
@@ -60,7 +61,7 @@ CLI 固定按每批 1,000 个连续 ID 顺序提交，最后一批直接提交�
 
 `clientRequestId` 和 `source` 均必填。两者最长 128 字节，首尾须无空白，内容须无控制字符。
 
-首次提交返回 `202` 和 `runId/status/projectCount/resultsPath`。同一提交方使用相同编号和同一组 ID 返回 `200` 和原轮次，排序及重试时的来源名称不影响匹配。批内重复、非正整数、空列表或超过 `-max-projects`（默认 1,000）均整批返回 `400 INVALID_ARGUMENT`。同号更换 ID 集合返回 `409 REQUEST_MISMATCH`，另一轮仍在运行时提交新编号返回 `409 RUN_ACTIVE`。
+首次提交返回 `202` 和 `runId/status/projectCount/resultsPath`。同一提交方使用相同编号和同一组 ID 返回 `200` 和原轮次，排序及重试时的来源名称不影响匹配。批内重复、非正整数、空列表或超过 `collection.max_projects_per_run`（默认 1,000）均整批返回 `400 INVALID_ARGUMENT`。同号更换 ID 集合返回 `409 REQUEST_MISMATCH`，另一轮仍在运行时提交新编号返回 `409 RUN_ACTIVE`。
 
 分页参数为 `limit`（1～200，默认 50）及上一页的 `nextMarker`。末页省略 `nextMarker`。任务尚未执行时 `phase` 为 `null`，当轮没有缺件时 `missingAssets` 为 `[]`，取得回执前省略 `receipt`。已结算的回执直接从 Sync 的结果表读取。
 
@@ -72,7 +73,7 @@ Sync 调用 Catalog 收到 401 时会重试。发布计划沿用原发布编号�
 
 上游连接断开、调用超时和 5xx 属于任务级临时故障：元数据、源码、缩略图和素材主备源任一处遇到时，该作品在重试预算内退回 `pending`，只有预算用尽才结算为 `failed`。此时 `error_code` 保留上游码（`UPSTREAM_NETWORK_ERROR` 或 `UPSTREAM_HTTP_<状态码>`），`last_failure_reason` 记去掉前缀的短码（`NETWORK_ERROR`、`HTTP_503`）。明确的结论仍按原规则结算：元数据 404 或非公开记 `inaccessible`，源码 403 记 `PROJECT_FILE_FORBIDDEN`，素材主源与备用源都确认缺件才记缺件。
 
-单作品超出 `-project-time-budget` 时结算为 `failed/COLLECTION_BUDGET_EXCEEDED`，`last_failure_reason` 记 `PROJECT_BUDGET_EXCEEDED`；已有发布计划的作品不丢计划，退回 `pending` 等原编号重放。预算从首次元数据检查开始，包含此后的排队和发布时间。
+单作品超出 `collection.project_time_budget` 时结算为 `failed/COLLECTION_BUDGET_EXCEEDED`，`last_failure_reason` 记 `PROJECT_BUDGET_EXCEEDED`；已有发布计划的作品不丢计划，退回 `pending` 等原编号重放。预算从首次元数据检查开始，包含此后的排队和发布时间。
 
 本轮因上游要求长时间暂停或数据库故障中止时，已领取但仍在检查阶段的作品退回 `pending` 并按领取次数延后重领；已进入采集的作品沿用上面的恢复流程。暂停到达前已经结算的作品保持原结果，不回退。
 

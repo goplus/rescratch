@@ -7,15 +7,16 @@ XBuilder 等调用方可以直接保存源码并取得回执。以下示例需�
 archive 进程从 YAML 指定的环境变量读取令牌。发布方持有 `RESCRATCH_STORAGE_TOKEN`，读方持有 `RESCRATCH_READ_TOKEN`。两者都配置时必须不同。只配置发布令牌时，它也可以读取。独立读令牌可以查询状态、下载对象和读取发布方 `sync` 的回执，不能上传、协商复用或发布作品。导入身份的回执用原导入令牌查询。
 
 ```yaml
-archive:
+server:
   listen: 127.0.0.1:8092
+auth:
   publisher_token_env: RESCRATCH_STORAGE_TOKEN
   reader_token_env: RESCRATCH_READ_TOKEN
   importer_token_env: RESCRATCH_IMPORT_TOKEN
-  repositories: []
+repositories: []
 ```
 
-启动命令为 `go run ./cmd/rescratch-archive -config config/archive.local.yaml`。数据库账号、迁移和存储目录见[归档部署说明](archive.md#本地存储)。在调用方环境设置部署方发放的令牌，再准备请求地址。
+启动命令为 `go run ./cmd/rescratch-archive -config config/rescratch-archive.local.yaml`。数据库账号、迁移和存储目录见[归档部署说明](archive.md#本地存储)。在调用方环境设置部署方发放的令牌，再准备请求地址。
 
 ```bash
 set -euo pipefail

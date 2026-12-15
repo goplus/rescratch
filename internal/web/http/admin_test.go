@@ -131,7 +131,7 @@ func TestSyncReportsProxyAndOutage(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	reports, err := NewSyncReports(upstream.URL, "private-read-token")
+	reports, err := NewSyncReports(upstream.URL, "private-read-token", "SYNC_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestPublicCollectionStatus(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	reports, err := NewSyncReports(upstream.URL, "private-read-token")
+	reports, err := NewSyncReports(upstream.URL, "private-read-token", "SYNC_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}

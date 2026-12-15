@@ -4,7 +4,7 @@
 
 `projectId`、`historyId` 是正 int64 十进制数。`versionId` 是原始源码字节的小写 SHA-256，可传完整 64 位或至少 8 位的唯一前缀。非法路径参数返回 `400 INVALID_ARGUMENT`，匹配多个不同源码版本返回 `409 AMBIGUOUS_VERSION_PREFIX`。所有接口仅支持 GET，无请求正文，未知或重复查询参数返回 400。
 
-下面的 ID、hash 和时间来自自动化测试的合成场景，不表示生产数据库已有这些项目。Web 的 `web.fixture` 没有装配历史 reader；这些路由仍已注册，合法请求返回 `503 SERVICE_UNAVAILABLE`，不是 404。参数和方法校验仍正常执行。fixture 的 `/health/ready` 只检查基础样例 reader，仍可返回 200，不能据此判断历史或文件能力已就绪。
+下面的 ID、hash 和时间来自自动化测试的合成场景，不表示生产数据库已有这些项目。Web 的 `fixture.path` 模式没有装配历史 reader；这些路由仍已注册，合法请求返回 `503 SERVICE_UNAVAILABLE`，不是 404。参数和方法校验仍正常执行。fixture 的 `/health/ready` 只检查基础样例 reader，仍可返回 200，不能据此判断历史或文件能力已就绪。
 
 ## 实体
 

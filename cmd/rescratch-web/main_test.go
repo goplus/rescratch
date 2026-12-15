@@ -20,8 +20,8 @@ import (
 )
 
 func TestOpenReaderModes(t *testing.T) {
-	cfg := config.Default()
-	cfg.Web.Fixture = "../../testdata/web/projects.json"
+	cfg := config.DefaultWeb()
+	cfg.Fixture.Path = "../../testdata/web/projects.json"
 	reader, closeReader, err := openReader(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func TestOpenReaderModes(t *testing.T) {
 	if err := reader.Check(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := config.Load("not-found.yaml"); err == nil {
+	if _, err := config.LoadWeb("not-found.yaml"); err == nil {
 		t.Fatal("missing database configuration must fail, not fall back to fixtures")
 	}
 }
@@ -59,7 +59,7 @@ func TestOpenReaderConfigurationDiagnostics(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
 				t.Fatal(err)
 			}
-			cfg, err := config.Load(path)
+			cfg, err := config.LoadWeb(path)
 			if err == nil {
 				_, _, err = openReader(context.Background(), cfg)
 			}
@@ -105,13 +105,13 @@ func TestAdministratorTokenEnvironment(t *testing.T) {
 
 func TestWebStartup(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
-	cfg := config.Default()
+	cfg := config.DefaultWeb()
 	cfg.Database = testpostgres.DatabaseConfig(t, db)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Web.Listen = listener.Addr().String()
+	cfg.Server.Listen = listener.Addr().String()
 	listener.Close()
 	path := filepath.Join(t.TempDir(), "web.yaml")
 	save := func() {
@@ -143,7 +143,7 @@ func TestWebStartup(t *testing.T) {
 				t.Fatal(ctx.Err())
 			case <-time.After(10 * time.Millisecond):
 			}
-			resp, err := http.Get("http://" + cfg.Web.Listen + "/health/ready")
+			resp, err := http.Get("http://" + cfg.Server.Listen + "/health/ready")
 			if err != nil {
 				continue
 			}
@@ -211,7 +211,7 @@ func TestWebStartup(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		resp, err := http.Get("http://" + cfg.Web.Listen + "/api/v1/archive-events?kind=first_archive")
+		resp, err := http.Get("http://" + cfg.Server.Listen + "/api/v1/archive-events?kind=first_archive")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +226,7 @@ func TestWebStartup(t *testing.T) {
 	})
 	t.Run("publisher alone cannot start web", func(t *testing.T) {
 		t.Setenv(cfg.Archive.ReaderTokenEnv, "")
-		t.Setenv(cfg.Archive.PublisherTokenEnv, "test-publisher")
+		t.Setenv("RESCRATCH_STORAGE_TOKEN", "test-publisher")
 		limited, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if err := run(limited, nil); err == nil || !strings.Contains(err.Error(), "archive reader token is required") {
@@ -251,7 +251,10 @@ func TestWebStartup(t *testing.T) {
 	if err := run(ctx, nil); err == nil || !strings.Contains(err.Error(), "write privileges") {
 		t.Fatalf("partial writer: %v", err)
 	}
-	cfg.Web.Fixture = "../../testdata/web/projects.json"
+	cfg.Fixture.Path, err = filepath.Abs("../../testdata/web/projects.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	save()
 	startAndCheck(nil)
 }
@@ -266,10 +269,14 @@ func TestContentListenerLifecycle(t *testing.T) {
 		return l
 	}
 	business, content := reserve(), reserve()
-	cfg := config.Default()
-	cfg.Web.Fixture = "../../testdata/web/projects.json"
-	cfg.Web.Listen = business.Addr().String()
-	cfg.Web.ContentListen = content.Addr().String()
+	cfg := config.DefaultWeb()
+	var err error
+	cfg.Fixture.Path, err = filepath.Abs("../../testdata/web/projects.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.Listen = business.Addr().String()
+	cfg.Server.ContentListen = content.Addr().String()
 	raw, err := yaml.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +289,7 @@ func TestContentListenerLifecycle(t *testing.T) {
 	defer content.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := run(ctx, []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "content HTTP listener failed on "+cfg.Web.ContentListen) {
+	if err := run(ctx, []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "content HTTP listener failed on "+cfg.Server.ContentListen) {
 		t.Fatalf("occupied content address: %v", err)
 	}
 	content.Close()
@@ -292,9 +299,9 @@ func TestContentListenerLifecycle(t *testing.T) {
 		addr, path string
 		want       int
 	}{
-		{cfg.Web.Listen, "/health/ready", http.StatusOK},
-		{cfg.Web.ContentListen, "/health/ready", http.StatusNotFound},
-		{cfg.Web.ContentListen, "/api/v1/projects/100/thumbnail", http.StatusServiceUnavailable}, // Fixture has no file reader.
+		{cfg.Server.Listen, "/health/ready", http.StatusOK},
+		{cfg.Server.ContentListen, "/health/ready", http.StatusNotFound},
+		{cfg.Server.ContentListen, "/api/v1/projects/100/thumbnail", http.StatusServiceUnavailable}, // Fixture has no file reader.
 	} {
 		for {
 			resp, err := http.Get("http://" + probe.addr + probe.path)
