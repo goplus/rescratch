@@ -56,6 +56,8 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 	mux := http.NewServeMux()
 	mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
 	const project = CatalogPrefix + "{projectId}"
+	mux.HandleFunc("PUT "+project+"/author", h.handle(h.author))
+	mux.HandleFunc("POST "+project+"/comments", h.handle(h.comments))
 	mux.HandleFunc("GET "+project+"/sync-state", h.handle(h.state))
 	mux.HandleFunc("PUT "+project+"/publications/{publicationId}", h.handle(h.publication))
 	mux.HandleFunc("GET "+project+"/publications/{publicationId}", h.handle(h.publication))

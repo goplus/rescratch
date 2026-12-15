@@ -16,6 +16,7 @@ const (
 	BlobKindAsset       BlobKind = "asset"        // 图片、声音等素材。
 	BlobKindThumbnail   BlobKind = "thumbnail"    // 项目缩略图。
 	BlobKindRawMetadata BlobKind = "raw_metadata" // 去除 token 后的元数据原文。
+	BlobKindAvatar      BlobKind = "avatar"
 	BlobKindRepository  BlobKind = "repository"
 )
 

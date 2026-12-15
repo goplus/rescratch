@@ -196,7 +196,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 		role, password, schema string
 		own, foreign           int
 	}{
-		{syncRole, syncPassword, "sync", 6, 16}, {gitRole, gitPassword, "mirror", 16, 6},
+		{syncRole, syncPassword, "sync", 6, 18}, {gitRole, gitPassword, "mirror", 18, 6},
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			loginURL := dbURL
@@ -225,7 +225,11 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 					"UPDATE " + table + " SET " + col + "=DEFAULT WHERE false", "DELETE FROM " + table + " WHERE false"} {
 					_, err := db.ExecContext(t.Context(), stmt)
 					var denied *pq.Error
-					if allowed && err != nil || !allowed && (!errors.As(err, &denied) || denied.Code != "42501") {
+					canExecute := allowed
+					if r.name == "users" || r.name == "comments" {
+						canExecute = allowed && !strings.HasPrefix(stmt, "DELETE") && !(r.name == "comments" && strings.HasPrefix(stmt, "UPDATE"))
+					}
+					if canExecute && err != nil || !canExecute && (!errors.As(err, &denied) || denied.Code != "42501") {
 						t.Fatalf("%s: %v", stmt, err)
 					}
 				}

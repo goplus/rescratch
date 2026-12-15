@@ -12,6 +12,7 @@ import (
 // Repository supplies a snapshot of repository data in the Catalog caller's transaction.
 // Opening the physical contents of an attachment happens before starting a write transaction.
 type Repository interface {
+	UploadAvatar(context.Context, string, []byte) (int64, error)
 	HeadInTx(context.Context, *sql.Tx, string, bool) (*string, error)
 	FilesInTx(context.Context, *sql.Tx, string, string) ([]archive.File, error)
 	ApplyInTx(context.Context, *sql.Tx, string, archive.Decision, archive.Trees) (archive.Commit, error)

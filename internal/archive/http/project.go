@@ -6,10 +6,13 @@ import (
 	"strconv"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
 type projectService interface {
+	SaveAuthor(context.Context, int64, archiveapi.Author) error
+	SaveCommentPage(context.Context, int64, archiveapi.CommentPage) (archiveapi.PageResult, error)
 	ProjectState(context.Context, int64) (archive.State, error)
 	Receipt(context.Context, string, string, int64) (archive.PublicationReceipt, error)
 	Publish(context.Context, string, string, int64, archive.ProjectPublication) (archive.PublicationReceipt, bool, error)
@@ -48,4 +51,37 @@ func (h catalogHTTP) state(w http.ResponseWriter, r *http.Request, id int64, _ s
 		WriteJSON(w, http.StatusOK, stateDTO(state))
 	}
 	return err
+}
+
+func (h catalogHTTP) author(w http.ResponseWriter, r *http.Request, id int64, caller string) error {
+	if caller != "sync" {
+		Error(w, 403, "PERMISSION_DENIED", "sync publisher required", nil)
+		return nil
+	}
+	var a archiveapi.Author
+	if !ReadJSON(w, r, &a) {
+		return archive.ErrInvalidArgument
+	}
+	if err := h.service.SaveAuthor(r.Context(), id, a); err != nil {
+		return err
+	}
+	WriteJSON(w, http.StatusOK, struct{}{})
+	return nil
+}
+
+func (h catalogHTTP) comments(w http.ResponseWriter, r *http.Request, id int64, caller string) error {
+	if caller != "sync" {
+		Error(w, 403, "PERMISSION_DENIED", "sync publisher required", nil)
+		return nil
+	}
+	var page archiveapi.CommentPage
+	if !ReadJSON(w, r, &page) {
+		return archive.ErrInvalidArgument
+	}
+	result, err := h.service.SaveCommentPage(r.Context(), id, page)
+	if err != nil {
+		return err
+	}
+	WriteJSON(w, http.StatusOK, result)
+	return nil
 }
