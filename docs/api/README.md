@@ -7,7 +7,7 @@
 | 模块 | 文档 | 当前范围 |
 | --- | --- | --- |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
-| Web Server | [作者与评论](web/discussion.md) | 用户资料、头像、作品评论和回复分页 |
+| Web Server | [作者与评论](web/discussion.md) | 作者列表、用户资料、头像、作品评论和回复分页 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 通过 archive 读取原始项目文件、素材、当前与历史缩略图 |
 | Web Server | [单版本导出](web/export.md) | 固定清单 ZIP、缺件说明与弱 ETag |

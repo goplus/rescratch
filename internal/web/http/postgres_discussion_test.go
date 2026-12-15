@@ -108,6 +108,19 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 		return w.Body.String()
 	}
 
+	var firstAuthors, lastAuthors api.ListAuthorsResponse
+	exec(`INSERT INTO mirror.users(user_id,username) VALUES(26,'second');
+ INSERT INTO mirror.projects(project_id,author_user_id,status_since,first_seen_at,last_observed_at) VALUES(600,26,now(),now(),now())`)
+	body := get("/users?limit=1", 200, &firstAuthors)
+	if len(firstAuthors.Items) != 1 || firstAuthors.Items[0].UserID != 22 || firstAuthors.Items[0].ProjectCount != 2 || firstAuthors.Items[0].AvatarPath == "" || firstAuthors.NextMarker == "" || strings.Contains(body, `"bio"`) {
+		t.Fatalf("first authors: %s", body)
+	}
+	get("/users?marker="+firstAuthors.NextMarker, 200, &lastAuthors)
+	if len(lastAuthors.Items) != 1 || lastAuthors.Items[0].UserID != 26 || lastAuthors.Items[0].ProjectCount != 1 || lastAuthors.NextMarker != "" {
+		t.Fatalf("last authors: %+v", lastAuthors)
+	}
+	get("/users?limit=0", 400, nil)
+	get("/users?marker=invalid", 400, nil)
 	var author, commenter api.UserResponse
 	get("/users/22", 200, &author)
 	get("/users/21", 200, &commenter)
@@ -135,6 +148,7 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 	if len(next.Items) != 1 || next.Items[0].ProjectID != 101 || next.NextMarker != "" || empty.Items == nil || len(empty.Items) != 0 {
 		t.Fatalf("unexpected author project results: %+v %+v", next, empty)
 	}
+	get("/users?marker="+old.NextMarker, 400, nil)
 	get(authorProjects+"&marker="+old.NextMarker, 400, nil)
 	get("/projects?status=active&marker="+projects.NextMarker, 400, nil)
 	get("/projects?authorId=21&status=active&marker="+projects.NextMarker, 400, nil)

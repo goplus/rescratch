@@ -2,6 +2,16 @@
 
 接口只读本地归档。通用响应头、读取模式和错误对象见 [API 入口](../README.md)。用户 ID、作品 ID 和评论 ID 是十进制正整数，最大为 `9223372036854775807`。各接口接受 `GET`，无请求正文。
 
+## 作者列表
+
+`GET /api/v1/users?limit=20` 按用户 ID 升序列出已建立主页且拥有至少一个本地 `active` 作品的作者。每名作者只出现一次，`projectCount` 包含仅收录元数据的作品。仅有评论的用户仍可通过评论进入主页，不出现在作者列表。列表不返回简介。
+
+```json
+{"items":[{"userId":22,"username":"creator_demo","projectCount":3}],"limit":20}
+```
+
+`limit` 默认为 20，范围 1 至 200。将 `nextMarker` 原样作为下一页的 `marker`，末页省略。非法参数返回 400 `INVALID_ARGUMENT`，无效或跨接口游标返回 400 `INVALID_MARKER`。
+
 ## 用户资料与头像
 
 ```text

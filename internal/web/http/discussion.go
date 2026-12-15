@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	api "github.com/goplus/rescratch/api/web"
@@ -13,9 +14,57 @@ import (
 )
 
 type DiscussionReader interface {
+	ListAuthors(context.Context, int64, int) ([]api.UserResponse, error)
 	GetUser(context.Context, int64) (api.UserResponse, error)
 	GetAvatar(context.Context, int64) (FileReference, error)
 	ListComments(context.Context, query.CommentFilter) (api.ListCommentsResponse, error)
+}
+
+func (s *server) authors(w http.ResponseWriter, r *http.Request) {
+	if !getOnly(w, r) {
+		return
+	}
+	params, err := queryValues(r, "limit", "marker")
+	if err != nil || normalizePageLimit(params) != nil {
+		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid author list parameters")
+		return
+	}
+	limit := 20
+	if params.Has("limit") {
+		limit, _ = strconv.Atoi(params.Get("limit"))
+	}
+	var after int64
+	if marker := params.Get("marker"); marker != "" {
+		var data []byte
+		if len(marker) <= 64 {
+			data, err = base64.RawURLEncoding.DecodeString(marker)
+		}
+		id, ok := strings.CutPrefix(string(data), "authors:v1:")
+		if err != nil || !ok {
+			writeError(w, r, 400, "INVALID_MARKER", "invalid author marker")
+			return
+		}
+		after, err = positiveID(id)
+		if err != nil {
+			writeError(w, r, 400, "INVALID_MARKER", "invalid author marker")
+			return
+		}
+	}
+	if s.discussion == nil {
+		s.readError(w, r, ErrStorageUnavailable)
+		return
+	}
+	items, err := s.discussion.ListAuthors(r.Context(), after, limit+1)
+	if err != nil {
+		s.readError(w, r, err)
+		return
+	}
+	page := api.ListAuthorsResponse{Items: items, Limit: limit}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		page.NextMarker = base64.RawURLEncoding.EncodeToString([]byte("authors:v1:" + strconv.FormatInt(items[limit-1].UserID, 10)))
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func userRequest(w http.ResponseWriter, r *http.Request) (int64, bool) {

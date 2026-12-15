@@ -46,6 +46,24 @@ func userSummary(alias string) string {
 	return `jsonb_build_object('userId', ` + alias + `.user_id, 'username', ` + alias + `.username, 'avatarPath', ` + avatarPath(alias) + `)`
 }
 
+func (s *Reader) ListAuthors(ctx context.Context, after int64, limit int) ([]api.UserResponse, error) {
+	// 先按作者聚合作品，再分页，避免同一作者跨页重复出现。
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `WITH authors AS (
+ SELECT u.user_id, u.username, u.avatar_blob_id, count(*) AS project_count
+ FROM mirror.projects p JOIN mirror.users u ON u.user_id = p.author_user_id
+ WHERE p.status = 'active' AND u.user_id > $1
+ GROUP BY u.user_id ORDER BY u.user_id LIMIT $2
+ ) SELECT COALESCE(jsonb_agg(`+userSummary("a")+` || jsonb_build_object('projectCount', a.project_count)
+ ORDER BY a.user_id), '[]'::jsonb) FROM authors a`, after, limit).Scan(&raw)
+	if err != nil {
+		return nil, err
+	}
+	var authors []api.UserResponse
+	err = json.Unmarshal(raw, &authors)
+	return authors, err
+}
+
 func (s *Reader) GetUser(ctx context.Context, id int64) (api.UserResponse, error) {
 	var raw []byte
 	err := s.db.QueryRowContext(ctx, `SELECT `+userSummary("u")+` || jsonb_build_object('bio', u.bio,

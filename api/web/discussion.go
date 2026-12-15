@@ -14,6 +14,12 @@ type UserResponse struct {
 	ProjectCount int64   `json:"projectCount"`
 }
 
+type ListAuthorsResponse struct {
+	Items      []UserResponse `json:"items"`
+	Limit      int            `json:"limit"`
+	NextMarker string         `json:"nextMarker,omitempty"`
+}
+
 type CommentResponse struct {
 	CommentID       int64        `json:"commentId"`
 	ParentID        *int64       `json:"parentId,omitempty"`

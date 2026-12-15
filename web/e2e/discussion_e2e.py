@@ -49,6 +49,9 @@ def verify(page, base):
             body = next(item for item in (project, second, legacy) if path.endswith(f"/{item['projectId']}"))
         elif path.endswith("/versions"):
             body = dict(items=[], limit=20)
+        elif path == f"{api}/users":
+            body = (dict(items=[dict(userId=23, username="other", projectCount=1)], limit=20) if marker
+                    else dict(items=[dict(creator, projectCount=2)], limit=20, nextMarker="authors+/="))
         elif path == f"{api}/users/22":
             body = dict(creator, bio=bio, projectCount=2)
         elif path == f"{api}/users/21":
@@ -73,6 +76,19 @@ def verify(page, base):
         route.fulfill(json=body)
 
     page.route("**/api/**", serve)
+    page.goto(base)
+    sidebar = page.get_by_role("link", name="作者", exact=True).first
+    sidebar.click()
+    expect(sidebar).to_have_attribute("aria-current", "page")
+    expect(page.get_by_role("heading", name="作者", exact=True)).to_be_visible()
+    page.get_by_role("button", name="加载更多作者").click()
+    expect(page.get_by_text("@other", exact=True)).to_be_visible()
+    page.get_by_text("@creator", exact=True).click()
+    expect(sidebar).to_have_attribute("aria-current", "location")
+    crumb = page.get_by_label("面包屑")
+    expect(crumb).to_have_text("作者作者主页")
+    crumb.get_by_role("link", name="作者", exact=True).click()
+    expect(page.get_by_role("heading", name="作者", exact=True)).to_be_visible()
     page.goto(base)
     card = page.locator(".gallery-card").filter(has_text="First work")
     expect(card.get_by_role("link", name="@creator")).to_have_attribute("href", "/users/22")
@@ -119,6 +135,8 @@ def verify(page, base):
 
     page.goto(base + "/projects/100")
     page.locator(".project-byline").get_by_role("link", name="@creator").click()
+    expect(sidebar).to_have_attribute("aria-current", "location")
+    expect(crumb).to_have_text("作者作者主页")
     expect(page.get_by_role("heading", name="已收录作品 2")).to_be_visible()
     profile_bio = page.locator(".user-profile .discussion-text")
     assert profile_bio.inner_text() == bio

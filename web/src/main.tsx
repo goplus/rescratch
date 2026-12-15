@@ -10,6 +10,7 @@ import { CollectionStatus } from "./collection/CollectionStatus";
 import { StatusLink } from "./collection/reportPresentation";
 import { ProjectDetail } from "./projects/ProjectDetail";
 import { ProjectList } from "./projects/ProjectList";
+import { AuthorList } from "./projects/AuthorList";
 import { UserProfile } from "./projects/UserProfile";
 import "./tokens.css";
 import "./styles.css";
@@ -36,6 +37,8 @@ function App() {
   const collectionStatus = /^\/collection-status\/?$/.test(path) || Boolean(collectionRun);
   const detail = /^\/projects\/(\d+)\/?$/.exec(path);
   const userId = /^\/users\/([1-9]\d*)\/?$/.exec(path)?.[1];
+  const authorList = /^\/users\/?$/.test(path);
+  const authors = authorList || Boolean(userId);
   const history = /^\/projects\/(\d+)\/history\/?$/.exec(path);
   const event = /^\/projects\/(\d+)\/history\/(\d+)(?:\/info)?\/?$/.exec(path);
   const version = /^\/projects\/(\d+)\/versions\/([0-9a-f]{8,64})(?:\/info)?\/?$/.exec(path);
@@ -57,12 +60,13 @@ function App() {
   useEffect(() => {
     document.title = collectionStatus ? "采集状态 · Scratch Mirror"
       : projectId ? `作品 #${projectId} · Scratch Mirror`
-      : userId ? `用户 #${userId} · Scratch Mirror` : "Scratch Mirror";
-  }, [collectionStatus, projectId, userId]);
+      : userId ? `作者主页 #${userId} · Scratch Mirror`
+      : authorList ? "作者 · Scratch Mirror" : "Scratch Mirror";
+  }, [collectionStatus, projectId, userId, authorList]);
   return (
     <SidebarProvider defaultOpen={!document.cookie.split("; ").includes("sidebar_state=false")}>
       <a className="skip-link" href="#main-content">跳到主要内容</a>
-      <AppSidebar onList={path === "/"} onCollectionStatus={collectionStatus} />
+      <AppSidebar section={collectionStatus ? "collection" : authors ? "authors" : "projects"} onList={path === "/" || authorList} />
       <div className={path === "/" ? "route-pane" : "route-pane detail-pane"}>
         {path === "/" ? <ProjectList /> : collectionStatus ? (
           <CollectionStatus runId={collectionRun?.[1]} search={search} navigate={navigate} />
@@ -76,19 +80,21 @@ function App() {
               </Button>}
               <Breadcrumb aria-label="面包屑">
                 <BreadcrumbList>
-                  <BreadcrumbItem><BreadcrumbLink href={listUrl}>作品列表</BreadcrumbLink></BreadcrumbItem>
-                  <BreadcrumbSeparator />
+                  {!authorList && <>
+                    <BreadcrumbItem><BreadcrumbLink href={authors ? "/users" : listUrl}>{authors ? "作者" : "作品列表"}</BreadcrumbLink></BreadcrumbItem>
+                    <BreadcrumbSeparator />
+                  </>}
                   {(event || version) && <>
                     <BreadcrumbItem><BreadcrumbLink href={`/projects/${projectId}${window.location.search}`}>作品详情</BreadcrumbLink></BreadcrumbItem>
                     <BreadcrumbSeparator />
                   </>}
-                  <BreadcrumbItem><BreadcrumbPage>{event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : userId ? "用户主页" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
+                  <BreadcrumbItem><BreadcrumbPage>{authorList ? "作者" : userId ? "作者主页" : event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
                 </BreadcrumbList>
               </Breadcrumb>
             </header>
             <main id="main-content" className="detail-content" tabIndex={-1}>
             {projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> :
-              userId ? <UserProfile userId={userId} /> : <h1>找不到这个页面</h1>}
+              authorList ? <AuthorList /> : userId ? <UserProfile userId={userId} /> : <h1>找不到这个页面</h1>}
             </main>
           </>
         )}
