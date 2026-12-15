@@ -116,7 +116,7 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 		var relatedJSON any
 		if _, ok := ctx.Value(discussionKey{}).(discussionCollector); ok && isPublicMetadata(original.Metadata) {
 			report := syncapi.RelatedCollectionReport{
-				Author: syncapi.AuthorCollectionReport{Profile: "not_attempted", Avatar: "not_attempted", Save: "not_attempted"},
+				Author: syncapi.AuthorCollectionReport{Avatar: "not_attempted", Save: "not_attempted"},
 				Comments: syncapi.CommentCollectionReport{Failures: []syncapi.CommentCollectionFailure{
 					{Stage: "publication", Reason: "project_unconfirmed"},
 				}},

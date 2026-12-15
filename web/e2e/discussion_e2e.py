@@ -10,7 +10,6 @@ from playwright.sync_api import expect, sync_playwright
 def verify(page, base):
     api = "/api/v1"
     comments = f"{api}/projects/100/comments"
-    replies = f"{comments}/501/replies"
     avatar = f"{api}/users/22/avatar"
     creator = dict(userId=22, username="creator", avatarPath=avatar)
     reader = dict(userId=21, username="reader")
@@ -21,10 +20,8 @@ def verify(page, base):
                   authorUsername="legacy")
     plain_text = "<b>comment</b>\nsecond line"
     bio = "<em>bio</em>\nsecond line"
-    first = dict(commentId=501, author=reader, content=plain_text,
-                 createdAt="2026-12-10T10:30:00Z", isProjectAuthor=False, replyCount=2)
-    reply = dict(commentId=502, parentId=501, author=creator, replyTo=reader,
-                 content="First reply", createdAt="2026-12-10T10:35:00Z", isProjectAuthor=True)
+    first = dict(commentId=501, author=reader, content="\n" * 51 + plain_text + "\n" * 4,
+                 createdAt="2026-12-10T10:30:00Z", isProjectAuthor=False)
     calls = Counter()
     external = []
     page.on("request", lambda request: external.append(request.url) if not request.url.startswith(base) else None)
@@ -61,14 +58,19 @@ def verify(page, base):
         elif path == comments:
             if not marker and calls[path, None] == 1:
                 return route.fulfill(status=503, json={"code": "STORAGE_UNAVAILABLE"})
-            body = (dict(items=[dict(first, commentId=500, content="Older comment", replyCount=0)], limit=20)
-                    if marker else dict(items=[first], limit=20, collectedCommentCount=4, nextMarker="roots+/="))
-        elif path == replies:
-            if calls[path, marker] == 1:
-                return route.fulfill(status=503, json={"code": "STORAGE_UNAVAILABLE"})
-            body = (dict(items=[dict(reply, commentId=503, author=reader, replyTo=creator,
-                                     content="Second reply", isProjectAuthor=False)], limit=20)
-                    if marker else dict(items=[reply], limit=20, nextMarker="replies+/="))
+            body = (dict(items=[dict(first, commentId=500, content="Older comment")], limit=20)
+                    if marker else dict(items=[first], limit=20, collectedCommentCount=2, nextMarker="roots+/="))
+        elif path.endswith("/trends"):
+            days = int(params["days"][0])
+            from datetime import date, timedelta
+            points = []
+            for i in range(days):
+                day = str(date(2026, 12, 10) - timedelta(days=days-i-1))
+                point = dict(date=day, sampledAt=None, loves=None, favorites=None, views=None)
+                if i in (0, 1, days-1):
+                    point.update(sampledAt=day+"T10:00:00+08:00", loves=12, favorites=0)
+                points.append(point)
+            body = dict(projectId=int(path.split("/")[-2]), days=days, timeZone="Asia/Shanghai", points=points)
         elif path == f"{api}/projects/101/comments":
             body = dict(items=[], limit=20, collectedCommentCount=0)
         else:
@@ -81,6 +83,7 @@ def verify(page, base):
     sidebar.click()
     expect(sidebar).to_have_attribute("aria-current", "page")
     expect(page.get_by_role("heading", name="作者", exact=True)).to_be_visible()
+    expect(page.locator(".author-directory li").first).to_have_css("list-style-type", "none")
     page.get_by_role("button", name="加载更多作者").click()
     expect(page.get_by_text("@other", exact=True)).to_be_visible()
     page.get_by_text("@creator", exact=True).click()
@@ -112,26 +115,30 @@ def verify(page, base):
     expect(discussion.get_by_role("alert")).to_be_visible()
     expect(discussion.get_by_text("暂未收录评论")).to_have_count(0)
     discussion.get_by_role("button", name="重试").click()
-    expect(discussion.get_by_text("已收录 4 条评论（含回复）")).to_be_visible()
+    expect(discussion.get_by_text("已收录 2 条一级评论", exact=True)).to_be_visible()
+    for selector in (".project-byline a", ".comment-byline a"):
+        author = page.locator(selector).first
+        expect(author).to_have_css("text-decoration-line", "none")
+        author.hover()
+        expect(author).to_have_css("text-decoration-line", "none")
     prose = discussion.locator(".discussion-text").first
     assert prose.inner_text() == plain_text
     expect(prose.locator("b")).to_have_count(0)
     expect(prose).to_have_css("white-space", "pre-wrap")
     expect(discussion.locator("time").first).to_contain_text("02:30")
-    assert calls[replies, None] == 0
-    discussion.get_by_role("button", name="展开 2 条回复").click()
-    discussion.get_by_role("button", name="重试").click()
-    expect(discussion.get_by_text("First reply")).to_be_visible()
-    discussion.get_by_role("button", name="加载更多回复").click()
-    expect(discussion.get_by_text("First reply")).to_be_visible()
-    discussion.get_by_role("button", name="重试").click()
-    expect(discussion.get_by_text("Second reply")).to_be_visible()
-    expect(discussion.locator(".comment-author-tag")).to_have_count(1)
-    expect(discussion.locator(".comment-reply-target a").last).to_have_attribute("href", "/users/22")
-    assert calls[replies, "replies+/="] == 2
+    expect(discussion.get_by_text("展开", exact=False)).to_have_count(0)
+    trends = page.get_by_role("region", name="互动趋势")
+    for days in (7, 30, 90):
+        trends.get_by_role("button", name=f"近 {days} 天").click()
+        expect(trends.locator("figure")).to_have_count(3)
+        expect(trends.locator("figure").first.locator("circle")).to_have_count(3)
+        expect(trends.locator("figure").first.locator("line")).to_have_count(1)
+        expect(trends.locator("figure").nth(1).locator("strong")).to_have_text("0")
+        expect(trends.get_by_text("暂无采样")).to_be_visible()
+    assert not any("/replies" in path for path, _ in calls)
     discussion.get_by_role("button", name="加载更多评论").click()
     expect(discussion.get_by_text("Older comment")).to_be_visible()
-    expect(discussion.get_by_text("已收录 4 条评论（含回复）")).to_be_visible()
+    expect(discussion.get_by_text("已收录 2 条一级评论", exact=True)).to_be_visible()
     assert calls[comments, "roots+/="] == 1
     discussion.get_by_role("link", name="@reader").first.click()
     expect(page.get_by_role("heading", name="reader")).to_be_visible()
@@ -143,9 +150,7 @@ def verify(page, base):
     expect(sidebar).to_have_attribute("aria-current", "location")
     expect(crumb).to_have_text("作者作者主页")
     expect(page.get_by_role("heading", name="已收录作品 2")).to_be_visible()
-    profile_bio = page.locator(".user-profile .discussion-text")
-    assert profile_bio.inner_text() == bio
-    expect(profile_bio.locator("em")).to_have_count(0)
+    expect(page.locator(".user-profile .discussion-text")).to_have_count(0)
     page.get_by_role("button", name="加载更多作品").click()
     expect(page.locator(".gallery-card h2")).to_have_text(["First work", "Second work"])
     assert calls[f"{api}/projects", "works+/="] == 1
@@ -169,4 +174,4 @@ if __name__ == "__main__":
         browser = automation.chromium.launch(channel=args.channel)
         verify(browser.new_page(timezone_id="America/Los_Angeles"), args.url.rstrip("/"))
         browser.close()
-    print("Passed author navigation, avatar fallback, comment and reply pagination, and retry behavior.")
+    print("Passed author navigation, avatar fallback, trends and root comment pagination, and retry behavior.")

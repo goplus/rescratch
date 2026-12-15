@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { ArchiveImage } from "./ArchiveImage";
 import { AuthorIdentity } from "./GalleryMedia";
+import { ProjectTrends } from "./ProjectTrends";
 import { ProjectComments } from "./ProjectComments";
 import { ProjectThumb } from "../ProjectThumb";
 import { ApiError, getHistory, getVersionAssets, getProject } from "./api";
@@ -140,6 +141,8 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
           <DataSource source={source} />
         </div>
       </header>
+      {!files && !historyId && !versionId && project.status === "active" &&
+        <ProjectTrends key={`trends-${projectId}`} projectId={projectId} />}
       <div className="project-tab-row">{selector}
       <nav className="project-sections" aria-label="作品导航">
         {(["作品信息", "版本与文件"] as const).map((label, index) => {

@@ -118,7 +118,7 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 		mux.HandleFunc("/api/v1/projects", s.query(s.list))
 		mux.HandleFunc("/api/v1/projects/{projectId}", s.query(s.detail))
 		mux.HandleFunc("/api/v1/projects/{projectId}/comments", s.query(s.comments))
-		mux.HandleFunc("/api/v1/projects/{projectId}/comments/{commentId}/replies", s.query(s.comments))
+		mux.HandleFunc("/api/v1/projects/{projectId}/trends", s.query(s.trends))
 		mux.HandleFunc("/api/v1/users", s.query(s.authors))
 		mux.HandleFunc("/api/v1/users/{userId}", s.query(s.user))
 		mux.HandleFunc("/health/live", s.live)

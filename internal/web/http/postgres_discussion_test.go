@@ -33,16 +33,22 @@ func TestPostgreSQLDiscussion(t *testing.T) {
  VALUES (100,22,'saved-name','active',now(),now(),now()), (101,22,'saved-name','active',now(),now(),now()),
  (200,22,'saved-name','gone',now(),now(),now()), (300,NULL,'legacy','active',now(),now(),now()),
  (400,24,'hidden','error',now(),now(),now()), (500,25,'uncollected','active',now(),now(),now());
- INSERT INTO mirror.users(user_id,username,bio) VALUES (21,'reader',NULL),(22,'creator',''),(23,'unlinked',NULL),(24,'hidden','private');
- INSERT INTO mirror.comments(project_id,comment_id,user_id,parent_id,reply_to_user_id,content,created_at) VALUES
- (100,501,21,NULL,NULL,'<b>plain text</b>','2026-12-10T10:30:00.123456Z'),
- (100,504,22,NULL,NULL,'second topic','2026-12-10T10:30:00.123456Z'),
- (101,507,21,NULL,NULL,'other project','2026-12-10T10:30:00Z'),
- (200,501,24,NULL,NULL,'hidden discussion','2026-12-10T10:30:00Z');
- INSERT INTO mirror.comments(project_id,comment_id,user_id,parent_id,reply_to_user_id,content,created_at) VALUES
- (100,502,22,501,21,'reply','2026-12-10T10:35:00Z'),
- (100,503,21,501,999,'reply with unknown target','2026-12-10T10:35:00Z'),
- (100,505,21,501,24,'reply with hidden target','2026-12-10T10:35:00Z');`)
+ INSERT INTO mirror.users(user_id,username) VALUES (21,'reader'),(22,'creator'),(23,'unlinked'),(24,'hidden');
+ INSERT INTO mirror.comments(project_id,comment_id,user_id,content,created_at) VALUES
+ (100,501,21,'<b>plain text</b>','2026-12-10T10:30:00.123456Z'),
+ (100,504,22,'second topic','2026-12-10T10:30:00.123456Z'),
+ (101,507,21,'other project','2026-12-10T10:30:00Z'),
+ (200,501,24,'hidden discussion','2026-12-10T10:30:00Z');`)
+	exec(`WITH samples AS (
+ INSERT INTO mirror.observations(project_id,result,observed_at,metrics)
+ SELECT 100,'error',(((now() AT TIME ZONE 'Asia/Shanghai')::date - n)+time '08:00') AT TIME ZONE 'Asia/Shanghai', '{"loves":12,"favorites":0}'::jsonb
+ FROM (VALUES (3),(2)) d(n) RETURNING observation_id,observed_at)
+ INSERT INTO mirror.project_metric_history(project_id,valid_from,source_observation_id,loves,favorites,comments)
+ SELECT 100,observed_at,observation_id,12,0,5 FROM samples ORDER BY observed_at LIMIT 1;
+ INSERT INTO mirror.observations(project_id,result,observed_at,metrics)
+ SELECT 100,'error',(((now() AT TIME ZONE 'Asia/Shanghai')::date - n)+time '15:00') AT TIME ZONE 'Asia/Shanghai',payload
+ FROM (VALUES (2,'{"loves":12,"favorites":0}'::jsonb),(1,'{"loves":null,"comments":99}'::jsonb)) d(n,payload)`)
+
 	var pngData bytes.Buffer
 	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 		t.Fatal(err)
@@ -122,9 +128,9 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 	get("/users?limit=0", 400, nil)
 	get("/users?marker=invalid", 400, nil)
 	var author, commenter api.UserResponse
-	get("/users/22", 200, &author)
+	authorBody := get("/users/22", 200, &author)
 	get("/users/21", 200, &commenter)
-	if author.UserID != 22 || author.Username != "creator" || author.ProjectCount != 2 || author.Bio == nil || *author.Bio != "" || commenter.ProjectCount != 0 || commenter.Bio != nil {
+	if author.UserID != 22 || author.Username != "creator" || author.ProjectCount != 2 || strings.Contains(authorBody, `"bio"`) || commenter.ProjectCount != 0 {
 		t.Fatalf("unexpected user profiles: %+v %+v", author, commenter)
 	}
 	var projects api.ListProjectsResponse
@@ -160,38 +166,50 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 		}
 	}
 
-	var roots, moreRoots, replies, moreReplies, lastReply, emptyComments api.ListCommentsResponse
+	var roots, moreRoots, emptyComments api.ListCommentsResponse
 	const comments = "/projects/100/comments"
 	const thread = comments + "/501/replies"
 	get(comments+"?limit=1", 200, &roots)
-	if len(roots.Items) != 1 || roots.Items[0].CommentID != 504 || roots.Items[0].ReplyCount == nil || *roots.Items[0].ReplyCount != 0 ||
-		!roots.Items[0].IsProjectAuthor || roots.CollectedCommentCount == nil || *roots.CollectedCommentCount != 5 || roots.NextMarker == "" {
+	if len(roots.Items) != 1 || roots.Items[0].CommentID != 504 ||
+		!roots.Items[0].IsProjectAuthor || roots.CollectedCommentCount == nil || *roots.CollectedCommentCount != 2 || roots.NextMarker == "" {
 		t.Fatalf("unexpected root page: %+v", roots)
 	}
 	get(comments+"?limit=1&marker="+roots.NextMarker, 200, &moreRoots)
-	if len(moreRoots.Items) != 1 || moreRoots.Items[0].CommentID != 501 || moreRoots.Items[0].ReplyCount == nil || *moreRoots.Items[0].ReplyCount != 3 ||
+	if len(moreRoots.Items) != 1 || moreRoots.Items[0].CommentID != 501 ||
 		moreRoots.Items[0].Content != "<b>plain text</b>" || moreRoots.Items[0].IsProjectAuthor || moreRoots.CollectedCommentCount != nil || moreRoots.NextMarker != "" {
 		t.Fatalf("unexpected last root page: %+v", moreRoots)
 	}
-	get(thread+"?limit=1", 200, &replies)
-	if len(replies.Items) != 1 || replies.Items[0].CommentID != 502 || replies.Items[0].ReplyTo == nil || replies.Items[0].ReplyTo.UserID != 21 ||
-		replies.Items[0].ParentID == nil || *replies.Items[0].ParentID != 501 || replies.Items[0].ReplyCount != nil || !replies.Items[0].IsProjectAuthor || replies.CollectedCommentCount != nil || replies.NextMarker == "" {
-		t.Fatalf("unexpected replies page: %+v", replies)
+	get(thread, 404, nil)
+	for _, days := range []int{7, 30, 90} {
+		var trend api.TrendsResponse
+		path := "/projects/100/trends"
+		if days != 7 {
+			path += fmt.Sprintf("?days=%d", days)
+		}
+		raw := get(path, 200, &trend)
+		if trend.Days != days || trend.TimeZone != "Asia/Shanghai" || len(trend.Points) != days || strings.Contains(raw, "comments") {
+			t.Fatal(raw)
+		}
+		for _, p := range trend.Points[days-4 : days-2] {
+			if p.SampledAt == nil || p.Date != p.SampledAt.Format("2006-01-02") || p.Loves == nil || *p.Loves != 12 || p.Favorites == nil || *p.Favorites != 0 || p.Views != nil {
+				t.Fatalf("sample: %+v", p)
+			}
+		}
+		if trend.Points[days-3].SampledAt.Hour() != 15 {
+			t.Fatal("expected last daily observation")
+		}
+		if p := trend.Points[days-2]; p.SampledAt != nil || p.Loves != nil || p.Favorites != nil {
+			t.Fatalf("filled gap: %+v", p)
+		}
 	}
-	get(thread+"?limit=1&marker="+replies.NextMarker, 200, &moreReplies)
-	if len(moreReplies.Items) != 1 || moreReplies.Items[0].CommentID != 503 || moreReplies.Items[0].ReplyTo != nil || moreReplies.NextMarker == "" {
-		t.Fatalf("unexpected second reply: %+v", moreReplies)
-	}
-	get(thread+"?marker="+moreReplies.NextMarker, 200, &lastReply)
-	if len(lastReply.Items) != 1 || lastReply.Items[0].CommentID != 505 || lastReply.Items[0].ReplyTo != nil || lastReply.NextMarker != "" {
-		t.Fatalf("unexpected last reply: %+v", lastReply)
-	}
+	get("/projects/100/trends?days=8", 400, nil)
+	get("/projects/200/trends", 404, nil)
+	get("/projects/999/trends", 404, nil)
 	get("/projects/300/comments", 200, &emptyComments)
 	if emptyComments.Items == nil || len(emptyComments.Items) != 0 || emptyComments.Limit != 20 || emptyComments.CollectedCommentCount == nil || *emptyComments.CollectedCommentCount != 0 {
 		t.Fatalf("unexpected empty discussion: %+v", emptyComments)
 	}
-	for _, path := range []string{comments + "?limit=201", comments + "?marker=!", thread + "?marker=" + roots.NextMarker,
-		comments + "/504/replies?marker=" + replies.NextMarker, "/projects/101/comments?marker=" + roots.NextMarker, "/users/0"} {
+	for _, path := range []string{comments + "?limit=201", comments + "?marker=!", "/projects/101/comments?marker=" + roots.NextMarker, "/users/0"} {
 		get(path, 400, nil)
 	}
 	for _, path := range []string{"/projects/200/comments", "/projects/400/comments", "/projects/999/comments", comments + "/502/replies", comments + "/507/replies",

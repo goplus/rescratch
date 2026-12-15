@@ -97,20 +97,18 @@ python3 -c 'import json; r=json.load(open("receipt.json")); print(r["publication
 
 [完整接口契约](archive.md#错误响应) · [可直接运行的独立客户端](../../examples/archive/publish.sh) · [使用 PostgreSQL 的 HTTP 示例测试](../../internal/archive/http/example_test.go)
 
-## 补充公开资料和讨论
+## 补充作者身份和讨论
 
-以下请求只用于 Sync 已确认发布的公开作品。假设作品 100 的作者为 22，先 `PUT /internal/v1/catalog/projects/100/author`，再 `POST /internal/v1/catalog/projects/100/comments` 提交一级评论。收到成功响应后才提交其回复页。
+以下请求只用于 Sync 已确认发布的公开作品。假设作品 100 的作者为 22，先 `PUT /internal/v1/catalog/projects/100/author`，再 `POST /internal/v1/catalog/projects/100/comments` 提交一级评论。回执中的 `missingAvatarUserIds` 用于补齐本页缺失的头像。
 
 ```json
-{"userId":22,"username":"creator","bio":""}
+{"userId":22,"username":"creator"}
 ```
 
 ```json
 {"items":[{"commentId":501,"userId":21,"username":"reader","content":"第三关怎么过？","createdAt":"2026-01-02T01:00:00Z"}]}
 ```
 
-```json
-{"parentId":501,"items":[{"commentId":502,"parentId":501,"userId":22,"username":"creator","replyToUserId":21,"content":"试试先按下开关。","createdAt":"2026-01-02T01:01:00Z"}]}
-```
+若回执包含用户 21 且评论中的头像地址有效，将已校验图片以 `{"avatar":"<base64>"}` 提交到 `PUT /internal/v1/catalog/projects/100/commenters/21/avatar`。
 
 配置测试库后执行 `go test -run TestExampleAuthorAndCommentPages ./internal/archive/http`，可验证[写入、重放和头像读取](../../internal/archive/http/community_test.go)。

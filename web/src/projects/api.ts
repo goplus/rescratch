@@ -90,7 +90,7 @@ export class ApiError extends Error {
 const int64Fields = new Set([
   "projectId", "historyId", "remixParentId", "remixRootId", "byteSize", "versionCount",
   "views", "loves", "favorites", "remixes", "comments",
-  "authorId", "userId", "commentId", "parentId", "projectCount", "replyCount", "collectedCommentCount",
+  "authorId", "userId", "commentId", "projectCount", "collectedCommentCount",
   "configuredProjectCount", "pendingCount", "collectingCount", "completeCount", "partialCount",
   "inaccessibleCount", "failedCount", "complete", "partial", "inaccessible", "failed",
 ]);
@@ -156,34 +156,29 @@ export function getProject(projectId: string, signal?: AbortSignal) {
 
 const userIdentity = v.object({ userId: positiveId, username: v.string(), avatarPath: optionalText });
 const author = v.object({ ...userIdentity.entries, projectCount: count });
-const user = v.object({ ...author.entries, bio: optionalText });
 const authors = v.object({ ...page.entries, items: v.array(author) });
 
-const comment = {
+const rootComment = v.object({
   commentId: positiveId,
   author: userIdentity,
   content: v.string(),
   createdAt: v.pipe(v.string(), v.isoTimestamp()),
   isProjectAuthor: v.boolean(),
-};
-const rootComment = v.object({ ...comment, replyCount: count });
-const reply = v.object({ ...comment, parentId: positiveId, replyTo: v.optional(userIdentity) });
+});
 const commentPage = v.object({
   ...page.entries,
   items: v.array(rootComment),
   collectedCommentCount: v.optional(count),
 });
-const replyPage = v.object({ ...page.entries, items: v.array(reply) });
 
 export type RootComment = v.InferOutput<typeof rootComment>;
-export type Reply = v.InferOutput<typeof reply>;
 
 export function listAuthors(marker?: string, signal?: AbortSignal) {
   return request(`/api/v1/users?${pageQuery(marker)}`, authors, signal);
 }
 
 export function getUser(userId: string, signal?: AbortSignal) {
-  return request(`/api/v1/users/${encodeURIComponent(userId)}`, user, signal);
+  return request(`/api/v1/users/${encodeURIComponent(userId)}`, author, signal);
 }
 
 function pageQuery(marker?: string) {
@@ -196,9 +191,19 @@ export function listComments(projectId: string, marker?: string, signal?: AbortS
   return request(`${projectsPath}/${encodeURIComponent(projectId)}/comments?${pageQuery(marker)}`, commentPage, signal);
 }
 
-export function listReplies(projectId: string, commentId: string, marker?: string, signal?: AbortSignal) {
-  const path = `${projectsPath}/${encodeURIComponent(projectId)}/comments/${encodeURIComponent(commentId)}/replies`;
-  return request(`${path}?${pageQuery(marker)}`, replyPage, signal);
+const trendPoint = v.object({
+  date: v.pipe(v.string(), v.isoDate()),
+  sampledAt: v.nullable(v.pipe(v.string(), v.isoTimestamp())),
+  loves: v.nullable(count), favorites: v.nullable(count), views: v.nullable(count),
+});
+export type TrendPoint = v.InferOutput<typeof trendPoint>;
+export type TrendDays = 7 | 30 | 90;
+
+export function getTrends(projectId: string, days: TrendDays, signal?: AbortSignal) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/trends?days=${days}`, v.object({
+    projectId: positiveId, days: v.literal(days), timeZone: v.literal("Asia/Shanghai"),
+    points: v.pipe(v.array(trendPoint), v.length(days)),
+  }), signal);
 }
 
 const historyEvent = v.object({

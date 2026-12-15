@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { getHistory, getProject, getUser, getVersionAssets, getVersionExport, listComments, listHistory, listProjects, listReplies } from "./api";
+import { getHistory, getProject, getUser, getVersionAssets, getVersionExport, listComments, listHistory, listProjects } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -31,7 +31,7 @@ it("keeps author IDs exact and binds filtered project pages to the same author",
   const { data: profile } = await getUser(authorId);
   expect(projects.items[0]).toMatchObject({ authorId, authorAvatarPath: avatarPath });
   expect(project).toMatchObject({ authorId, authorAvatarPath: avatarPath });
-  expect(profile).toEqual({ userId: authorId, username: "creator", avatarPath, bio: "", projectCount: "0" });
+  expect(profile).toEqual({ userId: authorId, username: "creator", avatarPath, projectCount: "0" });
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     `/api/v1/projects?status=active&authorId=${authorId}&limit=20&marker=a%2Bb%2F%3D`,
     "/api/v1/projects/100",
@@ -39,40 +39,27 @@ it("keeps author IDs exact and binds filtered project pages to the same author",
   ]);
 });
 
-it("reads comment and reply pages with separate cursors, totals and reply targets", async () => {
+it("reads archived top-level comments with an opaque cursor and a first-page total", async () => {
   const commentId = "9223372036854775807";
   const createdAt = "2026-12-10T18:30:00.123456789+08:00";
   const reader = { userId: 21, username: "reader" };
-  const creator = { userId: 22, username: "creator" };
   const fetch = vi.fn()
     .mockResolvedValueOnce(new Response(JSON.stringify({
-      items: [{ commentId: "root", author: reader, content: "<b>text</b>\nnext", createdAt, replyCount: 2, isProjectAuthor: false }],
+      items: [{ commentId: "root", author: reader, content: "<b>text</b>\nnext", createdAt, isProjectAuthor: false }],
       collectedCommentCount: 3, limit: 20, nextMarker: "root+/=",
-    }).replace('"root"', commentId)))
-    .mockResolvedValueOnce(Response.json({ items: [], limit: 20 }))
-    .mockResolvedValueOnce(new Response(JSON.stringify({
-      items: [{ commentId: 502, parentId: "root", author: creator, replyTo: reader, content: "reply", createdAt, isProjectAuthor: true }],
-      limit: 20,
     }).replace('"root"', commentId)))
     .mockResolvedValueOnce(Response.json({ items: [], limit: 20 }));
   vi.stubGlobal("fetch", fetch);
   const { signal } = new AbortController();
   const { data: first } = await listComments("100", undefined, signal);
   const { data: next } = await listComments("100", first.nextMarker, signal);
-  const { data: replies } = await listReplies("100", first.items[0].commentId, undefined, signal);
-  await listReplies("100", commentId, "reply+/=", signal);
 
   expect(first.collectedCommentCount).toBe("3");
-  expect(first.items[0]).toMatchObject({ commentId, replyCount: "2", content: "<b>text</b>\nnext", isProjectAuthor: false });
+  expect(first.items[0]).toMatchObject({ commentId, content: "<b>text</b>\nnext", isProjectAuthor: false });
   expect(next).toEqual({ items: [], limit: 20 });
-  expect(replies.items[0]).toMatchObject({
-    commentId: "502", parentId: commentId, author: { userId: "22" }, replyTo: { userId: "21" }, isProjectAuthor: true,
-  });
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     "/api/v1/projects/100/comments?limit=20",
     "/api/v1/projects/100/comments?limit=20&marker=root%2B%2F%3D",
-    `/api/v1/projects/100/comments/${commentId}/replies?limit=20`,
-    `/api/v1/projects/100/comments/${commentId}/replies?limit=20&marker=reply%2B%2F%3D`,
   ]);
   expect(fetch.mock.calls.every(([, options]) => options.signal === signal)).toBe(true);
 });

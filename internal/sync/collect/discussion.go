@@ -2,10 +2,7 @@ package collect
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,28 +14,22 @@ import (
 )
 
 type discussionSource interface {
-	Profile(context.Context, upstream.RequestKey, int64, string) (upstream.Profile, error)
-	Avatar(context.Context, upstream.RequestKey, string) ([]byte, error)
-	Comments(context.Context, upstream.RequestKey, string, int64, int) ([]upstream.Comment, error)
+	Avatar(context.Context, upstream.RequestKey, int64, int) ([]byte, error)
+	Comments(context.Context, upstream.RequestKey, string, int) ([]upstream.Comment, error)
 }
 
 type discussionArchive interface {
-	SaveAuthor(context.Context, int64, archiveapi.Author) error
+	SaveAuthor(context.Context, int64, archiveapi.Author) (archiveapi.AuthorResult, error)
+	SaveCommenterAvatar(context.Context, int64, int64, []byte) error
 	SaveCommentPage(context.Context, int64, archiveapi.CommentPage) (archiveapi.PageResult, error)
 }
 
 var _ discussionArchive = archiveapi.RepositoryClient{}
 
-type authorData struct {
-	bio            *string
-	avatar         []byte
-	profile, image string
-}
-
 type authorLookup struct {
-	done  chan struct{}
-	data  authorData
-	retry bool
+	done   chan struct{}
+	status string
+	retry  bool
 }
 
 type discussionBatch struct {
@@ -46,10 +37,10 @@ type discussionBatch struct {
 	authors map[int64]*authorLookup
 }
 
-func (b *discussionBatch) author(ctx context.Context, source discussionSource, key upstream.RequestKey, id int64, username string) authorData {
+func (b *discussionBatch) author(ctx context.Context, id int64, fetch func() string) string {
 	for {
 		if ctx.Err() != nil {
-			return authorData{profile: relatedError(ctx.Err(), "fetch_failed"), image: "not_attempted"}
+			return relatedError(ctx.Err(), "fetch_failed")
 		}
 		b.mu.Lock()
 		entry, found := b.authors[id]
@@ -59,49 +50,43 @@ func (b *discussionBatch) author(ctx context.Context, source discussionSource, k
 		}
 		b.mu.Unlock()
 		if !found {
-			entry.data = fetchAuthor(ctx, source, key, id, username)
+			// 只缓存处理结果，避免整轮持有所有评论者的图片字节。
+			entry.status = fetch()
 			b.mu.Lock()
-			// 首个作品超时或触发站点暂停时，其他作品可重新获取资料。
-			entry.retry = ctx.Err() != nil || entry.data.profile == "paused" || entry.data.image == "paused"
+			// 首个作品超时或触发站点暂停时，其他作品可重新下载头像。
+			entry.retry = ctx.Err() != nil || entry.status == "paused"
 			if entry.retry {
 				delete(b.authors, id)
 			}
 			close(entry.done)
 			b.mu.Unlock()
-			return entry.data
+			return entry.status
 		}
 		select {
 		case <-ctx.Done():
-			return authorData{profile: relatedError(ctx.Err(), "fetch_failed"), image: "not_attempted"}
+			return relatedError(ctx.Err(), "fetch_failed")
 		case <-entry.done:
 			if !entry.retry {
-				return entry.data
+				return entry.status
 			}
 		}
 	}
 }
 
-func fetchAuthor(ctx context.Context, source discussionSource, key upstream.RequestKey, id int64, username string) authorData {
-	data := authorData{image: "not_attempted"}
-	profile, err := source.Profile(ctx, key, id, username)
-	if err != nil {
-		data.profile = relatedError(err, "fetch_failed")
-		return data
-	}
-	data.bio, data.profile, data.image = profile.Bio, "fetched", "unavailable"
-	if profile.AvatarURL != "" {
-		data.avatar, err = source.Avatar(ctx, key, profile.AvatarURL)
-		switch {
-		case err != nil:
-			data.avatar = nil
-			data.image = relatedError(err, "fetch_failed")
-		case len(data.avatar) == 0:
-			data.image = "invalid_response"
-		default:
-			data.image = "fetched"
+func (c discussionCollector) avatar(ctx context.Context, key upstream.RequestKey, id int64, size int, save func([]byte) error) string {
+	return c.batch.author(ctx, id, func() string {
+		data, err := c.source.Avatar(ctx, key, id, size)
+		if err != nil {
+			return relatedError(err, "fetch_failed")
 		}
-	}
-	return data
+		if len(data) == 0 {
+			return "invalid_response"
+		}
+		if err = save(data); err != nil {
+			return relatedError(err, "save_failed")
+		}
+		return "fetched"
+	})
 }
 
 type discussionCollector struct {
@@ -122,24 +107,29 @@ func (c discussionCollector) collect(ctx context.Context, key upstream.RequestKe
 		defer cancel()
 	}
 	report := syncapi.RelatedCollectionReport{
-		Author: syncapi.AuthorCollectionReport{Profile: "identity_missing", Avatar: "not_attempted", Save: "not_attempted"},
+		Author: syncapi.AuthorCollectionReport{Avatar: "not_attempted", Save: "not_attempted"},
 	}
 	var username string
 	if meta.Author.Username != nil {
 		username = *meta.Author.Username
 	}
 	if id := meta.Author.ID; id != nil && *id > 0 && strings.TrimSpace(username) != "" {
-		data := c.batch.author(ctx, c.source, key, *id, username)
-		report.Author = syncapi.AuthorCollectionReport{UserID: *id, Profile: data.profile, Avatar: data.image, Save: "saved"}
-		author := archiveapi.Author{UserID: *id, Username: username, Bio: data.bio, Avatar: data.avatar}
-		err := c.archive.SaveAuthor(ctx, key.Project, author)
-		if err != nil && len(author.Avatar) > 0 && ctx.Err() == nil {
-			report.Author.Avatar = relatedError(err, "save_failed")
-			author.Avatar = nil
-			err = c.archive.SaveAuthor(ctx, key.Project, author)
-		}
-		if err != nil {
+		author := archiveapi.Author{UserID: *id, Username: username}
+		result, err := c.archive.SaveAuthor(ctx, key.Project, author)
+		report.Author = syncapi.AuthorCollectionReport{UserID: *id, Save: "saved", Avatar: "not_attempted"}
+		switch {
+		case err != nil:
 			report.Author.Save = relatedError(err, "save_failed")
+		case !result.MissingAvatar:
+			report.Author.Avatar = "reused"
+		case !meta.Author.AvatarAvailable:
+			report.Author.Avatar = "unavailable"
+		default:
+			report.Author.Avatar = c.avatar(ctx, key, *id, 90, func(data []byte) error {
+				author.Avatar = data
+				_, err := c.archive.SaveAuthor(ctx, key.Project, author)
+				return err
+			})
 		}
 	}
 	if strings.TrimSpace(username) == "" {
@@ -147,97 +137,66 @@ func (c discussionCollector) collect(ctx context.Context, key upstream.RequestKe
 		return report
 	}
 
-	report.Comments.Complete = c.pages(ctx, key, username, 0, &report.Comments)
+	// 优先提交两页正文，慢头像不应挤占第二页的请求预算。
+	missing := make(map[int64]bool)
+	report.Comments.Complete = c.pages(ctx, key, username, &report.Comments, missing)
+	for uid, valid := range missing {
+		if !valid || c.avatar(ctx, key, uid, 60, func(data []byte) error { return c.archive.SaveCommenterAvatar(ctx, key.Project, uid, data) }) != "fetched" {
+			report.Comments.AvatarFailures++
+		}
+	}
 	return report
 }
 
-func (c discussionCollector) pages(ctx context.Context, key upstream.RequestKey, username string, parent int64, report *syncapi.CommentCollectionReport) bool {
-	counts, stage := &report.Roots, "roots"
-	if parent != 0 {
-		counts, stage = &report.Replies, "replies"
+func (c discussionCollector) pages(ctx context.Context, key upstream.RequestKey, username string, report *syncapi.CommentCollectionReport, missing map[int64]bool) bool {
+	fail := func(stage, reason string) {
+		report.Failures = append(report.Failures, syncapi.CommentCollectionFailure{Stage: stage, Reason: reason})
 	}
-	fail := func(operation, reason string) {
-		report.Failures = append(report.Failures, syncapi.CommentCollectionFailure{Stage: stage + "_" + operation, Reason: reason, ParentID: parent})
-	}
-	complete := true
-	// 重跑时整页都可能已入库，用本轮页内 ID 判断上游是否重复返回同一页。
-	seen := make(map[[sha256.Size]byte]struct{})
-	emptyIDs := 0
-	for offset := 0; ; {
-		if err := ctx.Err(); err != nil {
-			fail("fetch", relatedError(err, "fetch_failed"))
-			return false
-		}
-		page, err := c.source.Comments(ctx, key, username, parent, offset)
+	for _, offset := range []int{0, upstream.CommentPageSize} {
+		page, err := c.source.Comments(ctx, key, username, offset)
 		if err != nil {
-			fail("fetch", relatedError(err, "fetch_failed"))
+			fail("roots_fetch", relatedError(err, "fetch_failed"))
 			return false
 		}
 		if len(page) == 0 {
-			return complete
+			break
 		}
+		counts := &report.Roots
 		counts.Read += len(page)
 		items := make([]archiveapi.Comment, len(page))
-		ids := make([]int64, 0, len(page))
+		candidates := make(map[int64]bool, len(page))
 		for i, item := range page {
 			items[i] = item.Comment
-			if item.CommentID > 0 {
-				ids = append(ids, item.CommentID)
+			if item.UserID > 0 {
+				candidates[item.UserID] = candidates[item.UserID] || item.AvatarAvailable
 			}
 		}
-		if len(ids) == 0 {
-			emptyIDs++
-		} else {
-			emptyIDs = 0
-			slices.Sort(ids)
-			buf := make([]byte, 0, len(ids)*8)
-			for _, id := range ids {
-				buf = binary.LittleEndian.AppendUint64(buf, uint64(id))
-			}
-			digest := sha256.Sum256(buf)
-			if _, repeated := seen[digest]; repeated {
-				fail("pagination", "repeated_page")
-				return false
-			}
-			seen[digest] = struct{}{}
-		}
-
-		result, err := c.archive.SaveCommentPage(ctx, key.Project, archiveapi.CommentPage{ParentID: parent, Items: items})
+		result, err := c.archive.SaveCommentPage(ctx, key.Project, archiveapi.CommentPage{Items: items})
 		if err != nil {
-			fail("save", relatedError(err, "save_failed"))
+			fail("roots_save", relatedError(err, "save_failed"))
 			return false
 		}
 		if result.Added < 0 || result.Duplicate < 0 || result.Skipped < 0 || result.Added+result.Duplicate+result.Skipped != len(items) {
-			fail("save", "invalid_page_result")
+			fail("roots_save", "invalid_page_result")
 			return false
 		}
 		counts.Added += result.Added
 		counts.Duplicate += result.Duplicate
 		counts.Skipped += result.Skipped
-		if result.Skipped != 0 {
-			fail("save", "records_skipped")
-			complete = false
+		if result.Skipped > 0 {
+			fail("roots_save", "records_skipped")
 		}
-		if emptyIDs == 2 {
-			fail("pagination", "no_progress")
-			return false
-		}
-		if parent == 0 {
-			for _, root := range page {
-				if ctx.Err() != nil {
-					break
-				}
-				if root.CommentID <= 0 || (root.ReplyCount != nil && *root.ReplyCount == 0) ||
-					(result.Skipped > 0 && (root.UserID <= 0 || root.CreatedAt.IsZero() || strings.TrimSpace(root.Username) == "" || strings.TrimSpace(root.Content) == "")) {
-					continue
-				}
-				if !c.pages(ctx, key, username, root.CommentID, report) {
-					complete = false
-				}
+		for _, uid := range result.MissingAvatarUserIDs {
+			if valid, ok := candidates[uid]; ok {
+				missing[uid] = missing[uid] || valid
 			}
 		}
-		offset += len(page)
+		// 按原始页长判断，不因隐藏、重复或无效记录补抓。
+		if len(page) < upstream.CommentPageSize {
+			break
+		}
 	}
+	return len(report.Failures) == 0
 }
 
 func relatedError(err error, fallback string) string {

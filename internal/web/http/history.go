@@ -256,7 +256,6 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		{ErrThumbnailNotFound, "THUMBNAIL_NOT_FOUND", "thumbnail not found", 404},
 		{query.ErrUserNotFound, "USER_NOT_FOUND", "user not found", 404},
 		{query.ErrAvatarNotFound, "AVATAR_NOT_FOUND", "avatar not found", 404},
-		{query.ErrCommentNotFound, "COMMENT_NOT_FOUND", "comment not found", 404},
 		{ErrAmbiguousVersion, "AMBIGUOUS_VERSION_PREFIX", "version prefix matches multiple versions", 409},
 		{ErrCollectionRunNotFound, "COLLECTION_RUN_NOT_FOUND", "collection run not found", 404},
 		{errInvalidReportQuery, "INVALID_ARGUMENT", "invalid report query", 400},

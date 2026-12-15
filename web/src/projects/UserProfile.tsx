@@ -19,12 +19,11 @@ export function UserProfile({ userId }: { userId: string }) {
   if (profile.isPending) return <p role="status">正在读取用户资料…</p>;
   if (profile.isError) return <RequestFailure error={profile.error} retry={() => void profile.refetch()} />;
 
-  const { username, avatarPath, bio, projectCount } = profile.data.data;
+  const { username, avatarPath, projectCount } = profile.data.data;
   const items = works.data?.pages.flatMap(page => page.data.items);
   return <article className="user-profile">
     <header>
       <div className="user-profile-heading"><Avatar author={username} path={avatarPath} /><h1>{username}</h1></div>
-      {bio && <p className="discussion-text">{bio}</p>}
     </header>
     <section aria-labelledby="user-projects-title">
       <h2 id="user-projects-title">已收录作品 {projectCount}</h2>

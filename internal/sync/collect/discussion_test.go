@@ -20,159 +20,117 @@ import (
 )
 
 type discussionFixture struct {
-	profile    func(context.Context) (upstream.Profile, error)
 	avatar     func() ([]byte, error)
-	comments   func(parent int64, offset int) ([]upstream.Comment, error)
+	saveAvatar func(int64) error
+	comments   func(offset int) ([]upstream.Comment, error)
 	saveAuthor func(archiveapi.Author) error
 	savePage   func(archiveapi.CommentPage) (archiveapi.PageResult, error)
 }
 
-func (f discussionFixture) Profile(ctx context.Context, _ upstream.RequestKey, _ int64, _ string) (upstream.Profile, error) {
-	return f.profile(ctx)
-}
-
-func (f discussionFixture) Avatar(context.Context, upstream.RequestKey, string) ([]byte, error) {
+func (f discussionFixture) Avatar(context.Context, upstream.RequestKey, int64, int) ([]byte, error) {
 	return f.avatar()
 }
 
-func (f discussionFixture) Comments(_ context.Context, _ upstream.RequestKey, _ string, parent int64, offset int) ([]upstream.Comment, error) {
-	return f.comments(parent, offset)
+func (f discussionFixture) Comments(_ context.Context, _ upstream.RequestKey, _ string, offset int) ([]upstream.Comment, error) {
+	return f.comments(offset)
 }
 
-func (f discussionFixture) SaveAuthor(_ context.Context, _ int64, a archiveapi.Author) error {
-	return f.saveAuthor(a)
+func (f discussionFixture) SaveAuthor(_ context.Context, _ int64, a archiveapi.Author) (archiveapi.AuthorResult, error) {
+	return archiveapi.AuthorResult{MissingAvatar: true}, f.saveAuthor(a)
 }
 
 func (f discussionFixture) SaveCommentPage(_ context.Context, _ int64, p archiveapi.CommentPage) (archiveapi.PageResult, error) {
 	return f.savePage(p)
 }
 
-func TestDiscussionSavesPagesInOrderAndContinuesAfterReplyFailure(t *testing.T) {
-	var calls []string
-	record := func(id, parent, target int64, replies *int) upstream.Comment {
-		return upstream.Comment{Comment: archiveapi.Comment{
-			CommentID: id, ParentID: parent, ReplyToUserID: target,
-			UserID: 21, Username: "reader", Content: "discussion", CreatedAt: time.Now(),
-		}, ReplyCount: replies}
-	}
-	root := []upstream.Comment{record(501, 0, 0, new(0)), record(502, 0, 0, nil), record(503, 0, 0, new(1))}
-	f := discussionFixture{
-		comments: func(parent int64, offset int) ([]upstream.Comment, error) {
-			calls = append(calls, fmt.Sprintf("fetch %d:%d", parent, offset))
-			switch {
-			case parent == 0 && offset == 0:
-				return root, nil
-			case parent == 0 && offset == 3:
-				return []upstream.Comment{record(505, 0, 0, new(0)), {}}, nil
-			case parent == 502:
-				return nil, errors.New("private upstream detail")
-			case parent == 503 && offset == 0:
-				return []upstream.Comment{record(504, 503, 21, nil)}, nil
-			default:
-				return nil, nil
-			}
-		},
-		savePage: func(p archiveapi.CommentPage) (archiveapi.PageResult, error) {
-			calls = append(calls, fmt.Sprintf("save %d:%d", p.ParentID, len(p.Items)))
-			if p.ParentID != 0 && (p.Items[0].ParentID != 503 || p.Items[0].ReplyToUserID != 21) {
-				t.Fatalf("reply relationships were lost: %+v", p.Items[0])
-			}
-			if p.ParentID == 0 && len(p.Items) == 2 {
-				return archiveapi.PageResult{Duplicate: 1, Skipped: 1}, nil
-			}
-			return archiveapi.PageResult{Added: len(p.Items)}, nil
-		},
-	}
-	meta := new(archiveapi.Metadata)
-	meta.Author.Username = new("owner")
-	report := (discussionCollector{source: f, archive: f}).collect(t.Context(), upstream.RequestKey{Project: 100}, meta)
-	want := []string{"fetch 0:0", "save 0:3", "fetch 502:0", "fetch 503:0", "save 503:1", "fetch 503:1", "fetch 0:3", "save 0:2", "fetch 0:5"}
-	if !slices.Equal(calls, want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
-	}
-	comments := report.Comments
-	if comments.Complete || comments.Roots != (syncapi.CommentPageCounts{Read: 5, Added: 3, Duplicate: 1, Skipped: 1}) ||
-		comments.Replies != (syncapi.CommentPageCounts{Read: 1, Added: 1}) ||
-		!slices.Equal(comments.Failures, []syncapi.CommentCollectionFailure{
-			{Stage: "replies_fetch", Reason: "fetch_failed", ParentID: 502},
-			{Stage: "roots_save", Reason: "records_skipped"},
-		}) {
-		t.Fatalf("report = %+v", report)
-	}
+func (f discussionFixture) SaveCommenterAvatar(_ context.Context, _ int64, id int64, _ []byte) error {
+	return f.saveAvatar(id)
 }
 
-func TestDiscussionStopsOnRepeatedPageOrFailedWrite(t *testing.T) {
-	for _, failWrite := range []bool{false, true} {
-		t.Run(fmt.Sprintf("write fails=%t", failWrite), func(t *testing.T) {
+func TestDiscussionWindow(t *testing.T) {
+	for _, n := range []int{0, 39, 40, 41, 80, 81, -1} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			var offsets []int
+			var downloaded, saved int
 			f := discussionFixture{
-				comments: func(_ int64, offset int) ([]upstream.Comment, error) {
+				comments: func(offset int) ([]upstream.Comment, error) {
 					offsets = append(offsets, offset)
-					if len(offsets) > 3 {
-						t.Fatal("pagination kept requesting the same page")
+					if n < 0 && offset == 40 {
+						return nil, errors.New("second page")
 					}
-					id := int64(20)
-					if offset != 0 && failWrite {
-						id++
+					size := 40
+					if n >= 0 {
+						size = min(40, n-offset)
 					}
-					return []upstream.Comment{{Comment: archiveapi.Comment{CommentID: id}, ReplyCount: new(0)}}, nil
+					rows := make([]upstream.Comment, size)
+					for i := range rows {
+						rows[i] = upstream.Comment{Comment: archiveapi.Comment{CommentID: int64(i + 1), UserID: 21}, AvatarAvailable: true}
+					}
+					return rows, nil
 				},
-				savePage: func(page archiveapi.CommentPage) (archiveapi.PageResult, error) {
-					if page.Items[0].CommentID == 21 {
-						return archiveapi.PageResult{}, errors.New("page transaction rolled back")
+				savePage: func(p archiveapi.CommentPage) (archiveapi.PageResult, error) {
+					return archiveapi.PageResult{Duplicate: len(p.Items), MissingAvatarUserIDs: []int64{21}}, nil
+				},
+				avatar: func() ([]byte, error) { downloaded++; return []byte{1}, nil },
+				saveAvatar: func(id int64) error {
+					if id != 21 {
+						t.Fatal(id)
 					}
-					return archiveapi.PageResult{Added: 1}, nil
+					saved++
+					return nil
 				},
 			}
-			var report syncapi.CommentCollectionReport
-			complete := (discussionCollector{source: f, archive: f}).pages(t.Context(), upstream.RequestKey{}, "owner", 0, &report)
-			reason := "repeated_page"
-			if failWrite {
-				reason = "save_failed"
+			c := discussionCollector{source: f, archive: f, batch: &discussionBatch{authors: make(map[int64]*authorLookup)}}
+			meta := new(archiveapi.Metadata)
+			meta.Author.Username = new("owner")
+			report := c.collect(t.Context(), upstream.RequestKey{Project: 100}, meta).Comments
+			want := []int{0}
+			if n >= 40 || n < 0 {
+				want = append(want, 40)
 			}
-			if complete || !slices.Equal(offsets, []int{0, 1}) || report.Roots.Read != 2 || report.Roots.Added != 1 ||
-				len(report.Failures) != 1 || report.Failures[0].Reason != reason {
-				t.Fatalf("complete=%t offsets=%v report=%+v", complete, offsets, report)
+			rows := min(80, n)
+			if n < 0 {
+				rows = 40
+			}
+			if !slices.Equal(offsets, want) || report.Roots.Duplicate != rows || report.Complete != (n >= 0) || downloaded != min(rows, 1) || saved != downloaded {
+				t.Fatalf("offsets=%v report=%+v downloaded=%d saved=%d", offsets, report, downloaded, saved)
 			}
 		})
 	}
 }
 
-func TestDiscussionDeduplicatesAuthorAndKeepsBioAfterAvatarFailure(t *testing.T) {
-	var profiles, avatars, saved atomic.Int32
+func TestDiscussionDeduplicatesAvatarAndKeepsIdentityAfterAvatarFailure(t *testing.T) {
+	var avatars, saved atomic.Int32
 	begin, release := make(chan struct{}), make(chan struct{})
 	f := discussionFixture{
-		profile: func(ctx context.Context) (upstream.Profile, error) {
-			if profiles.Add(1) == 1 {
+		avatar: func() ([]byte, error) {
+			if avatars.Add(1) == 1 {
 				close(begin)
 			}
-			select {
-			case <-release:
-				return upstream.Profile{Bio: new(""), AvatarURL: "https://avatar.invalid"}, nil
-			case <-ctx.Done():
-				return upstream.Profile{}, ctx.Err()
-			}
-		},
-		avatar: func() ([]byte, error) {
-			avatars.Add(1)
+			<-release
 			return nil, errors.New("avatar unavailable")
 		},
 		saveAuthor: func(a archiveapi.Author) error {
-			if a.UserID == 22 && a.Username == "owner" && a.Bio != nil && *a.Bio == "" && a.Avatar == nil {
+			if a.UserID == 22 && a.Username == "owner" && a.Avatar == nil {
 				saved.Add(1)
 			}
 			return nil
 		},
-		comments: func(int64, int) ([]upstream.Comment, error) { return nil, nil },
+		comments: func(int) ([]upstream.Comment, error) { return nil, nil },
 	}
 	meta := new(archiveapi.Metadata)
 	meta.Author.ID, meta.Author.Username = new(int64(22)), new("owner")
 	c := discussionCollector{source: f, archive: f, batch: &discussionBatch{authors: make(map[int64]*authorLookup)}}
+	missing := c.collect(t.Context(), upstream.RequestKey{Project: 99}, meta)
+	if missing.Author.Avatar != "unavailable" || missing.Author.Save != "saved" || avatars.Load() != 0 {
+		t.Fatalf("missing avatar: %+v", missing)
+	}
+	meta.Author.AvatarAvailable = true
 	var group sync.WaitGroup
 	for _, project := range []int64{100, 101} {
 		group.Go(func() {
 			report := c.collect(t.Context(), upstream.RequestKey{Project: project}, meta)
-			if report.Author.Profile != "fetched" || report.Author.Avatar != "fetch_failed" ||
+			if report.Author.Avatar != "fetch_failed" ||
 				report.Author.Save != "saved" || !report.Comments.Complete {
 				t.Errorf("report = %+v", report)
 			}
@@ -181,8 +139,8 @@ func TestDiscussionDeduplicatesAuthorAndKeepsBioAfterAvatarFailure(t *testing.T)
 	<-begin
 	close(release)
 	group.Wait()
-	if profiles.Load() != 1 || avatars.Load() != 1 || saved.Load() != 2 {
-		t.Fatalf("profiles=%d avatars=%d authors saved=%d", profiles.Load(), avatars.Load(), saved.Load())
+	if avatars.Load() != 1 || saved.Load() != 3 {
+		t.Fatalf("avatars=%d authors saved=%d", avatars.Load(), saved.Load())
 	}
 }
 
@@ -218,6 +176,9 @@ func testWorkerFinishesAfterDiscussion(t *testing.T, replay bool) {
 		if err := json.Unmarshal(body, &p); err != nil {
 			return archiveapi.Receipt{}, err
 		}
+		if p.Metrics == nil || p.Metrics.Loves == nil || *p.Metrics.Loves != 17 || p.Metrics.Favorites == nil || *p.Metrics.Favorites != 0 || p.Metrics.Views == nil || *p.Metrics.Views != 100 {
+			return archiveapi.Receipt{}, errors.New("missing fresh metrics on reused source")
+		}
 		if p.Snapshot == nil || p.Snapshot.Kind != "reuse" || p.Source == nil {
 			return archiveapi.Receipt{}, errors.New("expected reused snapshot")
 		}
@@ -229,7 +190,7 @@ func testWorkerFinishesAfterDiscussion(t *testing.T, replay bool) {
 		status, body := http.StatusOK, ""
 		switch {
 		case r.URL.Path == "/meta/382035329":
-			body = "{\"id\":382035329,\"public\":true,\"author\":{\"username\":\"owner\"},\"history\":{\"modified\":\"2026-01-02T00:00:00Z\"}}"
+			body = "{\"id\":382035329,\"public\":true,\"stats\":{\"loves\":17,\"favorites\":0,\"views\":100},\"author\":{\"username\":\"owner\"},\"history\":{\"modified\":\"2026-01-02T00:00:00Z\"}}"
 		case r.URL.Path == "/users/owner/projects/382035329/comments":
 			if !published.Load() {
 				return nil, errors.New("comments requested before publication")

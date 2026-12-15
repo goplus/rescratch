@@ -177,11 +177,12 @@ rescratch import 382035329 --publication publication.json --publication-id local
 
 ## 作者和评论
 
-作品发布后，Sync 可独立调用下列接口。两者只接受 Sync 发布令牌，使用 JSON 请求体。读取令牌和导入令牌返回 403。非法作品或关联返回 400 `INVALID_ARGUMENT`。头像和评论不会生成作品版本。
+作品发布后，Sync 可独立调用下列接口。以下接口只接受 Sync 发布令牌，使用 JSON 请求体。读取令牌和导入令牌返回 403。非法作品或关联返回 400 `INVALID_ARGUMENT`。头像和评论不会生成作品版本。
 
 | 路由 | 输入与结果 |
 | --- | --- |
-| `PUT /internal/v1/catalog/projects/{projectId}/author` | `userId` 和 `username` 与公开作品匹配。`bio` 可省略，空字符串表示已知为空。可选 `avatar` 为 base64 编码的 PNG、JPEG 或 GIF，解码后至多 2 MiB。成功返回 200 `{}`。先保存身份和简介，再校验并写入头像，头像失败可重试。 |
-| `POST /internal/v1/catalog/projects/{projectId}/comments` | `items` 每页最多 200 条。回复页和各条回复指定同一 `parentId`，必须是本作品的一级评论。`replyToUserId` 可省略。200 返回 `added`、`duplicate`、`skipped` 三个计数。缺失身份、发布时间或正文会跳过，关联错误及数据库错误回滚当页。 |
+| `PUT /internal/v1/catalog/projects/{projectId}/author` | `userId` 和 `username` 与公开作品匹配。可选 `avatar` 为 base64 编码的 PNG、JPEG 或 GIF，解码后至多 2 MiB。先提交身份，返回 `missingAvatar`。仅在缺图且元数据有合法地址时下载并再次提交头像。 |
+| `POST /internal/v1/catalog/projects/{projectId}/comments` | `items` 每页最多 40 条一级评论。返回 `added`、`duplicate`、`skipped` 和可选的 `missingAvatarUserIds`。重复评论也检查头像。缺身份、时间或正文的记录跳过，数据库错误回滚当页。 |
+| `PUT /internal/v1/catalog/projects/{projectId}/commenters/{userId}/avatar` | `avatar` 使用同样的图片格式与限制。仅允许补齐本作品一级评论者的头像，已有可用头像不覆盖。 |
 
-见[写入示例](archive-integration.md#补充公开资料和讨论)。
+见[写入示例](archive-integration.md#补充作者身份和讨论)。

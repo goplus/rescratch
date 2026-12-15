@@ -118,20 +118,23 @@ Schedule 收到有效轮次回执时写入 `accepted`。Sync 的轮次接口明�
 
 ## 作者与讨论采集结果
 
-`GET /internal/v1/sync/runs/{runId}/results` 的每个作品可返回 `relatedCollection`。旧结果和无法确认公开的作品可省略该字段。Sync 核对归档回执后再采集讨论，附加请求使用同一个站点限速器。即使源码未变化，仍从第一页读取评论。作者资料和头像在同轮按用户 ID 合并请求。
+`GET /internal/v1/sync/runs/{runId}/results` 的每个作品可返回 `relatedCollection`。旧结果和无法确认公开的作品可省略该字段。Sync 核对归档回执后再采集讨论，附加请求使用同一个站点限速器。即使源码未变化，仍从第一页读取评论。Sync 从作品元数据的 `author.profile.images["90x90"]` 校验头像地址，同轮按用户 ID 合并下载。地址缺失、无效或下载失败时仍保存作者身份，不请求用户详情。
 
 ```json
 {
   "relatedCollection": {
-    "author": {"userId": 22, "profile": "fetched", "avatar": "unavailable", "save": "saved"},
+    "author": {"userId": 22, "avatar": "unavailable", "save": "saved"},
     "comments": {
-      "roots": {"read": 1, "added": 1, "duplicate": 0, "skipped": 0},
-      "replies": {"read": 0, "added": 0, "duplicate": 0, "skipped": 0},
+      "roots": {"read": 40, "added": 40, "duplicate": 0, "skipped": 0},
       "complete": false,
-      "failures": [{"stage": "replies_fetch", "parentId": 501, "reason": "http_403"}]
+      "failures": [{"stage": "roots_fetch", "reason": "http_403"}]
     }
   }
 }
 ```
 
-`complete` 只记录本轮评论和回复是否遍历完毕。分页失败保留已提交页，重跑遇到已存在记录计入 `duplicate`。附加采集失败不改变已确认的作品归档结果。按 `profile`、`avatar`、`comments`、`replies` 四类请求核对请求审计和耗时。报告不包含简介、评论正文或原始响应。
+每轮每作品只请求公开一级评论，`limit=40`，先取 `offset=0`，原始页满 40 条才取 `offset=40`，不重试、不补抓、不请求回复。按 `author.image` 校验评论者 60×60 地址，按 Archive 页回执补图，与作者共用同轮用户 ID 缓存。`avatarFailures` 记录未补齐的评论者数，不影响正文入库。
+
+跟踪清单可由外部定时任务每天调用一次 `rescratch-schedule -ids <清单路径> -request-id <清单标识-上海日期>`。每天使用新 `request-id`，同一天重试复用原编号。未变化的源码仍可复用，元数据和评论按新轮次读取。
+
+`complete` 只描述本轮两页窗口的处理结果。分页失败保留已提交页，重跑遇到已存在记录计入 `duplicate`。附加采集失败不改变已确认的作品归档结果。按 `avatar`、`comments` 两类请求核对请求审计和耗时。报告不包含评论正文或原始响应。

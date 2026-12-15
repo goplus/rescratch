@@ -61,17 +61,16 @@ type RelatedCollectionReport struct {
 }
 
 type AuthorCollectionReport struct {
-	UserID  int64  `json:"userId,omitempty"`
-	Profile string `json:"profile"`
-	Avatar  string `json:"avatar"`
-	Save    string `json:"save"`
+	UserID int64  `json:"userId,omitempty"`
+	Avatar string `json:"avatar"`
+	Save   string `json:"save"`
 }
 
 type CommentCollectionReport struct {
-	Roots    CommentPageCounts          `json:"roots"`
-	Replies  CommentPageCounts          `json:"replies"`
-	Complete bool                       `json:"complete"`
-	Failures []CommentCollectionFailure `json:"failures,omitempty"`
+	AvatarFailures int                        `json:"avatarFailures,omitempty"`
+	Roots          CommentPageCounts          `json:"roots"`
+	Complete       bool                       `json:"complete"`
+	Failures       []CommentCollectionFailure `json:"failures,omitempty"`
 }
 
 type CommentPageCounts struct {
@@ -82,9 +81,8 @@ type CommentPageCounts struct {
 }
 
 type CommentCollectionFailure struct {
-	Stage    string `json:"stage"`
-	Reason   string `json:"reason"`
-	ParentID int64  `json:"parentId,omitempty"`
+	Stage  string `json:"stage"`
+	Reason string `json:"reason"`
 }
 
 // RunRequestStatsItemResponse 的未知分位数显式返回 null，真实零保留。

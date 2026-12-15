@@ -54,9 +54,7 @@ const (
 	EndpointProjectFile EndpointKind = "project_file" // 项目源码下载接口。
 	EndpointAsset       EndpointKind = "asset"        // 主要素材 CDN。
 	EndpointAssetBackup EndpointKind = "asset_backup" // 备用素材 CDN。
-	EndpointProfile     EndpointKind = "profile"
 	EndpointAvatar      EndpointKind = "avatar"
 	EndpointComments    EndpointKind = "comments"
-	EndpointReplies     EndpointKind = "replies"
 	EndpointThumbnail   EndpointKind = "thumbnail" // 项目缩略图接口。
 )

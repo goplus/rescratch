@@ -11,7 +11,8 @@ import (
 )
 
 type projectService interface {
-	SaveAuthor(context.Context, int64, archiveapi.Author) error
+	SaveAuthor(context.Context, int64, archiveapi.Author) (archiveapi.AuthorResult, error)
+	SaveCommenterAvatar(context.Context, int64, int64, []byte) error
 	SaveCommentPage(context.Context, int64, archiveapi.CommentPage) (archiveapi.PageResult, error)
 	ProjectState(context.Context, int64) (archive.State, error)
 	Receipt(context.Context, string, string, int64) (archive.PublicationReceipt, error)
@@ -62,7 +63,26 @@ func (h catalogHTTP) author(w http.ResponseWriter, r *http.Request, id int64, ca
 	if !ReadJSON(w, r, &a) {
 		return archive.ErrInvalidArgument
 	}
-	if err := h.service.SaveAuthor(r.Context(), id, a); err != nil {
+	result, err := h.service.SaveAuthor(r.Context(), id, a)
+	if err != nil {
+		return err
+	}
+	WriteJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func (h catalogHTTP) commenterAvatar(w http.ResponseWriter, r *http.Request, id int64, caller string) error {
+	if caller != "sync" {
+		Error(w, 403, "PERMISSION_DENIED", "sync publisher required", nil)
+		return nil
+	}
+	raw := r.PathValue("userId")
+	uid, err := strconv.ParseInt(raw, 10, 64)
+	var upload archiveapi.AvatarUpload
+	if err != nil || uid <= 0 || strconv.FormatInt(uid, 10) != raw || !ReadJSON(w, r, &upload) || len(upload.Avatar) == 0 {
+		return archive.ErrInvalidArgument
+	}
+	if err := h.service.SaveCommenterAvatar(r.Context(), id, uid, upload.Avatar); err != nil {
 		return err
 	}
 	WriteJSON(w, http.StatusOK, struct{}{})

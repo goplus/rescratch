@@ -41,37 +41,24 @@ func TestExampleAuthorAndCommentPages(t *testing.T) {
 	reader.Token = "reader"
 	now := time.Now().UTC()
 	roots := api.CommentPage{Items: []api.Comment{{CommentID: 501, UserID: 21, Username: "reader", Content: "第三关怎么过？", CreatedAt: now}, {}}}
-	if result, err := client.SaveCommentPage(ctx, 100, roots); err != nil || result != (api.PageResult{Added: 1, Skipped: 1}) {
-		t.Fatalf("roots: %+v %v", result, err)
-	}
-	replies := api.CommentPage{ParentID: 501, Items: []api.Comment{
-		{CommentID: 502, ParentID: 501, UserID: 22, Username: "creator", ReplyToUserID: 21, Content: "试试先按下开关。", CreatedAt: now},
-		{CommentID: 503, ParentID: 501, UserID: 21, Username: "reader", ReplyToUserID: 22, Content: "过关了，谢谢！", CreatedAt: now}}}
-	if _, err := client.SaveCommentPage(ctx, 101, replies); err == nil {
-		t.Fatal("accepted a root from another project")
-	}
-	if _, err := reader.SaveCommentPage(ctx, 100, replies); err == nil {
-		t.Fatal("reader wrote replies")
-	}
-	broken := api.CommentPage{ParentID: 501, Items: []api.Comment{replies.Items[0], {ParentID: 502}}}
-	if _, err := client.SaveCommentPage(ctx, 100, broken); err == nil {
-		t.Fatal("accepted mixed discussion")
-	}
 	var count int
-	if err := db.QueryRow(`SELECT count(*) FROM mirror.users`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("partial page persisted: %d %v", count, err)
+	for i := 0; i < 2; i++ {
+		result, err := client.SaveCommentPage(ctx, 100, roots)
+		if err != nil || result.Added != 1-i || result.Duplicate != i || result.Skipped != 1 || len(result.MissingAvatarUserIDs) != 1 || result.MissingAvatarUserIDs[0] != 21 {
+			t.Fatalf("page %d: %+v %v", i, result, err)
+		}
 	}
-	if result, err := client.SaveCommentPage(ctx, 100, replies); err != nil || result.Added != 2 {
-		t.Fatalf("replies: %+v %v", result, err)
+	if _, err := reader.SaveCommentPage(ctx, 100, roots); err == nil {
+		t.Fatal("reader wrote comments")
 	}
-	if _, err := client.SaveCommentPage(ctx, 100, api.CommentPage{ParentID: 502, Items: []api.Comment{}}); err == nil {
-		t.Fatal("accepted nested parent")
+	if _, err := client.SaveCommentPage(ctx, 100, api.CommentPage{Items: make([]api.Comment, 41)}); err == nil {
+		t.Fatal("oversize page")
 	}
-	a := api.Author{UserID: 22, Username: "creator", Bio: new(""), Avatar: []byte("not an image")}
-	if err := client.SaveAuthor(ctx, 101, a); err == nil {
+	a := api.Author{UserID: 22, Username: "creator", Avatar: []byte("not an image")}
+	if _, err := client.SaveAuthor(ctx, 101, a); err == nil {
 		t.Fatal("accepted mismatched author")
 	}
-	if err := client.SaveAuthor(ctx, 100, a); err == nil {
+	if _, err := client.SaveAuthor(ctx, 100, a); err == nil {
 		t.Fatal("accepted invalid avatar")
 	}
 	var buf bytes.Buffer
@@ -79,16 +66,27 @@ func TestExampleAuthorAndCommentPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Avatar = buf.Bytes()
-	a.Bio = new("later")
-	if err := client.SaveAuthor(ctx, 100, a); err != nil {
+	if _, err := client.SaveAuthor(ctx, 100, a); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := client.SaveCommentPage(ctx, 100, replies); err != nil || result.Duplicate != 2 {
+	if err := client.SaveCommenterAvatar(ctx, 101, 21, buf.Bytes()); err == nil {
+		t.Fatal("accepted unrelated commenter")
+	}
+	if err := reader.SaveCommenterAvatar(ctx, 100, 21, buf.Bytes()); err == nil {
+		t.Fatal("reader wrote avatar")
+	}
+	if err := client.SaveCommenterAvatar(ctx, 100, 21, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := client.SaveAuthor(ctx, 100, api.Author{UserID: 22, Username: "creator"}); err != nil || result.MissingAvatar {
+		t.Fatalf("avatar not reused: %+v %v", result, err)
+	}
+	if result, err := client.SaveCommentPage(ctx, 100, roots); err != nil || result.Duplicate != 1 || len(result.MissingAvatarUserIDs) != 0 {
 		t.Fatalf("replay: %+v %v", result, err)
 	}
-	var bio, kind string
-	if err := db.QueryRow(`SELECT bio,blob_kind FROM mirror.users u JOIN mirror.blobs b ON b.blob_id=u.avatar_blob_id WHERE u.user_id=22`).Scan(&bio, &kind); err != nil || bio != "" || kind != "avatar" {
-		t.Fatalf("profile: %q %q %v", bio, kind, err)
+	var username, kind string
+	if err := db.QueryRow(`SELECT username,blob_kind FROM mirror.users u JOIN mirror.blobs b ON b.blob_id=u.avatar_blob_id WHERE u.user_id=22`).Scan(&username, &kind); err != nil || username != "creator" || kind != "avatar" {
+		t.Fatalf("profile: %q %q %v", username, kind, err)
 	}
 	if data, ok, err := reader.Read(ctx, "scratch-100", fmt.Sprintf("%x", sha256.Sum256(buf.Bytes()))); err != nil || !ok || !bytes.Equal(data, buf.Bytes()) {
 		t.Fatalf("avatar read: %v %v", ok, err)

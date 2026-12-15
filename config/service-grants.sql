@@ -11,6 +11,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     mirror.repositories, mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs,
     mirror.blob_digests TO rescratch_git;
 GRANT SELECT, INSERT, UPDATE ON mirror.users TO rescratch_git;
+GRANT SELECT ON mirror.root_comments TO rescratch_git;
 GRANT SELECT, INSERT ON mirror.comments TO rescratch_git;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO rescratch_git;
 
@@ -21,7 +22,7 @@ GRANT SELECT ON
     mirror.observations, mirror.version_history, mirror.project_attribute_history,
     mirror.project_metric_history, mirror.raw_metadata_snapshots,
     mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs,
-    mirror.users, mirror.comments TO rescratch_web;
+    mirror.users, mirror.root_comments TO rescratch_web;
 GRANT SELECT (project_id, receipt_json, published_at, observation_id, source_run_id)
     ON mirror.catalog_publication_operations TO rescratch_web;
 
@@ -35,7 +36,10 @@ BEGIN
     WHERE r.rolname IN ('rescratch_sync', 'rescratch_git')
         AND n.nspname IN ('sync', 'mirror') AND c.relkind IN ('r', 'v')
         AND ((r.rolname = 'rescratch_sync' AND n.nspname = 'mirror')
-            OR (r.rolname = 'rescratch_git' AND (n.nspname = 'sync' OR c.relkind = 'v')))
+            OR (r.rolname = 'rescratch_git' AND (n.nspname = 'sync'
+                OR (c.relkind = 'v' AND (c.relname <> 'root_comments'
+                    OR has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+                    OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE'))))))
         AND (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
             OR has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))
     LIMIT 1;
@@ -48,7 +52,7 @@ BEGIN
       AND (has_table_privilege('rescratch_web', c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
         OR has_any_column_privilege('rescratch_web', c.oid, 'INSERT, UPDATE, REFERENCES')
         OR ((n.nspname = 'sync' OR c.relname NOT IN (
-            'projects', 'users', 'comments', 'assets', 'project_versions', 'project_version_assets', 'observations',
+            'projects', 'users', 'comments', 'root_comments', 'assets', 'project_versions', 'project_version_assets', 'observations',
             'version_history', 'project_attribute_history', 'project_metric_history', 'raw_metadata_snapshots',
             'repository_commits', 'commit_file_paths', 'repository_objects', 'blobs', 'catalog_publication_operations'))
           AND has_any_column_privilege('rescratch_web', c.oid, 'SELECT'))

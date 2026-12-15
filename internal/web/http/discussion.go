@@ -17,6 +17,7 @@ type DiscussionReader interface {
 	ListAuthors(context.Context, int64, int) ([]api.UserResponse, error)
 	GetUser(context.Context, int64) (api.UserResponse, error)
 	GetAvatar(context.Context, int64) (FileReference, error)
+	GetTrends(context.Context, int64, int) (api.TrendsResponse, error)
 	ListComments(context.Context, query.CommentFilter) (api.ListCommentsResponse, error)
 }
 
@@ -136,14 +137,6 @@ func (s *server) comments(w http.ResponseWriter, r *http.Request) {
 	}
 	filter := query.CommentFilter{ProjectID: projectID}
 	order := "desc"
-	if raw := r.PathValue("commentId"); raw != "" {
-		order = "asc"
-		filter.ParentID, err = positiveID(raw)
-		if err != nil {
-			writeError(w, r, 400, "INVALID_ARGUMENT", "commentId must be a positive int64")
-			return
-		}
-	}
 	limit := 20
 	if params.Has("limit") {
 		raw := params.Get("limit")
@@ -160,7 +153,7 @@ func (s *server) comments(w http.ResponseWriter, r *http.Request) {
 			data, err = base64.RawURLEncoding.DecodeString(marker)
 		}
 		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Version != 1 ||
-			cursor.ProjectID != projectID || cursor.ParentID != filter.ParentID || cursor.Order != order || cursor.AfterID <= 0 || cursor.AfterAt.IsZero() {
+			cursor.ProjectID != projectID || cursor.ParentID != 0 || cursor.Order != order || cursor.AfterID <= 0 || cursor.AfterAt.IsZero() {
 			writeError(w, r, 400, "INVALID_MARKER", "invalid pagination marker")
 			return
 		}
@@ -180,7 +173,7 @@ func (s *server) comments(w http.ResponseWriter, r *http.Request) {
 	if len(page.Items) > limit {
 		page.Items = page.Items[:limit]
 		last := page.Items[limit-1]
-		cursor := commentCursor{Version: 1, ProjectID: projectID, ParentID: filter.ParentID, Order: order, AfterAt: last.CreatedAt.UTC(), AfterID: last.CommentID}
+		cursor := commentCursor{Version: 1, ProjectID: projectID, Order: order, AfterAt: last.CreatedAt.UTC(), AfterID: last.CommentID}
 		data, _ := json.Marshal(cursor)
 		page.NextMarker = base64.RawURLEncoding.EncodeToString(data)
 	}
