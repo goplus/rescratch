@@ -54,8 +54,11 @@ func (s Scratch) Profile(ctx context.Context, key RequestKey, userID int64, user
 		}
 		profile.Bio = wire.Profile.Bio
 		image := wire.Profile.Images["90x90"]
-		if u, err := url.Parse(image); err == nil && u.Path == fmt.Sprintf("/get_image/user/%d_90x90.png", userID) {
-			profile.AvatarURL = image
+		if u, err := url.Parse(image); err == nil && u.Scheme == "https" && u.User == nil &&
+			(u.Host == "cdn2.scratch.mit.edu" || u.Host == "uploads.scratch.mit.edu") &&
+			u.Path == fmt.Sprintf("/get_image/user/%d_90x90.png", userID) {
+			// CDN 返回 302，直接访问校验过的图片路径，避免绕过逐次限速和审计。
+			profile.AvatarURL = "https://uploads.scratch.mit.edu" + u.Path
 		}
 		return VerdictOK
 	})
@@ -71,7 +74,7 @@ func (s Scratch) Profile(ctx context.Context, key RequestKey, userID int64, user
 func (s Scratch) Avatar(ctx context.Context, key RequestKey, address string) ([]byte, error) {
 	// 资料中的图片地址来自上游，不能用它访问任意主机或跟随跳转。
 	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.User != nil || (u.Host != "cdn2.scratch.mit.edu" && u.Host != "uploads.scratch.mit.edu") || !strings.HasPrefix(u.Path, "/get_image/user/") {
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "uploads.scratch.mit.edu" || !strings.HasPrefix(u.Path, "/get_image/user/") {
 		return nil, errors.New("invalid Scratch avatar URL")
 	}
 	// 离线样本可能保留原始 CDN 地址，头像也必须走本地样本服务。

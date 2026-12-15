@@ -35,7 +35,7 @@ func TestPublicDiscussionMapping(t *testing.T) {
 	})
 	ctx := t.Context()
 	profile, err := s.Profile(ctx, key, 22, "creator")
-	if err != nil || profile.Bio == nil || *profile.Bio != "" || profile.AvatarURL == "" {
+	if err != nil || profile.Bio == nil || *profile.Bio != "" || profile.AvatarURL != "https://uploads.scratch.mit.edu/get_image/user/22_90x90.png" {
 		t.Fatalf("profile: %+v %v", profile, err)
 	}
 	if _, err := s.Profile(ctx, key, 23, "creator"); err == nil {
