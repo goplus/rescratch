@@ -123,7 +123,7 @@ func TestServiceSchemasAreStrict(t *testing.T) {
 		{"fractional port", "database: {port: 5432.5}", "must be an integer", loadWebError},
 		{"fractional workers", "collection: {workers: 1.5}", "must be an integer", loadSyncError},
 		{"public archive bind", "server: {listen: '0.0.0.0:8092'}", "loopback", loadArchiveError},
-		{"plain Sync archive", "archive: {url: 'http://127.0.0.1:8092'}", "HTTPS", loadSyncError},
+		{"unsupported Sync archive protocol", "archive: {url: 'ftp://127.0.0.1:8092'}", "HTTP or HTTPS", loadSyncError},
 		{"bad rate", "collection: {requests_per_second: 0}", "finite and positive", loadSyncError},
 		{"NaN rate", "collection: {requests_per_second: .nan}", "finite and positive", loadSyncError},
 		{"undersized Sync pool", "database: {max_open_conns: 19}", "at least 20", loadSyncError},
@@ -169,7 +169,13 @@ func TestWebEndpointValidation(t *testing.T) {
 		name, archive, web, content, want string
 	}{
 		{"invalid archive", "https://[", "127.0.0.1:8080", "", "archive.url"},
-		{"non-local HTTP archive", "http://archive.example", "127.0.0.1:8080", "", "archive.url"},
+		{"relative archive URL", "127.0.0.1:8092", "127.0.0.1:8080", "", "archive.url"},
+		{"archive URL without host", "https:///archive", "127.0.0.1:8080", "", "archive.url"},
+		{"unsupported archive protocol", "ftp://archive.example", "127.0.0.1:8080", "", "archive.url"},
+		{"non-local HTTP archive", "http://archive.example", "127.0.0.1:8080", "", ""},
+		{"private HTTP archive", "http://10.0.0.10:8092", "127.0.0.1:8080", "", ""},
+		{"HTTPS archive", "https://archive.example", "127.0.0.1:8080", "", ""},
+		{"uppercase localhost archive", "http://LOCALHOST:8092", "127.0.0.1:8080", "", ""},
 		{"archive overlaps Web", "http://localhost:8080", "127.0.0.1:8080", "", "must differ"},
 		{"content overlaps Web", "http://127.0.0.1:8092", "127.0.0.1:8080", "localhost:8080", "overlaps"},
 		{"content overlaps archive", "http://localhost:8082", "127.0.0.1:8080", "127.0.0.1:8082", "must differ"},

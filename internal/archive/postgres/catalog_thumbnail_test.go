@@ -33,7 +33,7 @@ func webpThumbnail(width, height int) []byte {
 	return file
 }
 
-func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
+func TestPublicationAcceptsThumbnailFormats(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	snapshots := NewSnapshots(db)
 	objects, err := openLocalObjects(snapshots, t.TempDir())
@@ -58,15 +58,36 @@ func TestPublicationAcceptsWebPThumbnail(t *testing.T) {
 	source := upload([]byte("{}"))
 	p.Source.SHA256 = source.SHA256
 	p.Snapshot.Files[0] = p.Source.File
-	p.Thumbnail = upload(webpThumbnail(480, 360))
+	p.Thumbnail = upload(webpThumbnail(960, 720))
 	receipt, created, err := service.Publish(ctx, "sync", "webp-thumbnail", sampleProject, p)
 	if err != nil || !created {
 		t.Fatalf("webp thumbnail: %+v %v", receipt, err)
 	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"svg-thumbnail", []byte("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"544\" height=\"404\"/>")},
+		{"unknown-thumbnail", []byte("BM\x00\x00\x00\x00")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accepted := sourcePublication()
+			accepted.Source.SHA256 = source.SHA256
+			accepted.Snapshot.Files[0] = accepted.Source.File
+			accepted.Snapshot.ExpectedHead = receipt.CommitID
+			accepted.Thumbnail = upload(tc.data)
+			next, _, err := service.Publish(ctx, "sync", tc.name, sampleProject, accepted)
+			if err != nil {
+				t.Fatalf("%s thumbnail: %v", tc.name, err)
+			}
+			receipt = next
+		})
+	}
 	oversized := sourcePublication()
 	oversized.Source.SHA256 = source.SHA256
 	oversized.Snapshot.Files[0] = oversized.Source.File
-	oversized.Thumbnail = upload(webpThumbnail(481, 360))
+	oversized.Snapshot.ExpectedHead = receipt.CommitID
+	oversized.Thumbnail = upload(webpThumbnail(4097, 1))
 	if _, _, err = service.Publish(ctx, "sync", "webp-thumbnail-oversized", sampleProject, oversized); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("oversized webp thumbnail: %v", err)
 	}

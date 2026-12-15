@@ -218,8 +218,13 @@ func checkReportSamples(t *testing.T, private, public http.Handler, readToken, a
 
 func TestSyncReportCredentialsAndRedirect(t *testing.T) {
 	const token = "sync-read-test-token"
+	for _, url := range []string{"http://sync.example.test", "http://10.0.0.10:8091", "https://sync.example.test"} {
+		if _, err := NewSyncReports(url, token, "SYNC_READ_TOKEN"); err != nil {
+			t.Fatalf("valid private endpoint rejected: %v", err)
+		}
+	}
 	for _, tc := range []struct{ url, token string }{
-		{"http://sync.example.test", token}, {"https://sync.example.test/path", token}, {"https://sync.example.test", "short"},
+		{"ftp://sync.example.test", token}, {"https://sync.example.test/path", token}, {"https://sync.example.test", "short"},
 	} {
 		if _, err := NewSyncReports(tc.url, tc.token, "CUSTOM_SYNC_READ_TOKEN"); err == nil {
 			t.Fatalf("invalid private endpoint or credential accepted for %s", tc.url)

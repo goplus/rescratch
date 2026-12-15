@@ -48,7 +48,9 @@ func TestStartupValidation(t *testing.T) {
 		want   string
 	}{
 		{"public bind", func(c *config.SyncConfig) { c.Server.Listen = "0.0.0.0:8091" }, nil, nil, "loopback"},
-		{"plain HTTP archive", func(c *config.SyncConfig) { c.Archive.URL = "http://localhost:8080" }, nil, nil, "HTTPS"},
+		{"plain HTTP archive", func(c *config.SyncConfig) { c.Archive.URL = "http://localhost:8080" }, nil, nil, "database startup check"},
+		{"private HTTP archive", func(c *config.SyncConfig) { c.Archive.URL = "http://10.0.0.10:8092" }, nil, nil, "database startup check"},
+		{"unsupported archive protocol", func(c *config.SyncConfig) { c.Archive.URL = "ftp://localhost" }, nil, nil, "HTTP or HTTPS"},
 		{"workers", func(c *config.SyncConfig) { c.Collection.Workers = 65 }, nil, nil, "worker counts"},
 		{"metadata workers", func(c *config.SyncConfig) { c.Collection.MetadataWorkers = 0 }, nil, nil, "worker counts"},
 		{"asset workers", func(c *config.SyncConfig) { c.Collection.AssetWorkers = 65 }, nil, nil, "worker counts"},
@@ -94,7 +96,7 @@ func TestStartAndStop(t *testing.T) {
 	cfg := config.DefaultSync()
 	cfg.Database = testpostgres.DatabaseConfig(t, db)
 	cfg.Database.MaxOpenConns = 20
-	cfg.Archive.URL = "https://localhost"
+	cfg.Archive.URL = "http://10.0.0.10:8092"
 	cfg.Scratch.FixtureURL = "https://localhost"
 	cfg.Server.Listen = "127.0.0.1:0"
 	setEnvironment(t, cfg)
@@ -103,7 +105,7 @@ func TestStartAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range []string{"010_task_retry_after", "011_task_phase_updated_at", "012_task_failure_reason",
-		"013_worker_count_previous", "014_stage_stats", "020_schedule_submissions", "021_request_gate_wait"} {
+		"013_worker_count_previous", "014_stage_stats", "020_schedule_submissions"} {
 		t.Run("missing "+migration, func(t *testing.T) {
 			listen := func(string, string) (net.Listener, error) {
 				t.Fatal("listening before all task migrations were applied")
@@ -119,6 +121,15 @@ func TestStartAndStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err = db.Exec(string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, migration := range []string{"021_request_gate_wait", "022_drop_request_gate_wait", "023_drop_crawl_state"} {
+		raw, err := os.ReadFile("../../migrations/" + migration + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(raw)); err != nil {
 			t.Fatal(err)
 		}
 	}

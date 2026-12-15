@@ -4,13 +4,13 @@
 
 ## 启动与提交
 
-应用数据库迁移和服务授权后，复制 [Sync YAML 示例](../../config/rescratch-sync.example.yaml) 为 `config/rescratch-sync.local.yaml`，使用 `rescratch_sync` 数据库账号，并将 `archive.url` 改为部署处 archive 的私有 HTTPS 地址。在 Sync 的环境里设置 YAML 的 `database.password_env`、`archive.publisher_token_env` 和 `auth.*_token_env` 指定的变量。默认名称分别为 `RESCRATCH_SYNC_DATABASE_PASSWORD`、`RESCRATCH_STORAGE_TOKEN`、`RESCRATCH_SCHEDULE_TOKEN` 和 `RESCRATCH_SYNC_READ_TOKEN`。令牌长度须在 16～4096 字节之间且不含空格、制表符、回车或换行。真实上游请求使用固定 User-Agent `rescratch`，秘密只从环境变量读取。
+应用数据库迁移和服务授权后，复制 [Sync YAML 示例](../../config/rescratch-sync.example.yaml) 为 `config/rescratch-sync.local.yaml`，使用 `rescratch_sync` 数据库账号，并将 `archive.url` 改为部署处 archive 的私有 HTTP/HTTPS 地址。在 Sync 的环境里设置 YAML 的 `database.password_env`、`archive.publisher_token_env` 和 `auth.*_token_env` 指定的变量。默认名称分别为 `RESCRATCH_SYNC_DATABASE_PASSWORD`、`RESCRATCH_STORAGE_TOKEN`、`RESCRATCH_SCHEDULE_TOKEN` 和 `RESCRATCH_SYNC_READ_TOKEN`。令牌长度须在 16～4096 字节之间且不含空格、制表符、回车或换行。真实上游请求使用固定 User-Agent `rescratch`，秘密只从环境变量读取。
 
 ```sh
 go run ./cmd/rescratch-sync -config config/rescratch-sync.local.yaml
 ```
 
-Sync 通过 `server.listen` 监听回环 HTTP，远程部署由网关提供 TLS。离线联调可将 `scratch.fixture_url` 设为受信的本机 HTTPS 测试源。
+Sync 的 `archive.url` 使用部署处 archive 的私有地址，支持显式配置 HTTP/HTTPS。Sync 通过 `server.listen` 监听回环 HTTP；跨机推荐由网关或内部 CA 提供 HTTPS，明文 HTTP 须经部署方保护的内部链路传输 Bearer 令牌，不自动降级。离线联调可将 `scratch.fixture_url` 设为受信的本机 HTTPS 测试源。
 
 采集按三段流水线调度，各段并发由 `collection` 配置决定：
 

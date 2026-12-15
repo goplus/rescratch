@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -45,6 +47,19 @@ func configPath(name string, args []string, getenv func(string) string, executab
 		path = filepath.Join(filepath.Dir(program), name+".yaml")
 	}
 	return path, nil
+}
+
+// WarnInsecureHTTP reports a non-loopback private endpoint configured without TLS.
+func WarnInsecureHTTP(name, raw string) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" {
+		return
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || net.ParseIP(host).IsLoopback() {
+		return
+	}
+	slog.Warn("private endpoint uses plain HTTP", "service", name, "url", u.Scheme+"://"+u.Host)
 }
 
 func Serve(ctx context.Context, name, address string, handler http.Handler) error {

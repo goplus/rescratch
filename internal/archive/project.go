@@ -27,14 +27,3 @@ type Project struct {
 	CreatedAtDB      time.Time                 // 本地记录创建时间。
 	UpdatedAtDB      time.Time                 // 本地记录更新时间。
 }
-
-// CrawlState 对应 crawl_state，ProjectID 是主键及 projects 外键。
-// 源码及版本校验入库成功即可推进水位；partial 素材走补偿，不重下已存源码。
-type CrawlState struct {
-	ProjectID          int64      // 关联项目 ID。
-	LastCheckedAt      *time.Time // 最近元数据检查时间。
-	VerifiedModifiedAt *time.Time // 已成功保存源码对应的上游 modified。
-	LastFileVerifiedAt *time.Time // 最近成功验证源码的时间。
-	FailCount          int32      // 跨轮次连续失败次数。
-	UpdatedAt          time.Time  // 水位记录更新时间。
-}

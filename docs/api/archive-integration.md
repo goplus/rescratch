@@ -1,6 +1,6 @@
 # 用 archive 发布一个 Scratch 作品
 
-XBuilder 等调用方可以直接保存源码并取得回执。以下示例需要 Bash、curl 7.82 或以上版本、Python 3 和 sha256sum。在专用测试库选一个尚未收录的作品编号，在同一终端、同一临时目录执行。跨机器接入时把 `ARCHIVE_URL` 设为部署方提供的私有 HTTPS 地址。
+XBuilder 等调用方可以直接保存源码并取得回执。以下示例需要 Bash、curl 7.82 或以上版本、Python 3 和 sha256sum。在专用测试库选一个尚未收录的作品编号，在同一终端、同一临时目录执行。将 `ARCHIVE_URL` 设为部署方提供的私有 HTTP/HTTPS 地址；同机默认回环 HTTP，跨机推荐 HTTPS。明文 HTTP 须运行在部署方保护的内部链路上，Bearer 令牌本身不加密传输；链路要求见[归档部署说明](archive.md#本地存储)。
 
 ## 配置令牌
 
@@ -21,6 +21,10 @@ repositories: []
 ```bash
 set -euo pipefail
 base=${ARCHIVE_URL:-http://127.0.0.1:8092}
+case "$base" in
+  http://*|https://*) ;;
+  *) printf '%s\n' 'ARCHIVE_URL must use HTTP or HTTPS' >&2; exit 1 ;;
+esac
 id=${PROJECT_ID:-84001}
 project="$base/internal/v1/catalog/projects/$id"
 reader() { curl -fsS -H @- "$@" <<<"Authorization: Bearer ${RESCRATCH_READ_TOKEN:-${RESCRATCH_STORAGE_TOKEN:?}}"; }

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base=${ARCHIVE_URL:-http://127.0.0.1:8092}
+case "$base" in
+  http://*|https://*) ;;
+  *) printf '%s\n' 'ARCHIVE_URL must use HTTP or HTTPS' >&2; exit 1 ;;
+esac
 id=${PROJECT_ID:-84002}
 project="$base/internal/v1/catalog/projects/$id"
 reader() { curl -fsS -H @- "$@" <<<"Authorization: Bearer ${RESCRATCH_READ_TOKEN:-${RESCRATCH_STORAGE_TOKEN:?}}"; }

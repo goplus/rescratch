@@ -497,7 +497,7 @@ func (cfg WebConfig) Validate() error {
 	}
 	archiveURL, err := syncapi.ServiceURL(cfg.Archive.URL)
 	if err != nil || archiveURL.ForceQuery {
-		return errors.New("archive.url requires an absolute HTTPS URL or loopback HTTP URL")
+		return errors.New("archive.url requires an absolute HTTP or HTTPS URL")
 	}
 	archivePort := archiveURL.Port()
 	if archivePort == "" {
@@ -535,9 +535,8 @@ func (cfg SyncConfig) Validate() error {
 	if err := validateListen("server.listen", cfg.Server.Listen, true); err != nil {
 		return err
 	}
-	archiveURL, err := syncapi.ServiceURL(cfg.Archive.URL)
-	if err != nil || archiveURL.Scheme != "https" {
-		return errors.New("archive.url must be the private archive HTTPS URL")
+	if _, err := syncapi.ServiceURL(cfg.Archive.URL); err != nil {
+		return errors.New("archive.url must be the private archive HTTP or HTTPS URL")
 	}
 	if fixture := cfg.Scratch.FixtureURL; fixture != "" {
 		u, err := syncapi.ServiceURL(fixture)

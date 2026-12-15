@@ -38,7 +38,7 @@ INSERT INTO mirror.project_versions
  (100,repeat('a',64),'scratch3_json',2147483648,1,'2026-12-02T00:00:00Z',2,0,true,'scratch-100','a'),
  (100,repeat('b',64),'scratch3_json',12,2,'2026-12-02T01:00:00Z',2,1,false,'scratch-100','b'),
  (200,repeat('a',64),'scratch2_json',12,1,'2026-12-02T01:00:00Z',2,1,false,'scratch-200','a');
-INSERT INTO mirror.collection_runs (run_id,config_path,config_sha256,configured_project_count,status,started_at,requested_rps,worker_count)
+INSERT INTO sync.collection_runs (run_id,config_path,config_sha256,configured_project_count,status,started_at,requested_rps,worker_count)
 SELECT md5(n::text)::uuid,'fixture',repeat('a',64),1,'succeeded',now(),1,1 FROM generate_series(1,6) n;
 INSERT INTO mirror.observations (run_id,project_id,version_id,result,observed_at,upstream_modified_at) VALUES
  (md5('1')::uuid,100,repeat('a',64),'ok','2026-12-02T00:00:00Z','2026-12-01T00:00:00Z'),

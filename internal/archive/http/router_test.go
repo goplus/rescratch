@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/goplus/rescratch/internal/archive/blob"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
+	"github.com/lib/pq"
 )
 
 func TestProjectStateConnectionTimeout(t *testing.T) {
@@ -228,8 +230,16 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	db.SetMaxOpenConns(1)
 	role := "archive_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA mirror TO " + role + "; GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO " + role + "; REVOKE ALL ON mirror.collection_run_results,mirror.collection_runs,mirror.request_attempts,mirror.crawl_state,mirror.pending_source_retries,mirror.sync_commit_plans FROM " + role + "; SET ROLE " + role); err != nil {
+	if _, err := db.Exec("CREATE ROLE " + role + "; GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA mirror TO " + role + "; GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO " + role + "; SET ROLE " + role); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := db.Exec("SELECT 1 FROM sync.collection_runs WHERE false"); err == nil {
+		t.Fatal("archive role unexpectedly accessed sync.collection_runs")
+	} else {
+		var denied *pq.Error
+		if !errors.As(err, &denied) || denied.Code != "42501" {
+			t.Fatalf("sync.collection_runs access: %v", err)
+		}
 	}
 	t.Cleanup(func() {
 		if _, err := db.Exec("RESET ROLE; DROP OWNED BY " + role + "; DROP ROLE " + role); err != nil {

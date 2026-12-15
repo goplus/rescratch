@@ -37,7 +37,7 @@ flowchart LR
 | 依据 | 落入本 Spec 的约束 |
 | --- | --- |
 | [#13](https://github.com/goplus/rescratch/pull/13) | 固定 1,000 个作品及清单 SHA-256，两轮使用同一清单。 |
-| [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) | 单采集进程重启后续跑原轮次。源码水位与素材补偿独立。 |
+| [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) | 单采集进程重启后续跑原轮次。已发布源码观察与素材补偿独立。 |
 | [#15](https://github.com/goplus/rescratch/pull/15/files) | Discover 做公开性和变化检查，向 Sync 交接需要采集或补件的任务。 |
 | [#16](https://github.com/goplus/rescratch/issues/16) · [#52](https://github.com/goplus/rescratch/issues/52) | Storage 管理仓库快照与 refs，Catalog 保存作品与快照的映射，Web 按固定快照读取。 |
 | [#10](https://github.com/goplus/rescratch/pull/10) · [#17](https://github.com/goplus/rescratch/pull/17) | 以现有十四张表和行模型为基础，明确复用与调整。 |
@@ -73,7 +73,7 @@ flowchart LR
 
 - 下载内容前须取得 ID 匹配、`public=true` 的有效响应。明确非公开或元数据 404 记 `inaccessible`，已有作品记 `gone` 并保留归档。无法确认公开性记 `failed/PUBLIC_STATUS_UNCONFIRMED`。项目文件 403 可刷新令牌一次，刷新后仍公开且文件仍返回 403 时记 `failed/PROJECT_FILE_FORBIDDEN`。
 - 携带项目令牌的原件请求仅发送到可信 HTTPS 项目主机。默认主机为 `projects.scratch.mit.edu`，离线联调可通过 `upstream.Endpoints.ProjectHost` 显式指定受信任的测试主机。
-- 先检查第 4 节的待补件记录。没有可复用的待补件源码，且遇到首采、水位为空或变化、已归档源码不可用时，获取原件并计算原始字节的 SHA-256。相同水位且源码可复用时，按已归档引用补当前缺件或按需补缩略图。完整且对象可复用时，只请求元数据。所有上游尝试共用限速入口并逐请求审计，重试遵循基线策略及 `Retry-After`，审计移除令牌。 [#4](https://github.com/goplus/rescratch/issues/4) · [#15](https://github.com/goplus/rescratch/pull/15/files)
+- 先检查第 4 节的待补件记录。没有可复用的待补件源码，且遇到首采、已发布源码观察为空或上游 `modified` 变化、已归档源码不可用时，获取原件并计算原始字节的 SHA-256。上游 `modified` 相同且源码可复用时，按已归档引用补当前缺件或按需补缩略图。完整且对象可复用时，只请求元数据。所有上游尝试共用限速入口并逐请求审计，重试遵循基线策略及 `Retry-After`，审计移除令牌。 [#4](https://github.com/goplus/rescratch/issues/4) · [#15](https://github.com/goplus/rescratch/pull/15/files)
 
 ### 项目结算状态
 
@@ -93,9 +93,9 @@ flowchart LR
 | `inaccessible` | 元数据 404 或匹配项目明确非公开。已有归档仍可读。 |
 | `failed` | 公开性不明、原件失败、未能确认素材缺失或所需缩略图未能归档等。保留具体原因。 |
 
-### 源码水位与素材校验
+### 已发布源码观察与素材校验
 
-采用 #15 的 `THUMBNAIL_UNAVAILABLE` 轮次口径，独立计算文件快照完整性。源码已核验且已写入业务映射时，即使本轮缺件或缩略图失败，也可推进对应的 `verified_modified_at`。源码失败、映射未提交或迟到观察早于当前有效源码观察时保留当前水位。
+采用 #15 的 `THUMBNAIL_UNAVAILABLE` 轮次口径，独立计算文件快照完整性。源码已核验且已成功发布时，即使本轮缺件或缩略图失败，也可更新 archive 已发布源码观察的 `modified`，供下轮复用。源码失败、发布未提交或迟到观察早于当前有效源码观察时，保留当前已发布源码观察。
 
 Scratch 3 造型或声音省略 `md5ext` 时，从 `assetId` 和 `dataFormat` 生成该值。素材必须在拼 URL 或使用文件名之前校验 `md5ext` 完整匹配 `^[a-f0-9]{32}[.][a-z0-9]{1,16}$`，并核验下载字节 MD5。非法引用提交 `failed/INVALID_ASSET_REFERENCE`。网络或 Kodo 故障按故障记，只有已核实的上游缺件才可登记 `partial`。源码已校验并存储，但素材因暂态故障无法确认时，按第 4 节保存可复用的源码引用。 [#10](https://github.com/goplus/rescratch/pull/10) · [#14](https://github.com/goplus/rescratch/issues/14#issuecomment-7189345362) · [#15](https://github.com/goplus/rescratch/pull/15/files) · [#16 §7](https://github.com/goplus/rescratch/issues/16)
 
@@ -105,7 +105,7 @@ Scratch 3 造型或声音省略 `md5ext` 时，从 `assetId` 和 `dataFormat` �
 
 ### 3.1 私有 Storage HTTP 路由
 
-以下路径相对于 `/internal/v1/repos/{repoId}`。服务间经 HTTPS 调用，使用 `Authorization: Bearer <service-token>`。Storage 校验调用方身份与仓库权限。JSON 使用 lower camelCase，错误响应沿用 #19 的 `code`、`message`、`requestId` 和可选 `details`。对象响应返回原字节，类型为 `application/octet-stream`。Kodo 地址和凭据由 Storage 管理。Web 在 Git Server 内按固定提交读取文件清单和字节。 [#19 §1–2](M1接口文档设计.md)
+以下路径相对于 `/internal/v1/repos/{repoId}`。服务间按显式配置的 HTTP/HTTPS 地址调用，不自动降级。回环默认 HTTP；跨机推荐 HTTPS，由网关或内部 CA 提供证书。使用明文 HTTP 时，部署方须保护内部链路，防止令牌和数据被窃听。使用 `Authorization: Bearer <service-token>`。Storage 校验调用方身份与仓库权限。JSON 使用 lower camelCase，错误响应沿用 #19 的 `code`、`message`、`requestId` 和可选 `details`。对象响应返回原字节，类型为 `application/octet-stream`。Kodo 地址和凭据由 Storage 管理。Web 在 Git Server 内按固定提交读取文件清单和字节。 [#19 §1–2](M1接口文档设计.md)
 
 | 方法与相对路径 | 请求 | 成功响应 |
 | --- | --- | --- |
@@ -228,7 +228,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 1. **准备文件。** 新任务从 Catalog 读取一次作品状态，在返回的仓库内核验或上传原件、素材及附件。已有待发布计划的任务直接恢复原计划。
 2. **保存计划。** Sync 按 `(run_id, project_id)` 保存完整发布请求和稳定的 `publicationId`。替换文件树时固定观察到的仓库头，复用文件树时固定对应的 `commitId`。计划包括脱敏观察、素材与缺件、对象引用和适用的文件清单。
 3. **统一发布。** Sync 向 Catalog 提交计划。Catalog 和 Storage 在 Git Server 内共用同一数据库事务，提交适用的快照和主线更新、作品记录、观察、历史及回执。任一步失败则全部回滚；已上传的对象可供重试。HTTP 超时后用原发布编号查询回执或原样重放。明确的 `REF_CONFLICT` 结束这份计划。
-4. **结算任务。** Sync 收到回执后，在自己的事务中写回归档结果、适用的源码水位和任务终态，并清除计划。本地结算失败时，恢复后复用原回执。请求带元数据或源码时，回执必须给出正整数观察编号。未收录的作品在请求不带元数据时只生成回执，`failed` 和 `inaccessible` 的观察编号均可为 `null`。请求含 `source` 时，Sync 核对版本、提交和缺件。请求不含 `source` 时，回执的 `versionId`、`commitId` 为 `null`，`missingAssets` 为空列表。因素材未确认而失败的任务仍在本地记录已确认的缺件，并保留待补源码。
+4. **结算任务。** Sync 收到回执后，在自己的事务中写回归档结果、任务终态和可选的待补件记录，并清除计划。本地结算失败时，恢复后复用原回执。请求带元数据或源码时，回执必须给出正整数观察编号。未收录的作品在请求不带元数据时只生成回执，`failed` 和 `inaccessible` 的观察编号均可为 `null`。请求含 `source` 时，Sync 核对版本、提交和缺件。请求不含 `source` 时，回执的 `versionId`、`commitId` 为 `null`，`missingAssets` 为空列表。因素材未确认而失败的任务仍在本地记录已确认的缺件，并保留待补源码。
 
 ### 失败分类与恢复
 
@@ -244,7 +244,7 @@ a734761defc65315d35d35c5a23a0f36396289c1b70e97debd7b812fe2dcea52
 
 ### 素材暂态失败
 
-原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中按项目写入 `pending_source_retries`。已有记录时，仅当本次 `observed_at` 严格晚于已有记录才原子替换。同一时间和更早的观察均保留已有记录。该表以 `project_id` 为主键，保存 `observed_at`、`modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本和 `verified_modified_at` 保持原值。
+原件已校验并存入 Storage，素材重试耗尽后仍无法确认上游缺件时，将项目结算为 `failed`，并在同一事务中按项目写入 `pending_source_retries`。已有记录时，仅当本次 `observed_at` 严格晚于已有记录才原子替换。同一时间和更早的观察均保留已有记录。该表以 `project_id` 为主键，保存 `observed_at`、`modified`、仓库 ID 和源码对象的 SHA-256 引用。Sync 用仓库 ID 和 SHA-256 通过 Storage HTTP API 读取对象。`project_id` 无指向 `projects` 的外键，首次采集失败也可保存。已发布版本保持原值。
 
 下一轮先重新确认公开性。若当前 `modified` 非空、与该记录一致且对象可用，复用原件并只请求缺少的素材。若 `modified` 变化、为空或对象不可用，则重新获取原件。Discover 发现待补件记录时将公开项目交给 Sync 处理。Sync 收到回执后，在采集任务结算事务内，仅当待补记录的 `project_id`、`repo_id`、`modified` 和 `source_sha256` 均与本次成功发布的源码匹配时删除。`modified` 使用 PostgreSQL `IS NOT DISTINCT FROM` 比较。该记录仅供 Sync 恢复，其引用的对象纳入保留范围。
 
@@ -276,9 +276,9 @@ Sync 在下载前从校验过格式的 `md5ext` 提取 MD5，通过 `POST /objec
 
 ### 数据库表调整
 
-| 现有十四张表 | 处理 |
+| 业务表 | 处理 |
 | --- | --- |
-| `collection_runs`、`collection_run_results`、`request_attempts`、`crawl_state` | 复用运行、逐项结果、请求审计和源码水位。 |
+| `collection_runs`、`collection_run_results`、`request_attempts` | 复用运行、逐项结果和请求审计。 |
 | `project_attribute_history`、`project_metric_history`、`raw_metadata_snapshots` | 复用，分别保存元数据与指标历史。 |
 | `projects`、`project_versions`、`observations`、`version_history` | 保留原业务身份。增加项目仓库映射、版本当前可用提交和观察对应固定提交。历史事件经触发观察定位归档。保留 `project_versions.project_blob_id` 和 `observations.project_blob_id` 的现有约束。 |
 | `blobs`、`assets`、`project_version_assets` | 保留 `assets.blob_id` 和素材引用、查找及缺件诊断。共享 `blobs` 物理索引并扩充素材 SHA-256。 |
@@ -311,8 +311,8 @@ Catalog 按 `(observedAt, observationId)` 升序重算源码切换，以同一�
 | --- | --- |
 | 正常 A → B → A | 复用 A 的对象和文件树，两份源码内容，三次提交，三次业务切换。最后一条用 `content_reverted`。 |
 | 同源码补件 | 新快照增加已校验文件，当前源码适用时推进 main。补齐非当前版本时保存固定提交并更新该版本可用映射。没有源码切换，旧观察及旧轮次缺件保留。 |
-| 仅指标变化，或 modified 变化但原件和素材集合一致 | 更新适用观察、属性、指标和水位，沿用原文件提交。指标仅在数值变化时新增历史。 |
-| 迟到源码观察 | 保存固定历史快照，按 `(observedAt, observationId)` 重算受影响的业务切换。仍构成切换的观察沿用 `historyId`，被归并的事件退出切换列表，按原 `historyId` 访问时返回 `404 HISTORY_NOT_FOUND`。对应源码仍可按 `versionId` 读取。排序早于当前成功源码观察时，保持当前版本、main 和水位。已有版本的可用提交仅在新清单保留此前已验证可用的所有文件时推进。业务 `~N` 遍历源码切换，按 UTC 日期查询返回当天全部切换。 |
+| 仅指标变化，或 modified 变化但原件和素材集合一致 | 更新适用观察、属性和指标，沿用原文件提交。指标仅在数值变化时新增历史。 |
+| 迟到源码观察 | 保存固定历史快照，按 `(observedAt, observationId)` 重算受影响的业务切换。仍构成切换的观察沿用 `historyId`，被归并的事件退出切换列表，按原 `historyId` 访问时返回 `404 HISTORY_NOT_FOUND`。对应源码仍可按 `versionId` 读取。排序早于当前成功源码观察时，保持当前版本、main 和已发布源码观察。已有版本的可用提交仅在新清单保留此前已验证可用的所有文件时推进。业务 `~N` 遍历源码切换，按 UTC 日期查询返回当天全部切换。 |
 | 内容对象丢失 | 文件读取报存储错误，按原摘要核验和修复。物理恢复同一字节允许复用原提交。 |
 
 ### Web 读取与导出
@@ -332,13 +332,13 @@ M1 验收 Storage 私有 HTTP 的对象读写、提交和固定快照读取。Gi
 | 通用文件树归档 | 用非 Scratch 的嵌套目录、文本及二进制文件提交两次，验证对象协商、替换、删除、CAS 冲突及按旧提交读原字节。通过私有 HTTP API 上传、提交和读取对象，通过 Web 的固定版本读取能力验证旧提交。首次上传返回 `201`，重复上传返回 `204`，首次提交返回 `201`。推进 `main` 后用返回的旧 `commitId` 列文件、读取原字节，缺少的路径返回 `404 FILE_NOT_FOUND`。 |
 | 批次交接 | 用不同完成顺序的 Worker 跑两个批次。容量不足时返回 `errQueueFull`，该次提交不入队任何任务。重复交接和重启不重复结算，执行并发受 Worker 数量约束。 |
 | 跨失败点恢复 | 分别在上传后、计划持久化后、Git Server 发布事务内、发布已提交但 Sync 尚未结算时中断。事务内失败要同时撤销快照和作品记录；提交后恢复要取回原回执，任务只结算一次。 |
-| 业务时间与版本 | 验证 A → B → A、相同原件但 modified 变化、仅指标变化、迟到观察、源码失败后同水位重试。依次入库 X、B、A，且观察顺序为 X、A、B。查询 A 与 B 之间的时点应得到 A，当前版本仍为 B。 |
+| 业务时间与版本 | 验证 A → B → A、相同原件但 modified 变化、仅指标变化、迟到观察、源码失败后同 modified 重试。依次入库 X、B、A，且观察顺序为 X、A、B。查询 A 与 B 之间的时点应得到 A，当前版本仍为 B。 |
 | 缺件及并发读取 | 部分缺件时默认 409。允许缺件可导出并有清单。补齐后持旧弱 ETag 得到 200 和新包，旧轮次仍显示缺件。并发发布时旧下载只读固定清单。模拟对象物理丢失和修复。 |
 | 素材跨项目复用 | 两个项目引用同一素材，第二个项目对该素材发出 0 次上游下载请求。模拟下载字节 MD5 不匹配，确认该对象无法登记为可用。仅私有来源命中且调用方无读权限时，返回 `missing`，目标仓库未建立引用。 |
 | 固定清单两轮 | 单机跑同一份 1,000 个 ID，两轮的四种终态分别合计 1,000。完整未变作品只发一次元数据请求。按 #4 统计取得率与完整导出率，离线重放使用原任务标识。 |
 | PG 暂态故障 | 在写终态的业务事务注入一次 PG 失败，恢复后在原 `runId` 完成结算。该任务只有一个终态，本轮正常收尾。 |
 | 发布回包丢失 | Git Server 提交后断开 HTTP 响应。用原 `publicationId` 重放完整请求，返回 `200` 和原回执，观察、历史和快照数量保持不变。 |
-| 同 modified 补件 | 用尚无 `projects` 行的作品首采，保存原件后模拟素材暂态失败。任务结算为 `failed`，已发布版本和水位保持原值。下一轮仍公开且 modified 相同、对象可用时，原件下载请求数为 0，补件后发布版本。 |
+| 同 modified 补件 | 用尚无 `projects` 行的作品首采，保存原件后模拟素材暂态失败。任务结算为 `failed`，已发布版本和源码观察保持原值。下一轮仍公开且 modified 相同、对象可用时，原件下载请求数为 0，补件后发布版本。 |
 | 同一时刻的源码切换 | 依次入库 A(t0)、A(t1)、B(t1)，再补录 t0 与 t1 之间的 C。重算后 A(t1) 新建历史事件，其 `historyId` 大于 B(t1) 的历史 ID。历史列表和 `~0` 仍以 B(t1) 为最新切换，`currentVersion` 为 B。 |
 | 旧版本与待补记录 | B 等待补件时，先补录观察时间更早的 A 并模拟素材暂态失败。A 结算为 `failed`，B 的待补记录保留。A 后续成功归档时仍保留 B 的记录。发布与该记录匹配的 B 后，记录在同一业务事务内删除。 |
 | 迟到观察归并历史 | 先入库 X，再入库 B 并记录 B 的 `historyId`。补录观察时间在两者之间、源码也为 B 的观察。原历史事件详情返回 `404 HISTORY_NOT_FOUND`，B 仍可按 `versionId` 读取。 |

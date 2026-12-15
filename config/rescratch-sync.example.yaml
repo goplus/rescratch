@@ -33,7 +33,7 @@ database:
 
 # archive 私有接口配置。
 archive:
-  # Sync 要求使用私有 HTTPS 地址；本地可由受信任的 TLS 网关转发。
+  # archive 私有地址支持 HTTP/HTTPS；跨机推荐 HTTPS，明文 HTTP 仅用于部署方保护的内部链路。
   url: https://localhost:8443
   # 保存 archive 发布方令牌的环境变量名称。
   publisher_token_env: RESCRATCH_STORAGE_TOKEN

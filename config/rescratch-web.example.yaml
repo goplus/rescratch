@@ -35,7 +35,7 @@ database:
 
 # archive 私有读取接口配置。
 archive:
-  # archive 服务地址；生产环境使用 HTTPS，本机回环地址可使用 HTTP。
+  # archive 服务地址支持 HTTP/HTTPS；跨机推荐 HTTPS，明文 HTTP 仅用于部署方保护的内部链路。
   url: http://127.0.0.1:8092
   # 保存 archive 只读令牌的环境变量名称。
   reader_token_env: RESCRATCH_READ_TOKEN

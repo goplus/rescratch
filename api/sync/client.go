@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,14 +14,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// ServiceURL accepts HTTPS endpoints and local HTTP behind the deployment TLS proxy.
+// ServiceURL accepts explicitly configured HTTP or HTTPS endpoints; deployment protects the transport.
 func ServiceURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("invalid private service URL")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())) {
-		return nil, errors.New("a private service requires HTTPS or loopback HTTP")
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return nil, errors.New("a private service requires HTTP or HTTPS")
 	}
 	return u, nil
 }

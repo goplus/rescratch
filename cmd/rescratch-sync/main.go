@@ -38,6 +38,7 @@ func run(ctx context.Context, args []string, listen func(string, string) (net.Li
 	if err != nil {
 		return err
 	}
+	server.WarnInsecureHTTP("archive", cfg.Archive.URL)
 	gate, err := collect.NewRateGate(cfg.Collection.RequestsPerSecond)
 	if err != nil {
 		return err
@@ -84,9 +85,6 @@ func run(ctx context.Context, args []string, listen func(string, string) (net.Li
  t.receipt_json, t.retry_after, t.phase_updated_at, t.last_failure_reason,t.stage_stats,t.retry_since
  FROM sync.collection_runs r JOIN sync.collection_run_results t USING(run_id) LIMIT 0`)
 	if err == nil {
-		_, err = db.ExecContext(check, `SELECT gate_wait_ms FROM sync.request_attempts LIMIT 0`)
-	}
-	if err == nil {
 		_, err = db.ExecContext(check, `SELECT submission_id, requested_by, client_request_id, status, run_id,
  attempt_count, started_at, updated_at, error_code, sent, prior_uncertain, deadline_at
  FROM sync.schedule_submissions LIMIT 0`)
@@ -99,6 +97,7 @@ func run(ctx context.Context, args []string, listen func(string, string) (net.Li
 	if err != nil {
 		return err
 	}
+	slog.Info("Sync listening", "listen", listener.Addr().String(), "archive_url", cfg.Archive.URL)
 	server := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second}
 	closed := make(chan error, 1)
 	go func() { closed <- server.Serve(listener) }()

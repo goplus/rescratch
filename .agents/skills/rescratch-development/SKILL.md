@@ -6,7 +6,7 @@ description: 开发或审查 rescratch 的 Go 模型、同步逻辑、HTTP 接�
 # rescratch 项目开发
 
 - 改归档或采集的持久化类型时，对照 [M1 模型设计](../../../docs/M1模型设计.md) 核对适配层 SQL 的列名、Scan 字段顺序、可空性和关联键。
-- 改同步逻辑时，源码水位、任务计数和素材补偿沿用 [架构讨论 #14](https://github.com/goplus/rescratch/issues/14) 中已确认的约定。
+- 改同步逻辑时，已发布版本的源码复用、任务计数和素材补偿沿用 [架构讨论 #14](https://github.com/goplus/rescratch/issues/14) 中已确认的约定。
 - 改 HTTP 接口时，对照 [M1 接口文档设计](../../../docs/M1接口文档设计.md) 检查请求、响应和错误码，并同步 [已实现 API 文档](../../../docs/api/README.md) 的入口、参数、示例与错误码；设计中未实现的路由不写入实现清单。
 - 改 `config/` 或 `compose.yaml` 时，按 [PostgreSQL 配置说明](../../../docs/开发说明.md#8-postgresql-yaml-配置) 核对默认值、配置示例和启动方式。
 
