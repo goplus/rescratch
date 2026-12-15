@@ -13,11 +13,8 @@
   border-radius: var(--radius-card);
   background: var(--surface);
   color: var(--text);
-  text-decoration: none;
   transition: border-color var(--transition), box-shadow var(--transition), transform var(--transition);
 }
-
-.gallery-card:hover { text-decoration: none; }
 
 @media (hover: hover) {
   .gallery-card:focus-within,
@@ -134,7 +131,8 @@
 .author-identity > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .author-identity .gallery-avatar { --avatar-size: var(--space-6); --avatar-border: 0px; }
 a.author-identity:hover { text-decoration: underline; }
-
+.gallery-card a,
+.gallery-card a:hover { text-decoration: none; }
 
 .gallery-card-tags {
   position: absolute;

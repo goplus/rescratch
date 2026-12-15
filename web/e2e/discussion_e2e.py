@@ -93,6 +93,11 @@ def verify(page, base):
     card = page.locator(".gallery-card").filter(has_text="First work")
     expect(card.get_by_role("link", name="@creator")).to_have_attribute("href", "/users/22")
     expect(card.locator(".gallery-avatar")).to_have_text("C")
+    for selector in (".gallery-cover-wrap", "h2 a", "a.author-identity"):
+        link = card.locator(selector)
+        expect(link).to_have_css("text-decoration-line", "none")
+        link.hover()
+        expect(link).to_have_css("text-decoration-line", "none")
     expect(page.locator("a a")).to_have_count(0)
     expect(page.get_by_text("@legacy", exact=True)).to_be_visible()
     expect(page.get_by_role("link", name="@legacy")).to_have_count(0)
