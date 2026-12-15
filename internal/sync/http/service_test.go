@@ -130,12 +130,16 @@ func TestReportsAndFixedReceipt(t *testing.T) {
 	if _, ok := p.Items[0]["receipt"]; ok {
 		t.Fatal(p.Items)
 	}
+	if _, ok := p.Items[0]["relatedCollection"]; ok {
+		t.Fatal(p.Items)
+	}
 	next := expect(t, h, "GET", summary+"/results?limit=1&marker="+p.Next, testReader, nil, 200)
 	if strings.Contains(string(next), "nextMarker") || !strings.Contains(string(next), `"projectId": 9`) && !strings.Contains(string(next), `"projectId":9`) {
 		t.Fatal(string(next))
 	}
 	expect(t, h, "GET", summary+"/results?status=failed&marker="+p.Next, testReader, nil, 400)
-	_, err := s.DB.Exec(`UPDATE sync.collection_run_results SET phase='publishing',status='failed',finished_at=now(),error_code='FAILED',receipt_json='{"historyId":null}' WHERE project_id=9`)
+	_, err := s.DB.Exec(`UPDATE sync.collection_run_results SET phase='publishing',status='failed',finished_at=now(),error_code='FAILED',
+ receipt_json='{"historyId":null}',related_collection='{"comments":{"complete":false,"failures":[{"stage":"publication","reason":"project_unconfirmed"}]}}' WHERE project_id=9`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +150,14 @@ func TestReportsAndFixedReceipt(t *testing.T) {
 	}
 	if !reflect.DeepEqual(p.Items[0]["receipt"], map[string]any{"historyId": nil}) || p.Items[0]["phase"] != "publishing" || p.Items[0]["errorCode"] != "FAILED" {
 		t.Fatal(p.Items)
+	}
+	var report api.ReportPage[api.CollectionRunItemResponse]
+	if err := json.Unmarshal(result, &report); err != nil || len(report.Items) != 1 || report.Items[0].RelatedCollection == nil {
+		t.Fatal(string(result), err)
+	}
+	comments := report.Items[0].RelatedCollection.Comments
+	if comments.Complete || len(comments.Failures) != 1 || comments.Failures[0].Reason != "project_unconfirmed" {
+		t.Fatal(comments)
 	}
 	if _, err = s.DB.Exec(`UPDATE sync.collection_runs SET control_events='[{"action":"pause","reason":"test"}]',pause_count=1`); err != nil {
 		t.Fatal(err)

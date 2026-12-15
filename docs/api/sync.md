@@ -115,3 +115,23 @@ Schedule 收到有效轮次回执时写入 `accepted`。Sync 的轮次接口明�
 | 409 | `REQUEST_MISMATCH`、`RUN_ACTIVE`、`SUBMISSION_ATTEMPT_MISMATCH` |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` |
 | 503 | `SYNC_UNAVAILABLE` |
+
+## 作者与讨论采集结果
+
+`GET /internal/v1/sync/runs/{runId}/results` 的每个作品可返回 `relatedCollection`。旧结果和无法确认公开的作品可省略该字段。Sync 核对归档回执后再采集讨论，附加请求使用同一个站点限速器。即使源码未变化，仍从第一页读取评论。作者资料和头像在同轮按用户 ID 合并请求。
+
+```json
+{
+  "relatedCollection": {
+    "author": {"userId": 22, "profile": "fetched", "avatar": "unavailable", "save": "saved"},
+    "comments": {
+      "roots": {"read": 1, "added": 1, "duplicate": 0, "skipped": 0},
+      "replies": {"read": 0, "added": 0, "duplicate": 0, "skipped": 0},
+      "complete": false,
+      "failures": [{"stage": "replies_fetch", "parentId": 501, "reason": "http_403"}]
+    }
+  }
+}
+```
+
+`complete` 只记录本轮评论和回复是否遍历完毕。分页失败保留已提交页，重跑遇到已存在记录计入 `duplicate`。附加采集失败不改变已确认的作品归档结果。按 `profile`、`avatar`、`comments`、`replies` 四类请求核对请求审计和耗时。报告不包含简介、评论正文或原始响应。

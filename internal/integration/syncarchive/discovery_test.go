@@ -59,7 +59,25 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	fixtureServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/meta/101", "/meta/102":
-			fmt.Fprintf(w, `{"id":%s,"public":true,"history":{"modified":"2026-01-02T00:00:00Z"}}`, path.Base(r.URL.Path))
+			fmt.Fprintf(w, `{"id":%s,"public":true,"author":{"id":22,"username":"creator"},"history":{"modified":"2026-01-02T00:00:00Z"}}`, path.Base(r.URL.Path))
+		case "/users/creator":
+			fmt.Fprint(w, `{"id":22,"profile":{"bio":"sample","images":{"90x90":"https://cdn2.scratch.mit.edu/get_image/user/22_90x90.png"}}}`)
+		case "/get_image/user/22_90x90.png":
+			_, _ = w.Write(thumb.Bytes())
+		case "/users/creator/projects/101/comments":
+			if r.URL.Query().Get("offset") == "0" {
+				fmt.Fprint(w, `[{"id":501,"author":{"id":21,"username":"reader"},"visibility":"visible","content":"question","datetime_created":"2026-01-02T01:00:00Z"}]`)
+			} else {
+				fmt.Fprint(w, `[]`)
+			}
+		case "/users/creator/projects/101/comments/501/replies":
+			if r.URL.Query().Get("offset") == "0" {
+				fmt.Fprint(w, `[{"id":502,"parent_id":501,"commentee_id":21,"author":{"id":22,"username":"creator"},"visibility":"visible","content":"answer","datetime_created":"2026-01-02T01:01:00Z"}]`)
+			} else {
+				fmt.Fprint(w, `[]`)
+			}
+		case "/users/creator/projects/102/comments":
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case "/meta/103":
 			http.NotFound(w, r)
 		case "/source/101":
@@ -136,6 +154,15 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 		if got := sharedDownloads.Load(); got != 1 {
 			t.Fatalf("after %s: fetched shared asset %d times, want 1", repo, got)
 		}
+	}
+	var complete, failed bool
+	err = db.QueryRowContext(ctx, `SELECT
+    EXISTS (SELECT 1 FROM mirror.comments c JOIN mirror.users u USING(user_id)
+        WHERE c.project_id=101 AND c.comment_id=502 AND c.parent_id=501 AND c.reply_to_user_id=21 AND u.bio='sample' AND u.avatar_blob_id IS NOT NULL)
+    AND EXISTS (SELECT 1 FROM sync.collection_run_results WHERE project_id=101 AND related_collection->'comments'->>'complete'='true'),
+    EXISTS (SELECT 1 FROM sync.collection_run_results WHERE project_id=102 AND status='complete' AND related_collection->'comments'->>'complete'='false')`).Scan(&complete, &failed)
+	if err != nil || !complete || !failed {
+		t.Fatalf("discussion saved=%t, failure isolated=%t: %v", complete, failed, err)
 	}
 	var references, blobs int
 	err = db.QueryRowContext(ctx, `SELECT count(*), count(DISTINCT blob_id)

@@ -15,8 +15,8 @@ func TestCheckReceiptRequiresThisPublication(t *testing.T) {
 	base := archiveapi.Receipt{ProjectID: 1, PublicationID: "key", RepoID: "scratch-1", Status: archiveapi.CollectionResultComplete,
 		VersionID: &version, CommitID: &commit, ObservationID: &observation}
 	settled := settlement{Source: version}
-	withSource := receiptRequestFields{Source: &struct{}{}, Metadata: &struct{}{}}
-	metadataOnly := receiptRequestFields{Metadata: &struct{}{}}
+	withSource := receiptRequestFields{Source: &struct{}{}, Metadata: &archiveapi.Metadata{}}
+	metadataOnly := receiptRequestFields{Metadata: &archiveapi.Metadata{}}
 	ptr := func(v string) *string { return &v }
 	errorObservation := archiveapi.Receipt{ProjectID: 1, PublicationID: "key", RepoID: "scratch-1",
 		Status: archiveapi.CollectionResultFailed, ObservationID: &observation}

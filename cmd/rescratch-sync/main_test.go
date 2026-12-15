@@ -124,7 +124,16 @@ func TestStartAndStop(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, migration := range []string{"021_request_gate_wait", "022_drop_request_gate_wait", "023_drop_crawl_state"} {
+	for _, migration := range []string{"021_request_gate_wait", "022_drop_request_gate_wait", "023_drop_crawl_state", "024_users_comments"} {
+		if migration == "024_users_comments" {
+			err := run(t.Context(), []string{"-config", path}, func(string, string) (net.Listener, error) {
+				t.Fatal("listening before the related collection report migration was applied")
+				return nil, nil
+			})
+			if err == nil || !strings.Contains(err.Error(), "Sync database schema") {
+				t.Fatalf("incomplete database: %v", err)
+			}
+		}
 		raw, err := os.ReadFile("../../migrations/" + migration + ".sql")
 		if err != nil {
 			t.Fatal(err)
