@@ -10,6 +10,7 @@ import { CollectionStatus } from "./collection/CollectionStatus";
 import { StatusLink } from "./collection/reportPresentation";
 import { ProjectDetail } from "./projects/ProjectDetail";
 import { ProjectList } from "./projects/ProjectList";
+import { UserProfile } from "./projects/UserProfile";
 import "./tokens.css";
 import "./styles.css";
 import "./detail.css";
@@ -34,6 +35,7 @@ function App() {
   const collectionRun = /^\/collection-status\/runs\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/.exec(path);
   const collectionStatus = /^\/collection-status\/?$/.test(path) || Boolean(collectionRun);
   const detail = /^\/projects\/(\d+)\/?$/.exec(path);
+  const userId = /^\/users\/([1-9]\d*)\/?$/.exec(path)?.[1];
   const history = /^\/projects\/(\d+)\/history\/?$/.exec(path);
   const event = /^\/projects\/(\d+)\/history\/(\d+)(?:\/info)?\/?$/.exec(path);
   const version = /^\/projects\/(\d+)\/versions\/([0-9a-f]{8,64})(?:\/info)?\/?$/.exec(path);
@@ -54,8 +56,9 @@ function App() {
   }, [path, search, hash]);
   useEffect(() => {
     document.title = collectionStatus ? "采集状态 · Scratch Mirror"
-      : projectId ? `作品 #${projectId} · Scratch Mirror` : "Scratch Mirror";
-  }, [collectionStatus, projectId]);
+      : projectId ? `作品 #${projectId} · Scratch Mirror`
+      : userId ? `用户 #${userId} · Scratch Mirror` : "Scratch Mirror";
+  }, [collectionStatus, projectId, userId]);
   return (
     <SidebarProvider defaultOpen={!document.cookie.split("; ").includes("sidebar_state=false")}>
       <a className="skip-link" href="#main-content">跳到主要内容</a>
@@ -79,12 +82,13 @@ function App() {
                     <BreadcrumbItem><BreadcrumbLink href={`/projects/${projectId}${window.location.search}`}>作品详情</BreadcrumbLink></BreadcrumbItem>
                     <BreadcrumbSeparator />
                   </>}
-                  <BreadcrumbItem><BreadcrumbPage>{event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
+                  <BreadcrumbItem><BreadcrumbPage>{event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : userId ? "用户主页" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
                 </BreadcrumbList>
               </Breadcrumb>
             </header>
             <main id="main-content" className="detail-content" tabIndex={-1}>
-            {projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> : <h1>找不到这个页面</h1>}
+            {projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> :
+              userId ? <UserProfile userId={userId} /> : <h1>找不到这个页面</h1>}
             </main>
           </>
         )}

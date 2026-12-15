@@ -13,6 +13,34 @@
 .batch-identity-copy { min-inline-size: 0; overflow-wrap: anywhere; }
 .batch-identity h1 { margin: 0; font-size: var(--text-section); font-weight: var(--weight-semibold); line-height: var(--leading-title); }
 .batch-identity p { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--leading-body); }
+.project-byline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+
+.project-comments,
+.user-profile > :is(header, section) {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+  padding: var(--space-4);
+  border: var(--line) solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  min-inline-size: 0;
+}
+
+.project-comments h2,
+.user-profile h2 { font-size: var(--text-card); font-weight: var(--weight-semibold); }
+.user-profile { display: grid; gap: var(--space-4); }
+.user-profile-heading { display: flex; align-items: center; gap: var(--space-3); overflow-wrap: anywhere; }
+.user-profile-heading h1 { font-size: var(--text-section); font-weight: var(--weight-semibold); }
+.user-profile .gallery-grid, .project-comments > .comment-list { inline-size: 100%; }
+.discussion-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.comment-list { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.comment-list > li { display: grid; justify-items: start; gap: var(--space-2); padding-block: var(--space-2); border-top: var(--line) solid var(--border); min-inline-size: 0; }
+.comment-byline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-inline-size: 0; }
+.comment-byline time, .comment-reply-target { color: var(--text-muted); font-size: var(--text-small); overflow-wrap: anywhere; }
+.comment-author-tag { padding-inline: var(--space-2); border-radius: var(--radius-tag); background: var(--surface-secondary); font-size: var(--text-small); }
+.comment-replies { justify-self: stretch; margin-inline-start: var(--space-4); padding-inline-start: var(--space-3); border-inline-start: var(--line) solid var(--border); }
 
 .batch-detail .thumb { flex: none; border-radius: var(--radius-control); }
 .batch-detail .thumb-fallback {

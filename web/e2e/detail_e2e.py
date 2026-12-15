@@ -65,6 +65,8 @@ def verify(page, base):
     def serve(route):
         url = urlsplit(route.request.url)
         path = url.path.removeprefix(PREFIX)
+        if path == "/comments":
+            return route.fulfill(json=dict(items=[], limit=20, collectedCommentCount=0))
         requests.append((path, url.query))
         if path == "":
             body = dict(projectId=100, title="Fixture", thumbnailPath=PREFIX + "/thumbnail", status="active",
@@ -147,7 +149,7 @@ def verify(page, base):
     before = len(requests)
     with page.expect_download() as download:
         export_button.click()
-    assert requests[before:] == [("/versions/" + A, ""), ("/versions/" + A + "/export", "")]
+    assert requests[before:] == [("/versions/" + A, "historyId=300"), ("/versions/" + A + "/export", "historyId=300")]
     check_download(download.value, A)
     # The earliest and latest snapshots both use A. Their missing-file lists differ.
     selector.click()
@@ -186,7 +188,7 @@ def verify(page, base):
     before = len(requests)
     page.locator(".batch-facts").get_by_role("button", name="重试").click()
     expect(page.get_by_text("1024 字节")).to_be_visible()
-    assert requests[before:] == [("/versions/" + B, "")]
+    assert requests[before:] == [("/versions/" + B, "historyId=200")]
     version_fault = True
     page.goto(base + "/projects/100/versions/" + B + "/info")
     expect(page.get_by_role("alert")).to_contain_text("请求失败")

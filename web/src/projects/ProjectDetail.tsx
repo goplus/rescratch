@@ -9,6 +9,8 @@ import { metrics, formatDate } from "./projectDisplay";
 import { useQuery } from "@tanstack/react-query";
 
 import { ArchiveImage } from "./ArchiveImage";
+import { AuthorIdentity } from "./GalleryMedia";
+import { ProjectComments } from "./ProjectComments";
 import { ProjectThumb } from "../ProjectThumb";
 import { ApiError, getHistory, getVersionAssets, getProject } from "./api";
 import { DataSource, RequestFailure, projectTitle, statusLabels } from "./presentation";
@@ -106,7 +108,6 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   const fileVersionId = sourceId ?? version?.versionId;
   const parent = project.remixParentId;
   const root = project.remixRootId;
-  const author = project.authorUsername?.trim();
 
   return (
     <article className="batch-detail">
@@ -117,7 +118,10 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
           </span>
           <div className="batch-identity-copy">
             <h1>{snapshot && project.title === undefined ? "当时未记录标题" : projectTitle(project.title)}</h1>
-            <p>{author ? `@${author}` : "作者未记录"} <span aria-hidden="true">·</span> #{project.projectId}</p>
+            <p className="project-byline">
+              <AuthorIdentity username={project.authorUsername} userId={project.authorId} avatarPath={project.authorAvatarPath} />
+              <span aria-hidden="true">·</span> #{project.projectId}
+            </p>
             {snapshot && !project.thumbnailPath && <small>{useCurrentCover ? "当前作品封面（当时未记录）" : "当时未记录封面"}</small>}
             {versionId && <p>作品信息来自当前归档。选择采集记录可查看当时的作品信息。</p>}
             {(parent || root) && <p>{parent && parent !== root ? <>改编自作品 <SourceId id={parent} />{root && <> · 原作 <SourceId id={root} /></>}</> : <>改编自原作 <SourceId id={(root ?? parent)!} /></>}</p>}
@@ -210,6 +214,8 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
           </Card>
         </aside>
       </div>}
+      {!files && !historyId && !versionId && project.status === "active" &&
+        <ProjectComments key={projectId} projectId={projectId} />}
     </article>
   );
 }
