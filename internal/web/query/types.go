@@ -13,6 +13,7 @@ var ErrProjectNotFound = errors.New("project not found")
 
 // ProjectFilter 是已验证且去掉传输游标的查询条件。
 type ProjectFilter struct {
+	AuthorID      int64
 	Query         string
 	Status        string
 	Source        string

@@ -7,13 +7,14 @@
 | 模块 | 文档 | 当前范围 |
 | --- | --- | --- |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
+| Web Server | [作者与评论](web/discussion.md) | 用户资料、头像、作品评论和回复分页 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 通过 archive 读取原始项目文件、素材、当前与历史缩略图 |
 | Web Server | [单版本导出](web/export.md) | 固定清单 ZIP、缺件说明与弱 ETag |
 | Web Server | [采集状态与运行管理](web/collection-runs.md) | 公开查询采集状态、跨轮次结果、最近收录和调度提交，Bearer 管理接口提供内部请求标识及请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Sync | [私有任务接口](sync.md) | 接收调度端提交的作品 ID，查询任务进度、发布回执、请求统计和[采集阶段耗时](sync.md#采集阶段耗时) |
-| Archive | [私有归档接口](archive.md) | 对象上传、快照提交与读取、作品状态、成果发布和回执 |
+| Archive | [私有归档接口](archive.md) | 对象上传、快照提交与读取、作品状态、成果发布、作者与评论写入和回执 |
 
 调度端通过 [Sync](sync.md) 提交作品 ID。Sync 向 [archive](archive.md) 上传对象并发布作品。Web 用只读账号查询作品，向 archive 请求文件，向 Sync 查询采集报告。第三方可按[接入指南](archive-integration.md)从建仓一直执行到读回执。独立内容域见[开发说明](../开发说明.md#11-web-server-第三阶段)。
 

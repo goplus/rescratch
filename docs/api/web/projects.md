@@ -11,6 +11,8 @@
 | `projectId` | integer(int64) | 是 | Scratch 项目 ID |
 | `title` | string | 否 | 当前标题；未知省略，已知空字符串保留 |
 | `authorUsername` | string | 否 | 最近确认的作者名 |
+| `authorId` | integer(int64) | 否 | 可访问的本地作者主页对应的用户 ID |
+| `authorAvatarPath` | string | 否 | 本地头像路径，见[用户与评论](discussion.md) |
 | `status` | string | 是 | `active` / `gone` / `error`，最近上游检查状态 |
 | `currentVersion` | object | 否 | [ProjectVersionResponse](#projectversionresponse)，未存源码时省略 |
 | `versionCount` | integer(int64) | 是 | 不同源码内容版本数；A→B→A 为 2，不是事件数 |
@@ -31,6 +33,8 @@ active 只表示上游元数据可访问，不表示源码/素材完整；gone �
 | `description` | string | 否 | 作品介绍 |
 | `instructions` | string | 否 | 操作说明 |
 | `authorUsername` | string | 否 | 最近确认的作者名 |
+| `authorId` | integer(int64) | 否 | 与列表字段含义相同 |
+| `authorAvatarPath` | string | 否 | 与列表字段含义相同 |
 | `remixParentId` | integer(int64) | 否 | 直接改编来源，允许本地未收录 |
 | `remixRootId` | integer(int64) | 否 | 改编根作品，允许本地未收录 |
 | `createdAt` | string(date-time) | 否 | 上游创建时间 |
@@ -63,7 +67,7 @@ active 只表示上游元数据可访问，不表示源码/素材完整；gone �
 | `loves` | integer(int64) | 否 | 喜欢数 |
 | `favorites` | integer(int64) | 否 | 收藏数 |
 | `remixes` | integer(int64) | 否 | 改编数 |
-| `comments` | integer(int64) | 否 | 评论计数，未采到则省略 |
+| `comments` | integer(int64) | 否 | 上游评论计数，未采到则省略。本地收录数量见[评论列表](discussion.md#一级评论) |
 
 未知指标省略，真实 0 返回 0。可空字符串同样区分未知和已知空字符串。
 
@@ -81,6 +85,7 @@ GET /api/v1/projects
 | --- | --- | --- | --- | --- |
 | `q` | string | 否 | 去首尾空白后最多 512 个 UTF-8 字节 | 标题不区分大小写的字面子串；同时匹配十进制 ID 完整文本。空值等同省略，% 和 _ 不是通配符 |
 | `status` | string | 否 | active / gone / error | 与 q 同时过滤，空值等同省略；partial 不是上游状态，不接受 |
+| `authorId` | integer(int64) | 否 | 正整数 | 按作品记录中的作者 ID 过滤，与其他参数同时生效。作者主页使用 `authorId=22&status=active`，包含仅有元数据的作品 |
 | `source` | string | 否 | complete / partial / unarchived | 当前源码完整、缺件或尚未归档 |
 | `sort` | string | 否 | 默认 id，可选 observed | ID 升序或最近观察降序 |
 | `limit` | integer | 否 | 默认 50，1～200 | 显式空值、符号或小数无效，不静默截断 |
@@ -89,8 +94,8 @@ GET /api/v1/projects
 没有请求正文。不接受未知参数、重复键或无效 URL 查询编码。
 
 - 只查询本地已收录元数据，不触发 Scratch 搜索；首次即 404、未建项目的样本不在列表中。
-- 默认按 projectId 升序。按最近观察排序时，时间相同的作品按 ID 升序，未知时间排在末尾。新游标绑定 q、status、source 和 sort，翻页保持这些条件一致，可调整合法的 limit。
-- 兼容仅绑定 q/status 的旧 ID 游标。新增源码筛选时从原 ID 之后继续，改用观察排序时从该排序首页开始。
+- 默认按 projectId 升序。按最近观察排序时，时间相同的作品按 ID 升序，未知时间排在末尾。游标绑定 `q`、`status`、`source`、`sort` 和 `authorId` 中生效的条件，翻页可调整合法的 `limit`。
+- 省略 `authorId` 时兼容旧游标。仅绑定 `q` 和 `status` 的旧游标在新增源码筛选时从原 ID 之后继续，改用观察排序时从该排序首页开始。
 - 末页省略 nextMarker。分页不是固定时间点快照，并发新增低 ID 或改变过滤字段后需要从首页刷新。
 
 成功 `200`：
@@ -145,7 +150,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects?q=game&status=active&limit=1'
 
 | HTTP | code | 条件 |
 | --- | --- | --- |
-| 400 | `INVALID_ARGUMENT` | 未知/重复参数、无效查询编码、q 非 UTF-8/超长、非法 status/limit |
+| 400 | `INVALID_ARGUMENT` | 未知或重复参数、无效查询编码、q 非 UTF-8 或超长、非法 `status`、`source`、`sort`、`authorId` 或 `limit` |
 | 400 | `INVALID_MARKER` | 游标超长、解码/内部值无效或过滤条件不一致 |
 | 405 | `METHOD_NOT_ALLOWED` | GET 之外的方法 |
 | 500 | `INTERNAL_ERROR` | 查询或解码发生未归类错误，响应不含原始错误信息 |
@@ -164,6 +169,8 @@ GET /api/v1/projects/{projectId}
 | `projectId` | integer(int64) | 是 | 十进制数字，1～9223372036854775807，不接受符号或小数 |
 
 不支持查询参数，没有请求正文。成功 `200 ProjectResponse`，没有源码或指标快照时省略对应字段。
+
+历史记录仍可包含 `authorUsername`。只有可访问的本地用户资料才生成 `authorId`，客户端据此提供主页链接。作品处于 `gone` 或 `error` 时隐藏评论入口。
 
 请求示例：
 

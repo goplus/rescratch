@@ -89,6 +89,7 @@ func (s *FixtureReader) ListProjects(ctx context.Context, filter ProjectFilter) 
 			after = cmp > 0 || (cmp == 0 && after)
 		}
 		if !after || (filter.Source != "" && source != filter.Source) || (filter.Status != "" && p.Status != filter.Status) ||
+			(filter.AuthorID != 0 && (p.AuthorID == nil || *p.AuthorID != filter.AuthorID)) ||
 			(filter.Query != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(filter.Query)) && strconv.FormatInt(p.ProjectID, 10) != filter.Query) {
 			continue
 		}
@@ -122,13 +123,15 @@ func observedOrder(a, b *time.Time) int {
 
 func listItem(project api.ProjectResponse, count int64) api.ProjectListItemResponse {
 	return api.ProjectListItemResponse{
-		ProjectID:      project.ProjectID,
-		Title:          project.Title,
-		AuthorUsername: project.AuthorUsername,
-		Status:         project.Status,
-		ThumbnailPath:  project.ThumbnailPath,
-		CurrentVersion: project.CurrentVersion,
-		VersionCount:   count,
-		LastObservedAt: project.LastObservedAt,
+		ProjectID:        project.ProjectID,
+		Title:            project.Title,
+		AuthorUsername:   project.AuthorUsername,
+		AuthorID:         project.AuthorID,
+		AuthorAvatarPath: project.AuthorAvatarPath,
+		Status:           project.Status,
+		ThumbnailPath:    project.ThumbnailPath,
+		CurrentVersion:   project.CurrentVersion,
+		VersionCount:     count,
+		LastObservedAt:   project.LastObservedAt,
 	}
 }
