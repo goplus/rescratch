@@ -256,7 +256,7 @@ func (cfg Config) Validate() error {
 	}
 	archiveURL, err := syncapi.ServiceURL(cfg.Web.ArchiveURL)
 	if err != nil || archiveURL.ForceQuery {
-		return errors.New("web.archive_url requires an absolute HTTPS URL or loopback HTTP URL")
+		return errors.New("web.archive_url requires an absolute HTTP or HTTPS URL")
 	}
 	archivePort := archiveURL.Port()
 	if archivePort == "" {

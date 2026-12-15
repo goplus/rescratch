@@ -335,6 +335,30 @@ func TestIndependentContentHandler(t *testing.T) {
 	}
 }
 
+func TestThumbnailAttachments(t *testing.T) {
+	for _, data := range [][]byte{
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>`),
+		[]byte("BM\x00\x00\x00\x00"),
+	} {
+		for _, preview := range []bool{false, true} {
+			reader, blobs := historyFixture(t)
+			reader.thumbnailRef = FileReference{RepoID: "scratch-100", SHA256: testDigest(data), ByteSize: int64(len(data)), VerificationStatus: "verified"}
+			blobs.data[reader.thumbnailRef.SHA256] = data
+			h, err := newHandler(testPorts(reader, blobs), false, preview)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/projects/100/thumbnail", nil))
+			if w.Code != 200 || w.Header().Get("Content-Type") != "application/octet-stream" ||
+				!strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") ||
+				w.Header().Get("X-Content-Type-Options") != "nosniff" || !bytes.Equal(w.Body.Bytes(), data) {
+				t.Fatalf("thumbnail preview=%v: %d %v", preview, w.Code, w.Header())
+			}
+		}
+	}
+}
+
 func TestArchiveUsesPinnedObjectAndAbortsTruncation(t *testing.T) {
 	reader, blobs := historyFixture(t)
 	data := bytes.Repeat([]byte("x"), 1024)

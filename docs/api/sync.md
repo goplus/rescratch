@@ -10,7 +10,7 @@
 go run ./cmd/rescratch-sync -listen 127.0.0.1:8091 -git-url https://git.example.net
 ```
 
-上例的 `-git-url` 使用部署处 Git Server 的私有 HTTPS 地址。Sync 监听回环 HTTP，远程部署由网关提供 TLS。离线联调可用 `-scratch-fixture-url` 指向受信的本机 HTTPS 测试源。
+上例的 `-git-url` 使用部署处 Git Server 的私有地址，支持显式配置 HTTP/HTTPS。Sync 默认监听回环 HTTP；跨机推荐由网关或内部 CA 提供 HTTPS，明文 HTTP 须经部署方保护的内部链路传输 Bearer 令牌，不自动降级。离线联调可用 `-scratch-fixture-url` 指向受信的本机 HTTPS 测试源。
 
 采集按三段流水线调度，各段并发由启动参数决定：
 

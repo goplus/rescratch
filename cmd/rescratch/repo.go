@@ -16,6 +16,7 @@ import (
 
 	"github.com/gofrs/flock"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/server"
 	"github.com/spf13/pflag"
 )
 
@@ -86,11 +87,12 @@ func runRepository(ctx context.Context, args []string, out io.Writer) error {
 	if flags.NArg() != want {
 		return invalid("参数数量不正确，请运行 rescratch --help")
 	}
+	server.WarnInsecureHTTP("archive", *address)
 	token := os.Getenv("RESCRATCH_STORAGE_TOKEN")
 	if reader := os.Getenv("RESCRATCH_READ_TOKEN"); reader != "" && command != "repo create" && command != "push" {
 		token = reader
 	}
-	client := archiveapi.RepositoryClient{AllowLoopbackHTTP: true, BaseURL: *address, Token: token, Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
+	client := archiveapi.RepositoryClient{BaseURL: *address, Token: token, Client: http.DefaultClient, MaxObjectBytes: 1 << 30}
 	if command == "repo create" {
 		return client.EnsureRepo(ctx, flags.Arg(0))
 	}

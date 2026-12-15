@@ -178,20 +178,20 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 		t.Fatal("first run settled a round that still has an unfinished task")
 	}
 	var status string
-	var plan, hasReceipt, watermark bool
+	var plan, hasReceipt, hasVersion bool
 	readProgress := func() {
 		t.Helper()
 		err := db.QueryRowContext(t.Context(), `SELECT status,receipt_json IS NOT NULL,
 			EXISTS(SELECT 1 FROM sync.sync_commit_plans WHERE run_id=r.run_id AND project_id=r.project_id),
-			EXISTS(SELECT 1 FROM sync.crawl_state WHERE project_id=r.project_id)
-			FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &hasReceipt, &plan, &watermark)
+			(version_id IS NOT NULL AND commit_id IS NOT NULL)
+			FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &hasReceipt, &plan, &hasVersion)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	readProgress()
-	if status != "pending" || !plan || hasReceipt || watermark {
-		t.Fatalf("before retry: status=%s plan=%v receipt=%v watermark=%v", status, plan, hasReceipt, watermark)
+	if status != "pending" || !plan || hasReceipt || hasVersion {
+		t.Fatalf("before retry: status=%s plan=%v receipt=%v hasVersion=%v", status, plan, hasReceipt, hasVersion)
 	}
 	if _, err := db.Exec("UPDATE sync.collection_run_results SET retry_after=now()+interval '1 hour' WHERE run_id=$1", run); err != nil {
 		t.Fatal(err)
@@ -210,8 +210,8 @@ func TestWorkerWithInjectedServicesReplaysLostReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	readProgress()
-	if status != "complete" || plan || !hasReceipt || !watermark || remote.stateCalls != 1 || calls != 2 {
-		t.Fatalf("after retry: status=%s plan=%v receipt=%v watermark=%v state calls=%d publish calls=%d", status, plan, hasReceipt, watermark, remote.stateCalls, calls)
+	if status != "complete" || plan || !hasReceipt || !hasVersion || remote.stateCalls != 1 || calls != 2 {
+		t.Fatalf("after retry: status=%s plan=%v receipt=%v hasVersion=%v state calls=%d publish calls=%d", status, plan, hasReceipt, hasVersion, remote.stateCalls, calls)
 	}
 	after := readStages(t, db, run, workerProject)
 	testSample(t, after, "waitRetry", 1, 5000, 5000)
@@ -302,11 +302,11 @@ func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 				t.Fatal(err)
 			}
 			var status, code string
-			var plan, hasReceipt, watermark bool
+			var plan, hasReceipt, hasVersion bool
 			err := db.QueryRowContext(t.Context(), `SELECT status,error_code,receipt_json IS NOT NULL,
 				EXISTS(SELECT 1 FROM sync.sync_commit_plans WHERE run_id=r.run_id AND project_id=r.project_id),
-				EXISTS(SELECT 1 FROM sync.crawl_state WHERE project_id=r.project_id)
-				FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &code, &hasReceipt, &plan, &watermark)
+				(version_id IS NOT NULL AND commit_id IS NOT NULL)
+				FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &code, &hasReceipt, &plan, &hasVersion)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,8 +314,8 @@ func TestWorkerWithInjectedServicesSettlesRejections(t *testing.T) {
 			if tc.atState {
 				wantCalls = 0
 			}
-			if status != "failed" || code != tc.err.Code || plan != !tc.atState || hasReceipt || watermark || calls != wantCalls {
-				t.Fatalf("status=%s code=%s plan=%v receipt=%v watermark=%v publish calls=%d", status, code, plan, hasReceipt, watermark, calls)
+			if status != "failed" || code != tc.err.Code || plan != !tc.atState || hasReceipt || hasVersion || calls != wantCalls {
+				t.Fatalf("status=%s code=%s plan=%v receipt=%v hasVersion=%v publish calls=%d", status, code, plan, hasReceipt, hasVersion, calls)
 			}
 		})
 	}
@@ -374,10 +374,10 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 					t.Fatalf("attempt %d: %v", attempt, err)
 				}
 				var status, code string
-				var receipt, watermark bool
+				var receipt, hasVersion bool
 				err = db.QueryRow(`SELECT status,coalesce(error_code,''),receipt_json IS NOT NULL,
- EXISTS(SELECT 1 FROM sync.crawl_state WHERE project_id=$2)
- FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &code, &receipt, &watermark)
+ (version_id IS NOT NULL AND commit_id IS NOT NULL)
+ FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, run, workerProject).Scan(&status, &code, &receipt, &hasVersion)
 				wantStatus, wantCode := "pending", ""
 				if attempt == last {
 					if tc.recovers {
@@ -387,8 +387,8 @@ func TestWorkerRetriesCatalogAuthentication(t *testing.T) {
 					}
 				}
 				settled := attempt == last && tc.recovers
-				if err != nil || status != wantStatus || code != wantCode || receipt != settled || watermark != settled {
-					t.Fatalf("attempt %d: status=%s code=%s receipt=%v watermark=%v (%v)", attempt, status, code, receipt, watermark, err)
+				if err != nil || status != wantStatus || code != wantCode || receipt != settled || hasVersion != settled {
+					t.Fatalf("attempt %d: status=%s code=%s receipt=%v hasVersion=%v (%v)", attempt, status, code, receipt, hasVersion, err)
 				}
 			}
 			if tc.atState && calls != 0 || !tc.atState && calls != last {

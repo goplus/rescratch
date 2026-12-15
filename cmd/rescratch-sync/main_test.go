@@ -33,7 +33,9 @@ func TestStartupValidation(t *testing.T) {
 		key, value, want string
 	}{
 		{"public bind", []string{"-listen", "0.0.0.0:8091"}, "", "", "loopback"},
-		{"plain HTTP Git", []string{"-git-url", "http://localhost:8080"}, "", "", "HTTPS"},
+		{"plain HTTP Git", []string{"-git-url", "http://localhost:8080"}, "", "", schemaError},
+		{"private HTTP Git", []string{"-git-url", "http://10.0.0.10:8092"}, "", "", schemaError},
+		{"unsupported Git protocol", []string{"-git-url", "ftp://localhost"}, "", "", "HTTP or HTTPS"},
 		{"workers", []string{"-workers", "65"}, "", "", "worker count"},
 		{"metadata workers", []string{"-metadata-workers", "0"}, "", "", "metadata or asset worker count"},
 		{"asset workers", []string{"-asset-workers", "65"}, "", "", "metadata or asset worker count"},
@@ -90,7 +92,7 @@ func TestStartAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range []string{"010_task_retry_after", "011_task_phase_updated_at", "012_task_failure_reason",
-		"013_worker_count_previous", "014_stage_stats", "020_schedule_submissions", "021_request_gate_wait"} {
+		"013_worker_count_previous", "014_stage_stats", "020_schedule_submissions"} {
 		t.Run("missing "+migration, func(t *testing.T) {
 			listen := func(string, string) (net.Listener, error) {
 				t.Fatal("listening before all task migrations were applied")
@@ -109,6 +111,15 @@ func TestStartAndStop(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, migration := range []string{"021_request_gate_wait", "022_drop_request_gate_wait", "023_drop_crawl_state"} {
+		raw, err := os.ReadFile("../../migrations/" + migration + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
 	address := make(chan string, 1)
@@ -124,7 +135,7 @@ func TestStartAndStop(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		flags := flag.NewFlagSet("sync", flag.ContinueOnError)
-		runErr = run(ctx, flags, []string{"-git-url", "https://localhost", "-scratch-fixture-url", "https://localhost", "-listen", "127.0.0.1:0"}, listen)
+		runErr = run(ctx, flags, []string{"-git-url", "http://10.0.0.10:8092", "-scratch-fixture-url", "https://localhost", "-listen", "127.0.0.1:0"}, listen)
 	}()
 	defer func() {
 		stop()

@@ -151,6 +151,44 @@ func TestCommandSchedulesRange(t *testing.T) {
 	}
 }
 
+func TestCommandWarnsInsecureHTTP(t *testing.T) {
+	if mode := os.Getenv("RESCRATCH_TEST_SCHEDULE_MAIN"); mode != "" {
+		flag.CommandLine = flag.NewFlagSet("rescratch-schedule", flag.ExitOnError)
+		os.Args = []string{"rescratch-schedule", "-sync-url", "http://sync.example:8091"}
+		if mode == "range" {
+			os.Args = append(os.Args, "-start-id", "100")
+		}
+		main()
+		return
+	}
+	for _, tc := range []struct {
+		mode    string
+		wantErr string
+	}{
+		{"fixed list", "-request-id is required"},
+		{"range", "start-id and end-id must be provided together"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCommandWarnsInsecureHTTP$")
+			cmd.Env = append(os.Environ(), "RESCRATCH_TEST_SCHEDULE_MAIN="+tc.mode)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err := cmd.Run()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(stderr.String(), tc.wantErr) {
+				t.Fatalf("Schedule validation: %v\nstdout: %s\nstderr: %s", err, &stdout, &stderr)
+			}
+			got := stderr.String()
+			if strings.Count(got, "private endpoint uses plain HTTP") != 1 ||
+				!strings.Contains(got, "service=sync") || !strings.Contains(got, "http://sync.example:8091") {
+				t.Fatalf("want one Sync HTTP warning before validation\nstdout: %s\nstderr: %s", &stdout, &stderr)
+			}
+		})
+	}
+}
+
 func TestAnyFlagSetDetectsExplicitDefault(t *testing.T) {
 	flags := flag.NewFlagSet("test", flag.ContinueOnError)
 	ids := flags.String("ids", defaultIDs, "")

@@ -539,13 +539,7 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		id := strconv.FormatInt(key.Project, 10)
 		thumbCtx, endThumb := measure(ctx, "downloading")
 		out, err := c.Scratch.Get(upstream.WithMeasure(thumbCtx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
-			strings.TrimRight(c.Scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", func(data []byte) upstream.Verdict {
-				// 上游按内容而不是扩展名返回，PNG 与 WebP 都要接受。
-				if _, err := scratch.CheckThumbnail(data); err != nil {
-					return upstream.VerdictInvalidFormat
-				}
-				return ""
-			})
+			strings.TrimRight(c.Scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", thumbnailVerdict)
 		endThumb()
 		if err != nil {
 			return err
@@ -571,6 +565,14 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		r.Status = archiveapi.CollectionResultPartial
 	}
 	return nil
+}
+
+func thumbnailVerdict(data []byte) upstream.Verdict {
+	_, err := scratch.CheckThumbnail(data)
+	if err == nil || errors.Is(err, scratch.ErrUnsupportedThumbnail) {
+		return upstream.VerdictOK
+	}
+	return upstream.VerdictInvalidFormat
 }
 
 func (c Collector) source(ctx context.Context, key upstream.RequestKey, metadata *upstream.CheckedScratchMetadata, state ProjectState, r *Result) ([]byte, File, []string, error) {

@@ -12,12 +12,12 @@ import (
 )
 
 func TestServiceURL(t *testing.T) {
-	for _, raw := range []string{"https://git.internal", "http://127.0.0.1:8091/", "http://[::1]:8091"} {
+	for _, raw := range []string{"https://git.internal", "http://git.internal", "http://10.0.0.10:8091", "http://127.0.0.1:8091/", "http://[::1]:8091"} {
 		if _, err := ServiceURL(raw); err != nil {
 			t.Errorf("%s: %v", raw, err)
 		}
 	}
-	for _, raw := range []string{"http://git.internal", "https://u:p@git.internal", "https://git.internal/subpath", "https://git.internal/?q=1", "https://git.internal/#frag"} {
+	for _, raw := range []string{"ftp://git.internal", "http://u:p@git.internal", "https://u:p@git.internal", "https://git.internal/subpath", "https://git.internal/?q=1", "https://git.internal/#frag"} {
 		if _, err := ServiceURL(raw); err == nil {
 			t.Errorf("accepted %s", raw)
 		}
@@ -103,7 +103,7 @@ func TestGetRunRejectsInvalidResponses(t *testing.T) {
 	if _, err := GetRun(t.Context(), nil, "http://127.0.0.1:1", "", id); err == nil || !strings.Contains(err.Error(), "missing scheduler") {
 		t.Fatalf("missing client error = %v", err)
 	}
-	if _, err := GetRun(t.Context(), http.DefaultClient, "http://remote.invalid", "scheduler", id); err == nil || !strings.Contains(err.Error(), "private service") {
+	if _, err := GetRun(t.Context(), http.DefaultClient, "ftp://remote.invalid", "scheduler", id); err == nil || !strings.Contains(err.Error(), "private service") {
 		t.Fatalf("invalid service URL error = %v", err)
 	}
 }

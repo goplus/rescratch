@@ -160,7 +160,7 @@ func (s *Service) validateAttachments(ctx context.Context, p archive.ProjectPubl
 			return ErrHashMismatch
 		}
 		if i == 0 {
-			if _, err = scratch.CheckThumbnail(data); err != nil {
+			if _, err = scratch.CheckThumbnail(data); err != nil && !errors.Is(err, scratch.ErrUnsupportedThumbnail) {
 				return ErrInvalidArgument
 			}
 		} else {

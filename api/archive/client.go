@@ -21,8 +21,6 @@ type RepositoryClient struct {
 	BaseURL        string
 	Token          string
 	MaxObjectBytes int64
-	// AllowLoopbackHTTP enables direct access to a same-host archive listener.
-	AllowLoopbackHTTP bool
 }
 
 var repositoryID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -95,8 +93,8 @@ func (a RepositoryClient) send(ctx context.Context, method, path, contentType, m
 	if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return nil, errors.New("invalid Storage base URL")
 	}
-	if base.Scheme != "https" && !(a.AllowLoopbackHTTP && base.Scheme == "http" && (strings.EqualFold(base.Hostname(), "localhost") || net.ParseIP(base.Hostname()).IsLoopback())) {
-		return nil, errors.New("Storage requires HTTPS")
+	if base.Scheme != "https" && base.Scheme != "http" {
+		return nil, errors.New("Storage requires HTTP or HTTPS")
 	}
 	endpoint := strings.TrimRight(base.String(), "/") + path
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)

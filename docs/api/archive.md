@@ -4,7 +4,7 @@
 
 archive 使用 `rescratch_git` 连接 PostgreSQL，默认监听 `127.0.0.1:8092`。先完成[数据库迁移和授权](../采集与归档数据库迁移.md)。第三方发布作品的完整示例见[对外接入指南](archive-integration.md)。
 
-回环入口使用 HTTP，下例只启动归档接口。公网反向代理须排除 `/internal/`。跨机器的服务间调用须经仅向调用方开放的私有 HTTPS 入口转发。
+回环入口使用 HTTP，下例只启动归档接口。公网反向代理须排除 `/internal/`。客户端接受显式配置的 HTTP/HTTPS 地址，不自动降级。跨机器推荐由网关或内部 CA 提供 HTTPS；选择明文 HTTP 时，部署方须通过受控网络或加密隧道保护链路，防止 Bearer 令牌和数据被窃听。私有入口仅向调用方开放。
 
 复制 [YAML 示例](../../config/rescratch.example.yaml) 为 `config/archive.local.yaml`，设置 `database.user: rescratch_git`、`blob.driver: local` 和与数据库配套的 `blob.dir`。需要操作普通仓库或导入作品时，把允许的仓库 ID 写入 `archive.repositories` 数组。
 
@@ -74,7 +74,7 @@ JSON 请求使用 `Content-Type: application/json`。首次创建空快照时，
 
 ## 在终端操作普通仓库
 
-CLI 默认连接 `http://127.0.0.1:8092`。可通过 `--git-url` 或 `RESCRATCH_GIT_URL` 指定私有 HTTPS 地址。配置了 `RESCRATCH_READ_TOKEN` 时，读取命令优先使用它。建仓和推送使用 `RESCRATCH_STORAGE_TOKEN`。
+CLI 默认连接 `http://127.0.0.1:8092`。可通过 `--git-url` 或 `RESCRATCH_GIT_URL` 指定私有 HTTP/HTTPS 地址。配置了 `RESCRATCH_READ_TOKEN` 时，读取命令优先使用它。建仓和推送使用 `RESCRATCH_STORAGE_TOKEN`。
 
 运行 `go install ./cmd/rescratch` 安装命令，并在环境中设置 `RESCRATCH_STORAGE_TOKEN`。以下示例假定 `demo` 已加入服务的仓库白名单。在空工作目录执行：
 
@@ -94,7 +94,7 @@ rescratch repo cat hello.txt
 
 使用 `rescratch_git` 数据库账号启动私有接口。[账号配置与验证](../采集与归档数据库迁移.md)
 
-进程监听回环地址，跨机调用由私有 HTTPS 反向代理转发。`RESCRATCH_STORAGE_TOKEN` 对应发布方 `sync`，供 Sync 和普通仓库命令共用。可选的 `RESCRATCH_IMPORT_TOKEN` 对应发布方 `scratch-import`，须与前者不同，回执按发布方隔离。导入方只能访问 `archive.repositories` 列出的仓库，可建仓、读写对象、读取快照，通过成果发布接口更新作品。
+进程监听回环地址，跨机调用由私有代理或隧道转发，按本页的链路保护要求配置 HTTP/HTTPS。`RESCRATCH_STORAGE_TOKEN` 对应发布方 `sync`，供 Sync 和普通仓库命令共用。可选的 `RESCRATCH_IMPORT_TOKEN` 对应发布方 `scratch-import`，须与前者不同，回执按发布方隔离。导入方只能访问 `archive.repositories` 列出的仓库，可建仓、读写对象、读取快照，通过成果发布接口更新作品。
 
 `RESCRATCH_READ_TOKEN` 是独立读令牌，可查询状态、下载对象、读取 `sync` 发布方的回执。读令牌与其他已配置令牌必须不同。发布客户端也可使用发布令牌读取。生产 Web 进程必须单独配置读令牌。
 
@@ -108,7 +108,7 @@ go run ./cmd/rescratch-archive -config config/archive.local.yaml
 
 | 方法和路径 | 结果 |
 | --- | --- |
-| GET `/sync-state` | 在同一数据库读视图中返回 `repoId`、`headCommitId`、作品版本、水位、文件和附件引用。未收录返回 200、`exists=false` 及目标 `repoId`。调用方按返回的仓库 ID 上传对象。 |
+| GET `/sync-state` | 在同一数据库读视图中返回 `repoId`、`headCommitId`、作品版本及其 `upstreamModifiedAt`、文件和附件引用。未收录返回 200、`exists=false` 及目标 `repoId`。调用方按返回的仓库 ID 上传对象。 |
 | PUT `/publications/{publicationId}` | 首次接受返回 201。相同发布方以原编号重放返回 200 和原回执；同键异参返回 409 `PUBLICATION_MISMATCH`。 |
 | GET `/publications/{publicationId}` | 返回该发布方的固定回执。未找到返回 404 `PUBLICATION_NOT_FOUND`。 |
 
@@ -132,7 +132,9 @@ go run ./cmd/rescratch-archive -config config/archive.local.yaml
 
 回执的 `versionId` 与 `commitId` 跟着请求走：请求含 `source` 时两者必填，请求不含 `source` 时两者为 `null`。Sync 按请求本身是否含 `source` 选择校验规则。
 
-有源码时，先向作品仓库上传对象，再提交脱敏元数据、源码、全部素材引用及快照。`snapshot.kind=replace` 携带完整文件清单，`expectedHead` 取本次查询的 `headCommitId`，空仓库取 `null`。复用快照用 `kind=reuse` 和固定的 `commitId`。同一源码版本再次发布时须包含此前登记的全部素材，包括仍然缺失的素材。漏传返回 400 `INVALID_ARGUMENT`。缩略图接受 PNG、JPEG、GIF 或 WebP，画布不超过 480×360；其他内容返回 400 `INVALID_ARGUMENT`。Catalog 在发布事务中调用 Storage 核对对象和提交快照。快照、主线更新、作品记录、历史和回执要么全部提交，要么一起回滚。回执包含作品 ID、观察 ID、源码版本、固定提交、文件完整性、缺件和源码水位。[完整请求样例与字段说明](https://github.com/goplus/rescratch/issues/52)
+有源码时，先向作品仓库上传对象，再提交脱敏元数据、源码、全部素材引用及快照。`snapshot.kind=replace` 携带完整文件清单，`expectedHead` 取本次查询的 `headCommitId`，空仓库取 `null`。复用快照用 `kind=reuse` 和固定的 `commitId`。同一源码版本再次发布时须包含此前登记的全部素材，包括仍然缺失的素材。漏传返回 400 `INVALID_ARGUMENT`。Catalog 在发布事务中调用 Storage 核对对象和提交快照。快照、主线更新、作品记录、历史和回执要么全部提交，要么一起回滚。回执包含作品 ID、观察 ID、源码版本、固定提交、文件完整性、缺件和已发布源码观察。[完整请求样例与字段说明](https://github.com/goplus/rescratch/issues/52)
+
+缩略图接受 PNG、JPEG、GIF、WebP 和 SVG。四种栅格格式的画布最多 4,194,304 像素、单边最多 4096 像素，包含 960×720 和 1793×1346 动画 WebP；PNG/JPEG/GIF 完整解码校验，WebP 只校验容器头和画布。SVG 最多 2 MiB，须为 SVG 命名空间的单个根元素及完整 XML，拒绝 DTD、重复属性及 XML 声明以外的处理指令；只做结构校验，不清洗脚本等内容。SVG 宽、高分别优先读取数字或 `px` 的 `width`、`height`，仅对未知轴回退到 `viewBox` 的对应尺寸，仍未知的轴记为零且不拒绝归档。这些值是解析结果，不代表浏览器渲染尺寸。识别为图片但无法解析的容器保留原始字节；SVG 和这些未知容器在业务 API、独立内容域都只能作为二进制附件下载。已知格式损坏、超出上述限制或其他非图片内容返回 400 `INVALID_ARGUMENT`。所有缩略图仍受附件 16 MiB 的总字节上限约束。
 
 对象尚未上传、已确认缺失或需重新上传时返回 409 `OBJECT_REQUIRED`，仓库头变化返回 409 `REF_CONFLICT`。无效参数返回 400，令牌无效返回 401，仓库超出该令牌的授权范围返回 403。发生超时或 503 时，保留原编号与请求内容，查询回执或重放。
 

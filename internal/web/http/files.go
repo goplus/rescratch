@@ -264,6 +264,7 @@ func sourceFile(format string) (string, string) {
 }
 
 func thumbnailContentType(prefix []byte) string {
+	// 缩略图只允许四种栅格格式内联；SVG 与未知容器保持附件下载。
 	kind := http.DetectContentType(prefix)
 	switch kind {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
