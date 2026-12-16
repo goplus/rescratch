@@ -29,8 +29,9 @@ const help = `用法：rescratch log <作品 ID> [选项]
   --date YYYY-MM-DD       列出 UTC 当日全部记录，每页取 200 条
   --limit N               只取一页，最多 N 条（1–200，普通查询默认 50）
   --marker TOKEN          从上一页返回的游标继续
-  --output PATH           指定源码或 ZIP 文件路径（cat 默认输出到 stdout）
-  --allow-incomplete      export 允许缺件，缺件列表随 ZIP 保存
+  --output PATH           指定导出文件路径（cat 默认输出到 stdout）
+  --format zip|scratch    导出归档包（默认）或原生 Scratch 作品
+  --allow-incomplete      ZIP 允许缺件，缺件列表随 ZIP 保存
   --json                  输出 JSON（cat 需同时指定 --output）
   --max-bytes N           下载字节上限（cat 默认 1 GiB，export 默认 4 GiB）
   --max-unpacked-bytes N  export 解压后的总字节上限（默认 4 GiB）
@@ -76,7 +77,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	flags := pflag.NewFlagSet(command, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var date, marker, output string
+	var date, marker, output, format string
 	var maxBytes, maxUnpackedBytes int64
 	var limit int
 	var allowIncomplete bool
@@ -92,6 +93,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		flags.Int64Var(&maxBytes, "max-bytes", defaultLimit, "")
 		flags.StringVar(&output, "output", "", "")
 		if command == "export" {
+			flags.StringVar(&format, "format", "zip", "")
 			flags.BoolVar(&allowIncomplete, "allow-incomplete", false, "")
 			flags.Int64Var(&maxUnpackedBytes, "max-unpacked-bytes", defaultLimit, "")
 		}
@@ -139,9 +141,15 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return invalid("--max-unpacked-bytes 必须是正整数")
 		}
 		if flags.Changed("output") && (output == "" || flags.NArg() == 2) {
-			return invalid("请指定输出目录或使用 --output 指定 ZIP 文件")
+			return invalid("请指定输出目录或使用 --output 指定文件")
 		}
-		return exportVersion(ctx, endpoint, id, rev, flags.Arg(1), output, allowIncomplete, *asJSON, maxBytes, maxUnpackedBytes, out)
+		if format != "zip" && format != "scratch" {
+			return invalid("--format 仅支持 zip 或 scratch")
+		}
+		if format == "scratch" && allowIncomplete {
+			return invalid("--allow-incomplete 仅适用于 ZIP 归档")
+		}
+		return exportVersion(ctx, endpoint, id, rev, flags.Arg(1), output, format, allowIncomplete, *asJSON, maxBytes, maxUnpackedBytes, out)
 	}
 	if command == "cat" {
 		if output == "" && (*asJSON || flags.Changed("output")) {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goplus/rescratch/internal/source/scratch"
 	"github.com/goplus/rescratch/internal/web/blobstream"
 	pack "github.com/goplus/rescratch/internal/web/export"
 )
@@ -33,8 +34,9 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid export parameters")
 		return
 	}
-	if format, ok := params["format"]; ok && format[0] != "zip" {
-		writeError(w, r, 400, "INVALID_ARGUMENT", "only zip format is supported")
+	native := params.Get("format") == "scratch"
+	if params.Has("format") && !native && params.Get("format") != "zip" {
+		writeError(w, r, 400, "INVALID_ARGUMENT", "format must be zip or scratch")
 		return
 	}
 	allow := false
@@ -44,6 +46,10 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		allow = raw[0] == "true"
+	}
+	if native && allow {
+		writeError(w, r, 400, "INVALID_ARGUMENT", "scratch requires complete assets")
+		return
 	}
 	if s.exports == nil {
 		s.readError(w, r, ErrStorageUnavailable)
@@ -74,9 +80,23 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, 409, "VERSION_INCOMPLETE", "version contains unavailable assets")
 		return
 	}
-	w.Header().Set("ETag", archive.ETag())
+	ext, contentType, etag := "zip", "application/zip", archive.ETag()
+	write := archive.Write
+	if native {
+		ext = scratch.NativeExtension(plan.Manifest.Format)
+		if ext == "" {
+			writeError(w, r, 422, "UNSUPPORTED_PROJECT_FORMAT", "unsupported Scratch format")
+			return
+		}
+		if ext == "sb" {
+			contentType = "application/octet-stream"
+		}
+		etag = archive.ScratchETag()
+		write = archive.WriteScratch
+	}
+	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
-	if matchesETag(r.Header.Values("If-None-Match"), archive.ETag()) {
+	if matchesETag(r.Header.Values("If-None-Match"), etag) {
 		w.WriteHeader(304)
 		return
 	}
@@ -92,9 +112,9 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	touch := func() { timer.Reset(s.streamIdleTimeout) }
 	output := &exportResponseWriter{ResponseWriter: w}
 	writer := blobstream.Writer(output, controller, s.streamIdleTimeout, touch)
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fmt.Sprintf("%d-%s.zip", id, plan.Manifest.VersionID[:12])}))
-	err = archive.Write(streamCtx, writer, func(ctx context.Context, file pack.File) (io.ReadCloser, error) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fmt.Sprintf("%d-%s.%s", id, plan.Manifest.VersionID[:12], ext)}))
+	err = write(streamCtx, writer, func(ctx context.Context, file pack.File) (io.ReadCloser, error) {
 		body, e := s.openFile(ctx, FileReference{RepoID: file.RepoID, SHA256: file.SHA256, ByteSize: file.ByteSize})
 		if e != nil {
 			return nil, e
@@ -116,6 +136,10 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 			err = context.DeadlineExceeded
 		}
 		w.Header().Del("Content-Disposition")
+		if errors.Is(err, scratch.ErrInvalidProject) {
+			writeError(w, r, 422, "PROJECT_CONVERSION_FAILED", "invalid Scratch project or asset references")
+			return
+		}
 		s.readError(w, r, err)
 	}
 }

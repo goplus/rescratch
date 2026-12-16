@@ -212,3 +212,50 @@ func TestCancelDuringZipEntry(t *testing.T) {
 		t.Fatalf("canceled after %d of %d bytes: %v", written, size, err)
 	}
 }
+
+func TestNativeExportCommand(t *testing.T) {
+	source := []byte(`{"targets":[{"isStage":true}]}`)
+	id := fmt.Sprintf("%x", sha256.Sum256(source))
+	var data bytes.Buffer
+	z := zip.NewWriter(&data)
+	entry, err := z.Create("project.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	prefix := "/api/v1/projects/100/versions/" + id
+	body := data.Bytes()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/api/v1/projects/100/resolve?rev=~1":
+			fmt.Fprintf(w, `{"projectId":100,"historyId":12,"versionId":%q}`, id)
+		case prefix + "?historyId=12":
+			fmt.Fprintf(w, `{"projectId":100,"version":{"versionId":%q,"format":"scratch3_json","complete":true}}`, id)
+		case prefix + "/export?format=scratch&historyId=12":
+			w.Header().Set("Content-Type", "application/zip")
+			w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	args := []string{"export", "100~1", dir, "--api-url", server.URL, "--format", "scratch"}
+	if err := run(t.Context(), args, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "100-"+id[:12]+".sb3")
+	body = body[:len(body)-20]
+	if err := run(t.Context(), args, &bytes.Buffer{}); err == nil {
+		t.Fatal("accepted truncated SB3")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(got, data.Bytes()) {
+		t.Fatalf("damaged previous output: %v", err)
+	}
+}

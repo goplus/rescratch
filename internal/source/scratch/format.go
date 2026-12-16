@@ -52,3 +52,15 @@ func AssetContentType(name string) string {
 		return "application/octet-stream"
 	}
 }
+
+func NativeExtension(format string) string {
+	switch format {
+	case "scratch3_json":
+		return "sb3"
+	case "sb2_zip", "scratch2_json":
+		return "sb2"
+	case "scratch1_binary":
+		return "sb"
+	}
+	return ""
+}

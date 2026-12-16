@@ -199,3 +199,56 @@ func TestExportRejectsMismatchedVersionPlan(t *testing.T) {
 		t.Fatal("mismatched source identity reached object storage")
 	}
 }
+
+func TestNativeExportHTTP(t *testing.T) {
+	reader, data := testExportReader(t)
+	source := []byte(`{"targets":[{"isStage":true,"costumes":[],"sounds":[]}]}`)
+	id := testDigest(source)
+	data[id] = source
+	reader.plan.Manifest.VersionID = id
+	f := &reader.plan.Files[0]
+	f.SHA256 = id
+	f.ContentHash = id
+	f.ByteSize = int64(len(source))
+	opened := 0
+	blobs := objectReaderFunc(func(_ context.Context, id string) (io.ReadCloser, int64, error) {
+		opened++
+		return io.NopCloser(bytes.NewReader(data[id])), int64(len(data[id])), nil
+	})
+	h, err := testHandler(reader, false, testBlobReader(blobs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/projects/1000/versions/" + id + "/export"
+	archive, err := pack.Prepare(reader.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(tag string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path+"?format=scratch", nil)
+		r.Header.Set("If-None-Match", tag)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	w := get(archive.ETag())
+	tag := w.Header().Get("ETag")
+	if w.Code != 200 || tag == "" || tag == archive.ETag() || !strings.Contains(w.Header().Get("Content-Disposition"), id[:12]+".sb3") || opened != 1 {
+		t.Fatalf("native response: %d %v, opened %d", w.Code, w.Header(), opened)
+	}
+	if cached := get(tag); cached.Code != 304 || opened != 1 {
+		t.Fatal("cache hit opened objects")
+	}
+	assertError(t, request(t, h, "GET", path+"?format=scratch&allowIncomplete=true"), 400, "INVALID_ARGUMENT")
+	reader.plan.Manifest.Format = "scratch2_json"
+	assertError(t, get(""), 422, "PROJECT_CONVERSION_FAILED")
+	reader.plan.Manifest.Format = "unknown"
+	f.Path = "project.bin"
+	assertError(t, get(""), 422, "UNSUPPORTED_PROJECT_FORMAT")
+	reader.plan.Manifest.Format = "scratch3_json"
+	f.Path = "project.json"
+	name := strings.Repeat("b", 32) + ".svg"
+	reader.plan.Manifest.Assets = []string{name}
+	reader.plan.Manifest.MissingAssets = []api.MissingAssetResponse{{MD5Ext: name, Reason: "missing"}}
+	assertError(t, get("*"), 409, "VERSION_INCOMPLETE")
+}

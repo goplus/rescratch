@@ -47,6 +47,7 @@ type Plan struct {
 
 // Archive 的清单和摘要在准备时固定，外部后续补件只影响下一次导出。
 type Archive struct {
+	format     string
 	files      []File
 	manifest   []byte
 	etag       string
@@ -146,7 +147,7 @@ func Prepare(plan Plan) (*Archive, error) {
 		return nil, err
 	}
 	digest := sha256.Sum256(digestInput)
-	return &Archive{files: files, manifest: manifest, etag: `W/"` + hex.EncodeToString(digest[:]) + `"`, incomplete: len(missing) > 0}, nil
+	return &Archive{format: m.Format, files: files, manifest: manifest, etag: `W/"` + hex.EncodeToString(digest[:]) + `"`, incomplete: len(missing) > 0}, nil
 }
 
 func (a *Archive) ETag() string     { return a.etag }

@@ -822,17 +822,8 @@ func sourceLayout(data []byte) (string, []string, error) {
 		}
 		return "", nil, errors.New("Scratch 2 archive has no project.json")
 	case bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")):
-		type asset struct {
-			MD5Ext     json.RawMessage `json:"md5ext"`
-			AssetID    string          `json:"assetId"`
-			DataFormat string          `json:"dataFormat"`
-		}
-		type target struct {
-			Costumes []asset
-			Sounds   []asset
-		}
 		var project struct {
-			Targets []target
+			Targets []scratch.SB3Target
 			scratch2Target
 		}
 		if err := json.Unmarshal(data, &project); err != nil {
@@ -844,19 +835,8 @@ func sourceLayout(data []byte) (string, []string, error) {
 				return "", nil, errors.New("unrecognized Scratch JSON project")
 			}
 			names = project.assetNames(nil)
-		}
-		for _, target := range project.Targets {
-			for _, group := range [][]asset{target.Costumes, target.Sounds} {
-				for _, asset := range group {
-					var name string
-					if asset.MD5Ext == nil {
-						name = asset.AssetID + "." + asset.DataFormat
-					} else if err := json.Unmarshal(asset.MD5Ext, &name); err != nil {
-						name = ""
-					}
-					names = append(names, name)
-				}
-			}
+		} else {
+			names = scratch.SB3AssetNames(project.Targets)
 		}
 		slices.Sort(names)
 		return "project.json", slices.Compact(names), nil

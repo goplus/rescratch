@@ -1,6 +1,6 @@
 # 单版本导出 API
 
-供 CLI 或页面下载一个固定源码版本的 ZIP。实现：[请求处理](../../../internal/web/http/export.go)、[清单查询](../../../internal/web/query/export.go)、[打包与摘要](../../../internal/web/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
+供 CLI 或页面下载一个固定源码版本的 ZIP 归档或原生 Scratch 作品。实现：[请求处理](../../../internal/web/http/export.go)、[清单查询](../../../internal/web/query/export.go)、[打包与摘要](../../../internal/web/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
 
 ```text
 GET /api/v1/projects/{projectId}/versions/{versionId}/export
@@ -11,12 +11,31 @@ GET /api/v1/projects/{projectId}/versions/{versionId}/export
 | projectId | 路径，正 int64 | 已收录项目 |
 | versionId | 路径，string | 小写 SHA-256，完整 64 位或至少 8 位唯一前缀 |
 | historyId | 查询，正 int64，可选 | 导出指定观察时的快照及缺件，省略时选该版本当前快照 |
-| format | 查询，string，可选 | 默认 zip，仅接受 zip；显式空值无效 |
+| format | 查询，string，可选 | 默认 `zip`，可选 `scratch`；显式空值无效 |
 | allowIncomplete | 查询，boolean，可选 | 默认 false，仅接受 true 或 false；显式空值无效 |
 
 无请求正文。不接受未知、重复查询参数，路径和前缀校验沿用 [版本查询](versions.md)。非 GET（含 HEAD）返回 405。
 
-## 页面与 CLI 用法
+## 原生 Scratch 作品
+
+在「版本与文件」的导出菜单中选择 Scratch 作品，或执行 `rescratch export 382035329 --format scratch`。服务按所选快照的源码格式决定扩展名，不跨代转换。省略 `format` 或指定 `--format zip` 仍下载归档包。
+
+```bash
+curl --fail --remote-name --remote-header-name 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaaaaa/export?format=scratch&historyId=7'
+```
+
+| 源码 | 文件 | 内容 |
+| --- | --- | --- |
+| `scratch3_json` | `.sb3` | 根目录保留原始 `project.json` 和按 MD5 命名的素材 |
+| `scratch2_json` | `.sb2` | 还原画笔、造型、文字图层和声音的素材编号，图片和声音分别从 0 编号，同名素材只写一次。缺少 `penLayerMD5` 或 `tempoBPM` 时分别补 `null` 或 `60` |
+| `sb2_zip` | `.sb2` | 原件字节 |
+| `scratch1_binary` | `.sb` | 原件字节，`application/octet-stream` |
+
+由 Scratch 2 JSON 还原时，导出副本中的 `penLayerMD5`、`baseLayerMD5`、`textLayerMD5` 和声音 `md5` 指向包内编号文件（如 `0.svg`、`0.wav`），不再表示真实摘要。按 ID 或文件名读取时使用同一份素材。归档中的原始引用及素材摘要校验保持不变；已有 `sb2_zip` 原件不改写。
+
+文件名为 `{projectId}-{versionId前12位}.{扩展名}`。SB2 和 SB3 使用 `application/zip`。原生导出不添加 `source/`，使用独立的弱 ETag。JSON 源码预检上限为 64 MiB，素材逐个读取并校验。原生导出要求素材完整，`allowIncomplete=true` 返回 400，已登记缺件返回 409。遇到不支持的格式或还原失败时仍可选择 ZIP。
+
+## ZIP 归档用法
 
 `rescratch export '382035329~1' --output previous.zip` 下载上一版本。显式传入 `--allow-incomplete` 时，CLI 才发送 `allowIncomplete=true`。使用 `--json` 可以读取输出路径、版本和缺件摘要。
 
@@ -89,6 +108,8 @@ assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost
 
 | HTTP | code | 条件 |
 | --- | --- | --- |
+| 422 | UNSUPPORTED_PROJECT_FORMAT | 未知源码格式无法导出原生作品 |
+| 422 | PROJECT_CONVERSION_FAILED | JSON 超限、结构错误或素材引用与清单不符 |
 | 400 | INVALID_ARGUMENT | 非法 ID/hash、format、allowIncomplete 或查询参数 |
 | 404 | PROJECT_NOT_FOUND / VERSION_NOT_FOUND | 项目或源码版本不存在 |
 | 404 | HISTORY_NOT_FOUND | 指定的历史事件不存在或与作品、源码版本不匹配 |

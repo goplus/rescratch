@@ -9,7 +9,7 @@
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 通过 archive 读取原始项目文件、素材、当前与历史缩略图 |
-| Web Server | [单版本导出](web/export.md) | 固定清单 ZIP、缺件说明与弱 ETag |
+| Web Server | [单版本导出](web/export.md) | ZIP 归档、原生 Scratch 作品、缺件说明与弱 ETag |
 | Web Server | [采集状态与运行管理](web/collection-runs.md) | 公开查询采集状态、跨轮次结果、最近收录和调度提交，Bearer 管理接口提供内部请求标识及请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Sync | [私有任务接口](sync.md) | 接收调度端提交的作品 ID，查询任务进度、发布回执、请求统计和[采集阶段耗时](sync.md#采集阶段耗时) |
@@ -38,7 +38,7 @@
 | `Content-Type` | 查询为 `application/json; charset=utf-8`，文件按专题规则设置；304 无正文 |
 | `X-Request-ID` | 每次请求新生成的 UUID，不回显用户提供的值 |
 | `X-Content-Type-Options` | `nosniff` |
-| `Cache-Control` | JSON、错误响应为 `no-store`；成功文件及 raw/ZIP 的 304 为 `private, no-cache`，允许浏览器私有缓存并在复用前校验 |
+| `Cache-Control` | JSON、错误响应为 `no-store`；成功文件及 raw/导出的 304 为 `private, no-cache`，允许浏览器私有缓存并在复用前校验 |
 | `X-Rescratch-Data-Source` | `postgres` 或 `fixture`，表示装配的读取模式 |
 
 fixture 是显式离线合成数据；真实查询失败不会自动回退到 fixture。文档成功示例基于 [离线样例](../../testdata/web/projects.json)，不是真实 Scratch 归档。

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { DropdownMenu } from "radix-ui";
+import { ChevronDown } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { ApiError, getVersionAssets, getVersionExport, type ProjectVersion } from "./api";
-import { saveVersionZip } from "./saveVersionZip";
+import { ApiError, getVersionAssets, getVersionExport, nativeExtension, type ExportExtension, type ProjectVersion } from "./api";
+import { saveVersionExport } from "./saveVersionZip";
 
 const enabled = import.meta.env.VITE_EXPORT_ENABLED !== "false";
 
@@ -17,10 +19,12 @@ export function ExportVersion({ projectId, version, historyId, current = false }
   const [error, setError] = useState("");
   useEffect(() => () => active.current?.abort(), []);
 
-  async function download() {
+  const native = nativeExtension(version.format);
+
+  async function download(extension: ExportExtension) {
     if (!enabled || active.current) return;
     setError("");
-    if (!version.complete && !confirmMissing(version.missingAssetCount)) return;
+    if (extension === "zip" && !version.complete && !confirmMissing(version.missingAssetCount)) return;
     const controller = new AbortController();
     const { signal } = controller;
     active.current = controller;
@@ -32,15 +36,18 @@ export function ExportVersion({ projectId, version, historyId, current = false }
       const checked = fresh.data.version;
       if (checked.versionId !== version.versionId) throw new Error("版本不匹配");
       client.setQueryData(queryKey, fresh);
+      if (extension !== "zip" && !checked.complete) throw new ApiError(409, "作品缺件", "VERSION_INCOMPLETE");
+      if (checked.format !== version.format) throw new Error("版本格式不匹配");
       if (!checked.complete && (version.complete || checked.missingAssetCount !== version.missingAssetCount)
           && !confirmMissing(checked.missingAssetCount)) return;
 
-      setProgress("正在下载 ZIP…");
-      failure = "ZIP 下载失败";
-      const blob = await getVersionExport(projectId, checked.versionId, !checked.complete, signal, historyId);
-      setProgress("正在校验 ZIP…");
-      failure = "ZIP 校验失败";
-      await saveVersionZip(blob, `${projectId}-${checked.versionId.slice(0, 12)}.zip`, signal);
+      const label = extension.toUpperCase();
+      setProgress(`正在下载 ${label}…`);
+      failure = `${label} 下载失败`;
+      const blob = await getVersionExport(projectId, checked.versionId, extension, !checked.complete, signal, historyId);
+      setProgress(`正在校验 ${label}…`);
+      failure = `${label} 校验失败`;
+      await saveVersionExport(blob, `${projectId}-${checked.versionId.slice(0, 12)}.${extension}`, extension, signal);
     } catch (cause) {
       if (signal.aborted) return;
       if (cause instanceof ApiError && cause.code === "VERSION_INCOMPLETE") {
@@ -60,9 +67,23 @@ export function ExportVersion({ projectId, version, historyId, current = false }
 
   return <div className="export-version">
     {!version.complete && <small>当前版本缺 {version.missingAssetCount} 件</small>}
-    <Button variant="outline" size="sm" title={enabled ? undefined : "导出暂未开放"} type="button" disabled={!enabled || !!progress} onClick={() => void download()}>
-      {progress || (!version.complete ? "仍要导出不完整包" : current ? "导出当前版本" : "导出 ZIP")}
-    </Button>
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <Button variant="outline" size="sm" title={enabled ? undefined : "导出暂未开放"} type="button" disabled={!enabled || !!progress}>
+          {progress || (current ? "导出当前版本" : "导出作品")} <ChevronDown size={14} />
+        </Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content className="export-menu" align="end" sideOffset={4}>
+          {native && <DropdownMenu.Item disabled={!version.complete} onSelect={() => void download(native)}>
+            Scratch 作品 (.{native}){!version.complete && " · 缺少素材"}
+          </DropdownMenu.Item>}
+          <DropdownMenu.Item onSelect={() => void download("zip")}>
+            {version.complete ? "导出 ZIP 归档包" : "仍要导出不完整包"}
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
     {error && <span role="alert">{error}</span>}
   </div>;
 }
