@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: [qiniu, ubuntu-24.04]
     services:
       postgres:
         image: postgres:16-alpine
