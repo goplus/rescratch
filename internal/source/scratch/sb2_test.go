@@ -58,3 +58,20 @@ func TestRestoreSB2DefaultsForLegacyStage(t *testing.T) {
 		t.Fatalf("incomplete stage: %s %v", data, err)
 	}
 }
+
+func TestRestoreSB2RejectsInvalidReferences(t *testing.T) {
+	for _, source := range []string{
+		`{"objName":"Stage"} {}`,
+		`{"children":[]}`,
+		`{"objName":"Stage","penLayerMD5":"../pen.png"}`,
+		`{"objName":"Stage","costumes":{}}`,
+		`{"objName":"Stage","costumes":[{}]}`,
+		`{"objName":"Stage","costumes":[{"baseLayerMD5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg","textLayerMD5":42}]}`,
+		`{"objName":"Stage","children":{}}`,
+		`{"objName":"Stage","children":[{"objName":"Sprite","sounds":[{"md5":"invalid.wav"}]}]}`,
+	} {
+		if _, _, err := RestoreSB2([]byte(source)); err != ErrInvalidProject {
+			t.Errorf("RestoreSB2(%s): got %v, want ErrInvalidProject", source, err)
+		}
+	}
+}

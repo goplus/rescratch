@@ -214,7 +214,9 @@ func TestCancelDuringZipEntry(t *testing.T) {
 }
 
 func TestNativeExportCommand(t *testing.T) {
-	source := []byte(`{"targets":[{"isStage":true}]}`)
+	asset := []byte("<svg/>")
+	assetName := fmt.Sprintf("%x.svg", md5.Sum(asset))
+	source := []byte(fmt.Sprintf(`{"targets":[{"isStage":true,"costumes":[{"md5ext":%q}]}]}`, assetName))
 	id := fmt.Sprintf("%x", sha256.Sum256(source))
 	var data bytes.Buffer
 	z := zip.NewWriter(&data)
@@ -223,6 +225,13 @@ func TestNativeExportCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := entry.Write(source); err != nil {
+		t.Fatal(err)
+	}
+	entry, err = z.Create(assetName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = entry.Write(asset); err != nil {
 		t.Fatal(err)
 	}
 	if err := z.Close(); err != nil {
@@ -250,12 +259,39 @@ func TestNativeExportCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(dir, "100-"+id[:12]+".sb3")
-	body = body[:len(body)-20]
+	wrongName := strings.Repeat("0", 32) + ".svg"
+	body = bytes.ReplaceAll(data.Bytes(), []byte(assetName), []byte(wrongName))
+	if err := run(t.Context(), args, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), wrongName) {
+		t.Fatalf("expected asset digest mismatch, got %v", err)
+	}
+	body = data.Bytes()[:data.Len()-20]
 	if err := run(t.Context(), args, &bytes.Buffer{}); err == nil {
 		t.Fatal("accepted truncated SB3")
 	}
 	got, err := os.ReadFile(target)
 	if err != nil || !bytes.Equal(got, data.Bytes()) {
 		t.Fatalf("damaged previous output: %v", err)
+	}
+}
+
+func TestVerifyScratchOriginals(t *testing.T) {
+	sb2, err := os.ReadFile("../../testdata/m1/scratch/project.sb2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for format, data := range map[string][]byte{"scratch1_binary": []byte("ScratchV02fixture"), "sb2_zip": sb2} {
+		t.Run(format, func(t *testing.T) {
+			version := fmt.Sprintf("%x", sha256.Sum256(data))
+			verify := func() error {
+				return verifyScratch(t.Context(), bytes.NewReader(data), int64(len(data)), format, version, 1<<30)
+			}
+			if err := verify(); err != nil {
+				t.Fatal(err)
+			}
+			data[0] ^= 1
+			if err := verify(); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+				t.Fatalf("expected original digest mismatch, got %v", err)
+			}
+		})
 	}
 }
