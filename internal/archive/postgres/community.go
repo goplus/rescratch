@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/lib/pq"
-
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
@@ -55,19 +53,6 @@ func (s *Service) SaveAuthor(ctx context.Context, id int64, a archiveapi.Author)
 	return result, err
 }
 
-func (s *Service) SaveCommenterAvatar(ctx context.Context, id, uid int64, data []byte) error {
-	var missing bool
-	err := s.db.QueryRowContext(ctx, `SELECT `+missingAvatar+` FROM mirror.users u WHERE user_id=$2 AND EXISTS (
- SELECT 1 FROM mirror.root_comments c JOIN mirror.projects p USING(project_id) WHERE c.project_id=$1 AND c.user_id=$2 AND p.status='active')`, id, uid).Scan(&missing)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrInvalidArgument
-	}
-	if err != nil || !missing {
-		return err
-	}
-	return s.saveAvatar(ctx, id, uid, data)
-}
-
 func (s *Service) saveAvatar(ctx context.Context, id, uid int64, data []byte) error {
 	blobID, err := s.repository.UploadAvatar(ctx, archive.ProjectRepoID(id), data)
 	if err != nil {
@@ -96,7 +81,6 @@ func (s *Service) SaveCommentPage(ctx context.Context, id int64, page archiveapi
 	if !valid {
 		return result, ErrInvalidArgument
 	}
-	var ids []int64
 	for _, c := range page.Items {
 		if c.CommentID <= 0 || c.UserID <= 0 || c.CreatedAt.IsZero() || strings.TrimSpace(c.Username) == "" || strings.TrimSpace(c.Content) == "" {
 			result.Skipped++
@@ -105,7 +89,6 @@ func (s *Service) SaveCommentPage(ctx context.Context, id int64, page archiveapi
 		if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.users (user_id,username) VALUES($1,$2) ON CONFLICT DO NOTHING`, c.UserID, c.Username); err != nil {
 			return archiveapi.PageResult{}, err
 		}
-		ids = append(ids, c.CommentID)
 		row, err := tx.ExecContext(ctx, `INSERT INTO mirror.comments(project_id,comment_id,user_id,content,created_at)
  VALUES($1,$2,$3,$4,$5) ON CONFLICT(project_id,comment_id) DO NOTHING`, id, c.CommentID, c.UserID, c.Content, c.CreatedAt)
 		if err != nil {
@@ -118,12 +101,6 @@ func (s *Service) SaveCommentPage(ctx context.Context, id int64, page archiveapi
 		} else {
 			result.Added++
 		}
-	}
-	// 重复评论也检查已归档的发言人，复扫时可补齐此前缺失的头像。
-	err = tx.QueryRowContext(ctx, `SELECT ARRAY(SELECT DISTINCT u.user_id FROM mirror.root_comments c JOIN mirror.users u USING(user_id)
- WHERE c.project_id=$1 AND c.comment_id=ANY($2) AND `+missingAvatar+` ORDER BY u.user_id)`, id, pq.Array(ids)).Scan(pq.Array(&result.MissingAvatarUserIDs))
-	if err != nil {
-		return archiveapi.PageResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return archiveapi.PageResult{}, err

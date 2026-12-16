@@ -171,7 +171,7 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 	const thread = comments + "/501/replies"
 	get(comments+"?limit=1", 200, &roots)
 	if len(roots.Items) != 1 || roots.Items[0].CommentID != 504 ||
-		!roots.Items[0].IsProjectAuthor || roots.CollectedCommentCount == nil || *roots.CollectedCommentCount != 2 || roots.NextMarker == "" {
+		roots.Items[0].Author.AvatarPath != author.AvatarPath || !roots.Items[0].IsProjectAuthor || roots.CollectedCommentCount == nil || *roots.CollectedCommentCount != 2 || roots.NextMarker == "" {
 		t.Fatalf("unexpected root page: %+v", roots)
 	}
 	get(comments+"?limit=1&marker="+roots.NextMarker, 200, &moreRoots)
@@ -179,6 +179,13 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 		moreRoots.Items[0].Content != "<b>plain text</b>" || moreRoots.Items[0].IsProjectAuthor || moreRoots.CollectedCommentCount != nil || moreRoots.NextMarker != "" {
 		t.Fatalf("unexpected last root page: %+v", moreRoots)
 	}
+	exec(`UPDATE mirror.blobs SET verification_status='pending' WHERE content_hash=$1`, invalidDigest)
+	var unverified api.ListCommentsResponse
+	get(comments+"?limit=1&marker="+roots.NextMarker, 200, &unverified)
+	if len(unverified.Items) != 1 || unverified.Items[0].Author.AvatarPath != "" {
+		t.Fatalf("unverified commenter avatar: %+v", unverified)
+	}
+	exec(`UPDATE mirror.blobs SET verification_status='verified' WHERE content_hash=$1`, invalidDigest)
 	get(thread, 404, nil)
 	for _, days := range []int{7, 30, 90} {
 		var trend api.TrendsResponse

@@ -182,7 +182,6 @@ rescratch import 382035329 --publication publication.json --publication-id local
 | 路由 | 输入与结果 |
 | --- | --- |
 | `PUT /internal/v1/catalog/projects/{projectId}/author` | `userId` 和 `username` 与公开作品匹配。可选 `avatar` 为 base64 编码的 PNG、JPEG 或 GIF，解码后至多 2 MiB。先提交身份，返回 `missingAvatar`。仅在缺图且元数据有合法地址时下载并再次提交头像。 |
-| `POST /internal/v1/catalog/projects/{projectId}/comments` | `items` 每页最多 40 条一级评论。返回 `added`、`duplicate`、`skipped` 和可选的 `missingAvatarUserIds`。重复评论也检查头像。缺身份、时间或正文的记录跳过，数据库错误回滚当页。 |
-| `PUT /internal/v1/catalog/projects/{projectId}/commenters/{userId}/avatar` | `avatar` 使用同样的图片格式与限制。仅允许补齐本作品一级评论者的头像，已有可用头像不覆盖。 |
+| `POST /internal/v1/catalog/projects/{projectId}/comments` | `items` 每页最多 40 条一级评论。返回 `added`、`duplicate`、`skipped`。不检查或写入评论者头像。缺身份、时间或正文的记录跳过，数据库错误回滚当页。 |
 
 见[写入示例](archive-integration.md#补充作者身份和讨论)。

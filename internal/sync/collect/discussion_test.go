@@ -21,17 +21,16 @@ import (
 
 type discussionFixture struct {
 	avatar     func() ([]byte, error)
-	saveAvatar func(int64) error
-	comments   func(offset int) ([]upstream.Comment, error)
+	comments   func(offset int) ([]archiveapi.Comment, error)
 	saveAuthor func(archiveapi.Author) error
 	savePage   func(archiveapi.CommentPage) (archiveapi.PageResult, error)
 }
 
-func (f discussionFixture) Avatar(context.Context, upstream.RequestKey, int64, int) ([]byte, error) {
+func (f discussionFixture) Avatar(context.Context, upstream.RequestKey, int64) ([]byte, error) {
 	return f.avatar()
 }
 
-func (f discussionFixture) Comments(_ context.Context, _ upstream.RequestKey, _ string, offset int) ([]upstream.Comment, error) {
+func (f discussionFixture) Comments(_ context.Context, _ upstream.RequestKey, _ string, offset int) ([]archiveapi.Comment, error) {
 	return f.comments(offset)
 }
 
@@ -43,17 +42,13 @@ func (f discussionFixture) SaveCommentPage(_ context.Context, _ int64, p archive
 	return f.savePage(p)
 }
 
-func (f discussionFixture) SaveCommenterAvatar(_ context.Context, _ int64, id int64, _ []byte) error {
-	return f.saveAvatar(id)
-}
-
 func TestDiscussionWindow(t *testing.T) {
 	for _, n := range []int{0, 39, 40, 41, 80, 81, -1} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			var offsets []int
-			var downloaded, saved int
+			var downloaded int
 			f := discussionFixture{
-				comments: func(offset int) ([]upstream.Comment, error) {
+				comments: func(offset int) ([]archiveapi.Comment, error) {
 					offsets = append(offsets, offset)
 					if n < 0 && offset == 40 {
 						return nil, errors.New("second page")
@@ -62,23 +57,16 @@ func TestDiscussionWindow(t *testing.T) {
 					if n >= 0 {
 						size = min(40, n-offset)
 					}
-					rows := make([]upstream.Comment, size)
+					rows := make([]archiveapi.Comment, size)
 					for i := range rows {
-						rows[i] = upstream.Comment{Comment: archiveapi.Comment{CommentID: int64(i + 1), UserID: 21}, AvatarAvailable: true}
+						rows[i] = archiveapi.Comment{CommentID: int64(offset + i + 1), UserID: int64(offset + i + 100)}
 					}
 					return rows, nil
 				},
 				savePage: func(p archiveapi.CommentPage) (archiveapi.PageResult, error) {
-					return archiveapi.PageResult{Duplicate: len(p.Items), MissingAvatarUserIDs: []int64{21}}, nil
+					return archiveapi.PageResult{Duplicate: len(p.Items)}, nil
 				},
 				avatar: func() ([]byte, error) { downloaded++; return []byte{1}, nil },
-				saveAvatar: func(id int64) error {
-					if id != 21 {
-						t.Fatal(id)
-					}
-					saved++
-					return nil
-				},
 			}
 			c := discussionCollector{source: f, archive: f, batch: &discussionBatch{authors: make(map[int64]*authorLookup)}}
 			meta := new(archiveapi.Metadata)
@@ -92,8 +80,8 @@ func TestDiscussionWindow(t *testing.T) {
 			if n < 0 {
 				rows = 40
 			}
-			if !slices.Equal(offsets, want) || report.Roots.Duplicate != rows || report.Complete != (n >= 0) || downloaded != min(rows, 1) || saved != downloaded {
-				t.Fatalf("offsets=%v report=%+v downloaded=%d saved=%d", offsets, report, downloaded, saved)
+			if !slices.Equal(offsets, want) || report.Roots.Duplicate != rows || report.Complete != (n >= 0) || downloaded != 0 {
+				t.Fatalf("offsets=%v report=%+v downloaded=%d", offsets, report, downloaded)
 			}
 		})
 	}
@@ -116,7 +104,7 @@ func TestDiscussionDeduplicatesAvatarAndKeepsIdentityAfterAvatarFailure(t *testi
 			}
 			return nil
 		},
-		comments: func(int) ([]upstream.Comment, error) { return nil, nil },
+		comments: func(int) ([]archiveapi.Comment, error) { return nil, nil },
 	}
 	meta := new(archiveapi.Metadata)
 	meta.Author.ID, meta.Author.Username = new(int64(22)), new("owner")

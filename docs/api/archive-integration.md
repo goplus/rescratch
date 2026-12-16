@@ -99,7 +99,7 @@ python3 -c 'import json; r=json.load(open("receipt.json")); print(r["publication
 
 ## 补充作者身份和讨论
 
-以下请求只用于 Sync 已确认发布的公开作品。假设作品 100 的作者为 22，先 `PUT /internal/v1/catalog/projects/100/author`，再 `POST /internal/v1/catalog/projects/100/comments` 提交一级评论。回执中的 `missingAvatarUserIds` 用于补齐本页缺失的头像。
+以下请求只用于 Sync 已确认发布的公开作品。假设作品 100 的作者为 22，先 `PUT /internal/v1/catalog/projects/100/author`，再 `POST /internal/v1/catalog/projects/100/comments` 提交一级评论。
 
 ```json
 {"userId":22,"username":"creator"}
@@ -109,6 +109,6 @@ python3 -c 'import json; r=json.load(open("receipt.json")); print(r["publication
 {"items":[{"commentId":501,"userId":21,"username":"reader","content":"第三关怎么过？","createdAt":"2026-01-02T01:00:00Z"}]}
 ```
 
-若回执包含用户 21 且评论中的头像地址有效，将已校验图片以 `{"avatar":"<base64>"}` 提交到 `PUT /internal/v1/catalog/projects/100/commenters/21/avatar`。
+评论只关联用户身份，不触发头像下载。Web 仅展示已归档且校验有效的头像，否则显示占位符。
 
 配置测试库后执行 `go test -run TestExampleAuthorAndCommentPages ./internal/archive/http`，可验证[写入、重放和头像读取](../../internal/archive/http/community_test.go)。

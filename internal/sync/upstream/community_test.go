@@ -40,7 +40,7 @@ func TestPublicDiscussionMapping(t *testing.T) {
 		t.Fatalf("unexpected metadata: %v", err)
 	}
 	roots, err := s.Comments(ctx, key, "creator", 0)
-	if err != nil || len(roots) != 3 || roots[2].Comment != (api.Comment{}) || !roots[0].AvatarAvailable || roots[0].CreatedAt.IsZero() || roots[1].Comment != (api.Comment{}) {
+	if err != nil || len(roots) != 3 || roots[2] != (api.Comment{}) || roots[0].UserID != 21 || roots[0].CreatedAt.IsZero() || roots[1] != (api.Comment{}) {
 		t.Fatalf("root mapping: %+v %v", roots, err)
 	}
 	if _, err := s.Comments(ctx, key, "creator", 40); err == nil {

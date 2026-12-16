@@ -69,7 +69,8 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 				fmt.Fprint(w, `[]`)
 			}
 		case "/get_image/user/21_60x60.png":
-			_, _ = w.Write(thumb.Bytes())
+			t.Error("unexpected commenter avatar request")
+			http.NotFound(w, r)
 		case "/users/creator/projects/102/comments":
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case "/meta/103":
@@ -152,7 +153,8 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 	var complete, failed bool
 	err = db.QueryRowContext(ctx, `SELECT
     EXISTS (SELECT 1 FROM mirror.comments c JOIN mirror.users u USING(user_id)
-        WHERE c.project_id=101 AND c.comment_id=501 AND u.username='reader' AND u.avatar_blob_id IS NOT NULL)
+        WHERE c.project_id=101 AND c.comment_id=501 AND u.username='reader' AND u.avatar_blob_id IS NULL)
+    AND EXISTS (SELECT 1 FROM mirror.users WHERE user_id=22 AND avatar_blob_id IS NOT NULL)
     AND EXISTS (SELECT 1 FROM sync.collection_run_results WHERE project_id=101 AND related_collection->'comments'->>'complete'='true'),
     EXISTS (SELECT 1 FROM sync.collection_run_results WHERE project_id=102 AND status='complete' AND related_collection->'comments'->>'complete'='false')`).Scan(&complete, &failed)
 	if err != nil || !complete || !failed {

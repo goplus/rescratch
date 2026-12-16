@@ -44,7 +44,7 @@ func TestExampleAuthorAndCommentPages(t *testing.T) {
 	var count int
 	for i := 0; i < 2; i++ {
 		result, err := client.SaveCommentPage(ctx, 100, roots)
-		if err != nil || result.Added != 1-i || result.Duplicate != i || result.Skipped != 1 || len(result.MissingAvatarUserIDs) != 1 || result.MissingAvatarUserIDs[0] != 21 {
+		if err != nil || result.Added != 1-i || result.Duplicate != i || result.Skipped != 1 {
 			t.Fatalf("page %d: %+v %v", i, result, err)
 		}
 	}
@@ -69,19 +69,10 @@ func TestExampleAuthorAndCommentPages(t *testing.T) {
 	if _, err := client.SaveAuthor(ctx, 100, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SaveCommenterAvatar(ctx, 101, 21, buf.Bytes()); err == nil {
-		t.Fatal("accepted unrelated commenter")
-	}
-	if err := reader.SaveCommenterAvatar(ctx, 100, 21, buf.Bytes()); err == nil {
-		t.Fatal("reader wrote avatar")
-	}
-	if err := client.SaveCommenterAvatar(ctx, 100, 21, buf.Bytes()); err != nil {
-		t.Fatal(err)
-	}
 	if result, err := client.SaveAuthor(ctx, 100, api.Author{UserID: 22, Username: "creator"}); err != nil || result.MissingAvatar {
 		t.Fatalf("avatar not reused: %+v %v", result, err)
 	}
-	if result, err := client.SaveCommentPage(ctx, 100, roots); err != nil || result.Duplicate != 1 || len(result.MissingAvatarUserIDs) != 0 {
+	if result, err := client.SaveCommentPage(ctx, 100, roots); err != nil || result.Duplicate != 1 {
 		t.Fatalf("replay: %+v %v", result, err)
 	}
 	var username, kind string

@@ -3,7 +3,6 @@ package archive
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"time"
 )
@@ -29,15 +28,10 @@ type CommentPage struct {
 type AuthorResult struct {
 	MissingAvatar bool `json:"missingAvatar"`
 }
-type AvatarUpload struct {
-	Avatar []byte `json:"avatar"`
-}
-
 type PageResult struct {
-	MissingAvatarUserIDs []int64 `json:"missingAvatarUserIds,omitempty"`
-	Added                int     `json:"added"`
-	Duplicate            int     `json:"duplicate"`
-	Skipped              int     `json:"skipped"`
+	Added     int `json:"added"`
+	Duplicate int `json:"duplicate"`
+	Skipped   int `json:"skipped"`
 }
 
 func (r RepositoryClient) SaveAuthor(ctx context.Context, projectID int64, a Author) (AuthorResult, error) {
@@ -58,12 +52,4 @@ func (r RepositoryClient) SaveCommentPage(ctx context.Context, projectID int64, 
 	}
 	err = (Client{Repository: r}).call(ctx, http.MethodPost, projectID, "/comments", body, &result)
 	return result, err
-}
-
-func (r RepositoryClient) SaveCommenterAvatar(ctx context.Context, projectID, userID int64, data []byte) error {
-	body, err := json.Marshal(AvatarUpload{Avatar: data})
-	if err != nil {
-		return err
-	}
-	return (Client{Repository: r}).call(ctx, http.MethodPut, projectID, fmt.Sprintf("/commenters/%d/avatar", userID), body, &struct{}{})
 }

@@ -67,10 +67,9 @@ type AuthorCollectionReport struct {
 }
 
 type CommentCollectionReport struct {
-	AvatarFailures int                        `json:"avatarFailures,omitempty"`
-	Roots          CommentPageCounts          `json:"roots"`
-	Complete       bool                       `json:"complete"`
-	Failures       []CommentCollectionFailure `json:"failures,omitempty"`
+	Roots    CommentPageCounts          `json:"roots"`
+	Complete bool                       `json:"complete"`
+	Failures []CommentCollectionFailure `json:"failures,omitempty"`
 }
 
 type CommentPageCounts struct {
