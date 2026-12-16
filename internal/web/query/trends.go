@@ -9,15 +9,20 @@ import (
 
 func (s *Reader) GetTrends(ctx context.Context, id int64, days int) (api.TrendsResponse, error) {
 	result := api.TrendsResponse{ProjectID: id, Days: days, TimeZone: "Asia/Shanghai"}
-	// 观察记录决定当天是否实际采样；指标区间只提供数值，不向缺测日填充。
+	// 迁移 006 前的指标只认历史记录关联的来源观察，不能用有效区间填充缺测日。
 	rows, err := s.db.QueryContext(ctx, `WITH dates AS (
  SELECT (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date - n AS day
  FROM generate_series(0,$2::int-1) n
  WHERE EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1 AND status='active')
  ) SELECT to_char(d.day,'YYYY-MM-DD'),o.observed_at,m.loves,m.favorites,m.views
  FROM dates d LEFT JOIN LATERAL (
- SELECT observed_at FROM mirror.observations WHERE project_id=$1 AND metrics IS NOT NULL
- AND COALESCE(metrics->>'loves',metrics->>'favorites',metrics->>'views') IS NOT NULL
+ SELECT observed_at FROM mirror.observations obs WHERE obs.project_id=$1
+ AND (COALESCE(metrics->>'loves',metrics->>'favorites',metrics->>'views') IS NOT NULL
+ OR (metrics IS NULL AND EXISTS (
+   SELECT 1 FROM mirror.project_metric_history h
+   WHERE h.project_id=obs.project_id AND h.source_observation_id=obs.observation_id
+   AND COALESCE(h.loves,h.favorites,h.views) IS NOT NULL
+ )))
  AND observed_at >= (d.day::timestamp AT TIME ZONE 'Asia/Shanghai')
  AND observed_at < ((d.day+1)::timestamp AT TIME ZONE 'Asia/Shanghai') AND observed_at <= statement_timestamp()
  ORDER BY observed_at DESC,observation_id DESC LIMIT 1

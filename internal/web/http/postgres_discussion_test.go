@@ -39,10 +39,11 @@ func TestPostgreSQLDiscussion(t *testing.T) {
  (100,504,22,'second topic','2026-12-10T10:30:00.123456Z'),
  (101,507,21,'other project','2026-12-10T10:30:00Z'),
  (200,501,24,'hidden discussion','2026-12-10T10:30:00Z');`)
+	// 006 之前的采样只在 project_metric_history 中保存指标。
 	exec(`WITH samples AS (
  INSERT INTO mirror.observations(project_id,result,observed_at,metrics)
- SELECT 100,'error',(((now() AT TIME ZONE 'Asia/Shanghai')::date - n)+time '08:00') AT TIME ZONE 'Asia/Shanghai', '{"loves":12,"favorites":0}'::jsonb
- FROM (VALUES (3),(2)) d(n) RETURNING observation_id,observed_at)
+ SELECT 100,'error',(((now() AT TIME ZONE 'Asia/Shanghai')::date - n)+time '08:00') AT TIME ZONE 'Asia/Shanghai', CASE WHEN n=2 THEN '{"loves":12,"favorites":0}'::jsonb END
+ FROM (VALUES (3),(2),(1)) d(n) RETURNING observation_id,observed_at)
  INSERT INTO mirror.project_metric_history(project_id,valid_from,source_observation_id,loves,favorites,comments)
  SELECT 100,observed_at,observation_id,12,0,5 FROM samples ORDER BY observed_at LIMIT 1;
  INSERT INTO mirror.observations(project_id,result,observed_at,metrics)
