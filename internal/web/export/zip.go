@@ -195,10 +195,7 @@ func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Co
 			}
 			body = nil
 		}
-		header := &zip.FileHeader{Name: file.Path, Method: zip.Deflate}
-		header.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
-		header.SetMode(0644)
-		entry, err := z.CreateHeader(header)
+		entry, err := createZipEntry(z, file.Path)
 		if err != nil {
 			if body != nil {
 				_ = body.Close()
@@ -266,4 +263,11 @@ func writeObject(ctx context.Context, out io.Writer, body io.Reader, file File, 
 		return errors.New("object integrity verification failed")
 	}
 	return nil
+}
+
+func createZipEntry(z *zip.Writer, name string) (io.Writer, error) {
+	header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+	header.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
+	header.SetMode(0644)
+	return z.CreateHeader(header)
 }

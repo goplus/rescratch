@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	api "github.com/goplus/rescratch/api/web"
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
 func TestExportCommand(t *testing.T) {
@@ -128,6 +129,9 @@ func TestExportCommand(t *testing.T) {
 			err := run(context.Background(), args, &out)
 			if len(requests) != 2 || requests[0] != "/api/v1/projects/100/resolve?rev=~1" || strings.Contains(requests[1], "allowIncomplete=true") != (mode == "partial") {
 				t.Fatalf("unexpected requests %v", requests)
+			}
+			if mode == "refused" && (err == nil || !strings.Contains(err.Error(), "--format zip --allow-incomplete")) {
+				t.Fatalf("missing ZIP recovery instructions: %v", err)
 			}
 			saved, readErr := os.ReadFile(target)
 			if readErr != nil {
@@ -283,7 +287,8 @@ func TestVerifyScratchOriginals(t *testing.T) {
 		t.Run(format, func(t *testing.T) {
 			version := fmt.Sprintf("%x", sha256.Sum256(data))
 			verify := func() error {
-				return verifyScratch(t.Context(), bytes.NewReader(data), int64(len(data)), format, version, 1<<30)
+				detail := api.ProjectVersionDetailResponse{Version: api.ProjectVersionResponse{Format: format, VersionID: version}}
+				return verifyScratch(t.Context(), bytes.NewReader(data), int64(len(data)), detail, nil, 1<<30)
 			}
 			if err := verify(); err != nil {
 				t.Fatal(err)
@@ -291,6 +296,82 @@ func TestVerifyScratchOriginals(t *testing.T) {
 			data[0] ^= 1
 			if err := verify(); err == nil || !strings.Contains(err.Error(), "SHA-256") {
 				t.Fatalf("expected original digest mismatch, got %v", err)
+			}
+		})
+	}
+}
+
+func TestNativeSB2VersionBinding(t *testing.T) {
+	asset := "<svg/>"
+	name := fmt.Sprintf("%x.svg", md5.Sum([]byte(asset)))
+	source := fmt.Sprintf(`{"objName":"Stage","costumes":[{"baseLayerMD5":%q}],"scripts":[]}`, name)
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+	prefix := "/api/v1/projects/100/versions/" + id
+	expected, _, err := scratch.RestoreSB2([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode, project, content, raw string
+		size                        int
+	}{
+		{"valid", string(expected), asset, source, len(asset)},
+		{"wrong-script", strings.Replace(string(expected), `"scripts":[]`, `"scripts":[[0,0,[["whenGreenFlag"]]]]`, 1), asset, source, len(asset)},
+		{"wrong-asset", string(expected), "<bad/>", source, len(asset)},
+		{"wrong-size", string(expected), asset, source, len(asset) + 1},
+		{"wrong-source", string(expected), asset, source + " ", len(asset)},
+		{"missing-asset", string(expected), "", source, len(asset)},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			var buf bytes.Buffer
+			z := zip.NewWriter(&buf)
+			for path, content := range map[string]string{"project.json": tc.project, "0.svg": tc.content} {
+				if content == "" {
+					continue
+				}
+				entry, err := z.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = entry.Write([]byte(content)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.RequestURI() {
+				case "/api/v1/projects/100/resolve?rev=~1":
+					fmt.Fprintf(w, `{"projectId":100,"historyId":12,"versionId":%q}`, id)
+				case prefix + "?historyId=12":
+					fmt.Fprintf(w, `{"projectId":100,"version":{"versionId":%q,"format":"scratch2_json","complete":true},"assets":[{"md5ext":%q,"byteSize":%d}]}`, id, name, tc.size)
+				case prefix + "/raw?historyId=12":
+					w.Header().Set("Content-Type", "application/octet-stream")
+					fmt.Fprint(w, tc.raw)
+				case prefix + "/export?format=scratch&historyId=12":
+					w.Header().Set("Content-Type", "application/zip")
+					w.Write(buf.Bytes())
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			target := filepath.Join(t.TempDir(), "result.sb2")
+			if err := os.WriteFile(target, []byte("previous"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := run(t.Context(), []string{"export", "100~1", "--format", "scratch", "--api-url", server.URL, "--output", target}, &bytes.Buffer{})
+			want := []byte("previous")
+			if tc.mode == "valid" {
+				want = buf.Bytes()
+			}
+			if (err == nil) != (tc.mode == "valid") {
+				t.Fatalf("unexpected export result: %v", err)
+			}
+			got, err := os.ReadFile(target)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("unexpected published file: %v", err)
 			}
 		})
 	}

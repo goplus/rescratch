@@ -37,14 +37,14 @@ func exportVersion(ctx context.Context, project *url.URL, id int64, rev, dir, ou
 		query.Set("historyId", strconv.FormatInt(version.HistoryID, 10))
 	}
 	ext, accept := "zip", "application/zip"
-	var sourceFormat string
+	var detail api.ProjectVersionDetailResponse
 	if format == "scratch" {
 		versionURL.RawQuery = query.Encode()
-		sourceFormat, err = readSourceFormat(ctx, versionURL, version)
+		detail, err = readExportDetail(ctx, versionURL, version)
 		if err != nil {
 			return err
 		}
-		ext = scratch.NativeExtension(sourceFormat)
+		ext = scratch.NativeExtension(detail.Version.Format)
 		if ext == "" {
 			return fmt.Errorf("当前版本不支持原生导出，请使用 --format zip")
 		}
@@ -71,7 +71,7 @@ func exportVersion(ctx context.Context, project *url.URL, id int64, rev, dir, ou
 	}
 	manifest := api.ExportManifest{MissingAssets: []api.MissingAssetResponse{}}
 	if format == "scratch" {
-		if err := verifyScratch(ctx, tmp, size, sourceFormat, version.VersionID, maxUnpackedBytes); err != nil {
+		if err := verifyScratch(ctx, tmp, size, detail, versionURL, maxUnpackedBytes); err != nil {
 			return fmt.Errorf("校验 Scratch 作品失败: %w", err)
 		}
 	} else {
@@ -226,23 +226,25 @@ func readZipEntry(ctx context.Context, entry *zip.File, dst io.Writer) error {
 	return err
 }
 
-func readSourceFormat(ctx context.Context, endpoint *url.URL, version api.ResolveRevisionResponse) (string, error) {
+func readExportDetail(ctx context.Context, endpoint *url.URL, version api.ResolveRevisionResponse) (api.ProjectVersionDetailResponse, error) {
+	var detail api.ProjectVersionDetailResponse
 	body, err := openJSON(ctx, jsonClient, endpoint)
 	if err != nil {
-		return "", err
+		return detail, err
 	}
 	defer body.Close()
-	var detail api.ProjectVersionDetailResponse
+
 	if err := json.NewDecoder(body).Decode(&detail); err != nil {
-		return "", err
+		return detail, err
 	}
 	if detail.ProjectID != version.ProjectID || detail.Version.VersionID != version.VersionID {
-		return "", fmt.Errorf("作品或版本不一致")
+		return detail, fmt.Errorf("作品或版本不一致")
 	}
-	return detail.Version.Format, nil
+	return detail, nil
 }
 
-func verifyScratch(ctx context.Context, file io.ReaderAt, size int64, format, version string, limit int64) error {
+func verifyScratch(ctx context.Context, file io.ReaderAt, size int64, detail api.ProjectVersionDetailResponse, endpoint *url.URL, limit int64) error {
+	format, version := detail.Version.Format, detail.Version.VersionID
 	if format == "scratch1_binary" || format == "sb2_zip" {
 		sum := sha256.New()
 		if _, err := io.Copy(sum, zipEntryReader{ctx, io.NewSectionReader(file, 0, size)}); err != nil {
@@ -266,6 +268,9 @@ func verifyScratch(ctx context.Context, file io.ReaderAt, size int64, format, ve
 	if files["project.json"] == nil || files[exportManifestPath] != nil {
 		return fmt.Errorf("Scratch 作品目录不正确")
 	}
+	if format == "scratch2_json" {
+		return verifyRestoredSB2(ctx, files, detail, endpoint.JoinPath("raw"))
+	}
 	for name, entry := range files {
 		if format != "scratch3_json" {
 			if err := readZipEntry(ctx, entry, io.Discard); err != nil {
@@ -286,6 +291,50 @@ func verifyScratch(ctx context.Context, file io.ReaderAt, size int64, format, ve
 			return err
 		}
 		if hex.EncodeToString(sum.Sum(nil)) != expected {
+			return fmt.Errorf("%s 摘要不匹配", name)
+		}
+	}
+	return nil
+}
+
+func verifyRestoredSB2(ctx context.Context, files map[string]*zip.File, detail api.ProjectVersionDetailResponse, raw *url.URL) error {
+	var source bytes.Buffer
+	if _, err := downloadTo(ctx, raw, "application/octet-stream", &source, scratch.MaxNativeJSONBytes, downloadIdle); err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(source.Bytes())) != detail.Version.VersionID {
+		return fmt.Errorf("源码 SHA-256 与所选版本不一致")
+	}
+	expected, names, err := scratch.RestoreSB2(source.Bytes())
+	if err != nil {
+		return err
+	}
+	sum := sha256.New()
+	if err := readZipEntry(ctx, files["project.json"], sum); err != nil {
+		return err
+	}
+	digest := sha256.Sum256(expected)
+	if !bytes.Equal(sum.Sum(nil), digest[:]) {
+		return fmt.Errorf("SB2 project.json 与所选版本不一致")
+	}
+	if len(files) != len(names)+1 || len(detail.Assets) != len(names) {
+		return fmt.Errorf("SB2 素材清单与所选版本不一致")
+	}
+	for _, asset := range detail.Assets {
+		name, ok := names[asset.MD5Ext]
+		entry := files[name]
+		if !ok || entry == nil {
+			return fmt.Errorf("SB2 素材引用不匹配 %q", asset.MD5Ext)
+		}
+		delete(names, asset.MD5Ext)
+		if asset.ByteSize != nil && entry.UncompressedSize64 != uint64(*asset.ByteSize) {
+			return fmt.Errorf("%s 长度不匹配", name)
+		}
+		hash := md5.New()
+		if err := readZipEntry(ctx, entry, hash); err != nil {
+			return err
+		}
+		if hex.EncodeToString(hash.Sum(nil)) != asset.MD5Ext[:32] {
 			return fmt.Errorf("%s 摘要不匹配", name)
 		}
 	}

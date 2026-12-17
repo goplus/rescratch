@@ -14,14 +14,16 @@ import (
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
+// ScratchETag 区分原件与重打包结果。编号规则或 ZIP 头变化时须更新对应版本。
 func (a *Archive) ScratchETag() string {
 	prefix := "scratch-v1:"
-	if a.format == "scratch2_json" {
-		prefix = "scratch-v2:"
+	if a.format == "scratch2_json" || a.format == "scratch3_json" {
+		prefix = "scratch-v3:"
 	}
 	return fmt.Sprintf(`W/"%x"`, sha256.Sum256([]byte(prefix+a.etag)))
 }
 
+// WriteScratch 将完整归档按原始 Scratch 格式写出，不包含归档元数据。
 func (a *Archive) WriteScratch(ctx context.Context, out io.Writer, open func(context.Context, File) (io.ReadCloser, error)) error {
 	if a.incomplete || scratch.NativeExtension(a.format) == "" {
 		return scratch.ErrInvalidProject
@@ -54,10 +56,11 @@ func (a *Archive) WriteScratch(ctx context.Context, out io.Writer, open func(con
 		}
 		return closeErr
 	}
+	// SB2 和 Scratch 1 原件按整文件 SHA-256 校验，必须保留原始字节。
 	if source.Path != "project.json" {
 		return copyFile(out, source)
 	}
-	if source.ByteSize > 64<<20 {
+	if source.ByteSize > scratch.MaxNativeJSONBytes {
 		return scratch.ErrInvalidProject
 	}
 	var data bytes.Buffer
@@ -94,7 +97,7 @@ func (a *Archive) WriteScratch(ctx context.Context, out io.Writer, open func(con
 	}
 	buffered := bufio.NewWriterSize(out, 32<<10)
 	z := zip.NewWriter(buffered)
-	entry, err := z.Create("project.json")
+	entry, err := createZipEntry(z, "project.json")
 	if err != nil {
 		return err
 	}
@@ -106,7 +109,7 @@ func (a *Archive) WriteScratch(ctx context.Context, out io.Writer, open func(con
 		if !ok {
 			continue
 		}
-		entry, err := z.Create(name)
+		entry, err := createZipEntry(z, name)
 		if err != nil {
 			return err
 		}

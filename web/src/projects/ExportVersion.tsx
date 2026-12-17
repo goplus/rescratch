@@ -47,7 +47,7 @@ export function ExportVersion({ projectId, version, historyId, current = false }
       const blob = await getVersionExport(projectId, checked.versionId, extension, !checked.complete, signal, historyId);
       setProgress(`正在校验 ${label}…`);
       failure = `${label} 校验失败`;
-      await saveVersionExport(blob, `${projectId}-${checked.versionId.slice(0, 12)}.${extension}`, extension, signal);
+      await saveVersionExport(blob, `${projectId}-${checked.versionId.slice(0, 12)}.${extension}`, extension, signal, checked);
     } catch (cause) {
       if (signal.aborted) return;
       if (cause instanceof ApiError && cause.code === "VERSION_INCOMPLETE") {

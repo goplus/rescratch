@@ -1,4 +1,4 @@
-import type { ExportExtension } from "./api";
+import type { ExportExtension, ProjectVersion } from "./api";
 
 async function verifyZip(blob: Blob, extension: ExportExtension, signal: AbortSignal) {
   const { BlobReader, ZipReader } = await import("@zip.js/zip.js/lib/zip-core-native.js");
@@ -18,9 +18,17 @@ async function verifyZip(blob: Blob, extension: ExportExtension, signal: AbortSi
   }
 }
 
-export async function saveVersionExport(blob: Blob, filename: string, extension: ExportExtension, signal: AbortSignal) {
+export async function saveVersionExport(
+  blob: Blob, filename: string, extension: ExportExtension, signal: AbortSignal,
+  version: Pick<ProjectVersion, "byteSize" | "versionId">,
+) {
   if (extension === "sb") {
+    if (String(blob.size) !== version.byteSize) throw new Error("Scratch 1 文件长度与所选版本不一致。");
     if (!/^ScratchV0[12]$/.test(await blob.slice(0, 10).text())) throw new Error("无效的 Scratch 1 文件。");
+    signal.throwIfAborted();
+    const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    if (hash !== version.versionId) throw new Error("Scratch 1 文件摘要与所选版本不一致。");
   } else {
     await verifyZip(blob, extension, signal);
   }

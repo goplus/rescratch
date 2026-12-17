@@ -68,6 +68,7 @@ func TestRestoreSB2RejectsInvalidReferences(t *testing.T) {
 		`{"objName":"Stage","costumes":[{}]}`,
 		`{"objName":"Stage","costumes":[{"baseLayerMD5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg","textLayerMD5":42}]}`,
 		`{"objName":"Stage","children":{}}`,
+		`{"objName":"Stage","costumes":[{"baseLayerMD5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.wav"}],"sounds":[{"md5":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wav"}]}`,
 		`{"objName":"Stage","children":[{"objName":"Sprite","sounds":[{"md5":"invalid.wav"}]}]}`,
 	} {
 		if _, _, err := RestoreSB2([]byte(source)); err != ErrInvalidProject {

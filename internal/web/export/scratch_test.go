@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
@@ -69,6 +70,11 @@ func TestNativeExport(t *testing.T) {
 			z, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
 			if err != nil {
 				t.Fatal(err)
+			}
+			for _, entry := range z.File {
+				if entry.Mode() != 0644 || !entry.Modified.Equal(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)) {
+					t.Fatalf("%s: invalid mode or timestamp: %v %v", entry.Name, entry.Mode(), entry.Modified)
+				}
 			}
 			got, err := io.ReadAll(mustOpen(t, z, expected))
 			if err != nil || !bytes.Equal(got, asset) || len(z.File) != 2 {

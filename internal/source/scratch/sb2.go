@@ -68,6 +68,7 @@ func (a *sb2Assets) target(obj map[string]any) error {
 	return nil
 }
 
+// RestoreSB2 重建 SB2 源码，并返回原始素材名到包内编号文件名的映射。
 func RestoreSB2(data []byte) ([]byte, map[string]string, error) {
 	var stage map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -105,8 +106,14 @@ func RestoreSB2(data []byte) ([]byte, map[string]string, error) {
 	}
 	output, err := json.Marshal(stage)
 	names := make(map[string]string, len(assets.ids))
+	used := make(map[string]bool, len(assets.ids))
 	for name, id := range assets.ids {
-		names[name] = sb2Filename(name, id)
+		filename := sb2Filename(name, id)
+		if used[filename] {
+			return nil, nil, ErrInvalidProject
+		}
+		used[filename] = true
+		names[name] = filename
 	}
 	return output, names, err
 }

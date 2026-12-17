@@ -8,11 +8,13 @@ type sb3Asset struct {
 	DataFormat string          `json:"dataFormat"`
 }
 
+// SB3Target 包含解析舞台和角色素材引用所需的字段。
 type SB3Target struct {
 	Costumes []sb3Asset
 	Sounds   []sb3Asset
 }
 
+// SB3AssetNames 提取各目标的造型和声音文件名。
 func SB3AssetNames(targets []SB3Target) []string {
 	var names []string
 	for _, target := range targets {
