@@ -18,10 +18,13 @@ type Catalog interface {
 }
 
 type Worker struct {
-	pg        Postgres
-	archive   Archive
-	catalog   Catalog
-	collector Collector
+	pg                Postgres
+	archive           Archive
+	catalog           Catalog
+	collector         Collector
+	discussionArchive discussionArchive
+	discussionRun     uuid.UUID
+	discussionBatch   *discussionBatch
 	// ProjectBudget 是单个作品的时间上限，由 collection.project_time_budget 决定。
 	ProjectBudget time.Duration
 	// Checkers 与 AssetWorkers 分别是元数据检查和共享素材池的并发数。
@@ -31,6 +34,7 @@ type Worker struct {
 
 func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
 	w := &Worker{pg: Postgres{DB: db, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
+	w.discussionArchive, _ = archive.(discussionArchive)
 	scratch := upstream.New(client, w.pg.Audit)
 	scratch.RecordThrottle = w.pg.RecordThrottle
 	w.collector = Collector{Scratch: scratch, Archive: archive, Planner: w, Publisher: w, MetadataTTL: metadataTTL, PhaseSetter: w}
@@ -61,6 +65,15 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 		return &upstream.RetryAfterError{ResumeAt: *resume}
 	}
 
+	if w.discussionArchive != nil {
+		if w.discussionBatch == nil || w.discussionRun != run {
+			w.discussionRun = run
+			w.discussionBatch = &discussionBatch{authors: make(map[int64]*authorLookup)}
+		}
+		ctx = context.WithValue(ctx, discussionKey{}, discussionCollector{
+			archive: w.discussionArchive, batch: w.discussionBatch, budget: w.ProjectBudget,
+		})
+	}
 	rows, err := w.pg.DB.QueryContext(ctx, `SELECT p.project_id FROM sync.sync_commit_plans p JOIN sync.collection_run_results r USING(run_id,project_id)
  WHERE p.run_id=$1 AND r.status IN ('pending','collecting')
  AND (r.retry_after IS NULL OR r.retry_after <= now()) ORDER BY p.project_id`, run)
@@ -103,7 +116,11 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 	if err = w.recoverOrphans(ctx, run); err != nil {
 		return err
 	}
-	return w.collector.RunRound(ctx, w.pg, run, capacity, workers)
+	err = w.collector.RunRound(ctx, w.pg, run, capacity, workers)
+	if err == nil {
+		w.discussionBatch = nil
+	}
+	return err
 }
 
 // 旧任务可能没有阶段时间，仍可用领取和请求完成时间判断进展。

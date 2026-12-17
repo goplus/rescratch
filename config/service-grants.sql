@@ -10,6 +10,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     mirror.project_metric_history, mirror.raw_metadata_snapshots, mirror.catalog_publication_operations,
     mirror.repositories, mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs,
     mirror.blob_digests TO rescratch_git;
+GRANT SELECT, INSERT, UPDATE ON mirror.users TO rescratch_git;
+REVOKE SELECT ON mirror.root_comments FROM rescratch_git;
+GRANT SELECT, INSERT ON mirror.comments TO rescratch_git;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO rescratch_git;
 
 -- Web 通过 archive HTTP 下载字节，通过 Sync HTTP 查询轮次。
@@ -18,7 +21,8 @@ GRANT SELECT ON
     mirror.projects, mirror.assets, mirror.project_versions, mirror.project_version_assets,
     mirror.observations, mirror.version_history, mirror.project_attribute_history,
     mirror.project_metric_history, mirror.raw_metadata_snapshots,
-    mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs TO rescratch_web;
+    mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs,
+    mirror.users, mirror.root_comments TO rescratch_web;
 GRANT SELECT (project_id, receipt_json, published_at, observation_id, source_run_id)
     ON mirror.catalog_publication_operations TO rescratch_web;
 
@@ -45,7 +49,7 @@ BEGIN
       AND (has_table_privilege('rescratch_web', c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
         OR has_any_column_privilege('rescratch_web', c.oid, 'INSERT, UPDATE, REFERENCES')
         OR ((n.nspname = 'sync' OR c.relname NOT IN (
-            'projects', 'assets', 'project_versions', 'project_version_assets', 'observations',
+            'projects', 'users', 'root_comments', 'assets', 'project_versions', 'project_version_assets', 'observations',
             'version_history', 'project_attribute_history', 'project_metric_history', 'raw_metadata_snapshots',
             'repository_commits', 'commit_file_paths', 'repository_objects', 'blobs', 'catalog_publication_operations'))
           AND has_any_column_privilege('rescratch_web', c.oid, 'SELECT'))

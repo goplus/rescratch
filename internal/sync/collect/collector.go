@@ -141,6 +141,8 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 		cancelRound(&upstream.RetryAfterError{ResumeAt: until})
 	}
 
+	roundCtx = withDiscussionSource(roundCtx, c.Scratch)
+
 	// 素材池全轮共享：同一作品的素材和不同作品的素材都能同时在途。
 	assetJobs := make(chan assetJob, c.assetWorkerCount()*assetQueueFactor)
 	c.assetJobs = assetJobs

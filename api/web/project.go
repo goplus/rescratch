@@ -35,33 +35,37 @@ type ProjectMetricsResponse struct {
 
 // ProjectResponse 只包含消费协议允许公开的项目当前态。
 type ProjectResponse struct {
-	ProjectID      int64                   `json:"projectId"`
-	Title          *string                 `json:"title,omitempty"`
-	Description    *string                 `json:"description,omitempty"`
-	Instructions   *string                 `json:"instructions,omitempty"`
-	AuthorUsername *string                 `json:"authorUsername,omitempty"`
-	RemixParentID  *int64                  `json:"remixParentId,omitempty"`
-	RemixRootID    *int64                  `json:"remixRootId,omitempty"`
-	CreatedAt      *time.Time              `json:"createdAt,omitempty"`
-	SharedAt       *time.Time              `json:"sharedAt,omitempty"`
-	FirstSeenAt    *time.Time              `json:"firstSeenAt,omitempty"`
-	LastObservedAt *time.Time              `json:"lastObservedAt,omitempty"`
-	Status         string                  `json:"status"`
-	ThumbnailPath  string                  `json:"thumbnailPath,omitempty"`
-	CurrentVersion *ProjectVersionResponse `json:"currentVersion,omitempty"`
-	Metrics        *ProjectMetricsResponse `json:"metrics,omitempty"`
+	ProjectID        int64                   `json:"projectId"`
+	Title            *string                 `json:"title,omitempty"`
+	Description      *string                 `json:"description,omitempty"`
+	Instructions     *string                 `json:"instructions,omitempty"`
+	AuthorUsername   *string                 `json:"authorUsername,omitempty"`
+	AuthorID         *int64                  `json:"authorId,omitempty"`
+	AuthorAvatarPath string                  `json:"authorAvatarPath,omitempty"`
+	RemixParentID    *int64                  `json:"remixParentId,omitempty"`
+	RemixRootID      *int64                  `json:"remixRootId,omitempty"`
+	CreatedAt        *time.Time              `json:"createdAt,omitempty"`
+	SharedAt         *time.Time              `json:"sharedAt,omitempty"`
+	FirstSeenAt      *time.Time              `json:"firstSeenAt,omitempty"`
+	LastObservedAt   *time.Time              `json:"lastObservedAt,omitempty"`
+	Status           string                  `json:"status"`
+	ThumbnailPath    string                  `json:"thumbnailPath,omitempty"`
+	CurrentVersion   *ProjectVersionResponse `json:"currentVersion,omitempty"`
+	Metrics          *ProjectMetricsResponse `json:"metrics,omitempty"`
 }
 
 // ProjectListItemResponse 是列表投影；VersionCount 按不同源码内容计数。
 type ProjectListItemResponse struct {
-	ProjectID      int64                   `json:"projectId"`
-	Title          *string                 `json:"title,omitempty"`
-	AuthorUsername *string                 `json:"authorUsername,omitempty"`
-	Status         string                  `json:"status"`
-	ThumbnailPath  string                  `json:"thumbnailPath,omitempty"`
-	CurrentVersion *ProjectVersionResponse `json:"currentVersion,omitempty"`
-	VersionCount   int64                   `json:"versionCount"`
-	LastObservedAt *time.Time              `json:"lastObservedAt,omitempty"`
+	ProjectID        int64                   `json:"projectId"`
+	Title            *string                 `json:"title,omitempty"`
+	AuthorUsername   *string                 `json:"authorUsername,omitempty"`
+	AuthorID         *int64                  `json:"authorId,omitempty"`
+	AuthorAvatarPath string                  `json:"authorAvatarPath,omitempty"`
+	Status           string                  `json:"status"`
+	ThumbnailPath    string                  `json:"thumbnailPath,omitempty"`
+	CurrentVersion   *ProjectVersionResponse `json:"currentVersion,omitempty"`
+	VersionCount     int64                   `json:"versionCount"`
+	LastObservedAt   *time.Time              `json:"lastObservedAt,omitempty"`
 }
 
 // ListProjectsResponse 的 Items 始终是数组，未找到下一页时省略 NextMarker。

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/lib/pq"
 )
 
@@ -119,6 +120,19 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		t.Fatal(err)
 	}
 
+	t.Run("web raw comments", func(t *testing.T) {
+		tx, err := owner.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("GRANT SELECT ON mirror.comments TO " + pq.QuoteIdentifier(webRole)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), grants); err == nil || !strings.Contains(err.Error(), "unexpected access for "+webRole+" on mirror.comments") {
+			t.Fatalf("expected raw comment grant rejection, got %v", err)
+		}
+	})
 	t.Run("web sync column access", func(t *testing.T) {
 		tx, err := owner.BeginTx(t.Context(), nil)
 		if err != nil {
@@ -136,7 +150,7 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		u := dbURL
 		u.User = url.UserPassword(webRole, webPassword)
 		db := connect(t, &u)
-		if _, err := db.ExecContext(t.Context(), "SELECT 1 FROM mirror.projects WHERE false"); err != nil {
+		if _, err := db.ExecContext(t.Context(), "SELECT 1 FROM mirror.projects, mirror.root_comments WHERE false"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.ExecContext(t.Context(), "SELECT project_id, receipt_json, published_at, observation_id, source_run_id FROM mirror.catalog_publication_operations WHERE false"); err != nil {
@@ -159,7 +173,7 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 	rows, err := owner.QueryContext(t.Context(), `SELECT n.nspname, c.relname, c.relkind = 'v', a.attname
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 CROSS JOIN LATERAL (SELECT attname FROM pg_attribute
-    WHERE attrelid=CASE WHEN c.relkind='v' THEN to_regclass(format('sync.%I',c.relname)) ELSE c.oid END AND attnum>0
+    WHERE attrelid=c.oid AND attnum>0
     AND NOT attisdropped AND attidentity='' AND attgenerated='' ORDER BY attnum LIMIT 1) a
 WHERE n.nspname IN ('sync','mirror') AND c.relkind IN ('r','v') ORDER BY 1,2`)
 	if err != nil {
@@ -196,7 +210,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 		role, password, schema string
 		own, foreign           int
 	}{
-		{syncRole, syncPassword, "sync", 6, 16}, {gitRole, gitPassword, "mirror", 16, 6},
+		{syncRole, syncPassword, "sync", 6, 18}, {gitRole, gitPassword, "mirror", 18, 6},
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			loginURL := dbURL
@@ -225,12 +239,16 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 					"UPDATE " + table + " SET " + col + "=DEFAULT WHERE false", "DELETE FROM " + table + " WHERE false"} {
 					_, err := db.ExecContext(t.Context(), stmt)
 					var denied *pq.Error
-					if allowed && err != nil || !allowed && (!errors.As(err, &denied) || denied.Code != "42501") {
+					canExecute := allowed
+					if r.name == "users" || r.name == "comments" {
+						canExecute = allowed && !strings.HasPrefix(stmt, "DELETE") && !(r.name == "comments" && strings.HasPrefix(stmt, "UPDATE"))
+					}
+					if canExecute && err != nil || !canExecute && (!errors.As(err, &denied) || denied.Code != "42501") {
 						t.Fatalf("%s: %v", stmt, err)
 					}
 				}
 			}
-			if own != tc.own || foreign != tc.foreign || views != 0 {
+			if own != tc.own || foreign != tc.foreign || views != 1 {
 				t.Fatalf("checked %d own, %d foreign, %d views", own, foreign, views)
 			}
 			ids, err := os.ReadFile("../testdata/project-ids.txt")
@@ -286,7 +304,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 			t.Fatalf("legacy login=%t, table=%t, column=%t: %v", oldLogin, oldTable, oldColumn, err)
 		}
 		var views int
-		if err := owner.QueryRowContext(t.Context(), "SELECT count(*) FROM pg_views WHERE schemaname='mirror'").Scan(&views); err != nil || views != 0 {
+		if err := owner.QueryRowContext(t.Context(), "SELECT count(*) FROM pg_views WHERE schemaname='mirror' AND viewname<>'root_comments'").Scan(&views); err != nil || views != 0 {
 			t.Fatalf("compatibility views=%d: %v", views, err)
 		}
 		var status string
@@ -308,4 +326,20 @@ func connect(t *testing.T, u *url.URL) *sql.DB {
 		t.Fatal("connect to test database:", err)
 	}
 	return db
+}
+
+func TestRootCommentsPreserveLegacyReplies(t *testing.T) {
+	db := testpostgres.NewThrough(t, ".", "024_users_comments.sql")
+	_, err := db.Exec(`ALTER TABLE mirror.comments ADD COLUMN parent_id bigint;
+ INSERT INTO mirror.projects(project_id,status_since,first_seen_at,last_observed_at) VALUES(100,now(),now(),now());
+ INSERT INTO mirror.users(user_id,username) VALUES(21,'reader');
+ INSERT INTO mirror.comments(project_id,comment_id,user_id,parent_id,content,created_at) VALUES(100,1,21,NULL,'root',now()),(100,2,21,1,'reply',now());` + migrationSQL(t, "025_root_comments.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total, id int
+	err = db.QueryRow(`SELECT (SELECT count(*) FROM mirror.comments),(SELECT comment_id FROM mirror.root_comments)`).Scan(&total, &id)
+	if err != nil || total != 2 || id != 1 {
+		t.Fatalf("total=%d root=%d err=%v", total, id, err)
+	}
 }

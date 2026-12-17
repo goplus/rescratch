@@ -20,7 +20,7 @@ SET LOCAL TIME ZONE 'UTC';
 CREATE SCHEMA mirror;
 CREATE TABLE mirror.projects (
  project_id bigint PRIMARY KEY, title text, description text, instructions text,
- author_username text, remix_parent_id bigint, remix_root_id bigint,
+ author_username text, author_user_id bigint, remix_parent_id bigint, remix_root_id bigint,
  created_at timestamptz, shared_at timestamptz, first_seen_at timestamptz,
  last_observed_at timestamptz, status text, current_version_id char(64));
 CREATE TABLE mirror.project_versions (
@@ -69,7 +69,9 @@ ALTER TABLE mirror.project_metric_history ADD COLUMN valid_from timestamptz;
 CREATE TABLE mirror.version_history(history_id bigint PRIMARY KEY,project_id bigint,version_id char(64),
  previous_version_id char(64),observed_at timestamptz,upstream_modified_at timestamptz,reason text,observation_id bigint);
 
-CREATE TABLE mirror.blobs(blob_id bigint PRIMARY KEY,byte_size bigint,verification_status text,hash_algorithm text,content_hash text);
+CREATE TABLE mirror.blobs(blob_id bigint PRIMARY KEY,byte_size bigint,verification_status text,hash_algorithm text,content_hash text,blob_kind text);
+CREATE TABLE mirror.users(user_id bigint PRIMARY KEY,username text,avatar_blob_id bigint);
+CREATE TABLE mirror.root_comments(project_id bigint,comment_id bigint,user_id bigint,content text,created_at timestamptz,PRIMARY KEY(project_id,comment_id));
 CREATE TABLE mirror.assets(md5ext text PRIMARY KEY,blob_id bigint,content_sha256 text);
 CREATE TABLE mirror.project_version_assets(project_id bigint,version_id char(64),md5ext text,status text,PRIMARY KEY(project_id,version_id,md5ext));
 INSERT INTO mirror.observations VALUES

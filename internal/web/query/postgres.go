@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	api "github.com/goplus/rescratch/api/web"
 )
@@ -36,8 +37,10 @@ const currentVersionProjection = `
     'complete', v.complete) END,
 `
 
-const projectCurrentJoins = `
+var projectCurrentJoins = `
 FROM mirror.projects p
+LEFT JOIN mirror.users author ON author.user_id = p.author_user_id
+ AND (p.status = 'active' OR ` + visibleUser("author") + `)
 LEFT JOIN mirror.project_attribute_history thumb
   ON thumb.project_id=p.project_id AND thumb.valid_to IS NULL
 LEFT JOIN mirror.project_versions v
@@ -49,10 +52,16 @@ LEFT JOIN LATERAL (
 ) modified ON true
 `
 
-const projectListProjection = `
+var projectAuthorProjection = `
+  'authorId', author.user_id,
+  'authorAvatarPath', ` + avatarPath("author") + `,
+`
+
+var projectListProjection = `
 SELECT jsonb_strip_nulls(jsonb_build_object(
   'projectId', p.project_id, 'title', p.title,
   'authorUsername', p.author_username, 'status', p.status,
+` + projectAuthorProjection + `
   'lastObservedAt', p.last_observed_at,
   'thumbnailPath', CASE WHEN thumb.thumbnail_blob_id IS NULL THEN NULL ELSE
     '/api/v1/projects/'||p.project_id||'/thumbnail' END,
@@ -61,11 +70,12 @@ SELECT jsonb_strip_nulls(jsonb_build_object(
 ))
 ` + projectCurrentJoins
 
-const projectDetailProjection = `
+var projectDetailProjection = `
 SELECT jsonb_strip_nulls(jsonb_build_object(
   'projectId', p.project_id, 'title', p.title,
   'description', p.description, 'instructions', p.instructions,
   'authorUsername', p.author_username,
+` + projectAuthorProjection + `
   'remixParentId', p.remix_parent_id, 'remixRootId', p.remix_root_id,
   'createdAt', p.created_at, 'sharedAt', p.shared_at,
   'firstSeenAt', p.first_seen_at, 'lastObservedAt', p.last_observed_at,
@@ -128,6 +138,10 @@ func (s *Reader) ListProjects(ctx context.Context, filter ProjectFilter) ([]api.
   OR (p.last_observed_at IS NULL AND $6 IS NOT NULL)
   OR (p.last_observed_at IS NOT DISTINCT FROM $6 AND p.project_id > $1))`
 		args = append(args, filter.AfterObserved)
+	}
+	if filter.AuthorID != 0 {
+		args = append(args, filter.AuthorID)
+		after += " AND p.author_user_id = $" + strconv.Itoa(len(args))
 	}
 	rows, err := s.db.QueryContext(ctx, projectListProjection+`
 WHERE `+after+`

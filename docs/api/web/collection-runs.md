@@ -63,7 +63,7 @@ GET /api/v1/admin/collection-runs/{runId}/results
 
 按 projectId 升序，返回 items、limit 及有下一页才出现的 nextMarker。项目可以尚未出现在公开项目列表，例如首次返回 404 的样本仍可在本轮结果中找到。
 
-每项带上最近执行阶段 phase（未开始为 null），取得发布回执时附 `receipt`，保留保存时的字段和值。尚未取得回执时省略该字段。其余字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
+每项带上最近执行阶段 phase（未开始为 null），取得发布回执时附 `receipt`，保留保存时的字段和值。尚未取得回执时省略该字段。其余字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）、relatedCollection（可省略，含作者身份及头像状态和一级评论采集统计，见 [Sync 说明](../sync.md)）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
 
 结果取当轮事实，后续补件不改写历史 missingAssets，不用当前版本完整性覆盖旧轮次。
 
@@ -244,7 +244,7 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 
 | 字段 | JSON 类型 | 口径 |
 | --- | --- | --- |
-| endpointKind | string | metadata / project_file / asset / asset_backup / thumbnail |
+| endpointKind | string | metadata / project_file / asset / asset_backup / thumbnail / avatar / comments |
 | requestCount | integer(int64) | 实际请求次数，包含重试 |
 | status2xxCount / status404Count / status429Count / status5xxCount | integer(int64) | 对应 HTTP 状态的尝试数；未知状态不归入任何组 |
 | firstByteP50Ms / firstByteP95Ms | integer(int64) 或 null | 有效首字节耗时的离散分位数 |

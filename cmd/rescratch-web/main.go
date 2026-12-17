@@ -120,7 +120,7 @@ func openReader(ctx context.Context, cfg config.WebConfig) (web.Ports, func(), e
 		_ = db.Close()
 		return web.Ports{}, nil, fmt.Errorf("project database is unavailable or mirror schema is not ready: %w", err)
 	}
-	return web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, ArchiveEvents: reader}, func() { _ = db.Close() }, nil
+	return web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, ArchiveEvents: reader, Discussion: reader}, func() { _ = db.Close() }, nil
 }
 
 func administratorAuthorizer(env string) (web.AdminAuthorizer, error) {

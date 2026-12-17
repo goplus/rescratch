@@ -21,8 +21,9 @@ type Metadata struct {
 		Shared   *time.Time `json:"shared"`
 	} `json:"history"`
 	Author struct {
-		ID       *int64  `json:"id"`
-		Username *string `json:"username"`
+		ID              *int64  `json:"id"`
+		Username        *string `json:"username"`
+		AvatarAvailable bool    `json:"avatarAvailable,omitempty"`
 	} `json:"author"`
 	Remix *struct {
 		Parent *int64 `json:"parent"`

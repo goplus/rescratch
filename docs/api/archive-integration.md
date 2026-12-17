@@ -96,3 +96,19 @@ python3 -c 'import json; r=json.load(open("receipt.json")); print(r["publication
 | 500 / 503 | `INTERNAL_ERROR` / `STORAGE_UNAVAILABLE` | 保存 `requestId`，查回执后按原键重试 |
 
 [完整接口契约](archive.md#错误响应) · [可直接运行的独立客户端](../../examples/archive/publish.sh) · [使用 PostgreSQL 的 HTTP 示例测试](../../internal/archive/http/example_test.go)
+
+## 补充作者身份和讨论
+
+以下请求只用于 Sync 已确认发布的公开作品。假设作品 100 的作者为 22，先 `PUT /internal/v1/catalog/projects/100/author`，再 `POST /internal/v1/catalog/projects/100/comments` 提交一级评论。
+
+```json
+{"userId":22,"username":"creator"}
+```
+
+```json
+{"items":[{"commentId":501,"userId":21,"username":"reader","content":"第三关怎么过？","createdAt":"2026-01-02T01:00:00Z"}]}
+```
+
+每页在同一事务内批量写入用户和一级评论。重复提交不覆盖已有评论，任一写入失败时整页回滚。评论只关联用户身份，不触发头像下载。Web 仅展示已归档且校验有效的头像，否则显示占位符。
+
+配置测试库后执行 `go test -run TestExampleAuthorAndCommentPages ./internal/archive/http`，可验证[写入、重放和头像读取](../../internal/archive/http/community_test.go)。

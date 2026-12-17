@@ -384,7 +384,7 @@ func TestUploadReservesMD5WithoutHoldingDatabaseConnection(t *testing.T) {
 	digest := strings.Repeat("b", 64)
 	finished := make(chan error, 1)
 	go func() {
-		_, err := objects.install(ctx, "first", digest, md5Digest, "unused", 1)
+		_, err := objects.install(ctx, "first", digest, md5Digest, "unused", 1, archivebase.BlobKindRepository)
 		finished <- err
 	}()
 	defer func() {
@@ -407,7 +407,7 @@ func TestUploadReservesMD5WithoutHoldingDatabaseConnection(t *testing.T) {
 		t.Fatalf("pending object was exposed: %v", err)
 	}
 	// MD5 is auxiliary: a different SHA may reserve a separate physical key.
-	if _, _, _, err := objects.reserveBlob(ctx, "second", strings.Repeat("c", 64), 1); err != nil {
+	if _, _, _, err := objects.reserveBlob(ctx, "second", strings.Repeat("c", 64), 1, archivebase.BlobKindRepository); err != nil {
 		t.Fatal(err)
 	}
 }

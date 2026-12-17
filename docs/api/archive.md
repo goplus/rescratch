@@ -174,3 +174,14 @@ rescratch import 382035329 --publication publication.json --publication-id local
 | `ErrPublicationAbsent` | 404 | `PUBLICATION_NOT_FOUND` | — |
 | `ErrUnavailable` / `ErrObjectUnverified` | 503 | `STORAGE_UNAVAILABLE` | — |
 | 其他错误 | 500 | `INTERNAL_ERROR` | — |
+
+## 作者和评论
+
+作品发布后，Sync 可独立调用下列接口。以下接口只接受 Sync 发布令牌，使用 JSON 请求体。读取令牌和导入令牌返回 403。非法作品或关联返回 400 `INVALID_ARGUMENT`。头像和评论不会生成作品版本。
+
+| 路由 | 输入与结果 |
+| --- | --- |
+| `PUT /internal/v1/catalog/projects/{projectId}/author` | `userId` 和 `username` 与公开作品匹配。可选 `avatar` 为 base64 编码的 PNG、JPEG 或 GIF，解码后至多 2 MiB，单边不超过 4096 像素，总像素不超过 4,194,304，须能完整解码。先提交身份，返回 `missingAvatar`。仅在缺图且元数据有合法地址时下载并再次提交头像。 |
+| `POST /internal/v1/catalog/projects/{projectId}/comments` | `items` 每页最多 40 条一级评论。返回 `added`、`duplicate`、`skipped`。不检查或写入评论者头像。缺身份、时间或正文的记录跳过，数据库错误回滚当页。 |
+
+见[写入示例](archive-integration.md#补充作者身份和讨论)。

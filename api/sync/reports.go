@@ -41,17 +41,47 @@ type MissingAsset struct {
 
 // CollectionRunItemResponse 供读取方解析当轮的结果。服务端直接返回已保存的回执 JSON。
 type CollectionRunItemResponse struct {
-	ProjectID         int64           `json:"projectId"`
-	Status            string          `json:"status"`
-	VersionID         string          `json:"versionId,omitempty"`
-	MissingAssetCount int32           `json:"missingAssetCount"`
-	MissingAssets     []MissingAsset  `json:"missingAssets"`
-	Phase             *string         `json:"phase"`
-	Receipt           json.RawMessage `json:"receipt,omitempty"`
-	AttemptCount      int32           `json:"attemptCount"`
-	ErrorCode         string          `json:"errorCode,omitempty"`
-	StartedAt         *time.Time      `json:"startedAt,omitempty"`
-	FinishedAt        *time.Time      `json:"finishedAt,omitempty"`
+	ProjectID         int64                    `json:"projectId"`
+	Status            string                   `json:"status"`
+	VersionID         string                   `json:"versionId,omitempty"`
+	MissingAssetCount int32                    `json:"missingAssetCount"`
+	MissingAssets     []MissingAsset           `json:"missingAssets"`
+	Phase             *string                  `json:"phase"`
+	Receipt           json.RawMessage          `json:"receipt,omitempty"`
+	AttemptCount      int32                    `json:"attemptCount"`
+	ErrorCode         string                   `json:"errorCode,omitempty"`
+	StartedAt         *time.Time               `json:"startedAt,omitempty"`
+	FinishedAt        *time.Time               `json:"finishedAt,omitempty"`
+	RelatedCollection *RelatedCollectionReport `json:"relatedCollection,omitempty"`
+}
+
+type RelatedCollectionReport struct {
+	Author   AuthorCollectionReport  `json:"author"`
+	Comments CommentCollectionReport `json:"comments"`
+}
+
+type AuthorCollectionReport struct {
+	UserID int64  `json:"userId,omitempty"`
+	Avatar string `json:"avatar"`
+	Save   string `json:"save"`
+}
+
+type CommentCollectionReport struct {
+	Roots    CommentPageCounts          `json:"roots"`
+	Complete bool                       `json:"complete"`
+	Failures []CommentCollectionFailure `json:"failures,omitempty"`
+}
+
+type CommentPageCounts struct {
+	Read      int `json:"read"`
+	Added     int `json:"added"`
+	Duplicate int `json:"duplicate"`
+	Skipped   int `json:"skipped"`
+}
+
+type CommentCollectionFailure struct {
+	Stage  string `json:"stage"`
+	Reason string `json:"reason"`
 }
 
 // RunRequestStatsItemResponse 的未知分位数显式返回 null，真实零保留。

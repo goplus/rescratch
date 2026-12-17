@@ -193,13 +193,23 @@ func (s Scratch) Metadata(ctx context.Context, key RequestKey) (*CheckedScratchM
 	out, err := s.Get(ctx, key, archiveapi.EndpointMetadata, "project:"+id, strings.TrimRight(s.Endpoints.Metadata, "/")+"/"+id, func(data []byte) Verdict {
 		var wire struct {
 			MetadataSnapshot
+			Author struct {
+				ID       *int64
+				Username *string
+				Profile  json.RawMessage
+			} `json:"author"`
 			Token string `json:"project_token"`
 		}
 		if json.Unmarshal(data, &wire) != nil || wire.ID != key.Project || wire.Public == nil {
 			return VerdictInvalidMetadata
 		}
 		public = *wire.Public
-		// 只保存采集需要的字段。令牌、头像和未识别字段不会进入发布数据。
+		// 快照只保留头像地址的校验结果，避免保存原始 URL、资料和令牌。
+		author := &wire.Metadata.Author
+		author.ID, author.Username = wire.Author.ID, wire.Author.Username
+		if public && author.ID != nil {
+			author.AvatarAvailable = avatarAvailable(*author.ID, wire.Author.Profile)
+		}
 		Snapshot, err := json.Marshal(wire.MetadataSnapshot)
 		if err != nil {
 			return VerdictInvalidMetadata
