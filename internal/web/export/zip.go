@@ -47,6 +47,7 @@ type Plan struct {
 
 // Archive 的清单和摘要在准备时固定，外部后续补件只影响下一次导出。
 type Archive struct {
+	format     string
 	files      []File
 	manifest   []byte
 	etag       string
@@ -146,7 +147,7 @@ func Prepare(plan Plan) (*Archive, error) {
 		return nil, err
 	}
 	digest := sha256.Sum256(digestInput)
-	return &Archive{files: files, manifest: manifest, etag: `W/"` + hex.EncodeToString(digest[:]) + `"`, incomplete: len(missing) > 0}, nil
+	return &Archive{format: m.Format, files: files, manifest: manifest, etag: `W/"` + hex.EncodeToString(digest[:]) + `"`, incomplete: len(missing) > 0}, nil
 }
 
 func (a *Archive) ETag() string     { return a.etag }
@@ -194,10 +195,7 @@ func (a *Archive) Write(ctx context.Context, out io.Writer, open func(context.Co
 			}
 			body = nil
 		}
-		header := &zip.FileHeader{Name: file.Path, Method: zip.Deflate}
-		header.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
-		header.SetMode(0644)
-		entry, err := z.CreateHeader(header)
+		entry, err := createZipEntry(z, file.Path)
 		if err != nil {
 			if body != nil {
 				_ = body.Close()
@@ -265,4 +263,11 @@ func writeObject(ctx context.Context, out io.Writer, body io.Reader, file File, 
 		return errors.New("object integrity verification failed")
 	}
 	return nil
+}
+
+func createZipEntry(z *zip.Writer, name string) (io.Writer, error) {
+	header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+	header.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
+	header.SetMode(0644)
+	return z.CreateHeader(header)
 }

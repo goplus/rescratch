@@ -52,3 +52,19 @@ func AssetContentType(name string) string {
 		return "application/octet-stream"
 	}
 }
+
+// MaxNativeJSONBytes 限制服务端转换和 CLI 复核时读取的原始 JSON 大小。
+const MaxNativeJSONBytes = 64 << 20
+
+// NativeExtension 返回原生作品扩展名，不支持的格式返回空串。
+func NativeExtension(format string) string {
+	switch format {
+	case "scratch3_json":
+		return "sb3"
+	case "sb2_zip", "scratch2_json":
+		return "sb2"
+	case "scratch1_binary":
+		return "sb"
+	}
+	return ""
+}

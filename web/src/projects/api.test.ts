@@ -155,7 +155,7 @@ it("passes the selected history ID to the version detail and incomplete export r
   vi.stubGlobal("fetch", fetch);
   const { signal } = new AbortController();
   await getVersionAssets("100", versionId, signal, "7");
-  await getVersionExport("100", versionId, true, signal, "7");
+  await getVersionExport("100", versionId, "zip", true, signal, "7");
   const path = `/api/v1/projects/100/versions/${versionId}`;
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     `${path}?historyId=7`,

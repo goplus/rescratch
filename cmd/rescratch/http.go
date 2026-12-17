@@ -50,7 +50,7 @@ func responseError(res *http.Response) error {
 	switch {
 	case res.StatusCode == http.StatusConflict && problem.Code == "VERSION_INCOMPLETE":
 		exit = 4
-		problem.Message += "；可用 --allow-incomplete 导出并保留缺件清单"
+		problem.Message += "；可用 --format zip --allow-incomplete 导出 ZIP 并保留缺件清单"
 	case res.StatusCode == 400 || problem.Code == "AMBIGUOUS_VERSION_PREFIX":
 		exit = 2
 	case problem.Code == "PROJECT_NOT_FOUND" || problem.Code == "VERSION_NOT_FOUND":

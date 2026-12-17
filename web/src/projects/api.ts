@@ -252,14 +252,27 @@ export function getVersionAssets(projectId: string, versionId: string, signal?: 
   return request(`${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}${versionHistoryQuery(historyId)}`, versionAssets, signal);
 }
 
-export async function getVersionExport(projectId: string, versionId: string, allowIncomplete: boolean, signal: AbortSignal, historyId?: string) {
+export type ExportExtension = "zip" | "sb" | "sb2" | "sb3";
+
+export function nativeExtension(format: string): ExportExtension | undefined {
+  switch (format) {
+    case "scratch3_json": return "sb3";
+    case "scratch2_json":
+    case "sb2_zip": return "sb2";
+    case "scratch1_binary": return "sb";
+  }
+}
+
+export async function getVersionExport(projectId: string, versionId: string, extension: ExportExtension, allowIncomplete: boolean, signal: AbortSignal, historyId?: string) {
   const path = `${projectsPath}/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}/export`;
   const params = new URLSearchParams();
+  if (extension !== "zip") params.set("format", "scratch");
   if (allowIncomplete) params.set("allowIncomplete", "true");
   if (historyId) params.set("historyId", historyId);
-  const response = await fetchResponse(params.size ? `${path}?${params}` : path, "application/zip", signal);
-  if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/zip") {
-    throw new Error("导出接口未返回 ZIP 文件。");
+  const mime = extension === "sb" ? "application/octet-stream" : "application/zip";
+  const response = await fetchResponse(params.size ? `${path}?${params}` : path, mime, signal);
+  if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== mime) {
+    throw new Error("导出文件类型不匹配。");
   }
   return response.blob();
 }

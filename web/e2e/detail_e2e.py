@@ -31,15 +31,16 @@ def version(sha):
                 missingAssetCount=int(sha == B), complete=sha == A)
 
 
-def export_zip(sha):
+def export_zip(sha, native=False):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr("project.json", b'{"targets":[]}')
         if sha == A:
             archive.writestr(WAV, b"audio fixture")
-        archive.writestr("source/version.json", json.dumps(dict(
-            projectId=100, versionId=sha, assets=[WAV],
-            missingAssets=[] if sha == A else [dict(md5ext=WAV, reason="missing")])))
+        if not native:
+            archive.writestr("source/version.json", json.dumps(dict(
+                projectId=100, versionId=sha, assets=[WAV],
+                missingAssets=[] if sha == A else [dict(md5ext=WAV, reason="missing")])))
     return data.getvalue()
 
 
@@ -95,7 +96,7 @@ def verify(page, base):
                 return route.fulfill(status=503, json={"code": "SERVICE_UNAVAILABLE", "requestId": "zip-request"})
             if export_fault == "conflict" or (sha == B and url.query != "allowIncomplete=true"):
                 return route.fulfill(status=409, json={"code": "VERSION_INCOMPLETE"})
-            data = export_zip(sha)
+            data = export_zip(sha, url.query == "format=scratch&historyId=300")
             if export_fault == "truncated":
                 data = data[:-22]
             if export_fault == "corrupt":
@@ -142,18 +143,27 @@ def verify(page, base):
     row = page.locator("tbody tr").filter(has_text=WAV)
     expect(row).to_contain_text("已归档")
     expect(row).to_contain_text("当时缺失")
-    export_button = page.get_by_role("button", name="导出 ZIP")
+    export_button = page.get_by_role("button", name="导出作品")
     for export_fault, message in [("unavailable", "zip-request"), ("conflict", "请核对缺件"),
                                   ("corrupt", "ZIP 校验失败"), ("truncated", "ZIP 校验失败")]:
         export_button.click()
+        page.get_by_role("menuitem", name="导出 ZIP 归档包").click()
         expect(page.locator(".export-version [role=alert]")).to_contain_text(message)
         assert not downloads
     export_fault = None
     before = len(requests)
     with page.expect_download() as download:
         export_button.click()
-    assert requests[before:] == [("/versions/" + A, "historyId=300"), ("/versions/" + A + "/export", "historyId=300")]
+        page.get_by_role("menuitem", name="导出 ZIP 归档包").click()
+    assert requests[before:] == [("/versions/" + A, "historyId=300"), ("/versions/" + A + "/export", "historyId=300")], requests[before:]
     check_download(download.value, A)
+    export_button.click()
+    with page.expect_download() as download:
+        page.get_by_role("menuitem", name="Scratch 作品 (.sb3)").click()
+    assert requests[-1] == ("/versions/" + A + "/export", "format=scratch&historyId=300")
+    assert download.value.suggested_filename == f"100-{A[:12]}.sb3"
+    with zipfile.ZipFile(download.value.path()) as archive:
+        assert set(archive.namelist()) == {"project.json", WAV}
     # The earliest and latest snapshots both use A. Their missing-file lists differ.
     selector.click()
     current_option.click()
@@ -166,13 +176,16 @@ def verify(page, base):
     page.get_by_role("link", name="作品信息", exact=True).click()
     expect(page.get_by_text("无缺件", exact=True)).to_be_visible()
     page.goto(base + "/projects/100/versions/" + B)
-    button = page.get_by_role("button", name="仍要导出不完整包")
+    export_button.click()
+    expect(page.get_by_role("menuitem", name="Scratch 作品 (.sb3)")).to_be_disabled()
+    button = page.get_by_role("menuitem", name="仍要导出不完整包")
     expect(button).to_be_enabled()
     page.wait_for_load_state("networkidle")
     before = len(requests)
     page.once("dialog", lambda dialog: dialog.dismiss())
     button.click()
     assert len(requests) == before
+    export_button.click()
     page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_download() as download:
         button.click()
