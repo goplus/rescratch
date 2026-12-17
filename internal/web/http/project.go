@@ -102,6 +102,7 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 	}
 	mux := http.NewServeMux()
 	if !preview {
+		mux.HandleFunc("/api/v1/users/{userId}/avatar", s.avatar)
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/export", s.exportVersion)
 		mux.Handle("/api/v1/admin/", s.adminHandler())
 		mux.HandleFunc("/api/v1/archive-events", s.query(s.archiveEvents(true)))
@@ -126,7 +127,6 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 	}
 	mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/assets/{md5ext}", s.assetFile)
 	mux.HandleFunc("/api/v1/projects/{projectId}/thumbnail", s.thumbnail)
-	mux.HandleFunc("/api/v1/users/{userId}/avatar", s.avatar)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "ROUTE_NOT_FOUND", "route not found")
 	})

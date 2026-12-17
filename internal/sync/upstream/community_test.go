@@ -12,6 +12,14 @@ import (
 	api "github.com/goplus/rescratch/api/archive"
 )
 
+func TestUserURLKeepsUsernameInOneSegment(t *testing.T) {
+	s := Scratch{Config: Config{Endpoints: Endpoints{Metadata: "https://example.org/projects"}}}
+	got, err := s.userURL("reader%2Fname")
+	if err != nil || got != "https://example.org/users/reader%252Fname" {
+		t.Fatalf("user URL = %q, %v", got, err)
+	}
+}
+
 func TestPublicDiscussionMapping(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.RequestURI() {

@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/lib/pq"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
@@ -42,7 +45,15 @@ func (s *Service) SaveAuthor(ctx context.Context, id int64, a archiveapi.Author)
 	// 先提交身份，头像对象写入失败不回滚用户。
 	err := s.db.QueryRowContext(ctx, `INSERT INTO mirror.users AS u (user_id,username)
  SELECT author_user_id,$3 FROM mirror.projects WHERE project_id=$1 AND status='active' AND author_user_id=$2 AND (author_username IS NULL OR author_username=$3)
- ON CONFLICT(user_id) DO UPDATE SET username=excluded.username RETURNING `+missingAvatar, id, a.UserID, a.Username).Scan(&result.MissingAvatar)
+ ON CONFLICT(user_id) DO UPDATE SET username=excluded.username WHERE u.username IS DISTINCT FROM excluded.username
+ RETURNING `+missingAvatar, id, a.UserID, a.Username).Scan(&result.MissingAvatar)
+	if errors.Is(err, sql.ErrNoRows) {
+		// 未更新的冲突行没有 RETURNING 结果，仍需核对作品与作者的关联。
+		err = s.db.QueryRowContext(ctx, `SELECT `+missingAvatar+` FROM mirror.users u
+ JOIN mirror.projects p ON p.author_user_id=u.user_id
+ WHERE p.project_id=$1 AND p.status='active' AND u.user_id=$2 AND u.username=$3
+ AND (p.author_username IS NULL OR p.author_username=$3)`, id, a.UserID, a.Username).Scan(&result.MissingAvatar)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, ErrInvalidArgument
 	}
@@ -81,26 +92,41 @@ func (s *Service) SaveCommentPage(ctx context.Context, id int64, page archiveapi
 	if !valid {
 		return result, ErrInvalidArgument
 	}
+	var users, comments []int64
+	var names, contents []string
+	var created []time.Time
 	for _, c := range page.Items {
 		if c.CommentID <= 0 || c.UserID <= 0 || c.CreatedAt.IsZero() || strings.TrimSpace(c.Username) == "" || strings.TrimSpace(c.Content) == "" {
 			result.Skipped++
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO mirror.users (user_id,username) VALUES($1,$2) ON CONFLICT DO NOTHING`, c.UserID, c.Username); err != nil {
-			return archiveapi.PageResult{}, err
-		}
-		row, err := tx.ExecContext(ctx, `INSERT INTO mirror.comments(project_id,comment_id,user_id,content,created_at)
- VALUES($1,$2,$3,$4,$5) ON CONFLICT(project_id,comment_id) DO NOTHING`, id, c.CommentID, c.UserID, c.Content, c.CreatedAt)
+		users = append(users, c.UserID)
+		names = append(names, c.Username)
+		comments = append(comments, c.CommentID)
+		contents = append(contents, c.Content)
+		created = append(created, c.CreatedAt)
+	}
+	if len(comments) > 0 {
+		// 按 ID 顺序写入，减少并发处理重叠用户时的锁竞争。同一 ID 保留页内首条。
+		_, err := tx.ExecContext(ctx, `INSERT INTO mirror.users(user_id,username)
+ SELECT uid,name FROM unnest($1::bigint[],$2::text[]) WITH ORDINALITY AS u(uid,name,pos)
+ ORDER BY uid,pos ON CONFLICT DO NOTHING`, pq.Array(users), pq.Array(names))
 		if err != nil {
 			return archiveapi.PageResult{}, err
 		}
-		if n, err := row.RowsAffected(); err != nil {
+		rows, err := tx.ExecContext(ctx, `INSERT INTO mirror.comments(project_id,comment_id,user_id,content,created_at)
+ SELECT $1,cid,uid,body,created FROM unnest($2::bigint[],$3::bigint[],$4::text[],$5::timestamptz[])
+ WITH ORDINALITY AS c(cid,uid,body,created,pos) ORDER BY cid,pos ON CONFLICT(project_id,comment_id) DO NOTHING`,
+			id, pq.Array(comments), pq.Array(users), pq.Array(contents), pq.Array(created))
+		if err != nil {
 			return archiveapi.PageResult{}, err
-		} else if n == 0 {
-			result.Duplicate++
-		} else {
-			result.Added++
 		}
+		added, err := rows.RowsAffected()
+		if err != nil {
+			return archiveapi.PageResult{}, err
+		}
+		result.Added = int(added)
+		result.Duplicate = len(comments) - result.Added
 	}
 	if err := tx.Commit(); err != nil {
 		return archiveapi.PageResult{}, err

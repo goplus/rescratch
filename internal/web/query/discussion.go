@@ -50,7 +50,7 @@ func (s *Reader) ListAuthors(ctx context.Context, after int64, limit int) ([]api
 	err := s.db.QueryRowContext(ctx, `WITH authors AS (
  SELECT u.user_id, u.username, u.avatar_blob_id, count(*) AS project_count
  FROM mirror.projects p JOIN mirror.users u ON u.user_id = p.author_user_id
- WHERE p.status = 'active' AND u.user_id > $1
+ WHERE p.status = 'active' AND u.user_id > $1 AND p.author_user_id > $1
  GROUP BY u.user_id ORDER BY u.user_id LIMIT $2
  ) SELECT COALESCE(jsonb_agg(`+userSummary("a")+` || jsonb_build_object('projectCount', a.project_count)
  ORDER BY a.user_id), '[]'::jsonb) FROM authors a`, after, limit).Scan(&raw)

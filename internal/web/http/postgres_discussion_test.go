@@ -227,15 +227,33 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 	if len(archiveHits) != 0 {
 		t.Fatal("lookup accessed Archive before a visible avatar was requested")
 	}
+	content, err := NewContentHandler(ports, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	content.ServeHTTP(w, httptest.NewRequest("GET", author.AvatarPath, nil))
+	if w.Code != 404 {
+		t.Fatalf("content avatar status = %d", w.Code)
+	}
+	etag := `"` + imageDigest + `"`
 	checkImage := func() {
 		t.Helper()
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", author.AvatarPath, nil))
-		if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || !bytes.Equal(w.Body.Bytes(), image) {
+		if w.Code != 200 || w.Header().Get("ETag") != etag || w.Header().Get("Content-Type") != "image/png" || !bytes.Equal(w.Body.Bytes(), image) {
 			t.Fatalf("unexpected avatar response: %d %v", w.Code, w.Header())
 		}
 	}
 	checkImage()
+	hits := len(archiveHits)
+	req := httptest.NewRequest("GET", author.AvatarPath, nil)
+	req.Header.Set("If-None-Match", etag)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("ETag") != etag || len(archiveHits) != hits {
+		t.Fatalf("conditional avatar status=%d archive hits=%d", w.Code, len(archiveHits))
+	}
 	exec(`UPDATE mirror.blobs SET blob_kind = 'avatar' WHERE content_hash = $1`, imageDigest)
 	checkImage()
 	get("/users/21/avatar", 404, nil)

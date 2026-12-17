@@ -22,7 +22,7 @@ type catalogHTTP struct {
 	access  *Access
 }
 
-func (h catalogHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, int64, string) error) http.HandlerFunc {
+func (h catalogHTTP) handle(timeout time.Duration, endpoint func(http.ResponseWriter, *http.Request, int64, string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller := h.access.Authenticate(w, r)
 		if caller == "" {
@@ -37,7 +37,7 @@ func (h catalogHTTP) handle(endpoint func(http.ResponseWriter, *http.Request, in
 		if !h.access.Allow(w, r, archive.ProjectRepoID(id), caller, ArchiveOperation) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		if err := endpoint(w, r.WithContext(ctx), id, caller); err != nil {
 			writeErr(w, err)

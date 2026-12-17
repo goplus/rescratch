@@ -55,12 +55,14 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 	h := catalogHTTP{service: service, access: access}
 	mux := http.NewServeMux()
 	mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
+	const catalogTimeout = 10 * time.Second
 	const project = CatalogPrefix + "{projectId}"
-	mux.HandleFunc("PUT "+project+"/author", h.handle(h.author))
-	mux.HandleFunc("POST "+project+"/comments", h.handle(h.comments))
-	mux.HandleFunc("GET "+project+"/sync-state", h.handle(h.state))
-	mux.HandleFunc("PUT "+project+"/publications/{publicationId}", h.handle(h.publication))
-	mux.HandleFunc("GET "+project+"/publications/{publicationId}", h.handle(h.publication))
+	// 作者请求可能包含头像上传，给服务端 30 秒写入期限留出响应时间。
+	mux.HandleFunc("PUT "+project+"/author", h.handle(25*time.Second, h.author))
+	mux.HandleFunc("POST "+project+"/comments", h.handle(catalogTimeout, h.comments))
+	mux.HandleFunc("GET "+project+"/sync-state", h.handle(catalogTimeout, h.state))
+	mux.HandleFunc("PUT "+project+"/publications/{publicationId}", h.handle(catalogTimeout, h.publication))
+	mux.HandleFunc("GET "+project+"/publications/{publicationId}", h.handle(catalogTimeout, h.publication))
 	return mux, nil
 }
 

@@ -177,6 +177,15 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
+	if avatar {
+		etag := `"` + ref.SHA256 + `"`
+		if matchesETag(r.Header.Values("If-None-Match"), etag) {
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", "private, no-cache")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	// 将整次响应的 WriteTimeout 改为空闲期限，持续有进度的下载可以超过 30 秒。
 	controller := http.NewResponseController(w)
 	if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
@@ -210,7 +219,7 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	stopClose := context.AfterFunc(ctx, closeBody)
 	defer stopClose()
 	reader := blobstream.Validate(blobstream.Reader(ctx, body, touch), ref.ByteSize)
-	// 只预读少量字节用于签名识别，并在发送响应头前捕获首段读取失败。
+	// 头像需完整解码，其他文件先预读签名并捕获首段读取失败。
 	prefixSize := min(ref.ByteSize, 512)
 	if avatar {
 		prefixSize = ref.ByteSize
@@ -232,9 +241,12 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	if kind == "" {
 		kind = thumbnailContentType(prefix)
 	}
-	if avatar && !scratch.ValidAvatar(prefix) {
-		s.readError(w, r, query.ErrAvatarNotFound)
-		return
+	if avatar {
+		if !scratch.ValidAvatar(prefix) {
+			s.readError(w, r, query.ErrAvatarNotFound)
+			return
+		}
+		w.Header().Set("ETag", `"`+ref.SHA256+`"`)
 	}
 	if preview {
 		if asset == "" {

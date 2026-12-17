@@ -120,6 +120,19 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		t.Fatal(err)
 	}
 
+	t.Run("web raw comments", func(t *testing.T) {
+		tx, err := owner.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("GRANT SELECT ON mirror.comments TO " + pq.QuoteIdentifier(webRole)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), grants); err == nil || !strings.Contains(err.Error(), "unexpected access for "+webRole+" on mirror.comments") {
+			t.Fatalf("expected raw comment grant rejection, got %v", err)
+		}
+	})
 	t.Run("web sync column access", func(t *testing.T) {
 		tx, err := owner.BeginTx(t.Context(), nil)
 		if err != nil {
@@ -137,7 +150,7 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		u := dbURL
 		u.User = url.UserPassword(webRole, webPassword)
 		db := connect(t, &u)
-		if _, err := db.ExecContext(t.Context(), "SELECT 1 FROM mirror.projects WHERE false"); err != nil {
+		if _, err := db.ExecContext(t.Context(), "SELECT 1 FROM mirror.projects, mirror.root_comments WHERE false"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.ExecContext(t.Context(), "SELECT project_id, receipt_json, published_at, observation_id, source_run_id FROM mirror.catalog_publication_operations WHERE false"); err != nil {
@@ -227,9 +240,6 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 					_, err := db.ExecContext(t.Context(), stmt)
 					var denied *pq.Error
 					canExecute := allowed
-					if r.view && r.name == "root_comments" {
-						canExecute = tc.schema == "mirror" && strings.HasPrefix(stmt, "SELECT")
-					}
 					if r.name == "users" || r.name == "comments" {
 						canExecute = allowed && !strings.HasPrefix(stmt, "DELETE") && !(r.name == "comments" && strings.HasPrefix(stmt, "UPDATE"))
 					}

@@ -32,7 +32,7 @@ GET /api/v1/users/{userId}/avatar
 
 `projectCount` 统计作者的本地 `active` 作品，包含仅有元数据的作品。作品列表使用 [`GET /api/v1/projects?authorId=22&status=active`](projects.md#查询项目列表listprojects)。仅发表过评论的用户可以返回 `projectCount: 0`。没有可用的本地头像引用时省略 `avatarPath`。
 
-头像响应 `200` 返回经验证的 PNG、JPEG 或 GIF，分别使用 `image/png`、`image/jpeg` 或 `image/gif`。头像上限为 2 MiB。头像在资料响应后丢失或变得不可用时，头像请求可返回错误。
+头像响应 `200` 返回经验证的 PNG、JPEG 或 GIF，分别使用 `image/png`、`image/jpeg` 或 `image/gif`。头像上限为 2 MiB，单边不超过 4096 像素，总像素不超过 4,194,304。仅业务 API 提供头像，完整解码校验通过后以 `inline` 返回。使用对象 SHA256 作为强 `ETag`，`If-None-Match` 匹配有效头像引用时返回 `304`。头像在资料响应后丢失或变得不可用时，头像请求可返回错误。
 
 ## 一级评论
 

@@ -185,8 +185,8 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	}
 	var relatedJSON any
 	if discussion, ok := ctx.Value(discussionKey{}).(discussionCollector); ok && isPublicMetadata(original.Metadata) {
-		key := upstream.RequestKey{Run: run, Project: id}
-		report := discussion.collect(upstream.WithMeasure(ctx, measure), key, original.Metadata)
+		requestKey := upstream.RequestKey{Run: run, Project: id}
+		report := discussion.collect(upstream.WithMeasure(ctx, measure), requestKey, original.Metadata)
 		raw, err := json.Marshal(report)
 		if err != nil {
 			return err

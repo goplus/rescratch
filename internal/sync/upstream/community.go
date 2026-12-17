@@ -22,7 +22,7 @@ func (s Scratch) userURL(name string) (string, error) {
 	if err != nil {
 		return "", errors.New("invalid Scratch endpoint")
 	}
-	return base.JoinPath("..", "users", name).String(), nil
+	return base.JoinPath("..", "users", url.PathEscape(name)).String(), nil
 }
 
 func avatarAvailable(id int64, profile json.RawMessage) bool {

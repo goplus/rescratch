@@ -109,6 +109,6 @@ python3 -c 'import json; r=json.load(open("receipt.json")); print(r["publication
 {"items":[{"commentId":501,"userId":21,"username":"reader","content":"第三关怎么过？","createdAt":"2026-01-02T01:00:00Z"}]}
 ```
 
-评论只关联用户身份，不触发头像下载。Web 仅展示已归档且校验有效的头像，否则显示占位符。
+每页在同一事务内批量写入用户和一级评论。重复提交不覆盖已有评论，任一写入失败时整页回滚。评论只关联用户身份，不触发头像下载。Web 仅展示已归档且校验有效的头像，否则显示占位符。
 
 配置测试库后执行 `go test -run TestExampleAuthorAndCommentPages ./internal/archive/http`，可验证[写入、重放和头像读取](../../internal/archive/http/community_test.go)。
