@@ -282,10 +282,10 @@ func (p Postgres) recordPause(ctx context.Context, run uuid.UUID, resumeAt time.
 
 func (p Postgres) Finish(ctx context.Context, run uuid.UUID) (bool, error) {
 	result, err := p.DB.ExecContext(ctx, `
-		UPDATE sync.collection_runs SET status='succeeded',finished_at=$2
+		UPDATE sync.collection_runs SET status='succeeded',finished_at=clock_timestamp()
 		WHERE run_id=$1 AND status='running' AND NOT EXISTS (
 			SELECT 1 FROM sync.collection_run_results WHERE run_id=$1 AND status IN ('pending','collecting')
-		)`, run, time.Now().UTC())
+		)`, run)
 	if err != nil {
 		return false, err
 	}

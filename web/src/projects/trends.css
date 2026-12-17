@@ -1,0 +1,16 @@
+.project-trends { margin-block: var(--space-4); }
+.trend-toolbar, .trend-axis, .trend-grid figcaption { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
+.trend-toolbar h2 { font-size: var(--text-card); font-weight: var(--weight-semibold); }
+.trend-toolbar button { border-radius: var(--radius-control); padding: var(--space-2); color: var(--text-muted); cursor: pointer; }
+.trend-toolbar button:hover, .trend-toolbar button[aria-pressed="true"] { background: var(--surface-secondary); color: var(--text); }
+.trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
+.trend-grid figure { min-width: 0; margin: 0; padding: var(--space-3); border: var(--line) solid var(--border); border-radius: var(--radius-card); }
+.trend-grid strong { margin-inline-end: auto; font-size: var(--text-card); font-variant-numeric: tabular-nums; }
+.trend-grid time, .trend-axis, .trend-grid p { font-size: var(--text-meta); color: var(--text-muted); }
+.trend-grid p { text-align: center; padding-block: var(--space-5); }
+.trend-grid svg { display: block; width: 100%; margin-block: var(--space-2); color: var(--sky-ink); }
+.trend-grid [data-metric="loves"] svg { color: var(--rose-ink); }
+.trend-grid [data-metric="favorites"] svg { color: var(--oat-ink); }
+.trend-grid line { stroke: currentColor; stroke-width: 2; }
+.trend-grid circle { fill: currentColor; }
+.trend-grid g:hover circle { r: 4px; }

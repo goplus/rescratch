@@ -66,6 +66,11 @@ def verify(page, base):
     def serve(route):
         url = urlsplit(route.request.url)
         path = url.path.removeprefix(PREFIX)
+        if path == "/trends":
+            points = [dict(date=f"2026-12-0{i}", sampledAt=None, loves=None, favorites=None, views=None) for i in range(1, 8)]
+            return route.fulfill(json=dict(projectId=100, timeZone="Asia/Shanghai", days=7, points=points))
+        if path == "/comments":
+            return route.fulfill(json=dict(items=[], limit=20, collectedCommentCount=0))
         requests.append((path, url.query))
         if path == "":
             body = dict(projectId=100, title="Fixture", thumbnailPath=PREFIX + "/thumbnail", status="active",

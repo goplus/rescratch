@@ -79,7 +79,7 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, kind := sourceFile(source.Format)
-	s.sendFile(w, r, *source.File, fmt.Sprintf("%d-%s-%s", id, source.VersionID[:12], name), kind, false, "")
+	s.sendFile(w, r, *source.File, fmt.Sprintf("%d-%s-%s", id, source.VersionID[:12], name), kind, false, "", false)
 }
 
 func (s *server) assetFile(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +103,7 @@ func (s *server) assetFile(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, err)
 		return
 	}
-	s.sendFile(w, r, ref, name, scratch.AssetContentType(name), s.preview, name)
+	s.sendFile(w, r, ref, name, scratch.AssetContentType(name), s.preview, name, false)
 }
 
 func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +136,7 @@ func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, err)
 		return
 	}
-	s.sendFile(w, r, ref, fmt.Sprintf("%d-thumbnail", id), "", s.preview, "")
+	s.sendFile(w, r, ref, fmt.Sprintf("%d-thumbnail", id), "", s.preview, "", false)
 }
 
 func checkFile(ref FileReference) error {
@@ -164,7 +164,11 @@ func (s *server) openFile(ctx context.Context, ref FileReference) (io.ReadCloser
 	return body, nil
 }
 
-func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileReference, name, kind string, preview bool, asset string) {
+func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileReference, name, kind string, preview bool, asset string, avatar bool) {
+	if avatar && (ref.ByteSize <= 0 || ref.ByteSize > scratch.MaxAvatarBytes) {
+		s.readError(w, r, query.ErrAvatarNotFound)
+		return
+	}
 	if err := checkFile(ref); err != nil {
 		s.readError(w, r, err)
 		return
@@ -172,6 +176,15 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	if s.archive == nil {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
+	}
+	if avatar {
+		etag := `"` + ref.SHA256 + `"`
+		if matchesETag(r.Header.Values("If-None-Match"), etag) {
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", "private, no-cache")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	// 将整次响应的 WriteTimeout 改为空闲期限，持续有进度的下载可以超过 30 秒。
 	controller := http.NewResponseController(w)
@@ -189,6 +202,10 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 		if context.Cause(ctx) == context.DeadlineExceeded {
 			err = context.DeadlineExceeded
 		}
+		var remote interface{ HTTPStatus() int }
+		if avatar && (errors.Is(err, ErrArchivedObjectLost) || (errors.As(err, &remote) && remote.HTTPStatus() == http.StatusNotFound)) {
+			err = query.ErrAvatarNotFound
+		}
 		if ref.ByteSize == 0 && archiveapi.IsUnavailable(err) {
 			slog.Error("empty archived file read failed", "requestId", w.Header().Get("X-Request-ID"), "error", err)
 		}
@@ -202,8 +219,12 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	stopClose := context.AfterFunc(ctx, closeBody)
 	defer stopClose()
 	reader := blobstream.Validate(blobstream.Reader(ctx, body, touch), ref.ByteSize)
-	// 只预读少量字节用于签名识别，并在发送响应头前捕获首段读取失败。
-	prefix := make([]byte, min(ref.ByteSize, 512))
+	// 头像需完整解码，其他文件先预读签名并捕获首段读取失败。
+	prefixSize := min(ref.ByteSize, 512)
+	if avatar {
+		prefixSize = ref.ByteSize
+	}
+	prefix := make([]byte, prefixSize)
 	if _, err := io.ReadFull(reader, prefix); err != nil {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
@@ -219,6 +240,13 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	disposition := "attachment"
 	if kind == "" {
 		kind = thumbnailContentType(prefix)
+	}
+	if avatar {
+		if !scratch.ValidAvatar(prefix) {
+			s.readError(w, r, query.ErrAvatarNotFound)
+			return
+		}
+		w.Header().Set("ETag", `"`+ref.SHA256+`"`)
 	}
 	if preview {
 		if asset == "" {

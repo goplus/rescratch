@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { getHistory, getProject, getVersionAssets, getVersionExport, listHistory, listProjects } from "./api";
+import { getHistory, getProject, getUser, getVersionAssets, getVersionExport, listComments, listHistory, listProjects } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -15,6 +15,53 @@ it("keeps the search, status and opaque marker when requesting another page", as
   expect(Object.fromEntries(url.searchParams)).toEqual({ ...filters, limit: "20" });
   expect(options.signal).toBe(signal);
   expect(result).toEqual({ data: { items: [], limit: 20 }, source: null });
+});
+
+it("keeps author IDs exact and binds filtered project pages to the same author", async () => {
+  const authorId = "9223372036854775807";
+  const avatarPath = `/api/v1/users/${authorId}/avatar`;
+  const author = `"authorId":${authorId},"authorAvatarPath":"${avatarPath}","authorUsername":"creator"`;
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response(`{"items":[{"projectId":100,"status":"active","versionCount":0,${author}}],"limit":20}`))
+    .mockResolvedValueOnce(new Response(`{"projectId":100,"status":"active",${author}}`))
+    .mockResolvedValueOnce(new Response(`{"userId":${authorId},"username":"creator","avatarPath":"${avatarPath}","bio":"","projectCount":0}`));
+  vi.stubGlobal("fetch", fetch);
+  const { data: projects } = await listProjects({ authorId, limit: 20, marker: "a+b/=", status: "active" });
+  const { data: project } = await getProject("100");
+  const { data: profile } = await getUser(authorId);
+  expect(projects.items[0]).toMatchObject({ authorId, authorAvatarPath: avatarPath });
+  expect(project).toMatchObject({ authorId, authorAvatarPath: avatarPath });
+  expect(profile).toEqual({ userId: authorId, username: "creator", avatarPath, projectCount: "0" });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    `/api/v1/projects?status=active&authorId=${authorId}&limit=20&marker=a%2Bb%2F%3D`,
+    "/api/v1/projects/100",
+    `/api/v1/users/${authorId}`,
+  ]);
+});
+
+it("reads archived top-level comments with an opaque cursor and a first-page total", async () => {
+  const commentId = "9223372036854775807";
+  const createdAt = "2026-12-10T18:30:00.123456789+08:00";
+  const reader = { userId: 21, username: "reader" };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      items: [{ commentId: "root", author: reader, content: "<b>text</b>\nnext", createdAt, isProjectAuthor: false }],
+      collectedCommentCount: 3, limit: 20, nextMarker: "root+/=",
+    }).replace('"root"', commentId)))
+    .mockResolvedValueOnce(Response.json({ items: [], limit: 20 }));
+  vi.stubGlobal("fetch", fetch);
+  const { signal } = new AbortController();
+  const { data: first } = await listComments("100", undefined, signal);
+  const { data: next } = await listComments("100", first.nextMarker, signal);
+
+  expect(first.collectedCommentCount).toBe("3");
+  expect(first.items[0]).toMatchObject({ commentId, content: "<b>text</b>\nnext", isProjectAuthor: false });
+  expect(next).toEqual({ items: [], limit: 20 });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    "/api/v1/projects/100/comments?limit=20",
+    "/api/v1/projects/100/comments?limit=20&marker=root%2B%2F%3D",
+  ]);
+  expect(fetch.mock.calls.every(([, options]) => options.signal === signal)).toBe(true);
 });
 
 it("preserves int64 IDs and metrics, known zero, unknown fields and fixture provenance", async () => {

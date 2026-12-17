@@ -42,6 +42,7 @@ type Ports struct {
 	Marker        FileMarker
 	Exports       ExportReader
 	ArchiveEvents ArchiveEventsReader
+	Discussion    DiscussionReader
 }
 
 func absent(p any) bool {
@@ -86,6 +87,9 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 	if !absent(ports.ArchiveEvents) {
 		s.archiveReports = ports.ArchiveEvents
 	}
+	if !absent(ports.Discussion) {
+		s.discussion = ports.Discussion
+	}
 
 	for _, option := range options {
 		option(s)
@@ -98,6 +102,7 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 	}
 	mux := http.NewServeMux()
 	if !preview {
+		mux.HandleFunc("/api/v1/users/{userId}/avatar", s.avatar)
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/export", s.exportVersion)
 		mux.Handle("/api/v1/admin/", s.adminHandler())
 		mux.HandleFunc("/api/v1/archive-events", s.query(s.archiveEvents(true)))
@@ -113,6 +118,10 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/raw", s.rawFile)
 		mux.HandleFunc("/api/v1/projects", s.query(s.list))
 		mux.HandleFunc("/api/v1/projects/{projectId}", s.query(s.detail))
+		mux.HandleFunc("/api/v1/projects/{projectId}/comments", s.query(s.comments))
+		mux.HandleFunc("/api/v1/projects/{projectId}/trends", s.query(s.trends))
+		mux.HandleFunc("/api/v1/users", s.query(s.authors))
+		mux.HandleFunc("/api/v1/users/{userId}", s.query(s.user))
 		mux.HandleFunc("/health/live", s.live)
 		mux.HandleFunc("/health/ready", s.ready)
 	}
@@ -143,6 +152,7 @@ type server struct {
 	exports           ExportReader
 	admin             AdminReader
 	archiveReports    ArchiveEventsReader
+	discussion        DiscussionReader
 	authorizer        AdminAuthorizer
 	preview           bool
 	queryTimeout      time.Duration
@@ -172,13 +182,14 @@ type projectCursor struct {
 	Source   string     `json:"source,omitempty"`
 	Sort     string     `json:"sort,omitempty"`
 	Observed *time.Time `json:"observed,omitempty"`
+	AuthorID int64      `json:"authorId,omitempty"`
 }
 
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	if !getOnly(w, r) {
 		return
 	}
-	params, err := queryValues(r, "q", "status", "source", "sort", "limit", "marker")
+	params, err := queryValues(r, "q", "status", "source", "sort", "limit", "marker", "authorId")
 	if err != nil {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid query parameters")
 		return
@@ -192,6 +203,14 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	if filter.Sort == "id" {
 		filter.Sort = ""
+	}
+	if params.Has("authorId") {
+		id, err := positiveID(params.Get("authorId"))
+		if err != nil {
+			writeError(w, r, 400, "INVALID_ARGUMENT", "authorId must be a positive int64")
+			return
+		}
+		filter.AuthorID = id
 	}
 	if (filter.Sort != "" && filter.Sort != "observed") ||
 		(filter.Source != "" && filter.Source != "complete" && filter.Source != "partial" && filter.Source != "unarchived") ||
@@ -216,8 +235,10 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		var cursor projectCursor
 		data, err := base64.RawURLEncoding.DecodeString(marker)
 		if err != nil || json.Unmarshal(data, &cursor) != nil ||
-			(cursor.Version != 1 && cursor.Version != 2) ||
-			(cursor.Version == 2 && (cursor.Source != filter.Source || cursor.Sort != filter.Sort)) ||
+			(cursor.Version != 1 && cursor.Version != 2 && cursor.Version != 3) ||
+			(cursor.Version >= 2 && (cursor.Source != filter.Source || cursor.Sort != filter.Sort)) ||
+			(cursor.Version < 3 && filter.AuthorID != 0) || cursor.AuthorID != filter.AuthorID ||
+			(cursor.Version == 3 && cursor.AuthorID <= 0) ||
 			cursor.AfterID <= 0 || cursor.Query != filter.Query || cursor.Status != filter.Status {
 			writeError(w, r, 400, "INVALID_MARKER", "invalid pagination marker")
 			return
@@ -249,6 +270,10 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			Status:  filter.Status,
 			Source:  filter.Source,
 			Sort:    filter.Sort,
+		}
+		if filter.AuthorID != 0 {
+			cursor.Version = 3
+			cursor.AuthorID = filter.AuthorID
 		}
 		if filter.Sort == "observed" {
 			cursor.Observed = items[limit-1].LastObservedAt

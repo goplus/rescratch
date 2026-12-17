@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	syncapi "github.com/goplus/rescratch/api/sync"
 	"github.com/goplus/rescratch/internal/sync/upstream"
 )
 
@@ -28,7 +29,7 @@ type settlement struct {
 type receiptRequestFields struct {
 	Status   archiveapi.CollectionResultStatus `json:"collectionStatus"`
 	Source   *struct{}                         `json:"source"`
-	Metadata *struct{}                         `json:"metadata"`
+	Metadata *archiveapi.Metadata              `json:"metadata"`
 }
 
 // 未收录的作品在请求无元数据时只生成回执。只有发布了源码才核对版本、提交和缺件。
@@ -82,7 +83,15 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	defer cancel(nil)
 	ctx, endPublish := measure(ctx, "publishing")
 	defer endPublish()
-	return s.replayPublication(ctx, run, id, endPublish)
+	scratch := s.collector.Scratch
+	scratch.ObservePause = func(at time.Time) { cancel(&upstream.RetryAfterError{ResumeAt: at}) }
+	ctx = withDiscussionSource(ctx, scratch)
+	err := s.replayPublication(ctx, run, id, endPublish)
+	var pause *upstream.RetryAfterError
+	if errors.As(context.Cause(ctx), &pause) && !errors.Is(err, pause) {
+		return errors.Join(pause, err)
+	}
+	return err
 }
 
 func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64, endPublish func()) error {
@@ -98,19 +107,33 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	}
 	// Pre-HTTP plans have no publication ID and cannot be replayed safely.
 	var settleStart time.Time
+	var original receiptRequestFields
 	reject := func(code string) error {
 		endPublish()
 		if settleStart.IsZero() {
 			settleStart = time.Now()
 		}
-		return s.pg.settleUpdate(ctx, run, id, settleStart, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3,publication_id=$4,repo_id=$5
- WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code, publicationID, repo)
+		var relatedJSON any
+		if _, ok := ctx.Value(discussionKey{}).(discussionCollector); ok && isPublicMetadata(original.Metadata) {
+			report := syncapi.RelatedCollectionReport{
+				Author: syncapi.AuthorCollectionReport{Avatar: "not_attempted", Save: "not_attempted"},
+				Comments: syncapi.CommentCollectionReport{Failures: []syncapi.CommentCollectionFailure{
+					{Stage: "publication", Reason: "project_unconfirmed"},
+				}},
+			}
+			raw, err := json.Marshal(report)
+			if err != nil {
+				return err
+			}
+			relatedJSON = string(raw)
+		}
+		return s.pg.settleUpdate(ctx, run, id, settleStart, `UPDATE sync.collection_run_results SET status='failed',finished_at=now(),retry_after=NULL,error_code=$3,publication_id=$4,repo_id=$5,related_collection=$6
+ WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, code, publicationID, repo, relatedJSON)
 	}
 	if !publicationID.Valid {
 		return reject("LEGACY_PUBLICATION_PLAN")
 	}
 	var saved settlement
-	var original receiptRequestFields
 	if err := json.Unmarshal(local, &saved); err != nil {
 		return reject("INVALID_PUBLICATION_PLAN")
 	}
@@ -160,14 +183,29 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	if err != nil {
 		return err
 	}
+	var relatedJSON any
+	if discussion, ok := ctx.Value(discussionKey{}).(discussionCollector); ok && isPublicMetadata(original.Metadata) {
+		requestKey := upstream.RequestKey{Run: run, Project: id}
+		report := discussion.collect(upstream.WithMeasure(ctx, measure), requestKey, original.Metadata)
+		raw, err := json.Marshal(report)
+		if err != nil {
+			return err
+		}
+		relatedJSON = string(raw)
+		// 作品回执已核验，即使补采耗尽预算，也要单独留出时间写回结算结果。
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		settleStart = time.Now()
+	}
 	tx, err := s.pg.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE sync.collection_run_results SET status=$3,observation_id=$4,version_id=$5,repo_id=$6,commit_id=$7,
- missing_asset_count=$8,missing_assets=$9,finished_at=now(),error_code=nullif($10,''),publication_id=$11,receipt_json=$12
- WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, receipt.Status, receipt.ObservationID, receipt.VersionID, repo, receipt.CommitID, len(saved.Missing), string(missing), saved.ErrorCode, key, string(fixedReceipt))
+ missing_asset_count=$8,missing_assets=$9,finished_at=now(),error_code=nullif($10,''),publication_id=$11,receipt_json=$12,related_collection=$13
+ WHERE run_id=$1 AND project_id=$2 AND status IN ('pending','collecting')`, run, id, receipt.Status, receipt.ObservationID, receipt.VersionID, repo, receipt.CommitID, len(saved.Missing), string(missing), saved.ErrorCode, key, string(fixedReceipt), relatedJSON)
 	if err != nil {
 		return err
 	}

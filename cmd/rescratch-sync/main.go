@@ -82,7 +82,7 @@ func run(ctx context.Context, args []string, listen func(string, string) (net.Li
 	worker.AssetWorkers = cfg.Collection.AssetWorkers
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	_, err = db.ExecContext(check, `SELECT r.run_id, r.worker_count, r.worker_count_previous,
- t.receipt_json, t.retry_after, t.phase_updated_at, t.last_failure_reason,t.stage_stats,t.retry_since
+ t.receipt_json, t.retry_after, t.phase_updated_at, t.last_failure_reason,t.stage_stats,t.retry_since,t.related_collection
  FROM sync.collection_runs r JOIN sync.collection_run_results t USING(run_id) LIMIT 0`)
 	if err == nil {
 		_, err = db.ExecContext(check, `SELECT submission_id, requested_by, client_request_id, status, run_id,

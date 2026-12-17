@@ -5,6 +5,8 @@ const optionalText = v.optional(v.string());
 // preserveInt64 converts integer tokens before the schemas inspect them.
 const decimal = v.pipe(v.string(), v.regex(/^-?\d+$/));
 const optionalDecimal = v.optional(decimal);
+const positiveId = v.pipe(v.string(), v.regex(/^[1-9]\d*$/));
+const count = v.pipe(v.string(), v.regex(/^\d+$/));
 const version = v.object({
   versionId: v.string(),
   format: v.string(),
@@ -24,10 +26,12 @@ const metrics = v.object({
   comments: optionalDecimal,
 });
 const project = {
-  projectId: v.pipe(v.string(), v.regex(/^[1-9]\d*$/)),
+  projectId: positiveId,
   status,
   title: optionalText,
   authorUsername: optionalText,
+  authorId: v.optional(positiveId),
+  authorAvatarPath: optionalText,
   thumbnailPath: optionalText,
   currentVersion: v.optional(version),
   lastObservedAt: optionalText,
@@ -56,6 +60,7 @@ export type ProjectListItem = v.InferOutput<typeof listItem>;
 
 export interface ProjectFilters {
   q?: string;
+  authorId?: string;
   status?: ProjectStatus | "";
   source?: string;
   sort?: "id" | "observed";
@@ -85,6 +90,7 @@ export class ApiError extends Error {
 const int64Fields = new Set([
   "projectId", "historyId", "remixParentId", "remixRootId", "byteSize", "versionCount",
   "views", "loves", "favorites", "remixes", "comments",
+  "authorId", "userId", "commentId", "projectCount", "collectedCommentCount",
   "configuredProjectCount", "pendingCount", "collectingCount", "completeCount", "partialCount",
   "inaccessibleCount", "failedCount", "complete", "partial", "inaccessible", "failed",
 ]);
@@ -135,6 +141,7 @@ export function listProjects(filters: ProjectFilters, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (filters.q) params.set("q", filters.q);
   if (filters.status) params.set("status", filters.status);
+  if (filters.authorId) params.set("authorId", filters.authorId);
   if (filters.source) params.set("source", filters.source);
   if (filters.sort === "observed") params.set("sort", filters.sort);
   if (filters.limit !== undefined) params.set("limit", String(filters.limit));
@@ -145,6 +152,58 @@ export function listProjects(filters: ProjectFilters, signal?: AbortSignal) {
 
 export function getProject(projectId: string, signal?: AbortSignal) {
   return request(`${projectsPath}/${encodeURIComponent(projectId)}`, detail, signal);
+}
+
+const userIdentity = v.object({ userId: positiveId, username: v.string(), avatarPath: optionalText });
+const author = v.object({ ...userIdentity.entries, projectCount: count });
+const authors = v.object({ ...page.entries, items: v.array(author) });
+
+const rootComment = v.object({
+  commentId: positiveId,
+  author: userIdentity,
+  content: v.string(),
+  createdAt: v.pipe(v.string(), v.isoTimestamp()),
+  isProjectAuthor: v.boolean(),
+});
+const commentPage = v.object({
+  ...page.entries,
+  items: v.array(rootComment),
+  collectedCommentCount: v.optional(count),
+});
+
+export type RootComment = v.InferOutput<typeof rootComment>;
+
+export function listAuthors(marker?: string, signal?: AbortSignal) {
+  return request(`/api/v1/users?${pageQuery(marker)}`, authors, signal);
+}
+
+export function getUser(userId: string, signal?: AbortSignal) {
+  return request(`/api/v1/users/${encodeURIComponent(userId)}`, author, signal);
+}
+
+function pageQuery(marker?: string) {
+  const params = new URLSearchParams({ limit: "20" });
+  if (marker) params.set("marker", marker);
+  return params;
+}
+
+export function listComments(projectId: string, marker?: string, signal?: AbortSignal) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/comments?${pageQuery(marker)}`, commentPage, signal);
+}
+
+const trendPoint = v.object({
+  date: v.pipe(v.string(), v.isoDate()),
+  sampledAt: v.nullable(v.pipe(v.string(), v.isoTimestamp())),
+  loves: v.nullable(count), favorites: v.nullable(count), views: v.nullable(count),
+});
+export type TrendPoint = v.InferOutput<typeof trendPoint>;
+export type TrendDays = 7 | 30 | 90;
+
+export function getTrends(projectId: string, days: TrendDays, signal?: AbortSignal) {
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/trends?days=${days}`, v.object({
+    projectId: positiveId, days: v.literal(days), timeZone: v.literal("Asia/Shanghai"),
+    points: v.pipe(v.array(trendPoint), v.length(days)),
+  }), signal);
 }
 
 const historyEvent = v.object({

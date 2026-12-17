@@ -155,7 +155,6 @@ func TestExportColumnPrivilegesAndReadiness(t *testing.T) {
 }
 
 const stage3TestSchema = `
-ALTER TABLE mirror.blobs ADD COLUMN blob_kind text;
 CREATE TABLE mirror.raw_metadata_snapshots(project_id bigint,observed_at timestamptz,blob_id bigint,source_observation_id bigint);
 `
 

@@ -254,6 +254,8 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		{query.ErrHistorySnapshotUnavailable, "HISTORY_SNAPSHOT_UNAVAILABLE", "historical asset availability is unavailable", 409},
 		{ErrAssetNotFound, "ASSET_NOT_FOUND", "asset not found", 404},
 		{ErrThumbnailNotFound, "THUMBNAIL_NOT_FOUND", "thumbnail not found", 404},
+		{query.ErrUserNotFound, "USER_NOT_FOUND", "user not found", 404},
+		{query.ErrAvatarNotFound, "AVATAR_NOT_FOUND", "avatar not found", 404},
 		{ErrAmbiguousVersion, "AMBIGUOUS_VERSION_PREFIX", "version prefix matches multiple versions", 409},
 		{ErrCollectionRunNotFound, "COLLECTION_RUN_NOT_FOUND", "collection run not found", 404},
 		{errInvalidReportQuery, "INVALID_ARGUMENT", "invalid report query", 400},

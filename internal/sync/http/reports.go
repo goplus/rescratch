@@ -35,7 +35,7 @@ const runResultsSQL = `SELECT EXISTS(SELECT 1 FROM sync.collection_runs WHERE ru
  COALESCE((SELECT jsonb_agg(item ORDER BY id) FROM (SELECT rr.project_id id,jsonb_strip_nulls(jsonb_build_object(
  'projectId',rr.project_id,'status',rr.status,'versionId',rr.version_id,'missingAssetCount',rr.missing_asset_count,
  'missingAssets',rr.missing_assets,'attemptCount',rr.attempt_count,'errorCode',rr.error_code,
- 'startedAt',rr.started_at,'finishedAt',rr.finished_at)) || jsonb_build_object('phase',rr.phase) || CASE WHEN rr.receipt_json IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('receipt',rr.receipt_json) END item FROM sync.collection_run_results rr
+ 'startedAt',rr.started_at,'finishedAt',rr.finished_at,'relatedCollection',rr.related_collection)) || jsonb_build_object('phase',rr.phase) || CASE WHEN rr.receipt_json IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('receipt',rr.receipt_json) END item FROM sync.collection_run_results rr
  WHERE rr.run_id=$1::uuid AND rr.project_id>$2 AND ($3='' OR rr.status=$3)
  ORDER BY rr.project_id LIMIT $4) page),'[]'::jsonb)`
 const requestStatsSQL = `SELECT EXISTS(SELECT 1 FROM sync.collection_runs WHERE run_id=$1::uuid),

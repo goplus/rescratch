@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ProjectListItem, ProjectVersion } from "./api";
 import { ArchiveImage } from "./ArchiveImage";
-import { Avatar, CoverFallback } from "./GalleryMedia";
+import { AuthorIdentity, CoverFallback } from "./GalleryMedia";
 import { projectTitle, statusLabels } from "./presentation";
 import "./project-results.css";
 
@@ -43,30 +43,25 @@ function StatusTag({ status }: { status: ProjectListItem["status"] }) {
   return <span className="gallery-tag" data-status={status}>{statusLabels[status]}</span>;
 }
 
-function authorLabel(project: ProjectListItem) {
-  const author = project.authorUsername?.trim();
-  return author ? `@${author}` : "作者未记录";
-}
-
 function WorkCard({ project, search, now }: { project: ProjectListItem; search: string; now: number }) {
   const title = projectTitle(project.title);
   const version = project.currentVersion;
+  const href = `/projects/${project.projectId}${search}`;
   return (
-    <a className="gallery-card" href={`/projects/${project.projectId}${search}`}
-      aria-label={`${title}，作品 #${project.projectId}，${statusLabels[project.status]}`}
-      aria-describedby={`card-author-${project.projectId}`}>
-      <div className="gallery-cover-wrap">
+    <article className="gallery-card">
+      <a className="gallery-cover-wrap" href={href} aria-label={title} tabIndex={-1}>
         <ArchiveImage className="gallery-archive-cover" path={project.thumbnailPath} fallback={<CoverFallback projectId={project.projectId} title={project.title}
           unavailable={project.status === "gone"} />} />
         {(project.status !== "active" || !version || !version.complete) && <div className="gallery-card-tags">
           {project.status !== "active" && <StatusTag status={project.status} />}
           {(!version || !version.complete) && <SourceTag version={version} />}
         </div>}
-      </div>
+      </a>
       <div className="gallery-card-body">
-        <Avatar author={project.authorUsername} />
-        <h2 title={title}>{title}</h2>
-        <p className="gallery-card-author" id={`card-author-${project.projectId}`}>{authorLabel(project)}</p>
+        <h2 title={title}><a href={href}>{title}</a></h2>
+        <div className="gallery-card-author">
+          <AuthorIdentity username={project.authorUsername} userId={project.authorId} avatarPath={project.authorAvatarPath} />
+        </div>
         <div className="gallery-card-foot">
           <ObservedTime value={project.lastObservedAt} relativeTo={now} />
           <span className="gallery-card-id" title={`作品 ID ${project.projectId}，${project.versionCount} 个版本`}>
@@ -74,11 +69,11 @@ function WorkCard({ project, search, now }: { project: ProjectListItem; search: 
           </span>
         </div>
       </div>
-    </a>
+    </article>
   );
 }
 
-function WorkGrid({ items, search }: Pick<ResultsProps, "items" | "search">) {
+export function WorkGrid({ items, search }: Pick<ResultsProps, "items" | "search">) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -108,8 +103,11 @@ function WorkTable({ items, sort, search }: Pick<ResultsProps, "items" | "sort" 
               <a className="gallery-table-link" href={`/projects/${project.projectId}${search}`} title={title}>
                 <ArchiveImage className="gallery-table-thumb" path={project.thumbnailPath}
                   fallback={<span className="gallery-table-thumb" aria-hidden="true">{Array.from(title)[0]}</span>} />
-                <span className="gallery-table-copy"><strong>{title}</strong><span>{authorLabel(project)}</span></span>
+                <strong>{title}</strong>
               </a>
+              <div className="gallery-table-author">
+                <AuthorIdentity username={project.authorUsername} userId={project.authorId} avatarPath={project.authorAvatarPath} />
+              </div>
             </td>
             <td className="gallery-table-id">{project.versionCount}</td>
             <td><StatusTag status={project.status} /></td>
@@ -127,7 +125,6 @@ export function GallerySkeleton() {
     {Array.from({ length: 4 }, (_, index) => <div className="gallery-card gallery-skeleton" key={index} aria-hidden="true">
       <div className="gallery-cover-wrap" />
       <div className="gallery-card-body">
-        <span className="gallery-avatar" />
         <div className="gallery-skeleton-title" />
         <div className="gallery-skeleton-author" />
         <div className="gallery-card-foot"><div className="gallery-skeleton-meta" /></div>

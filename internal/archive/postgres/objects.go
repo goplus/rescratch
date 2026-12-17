@@ -270,6 +270,10 @@ WHERE blob_id = $1 AND verification_status = 'verified'
 }
 
 func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader) (bool, error) {
+	return s.upload(ctx, repoID, digest, md5Digest, size, body, archivebase.BlobKindRepository)
+}
+
+func (s *Objects) upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader, kind archivebase.BlobKind) (bool, error) {
 	if !sha256Pattern.MatchString(digest) || (md5Digest != "" && !archive.ValidMD5(md5Digest)) || size < 0 {
 		return false, ErrInvalidArgument
 	}
@@ -311,11 +315,11 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 	}
 	finalize, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	return s.install(finalize, repoID, digest, md5Digest, file.Name(), size)
+	return s.install(finalize, repoID, digest, md5Digest, file.Name(), size, kind)
 }
 
-func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp string, size int64) (bool, error) {
-	blobID, key, alreadyVerified, err := s.reserveBlob(ctx, repoID, digest, size)
+func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp string, size int64, kind archivebase.BlobKind) (bool, error) {
+	blobID, key, alreadyVerified, err := s.reserveBlob(ctx, repoID, digest, size, kind)
 	if err != nil {
 		return false, err
 	}
@@ -376,8 +380,8 @@ func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, si
 	}
 }
 
-func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size int64) (int64, string, bool, error) {
-	kind, algorithm, hash := archivebase.BlobKindRepository, archivebase.HashAlgorithmSHA256, digest
+func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size int64, kind archivebase.BlobKind) (int64, string, bool, error) {
+	algorithm, hash := archivebase.HashAlgorithmSHA256, digest
 
 	key := path.Join(string(kind), hash[:2], hash)
 	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
