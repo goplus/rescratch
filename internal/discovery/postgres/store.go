@@ -7,18 +7,22 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
 type Store struct {
-	DB         *sql.DB                          // 发现侧数据库连接池
-	RetryDelay func(d.RetryRound) time.Duration // 按补查轮次返回等待时长，未指定时使用随机退避
+	referenceDay atomic.Pointer[dailyReference]   // 仅复用同一 UTC 日期的只读参考分布
+	History      MetricsReader                    // 有授权的 Archive 历史只读客户端，模拟模式可为空
+	DB           *sql.DB                          // 发现侧数据库连接池
+	RetryDelay   func(d.RetryRound) time.Duration // 按补查轮次返回等待时长，未指定时使用随机退避
 }
 
-var _ d.Repository = Store{}
+var _ d.Repository = (*Store)(nil)
 
 // 同一事务锁串行化范围登记、任务领取及回执应用，防止进度与待办集合分叉。
 const discoveryLockID int64 = 139001
@@ -34,7 +38,7 @@ func locked(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	}
 	return tx, nil
 }
-func (s Store) RegisterRange(ctx context.Context, b d.IDRange) error {
+func (s *Store) RegisterRange(ctx context.Context, b d.IDRange) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
@@ -63,7 +67,7 @@ func (s Store) RegisterRange(ctx context.Context, b d.IDRange) error {
 	return tx.Commit()
 }
 
-func (s Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*d.Candidate, error) {
+func (s *Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*d.Candidate, error) {
 	if limit < 1 || limit > d.MaxBatchSize {
 		return nil, fmt.Errorf("invalid discovery batch limit")
 	}
@@ -77,20 +81,14 @@ func (s Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*
  ) x)
  FROM discovery.pending_ids p JOIN discovery.submissions origin ON origin.work_key=p.origin_key
  WHERE p.claimed_by IS NULL AND p.next_check_at <= $1 AND p.reason IN ('unknown','save_failed','rejected')
- AND origin.spec->>'group'='scratch-discovery'
+ AND p.last_inaccessible_at IS NULL AND origin.spec->>'group'='scratch-discovery'
  ORDER BY p.next_check_at,p.set_id LIMIT 1`, now, limit).Scan(&c.SetID, &c.OriginKey, &c.FailureKey, &c.Reason, &c.RetryRound, &c.EligibleAt, &idsRaw)
 	if err == nil {
 		if err = json.Unmarshal(idsRaw, &c.IDs); err != nil {
 			return nil, err
 		}
 		if c.Reason == d.PendingSaveFailed {
-			// 只取当前作品的可复用引用。无引用或旧回执缺少恢复明细时，按原作品重新获取。
-			err = s.DB.QueryRowContext(ctx, `SELECT item->>'RecoveryRef'
- FROM discovery.inbox i JOIN discovery.submissions s USING(task_id)
- CROSS JOIN LATERAL jsonb_array_elements(i.facts->'recovery_items') item
- WHERE s.work_key=$1 AND i.processed_at IS NOT NULL AND i.facts ? 'items'
- AND (item->>'ProjectID')::bigint=$2 ORDER BY i.received_at,i.event_id LIMIT 1`, c.FailureKey, c.IDs[0]).Scan(&c.RecoveryRef)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err = s.recovery(ctx, &c); err != nil {
 				return nil, err
 			}
 		}
@@ -114,16 +112,24 @@ func (s Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*
 	return &c, nil
 }
 
-const submissionColumns = `work_key,task_id,range_id,spec,estimate,actual_usage,actual_duration_ms,created_at,applied_at,rejection_reason,retry_at`
+const submissionColumns = `work_key,task_id,range_id,target_id,generation,outcome,spec,estimate,actual_usage,actual_duration_ms,created_at,applied_at,rejection_reason,retry_at`
 
 type rowScanner interface{ Scan(...any) error }
 
 func readSubmission(row rowScanner) (d.Submission, error) {
 	var s d.Submission
 	var spec, estimate, usage []byte
-	err := row.Scan(&s.WorkKey, &s.TaskID, &s.RangeID, &spec, &estimate, &usage, &s.ActualDurationMS, &s.CreatedAt, &s.AppliedAt, &s.RejectionReason, &s.RetryAt)
+	var id *d.TargetID
+	var generation *d.Generation
+	err := row.Scan(&s.WorkKey, &s.TaskID, &s.RangeID, &id, &generation, &s.Outcome, &spec, &estimate, &usage, &s.ActualDurationMS, &s.CreatedAt, &s.AppliedAt, &s.RejectionReason, &s.RetryAt)
 	if err != nil {
 		return s, err
+	}
+	if id != nil && generation != nil {
+		s.Target = &d.TargetGeneration{
+			TargetID:   *id,
+			Generation: *generation,
+		}
 	}
 	s.Spec, err = decodeSpec(spec)
 	if err != nil {
@@ -143,21 +149,24 @@ func readSubmission(row rowScanner) (d.Submission, error) {
 	}
 	return s, nil
 }
-func (s Store) Waiting(ctx context.Context) (*d.Submission, error) {
-	sub, err := readSubmission(s.DB.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE spec->>'submitter'='scratch' AND spec->>'group'='scratch-discovery' AND task_id IS NULL AND applied_at IS NULL ORDER BY created_at LIMIT 1`))
+func (s *Store) Waiting(ctx context.Context) (*d.Submission, error) {
+	return s.WaitingGroup(ctx, d.GroupDiscovery)
+}
+func (s *Store) WaitingGroup(ctx context.Context, group d.Group) (*d.Submission, error) {
+	sub, err := readSubmission(s.DB.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE spec->>'submitter'='scratch' AND spec->>'group'=$1 AND task_id IS NULL AND applied_at IS NULL ORDER BY created_at LIMIT 1`, group))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return &sub, err
 }
-func (s Store) SubmissionForTask(ctx context.Context, id d.TaskID) (*d.Submission, error) {
+func (s *Store) SubmissionForTask(ctx context.Context, id d.TaskID) (*d.Submission, error) {
 	sub, err := readSubmission(s.DB.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return &sub, err
 }
-func (s Store) UnfinishedTaskIDs(ctx context.Context) ([]d.TaskID, error) {
+func (s *Store) UnfinishedTaskIDs(ctx context.Context) ([]d.TaskID, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT task_id FROM discovery.submissions WHERE applied_at IS NULL AND task_id IS NOT NULL ORDER BY created_at,work_key`)
 	if err != nil {
 		return nil, err
@@ -190,14 +199,17 @@ func members(ids []d.ProjectID) string {
 	out.WriteByte('}')
 	return out.String()
 }
-func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estimate d.Estimate) (d.Submission, error) {
+func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estimate d.Estimate) (d.Submission, error) {
 	var out d.Submission
 	if err := spec.Validate(); err != nil {
 		return out, err
 	}
 	payload, ok := spec.Payload.(d.MetadataPayload)
 	inputs, inputOK := estimate.Inputs.(d.ScanEstimateInputs)
-	if !ok || !inputOK || c.Objects() <= 0 || c.Objects() > d.MaxBatchSize || spec.WorkKey != c.Key() || spec.Group != d.GroupDiscovery || spec.Submitter != "scratch" ||
+	if c.Group() != d.GroupDiscovery && (inputs.Follow == nil || inputs.Follow.Group != c.Group() || inputs.Follow.Band != c.Band || c.EligibleAt.After(estimate.AsOf)) {
+		return out, d.ErrStaleCandidate
+	}
+	if !ok || !inputOK || c.Objects() <= 0 || c.Objects() > d.MaxBatchSize || spec.WorkKey != c.Key() || spec.Group != c.Group() || spec.Submitter != "scratch" ||
 		!reflect.DeepEqual(payload, d.MetadataPayload{
 			Range:       c.Bounds,
 			ProjectIDs:  c.IDs,
@@ -226,6 +238,8 @@ func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estima
 	if waiting {
 		return out, d.ErrStaleCandidate
 	}
+	var targetID *d.TargetID
+	var generation *d.Generation
 	var rangeID *d.RangeID
 	if c.Bounds != nil {
 		var next d.ProjectID
@@ -236,6 +250,31 @@ func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estima
 			return out, d.ErrStaleCandidate
 		}
 		rangeID = &c.RangeID
+	} else if c.Target != nil {
+		if err = claimRefresh(ctx, tx, c); err != nil {
+			return out, err
+		}
+		targetID, generation = &c.Target.TargetID, &c.Target.Generation
+	} else if len(c.Parts) > 0 {
+		var ids []d.ProjectID
+		for _, part := range c.Parts {
+			var at time.Time
+			err = tx.QueryRowContext(ctx, `SELECT last_inaccessible_at FROM discovery.pending_ids WHERE set_id=$1 AND claimed_by IS NULL AND reason='inaccessible' AND next_check_at=$2 AND members @> $3::int8multirange FOR UPDATE`, part.SetID, part.Due, members(part.IDs)).Scan(&at)
+			if errors.Is(err, sql.ErrNoRows) {
+				return out, d.ErrStaleCandidate
+			}
+			if err != nil {
+				return out, err
+			}
+			if part.Due.After(estimate.AsOf) || d.IntervalBand(d.GroupRescan, estimate.AsOf.Sub(at)) != c.Band {
+				return out, d.ErrStaleCandidate
+			}
+			ids = append(ids, part.IDs...)
+		}
+		slices.Sort(ids)
+		if !slices.Equal(ids, c.IDs) {
+			return out, d.ErrConflict
+		}
 	} else {
 		var valid bool
 		err = tx.QueryRowContext(ctx, `SELECT claimed_by IS NULL AND members @> $2::int8multirange AND retry_round=$3 AND next_check_at=$4 AND reason=$5 AND origin_key=$6 AND last_failure_key=$7 FROM discovery.pending_ids WHERE set_id=$1 FOR UPDATE`, c.SetID, members(c.IDs), c.RetryRound, c.EligibleAt, c.Reason, c.OriginKey, c.FailureKey).Scan(&valid)
@@ -246,29 +285,41 @@ func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estima
 			return out, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO discovery.submissions(work_key,range_id,spec,estimate,created_at) VALUES($1,$2,$3,$4,$5)`, spec.WorkKey, rangeID, string(specRaw), string(estRaw), estimate.AsOf)
+	_, err = tx.ExecContext(ctx, `INSERT INTO discovery.submissions(work_key,range_id,spec,estimate,created_at,target_id,generation) VALUES($1,$2,$3,$4,$5,$6,$7)`, spec.WorkKey, rangeID, string(specRaw), string(estRaw), estimate.AsOf, targetID, generation)
 	if err != nil {
 		return out, err
 	}
 	if c.Bounds != nil {
 		_, err = tx.ExecContext(ctx, `UPDATE discovery.scan_ranges SET next_id=$2 WHERE range_id=$1`, c.RangeID, c.Bounds.Low-1)
-	} else {
-		selected := members(c.IDs)
-		var rest string
-		if err = tx.QueryRowContext(ctx, `SELECT (members-$2::int8multirange)::text FROM discovery.pending_ids WHERE set_id=$1`, c.SetID, selected).Scan(&rest); err != nil {
-			return out, err
+	} else if c.Target == nil {
+		parts := c.Parts
+		if len(parts) == 0 {
+			parts = []d.RescanPart{{
+				SetID: c.SetID,
+				IDs:   c.IDs,
+			}}
 		}
-		if rest != "{}" {
-			_, err = tx.ExecContext(ctx, `UPDATE discovery.pending_ids SET members=$2 WHERE set_id=$1`, c.SetID, selected)
+		for _, part := range parts {
+			selected := members(part.IDs)
+			var rest string
+			if err = tx.QueryRowContext(ctx, `SELECT (members-$2::int8multirange)::text FROM discovery.pending_ids WHERE set_id=$1`, part.SetID, selected).Scan(&rest); err != nil {
+				return out, err
+			}
+			if rest != "{}" {
+				_, err = tx.ExecContext(ctx, `UPDATE discovery.pending_ids SET members=$2 WHERE set_id=$1`, part.SetID, selected)
+				if err != nil {
+					return out, err
+				}
+				_, err = tx.ExecContext(ctx, `INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key) SELECT origin_key,reason,$2::int8multirange,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key FROM discovery.pending_ids WHERE set_id=$1`, part.SetID, rest)
+				if err != nil {
+					return out, err
+				}
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE discovery.pending_ids SET claimed_by=$2 WHERE set_id=$1`, part.SetID, spec.WorkKey)
 			if err != nil {
 				return out, err
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key) SELECT origin_key,reason,$2::int8multirange,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key FROM discovery.pending_ids WHERE set_id=$1`, c.SetID, rest)
-			if err != nil {
-				return out, err
-			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE discovery.pending_ids SET claimed_by=$2 WHERE set_id=$1`, c.SetID, spec.WorkKey)
 	}
 	if err != nil {
 		return out, err
@@ -279,13 +330,14 @@ func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estima
 	return d.Submission{
 		WorkKey:   spec.WorkKey,
 		RangeID:   rangeID,
+		Target:    c.Target,
 		Spec:      spec,
 		Estimate:  estimate,
 		CreatedAt: estimate.AsOf,
 	}, nil
 }
 
-func (s Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, enabled bool) (bool, error) {
+func (s *Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, enabled bool) (bool, error) {
 	result, err := s.DB.ExecContext(ctx, `UPDATE discovery.submissions SET retry_at=NULL WHERE work_key=$1 AND task_id IS NULL AND applied_at IS NULL AND (retry_at IS NULL OR ($3 AND retry_at<=$2))`, key, now, enabled)
 	if err != nil {
 		return false, err
@@ -294,7 +346,7 @@ func (s Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, en
 	return n == 1, err
 }
 
-func (s Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, now time.Time) error {
+func (s *Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, now time.Time) error {
 	tx, err := locked(ctx, s.DB)
 	if err != nil {
 		return err
@@ -325,12 +377,14 @@ func (s Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, 
 	case d.QueueFull:
 		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET retry_at=GREATEST(retry_at,$2) WHERE work_key=$1`, key, f.RetryAt)
 	case d.Rejected:
-		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET rejection_reason=$2,applied_at=$3,retry_at=NULL WHERE work_key=$1`, key, f.Reason, now)
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET rejection_reason=$2,applied_at=$3,retry_at=NULL,outcome=CASE WHEN target_id IS NOT NULL THEN 'rejected' END WHERE work_key=$1`, key, f.Reason, now)
 		if err != nil {
 			return err
 		}
 		p := sub.Spec.Payload.(d.MetadataPayload)
-		if p.Range != nil {
+		if sub.Target != nil {
+			_, err = tx.ExecContext(ctx, `UPDATE discovery.targets SET next_check_at=NULL,status='blocked' WHERE target_id=$1 AND generation=$2`, sub.Target.TargetID, sub.Target.Generation)
+		} else if p.Range != nil {
 			_, err = tx.ExecContext(ctx, `INSERT INTO discovery.pending_ids(origin_key,reason,members,last_failure_key) VALUES($1,'rejected',int8multirange(int8range($2,$3,'[]')),$1)`, key, p.Range.Low, p.Range.High)
 		} else {
 			_, err = tx.ExecContext(ctx, `WITH released AS (
@@ -346,7 +400,7 @@ func (s Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, 
 	return tx.Commit()
 }
 
-func (s Store) Cursor(ctx context.Context, id d.SubscriptionID) (d.EventCursor, error) {
+func (s *Store) Cursor(ctx context.Context, id d.SubscriptionID) (d.EventCursor, error) {
 	out := d.EventCursor{SubscriptionID: id}
 	if _, err := s.DB.ExecContext(ctx, `INSERT INTO discovery.event_cursors(subscription_id) VALUES($1) ON CONFLICT DO NOTHING`, id); err != nil {
 		return out, err
@@ -396,7 +450,7 @@ func readEvent(row rowScanner) (d.InboxEvent, []d.MetadataResult, error) {
 	e.Facts = f.domain()
 	return e, f.Items, err
 }
-func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage, now time.Time) error {
+func (s *Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -458,7 +512,7 @@ func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage,
 	}
 	return errors.Join(conflict, invalid)
 }
-func (s Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
+func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
 	var receivedAt *time.Time
 	var eventID d.EventID
 	if after != nil {
@@ -481,4 +535,18 @@ func (s Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) recovery(ctx context.Context, c *d.Candidate) error {
+	c.IDs = c.IDs[:1]
+	// 旧回执缺少补存明细时，按原作品重新获取。
+	err := s.DB.QueryRowContext(ctx, `SELECT item->>'RecoveryRef'
+ FROM discovery.inbox i JOIN discovery.submissions s USING(task_id)
+ CROSS JOIN LATERAL jsonb_array_elements(i.facts->'recovery_items') item
+ WHERE s.work_key=$1 AND i.processed_at IS NOT NULL AND i.facts ? 'items'
+ AND (item->>'ProjectID')::bigint=$2 ORDER BY i.received_at,i.event_id LIMIT 1`, c.FailureKey, c.IDs[0]).Scan(&c.RecoveryRef)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
 }

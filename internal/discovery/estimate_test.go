@@ -112,3 +112,59 @@ func TestScanEstimateWindowDimensionAndSampleThreshold(t *testing.T) {
 		t.Fatalf("duplicate sample: %+v, %v", got, err)
 	}
 }
+
+func TestRefreshUsageBandsAndDuration(t *testing.T) {
+	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	input := d.ScanInput{
+		Follow: &d.FollowHistory{
+			Group: d.GroupRefresh,
+			Band:  1,
+		},
+		Objects:   1,
+		Mode:      d.ExecutionFetch,
+		AsOf:      now,
+		ColdStart: .2,
+	}
+	defaults := d.UsageDefault{
+		Version:     "fixture",
+		TaskType:    d.TaskMetadata,
+		BaseObjects: 1,
+		Usage: d.Usage{
+			DownloadBytes: ptr(d.ByteCount(42)),
+			WorkerMS:      ptr(d.Milliseconds(23)),
+		},
+	}
+	for i := range 20 {
+		input.Samples = append(input.Samples, d.UsageSample{
+			TaskID:     d.TaskID(string(rune('a' + i))),
+			Objects:    1,
+			Mode:       d.ExecutionFetch,
+			OccurredAt: now.Add(-30 * 24 * time.Hour),
+			AppliedAt:  now,
+			DurationMS: ptr(d.Milliseconds(i + 1)),
+			Succeeded:  true,
+			Band:       ptr(1),
+			Usage: d.Usage{
+				DownloadBytes: ptr(d.ByteCount(15)),
+				UploadBytes:   ptr(d.ByteCount(5)),
+				WorkerMS:      ptr(d.Milliseconds(9)),
+			},
+		})
+	}
+	input.Samples[0].Band = ptr(2)
+	input.Samples[0].Succeeded = false
+	got, err := d.EstimateScan(input, defaults)
+	if err != nil || got.DurationMS != nil || *got.Usage.WorkerMS != 23 || *got.Usage.DownloadBytes != 42 || *got.Usage.UploadBytes != 5 {
+		t.Fatal(got, err)
+	}
+	basis := got.Snapshot.Inputs.(d.ScanEstimateInputs).Duration
+	if basis.Samples != 19 || basis.Omitted != "insufficient_samples" || basis.MedianMS != nil {
+		t.Fatal(basis)
+	}
+	input.Samples[0].Band = ptr(1)
+	input.Samples[0].Succeeded = true
+	got, err = d.EstimateScan(input, d.UsageDefault{})
+	if err != nil || got.DurationMS == nil || *got.DurationMS != 11 || *got.Usage.WorkerMS != 9 || *got.Usage.DownloadBytes != 15 {
+		t.Fatal(got, err)
+	}
+}
