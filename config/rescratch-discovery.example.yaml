@@ -1,0 +1,23 @@
+# 仅用于显式 -fixture 本地验证，不连接真实 Core、Scratch 或 Archive。
+database:
+  host: localhost
+  port: 5432
+  name: rescratch
+  user: rescratch_discovery
+  password_env: RESCRATCH_DISCOVERY_DATABASE_PASSWORD
+  ssl_mode: disable
+  connect_timeout: 5s
+  max_open_conns: 10
+  max_idle_conns: 5
+  conn_max_lifetime: 30m
+  conn_max_idle_time: 5m
+
+discovery:
+  enabled: true
+  start_id: 1
+  end_id: 2001
+  batch_size: 1000
+  track_task_types:
+    - scratch.project.metadata.v1
+  cold_start:
+    discovery: 0.20

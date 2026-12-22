@@ -1,0 +1,34 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestDiscoveryConfiguration(t *testing.T) {
+	const good = "discovery: {enabled: true, start_id: 1, end_id: 2001, batch_size: 1000}"
+	cfg, err := LoadDiscovery(writeConfig(t, t.TempDir(), "discovery.yaml", good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !*cfg.Discovery.Enabled || cfg.Discovery.ColdStart.Discovery != .2 || cfg.Discovery.ColdStart.Comments.SaveRate != .9 {
+		t.Fatalf("defaults: %+v", cfg.Discovery)
+	}
+	for _, tc := range []struct{ old, new string }{
+		{"enabled: true, ", ""}, {"enabled: true", "enabled: null"}, {"start_id: 1", "start_id: 1.5"}, {"end_id: 2001", "end_id: 0"}, {"batch_size: 1000", "batch_size: 0"},
+		{"batch_size: 1000", "batch_size: 2.5"}, {"batch_size: 1000", "batch_size: 1000, track_task_types: [scratch.project.metadata.v1, scratch.project.metadata.v1]"},
+		{"batch_size: 1000", "batch_size: 1000, track_task_types: [scratch.asset.repair.v1]"},
+		{"batch_size: 1000", "batch_size: 1000, cold_start: {discovery: .nan}"},
+		{"batch_size: 1000", "batch_size: 1000, track_task_types: [null]"},
+	} {
+		input := strings.Replace(good, tc.old, tc.new, 1)
+		if _, err := LoadDiscovery(writeConfig(t, t.TempDir(), "discovery.yaml", input)); err == nil {
+			t.Fatalf("accepted %s", input)
+		}
+	}
+	zero := strings.Replace(good, "batch_size: 1000", "batch_size: 1000, cold_start: {discovery: 0}", 1)
+	cfg, err = LoadDiscovery(writeConfig(t, t.TempDir(), "zero.yaml", zero))
+	if err != nil || cfg.Discovery.ColdStart.Discovery != 0 {
+		t.Fatalf("explicit zero: %v", err)
+	}
+}

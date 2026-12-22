@@ -1,0 +1,202 @@
+package discovery
+
+import (
+	"fmt"
+	"math"
+	"math/big"
+	"slices"
+	"time"
+)
+
+const ExecutionSave ExecutionMode = "save"
+
+type ScanInput struct {
+	Objects      Count
+	Accessible   Count
+	Inaccessible Count
+	BatchKeys    []WorkKey
+	ColdStart    Probability
+	Mode         ExecutionMode
+	Concurrency  Count
+	AsOf         time.Time
+	Samples      []UsageSample
+}
+
+type UsageSample struct {
+	TaskID      TaskID
+	Objects     Count
+	Mode        ExecutionMode
+	OccurredAt  time.Time
+	AppliedAt   time.Time
+	Usage       Usage
+	Succeeded   bool
+	DurationMS  *Milliseconds
+	Concurrency Count
+}
+
+type ScanEstimate struct {
+	Value      ExpectedValue
+	Usage      Usage
+	DurationMS *Milliseconds
+	Snapshot   Estimate
+}
+
+type MissingUsageError struct{ Resource string }
+
+func (e *MissingUsageError) Error() string { return "missing default usage: " + e.Resource }
+
+func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
+	var out ScanEstimate
+	if in.Objects <= 0 || in.Objects > 1_000_000 || in.AsOf.IsZero() || in.Accessible < 0 || in.Inaccessible < 0 || math.IsNaN(float64(in.ColdStart)) || in.ColdStart < 0 || in.ColdStart > 1 || (in.Mode != ExecutionFetch && in.Mode != ExecutionSave) {
+		return out, fmt.Errorf("invalid scan estimate input")
+	}
+	if err := defaults.Usage.Validate(); err != nil {
+		return out, err
+	}
+	p, source := in.ColdStart, SourceColdStart
+	if in.Accessible > 0 || in.Inaccessible > 0 {
+		p = Probability(float64(in.Accessible) / (float64(in.Accessible) + float64(in.Inaccessible)))
+		source = SourceHistory
+	}
+	out.Value = ExpectedValue(math.Round(float64(in.Objects) * float64(p)))
+	if in.Mode == ExecutionSave {
+		out.Value = 0
+	}
+	start := in.AsOf.Add(-30 * 24 * time.Hour)
+	usage := UsageEstimate{Formula: "usage.v1", Group: GroupDiscovery, Scenario: ScenarioInitial, ExecutionMode: in.Mode, Objects: in.Objects, WindowStart: start, WindowEnd: in.AsOf, MinimumSamples: 20}
+	requests := RequestCount(in.Objects)
+	perID := RequestCount(1)
+	if in.Mode == ExecutionSave {
+		requests, perID = 0, 0
+	}
+	out.Usage.HTTPRequests = &requests
+	usage.RequestsPerID = &perID
+	basis := BasisPlanCount
+	usage.HTTPRequests = &UsageBasis{Basis: &basis}
+	seen := make(map[TaskID]bool)
+	var samples []UsageSample
+	for _, s := range in.Samples {
+		if s.TaskID == "" || seen[s.TaskID] || s.Objects <= 0 || s.Mode != in.Mode || s.OccurredAt.Before(start) || !s.OccurredAt.Before(in.AsOf) || s.AppliedAt.IsZero() || s.AppliedAt.After(in.AsOf) {
+			continue
+		}
+		if err := s.Usage.Validate(); err != nil {
+			return out, err
+		}
+		seen[s.TaskID] = true
+		samples = append(samples, s)
+	}
+	usedDefault := false
+	for _, dimension := range []struct {
+		name  string
+		value func(Usage) *int64
+		mean  bool
+	}{
+		{"download_bytes", func(u Usage) *int64 { return (*int64)(u.DownloadBytes) }, false},
+		{"upload_bytes", func(u Usage) *int64 { return (*int64)(u.UploadBytes) }, true},
+		{"worker_ms", func(u Usage) *int64 { return (*int64)(u.WorkerMS) }, false},
+	} {
+		if dimension.name == "download_bytes" && in.Mode == ExecutionSave {
+			zero := ByteCount(0)
+			out.Usage.DownloadBytes = &zero
+			usage.DownloadBytes = &UsageBasis{Basis: &basis}
+			continue
+		}
+		var values []*big.Rat
+		for _, s := range samples {
+			if n := dimension.value(s.Usage); n != nil {
+				values = append(values, big.NewRat(*n, int64(s.Objects)))
+			}
+		}
+		src := SourceHistory
+		var rate *big.Rat
+		if len(values) >= 20 {
+			rate = statistic(values, dimension.mean)
+		} else {
+			src = SourceDefault
+			n := dimension.value(defaults.Usage)
+			if n == nil || defaults.Version == "" || defaults.TaskType != TaskMetadata || defaults.BaseObjects != 1 {
+				return out, &MissingUsageError{dimension.name}
+			}
+			rate = big.NewRat(*n, int64(defaults.BaseObjects))
+			usedDefault = true
+		}
+		amount, err := ceilCount(new(big.Rat).Mul(rate, big.NewRat(int64(in.Objects), 1)))
+		if err != nil {
+			return out, err
+		}
+		b := &UsageBasis{Source: &src, SampleCount: Count(len(values))}
+		switch dimension.name {
+		case "download_bytes":
+			out.Usage.DownloadBytes = (*ByteCount)(&amount)
+			usage.DownloadBytes = b
+		case "upload_bytes":
+			out.Usage.UploadBytes = (*ByteCount)(&amount)
+			usage.UploadBytes = b
+		case "worker_ms":
+			out.Usage.WorkerMS = (*Milliseconds)(&amount)
+			usage.WorkerMS = b
+		}
+	}
+	var durations []*big.Rat
+	for _, s := range samples {
+		if s.Succeeded && s.DurationMS != nil && *s.DurationMS > 0 && durationBucket(s.Objects) == durationBucket(in.Objects) && in.Concurrency > 0 && s.Concurrency == in.Concurrency {
+			durations = append(durations, big.NewRat(int64(*s.DurationMS), 1))
+		}
+	}
+	if len(durations) >= 20 {
+		n, err := ceilCount(statistic(durations, false))
+		if err != nil {
+			return out, err
+		}
+		out.DurationMS = (*Milliseconds)(&n)
+	}
+	if usedDefault {
+		snapshot := defaults
+		snapshot.Multiplier = in.Objects
+		usage.DefaultConfig = &snapshot
+	}
+	usage.Values = out.Usage
+	out.Snapshot = Estimate{Formula: "discovery.v1", Unit: UnitIndex, Scale: 1, AsOf: in.AsOf, Inputs: ScanEstimateInputs{Objects: in.Objects, Accessible: in.Accessible, Inaccessible: in.Inaccessible, HitRate: p, Source: source, WindowStart: &start, WindowEnd: &in.AsOf, Usage: usage, BatchKeys: slices.Clone(in.BatchKeys), Concurrency: in.Concurrency, DurationSamples: Count(len(durations))}}
+	return out, nil
+}
+
+func durationBucket(n Count) int {
+	switch {
+	case n <= 10:
+		return 0
+	case n <= 100:
+		return 1
+	case n <= 1000:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func statistic(values []*big.Rat, mean bool) *big.Rat {
+	if mean {
+		total := new(big.Rat)
+		for _, v := range values {
+			total.Add(total, v)
+		}
+		return total.Quo(total, big.NewRat(int64(len(values)), 1))
+	}
+	slices.SortFunc(values, func(a, b *big.Rat) int { return a.Cmp(b) })
+	middle := len(values) / 2
+	if len(values)%2 != 0 {
+		return new(big.Rat).Set(values[middle])
+	}
+	return new(big.Rat).Quo(new(big.Rat).Add(values[middle-1], values[middle]), big.NewRat(2, 1))
+}
+
+func ceilCount(value *big.Rat) (int64, error) {
+	q, r := new(big.Int), new(big.Int)
+	q.QuoRem(value.Num(), value.Denom(), r)
+	if r.Sign() > 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	if !q.IsInt64() || q.Sign() < 0 {
+		return 0, fmt.Errorf("estimated usage exceeds int64")
+	}
+	return q.Int64(), nil
+}
