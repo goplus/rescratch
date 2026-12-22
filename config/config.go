@@ -312,6 +312,21 @@ func validateNodes(node *yaml.Node, path []string) error {
 	if node.ShortTag() == "!!null" {
 		return fmt.Errorf("%s must not be null", strings.Join(path, "."))
 	}
+	if len(path) > 0 && path[0] == "scheduler" {
+		if node.Kind == yaml.AliasNode {
+			return errors.New("scheduler configuration does not support YAML aliases")
+		}
+		if node.Kind == yaml.SequenceNode {
+			for i, child := range node.Content {
+				if err := validateNodes(child, append(path, strconv.Itoa(i))); err != nil {
+					return err
+				}
+			}
+		}
+		if schedulerInteger(path) && node.ShortTag() != "!!int" {
+			return fmt.Errorf("%s must be an integer", strings.Join(path, "."))
+		}
+	}
 	if node.Kind != yaml.MappingNode {
 		return nil
 	}

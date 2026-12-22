@@ -1,0 +1,47 @@
+# Scheduler Core 初始化样例。仅供加载和测试，现有服务不会自动读取。
+scheduler:
+  fairness_window: 24h # 所有组按同一窗口内的执行位毫秒计费
+  dispatch_delay_guard_ms: 0 # 计算 Slack 时扣除的派发余量，单位毫秒
+  emergency_ratio: 0.05 # 跨组插队占派发次数的目标比例
+  urgent_slack_ms: 5000 # 剩余时间余量不超过 5 秒时视为临期
+  emergency_credit: 1 # 仅首次初始化时使用，重启保留剩余额度
+  emergency_credit_limit: 19 # 最大可累计额度，额度恢复频率由 emergency_ratio 决定
+  estimator:
+    alpha: 0.2 # EWMA 新样本权重
+    ratio_min: 0.25 # 参与平滑的实际量与预估量比值下界
+    ratio_max: 4 # 比值上界，不改变实际结算量
+  scheduling_groups:
+    - id: scratch-discovery # 首扫组，未设 name 时用此 ID 展示
+      weight: 8 # 执行位时间权重示例
+      max_concurrency: 8 # 最多同时在途的任务数
+      queue_capacity: 1000 # 等待队列容量，省略时不限制
+      aging_after: 60s # 等待补偿阈值
+    - id: scratch-refresh # 元数据复访组
+      weight: 2 # 与首扫组在同一窗口内比较
+      max_concurrency: 4 # 在途上限，独立于队列容量
+  resource_pools:
+    - id: scratch-rps # 所有节点共享的请求速率限制
+      resource: http_rps # 请求速率
+      unit: request_per_second # 每秒请求次数
+      mode: rate # 逐请求限速
+      scope_id: scratch-api # 共享作用域
+      capacity: 250 # 速率上限示例
+    - id: scratch-daily # 每日请求预算
+      resource: http_requests # 累计请求数
+      unit: request # 次
+      mode: window # 周期累计
+      scope_id: scratch-api # 共享作用域
+      capacity: 1000000 # 窗口内总量
+      window: 24h # 计量周期
+    - id: scratch-projects # 跨节点并发名额
+      resource: project_tasks # 任务并发
+      unit: task # 单位为任务
+      mode: concurrency # 每次执行占用一个名额
+      scope_id: scratch-collection # 共享作用域
+      capacity: 10 # 同时在途的任务上限
+  task_types:
+    scratch.project.metadata.v1: # 由适配器解释任务参数
+      resource_pool_ids: [scratch-rps, scratch-daily, scratch-projects] # 绑定的共享限制
+      default_duration_ms: 500 # 单个基准任务的默认执行毫秒
+      default_usage: {http_requests: 1, download_bytes: 4096, worker_ms: 240} # 只填写有依据的累计消耗
+      allow_zero_cost: false # 仅明确允许的类型能声明零成本
