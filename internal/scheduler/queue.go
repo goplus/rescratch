@@ -189,15 +189,10 @@ func (q *Queue) Upsert(t Task, f Forecast) (missing []string, err error) {
 		return nil, nil
 	}
 	s := t.Spec
-	profile, ok := q.policy.Types[s.TaskType]
-	if !ok || q.groups[s.Group] == nil || s.ExpectedValue < 0 || s.EligibleAt.IsZero() || t.CreatedAt.IsZero() {
-		return nil, errors.New("invalid queued task or unregistered type or group")
+	if t.CreatedAt.IsZero() {
+		return nil, errors.New("missing creation time")
 	}
-	cost, err := effective(s, profile.Defaults, f)
-	if err != nil {
-		return nil, err
-	}
-	rank, missing, err := score(s.ExpectedValue, cost, q.policy.Capacities[s.Group], profile.AllowZeroCost)
+	cost, rank, missing, err := q.policy.evaluate(s, f)
 	if err != nil {
 		return nil, err
 	}

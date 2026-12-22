@@ -28,12 +28,18 @@ func (s Store) InsertExecutor(ctx context.Context, e scheduler.Executor) error {
 	return err
 }
 
+const selectExecutor = `
+        SELECT id,name,endpoint,task_types,resource_pool_ids,max_concurrency,enabled,session_id,
+               last_heartbeat_at,latest_snapshot,created_at,updated_at FROM scheduler.executors`
+
 func (s Store) Executor(ctx context.Context, id string) (scheduler.Executor, error) {
+	return scanExecutor(s.DB.QueryRowContext(ctx, selectExecutor+` WHERE id=$1`, id))
+}
+
+func scanExecutor(row scanner) (scheduler.Executor, error) {
 	var e scheduler.Executor
 	var raw []byte
-	err := s.DB.QueryRowContext(ctx, `
-        SELECT id,name,endpoint,task_types,resource_pool_ids,max_concurrency,enabled,session_id,
-               last_heartbeat_at,latest_snapshot,created_at,updated_at FROM scheduler.executors WHERE id=$1`, id).Scan(
+	err := row.Scan(
 		&e.ID, &e.Name, &e.Endpoint, pq.Array(&e.TaskTypes), pq.Array(&e.ResourcePoolIDs), &e.MaxConcurrency, &e.Enabled,
 		&e.SessionID, &e.LastHeartbeatAt, &raw, &e.CreatedAt, &e.UpdatedAt)
 	if err != nil {

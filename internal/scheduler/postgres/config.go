@@ -63,24 +63,36 @@ func Bootstrap(ctx context.Context, db *sql.DB, c config.SchedulerConfig) error 
 	return tx.Commit()
 }
 
-func (s Store) Group(ctx context.Context, id string) (scheduler.SchedulingGroup, error) {
-	var g scheduler.SchedulingGroup
-	err := s.DB.QueryRowContext(ctx, `
+const selectGroup = `
         SELECT id,name,weight,billing_resource,fairness_window_ms,max_concurrency,queue_capacity,
                aging_after_ms,fairness_settled_usage,fairness_reserved_usage,fairness_window_started_at,
-               enabled,created_at,updated_at FROM scheduler.scheduling_groups WHERE id=$1`, id).Scan(
+               enabled,created_at,updated_at FROM scheduler.scheduling_groups`
+
+func (s Store) Group(ctx context.Context, id string) (scheduler.SchedulingGroup, error) {
+	return scanGroup(s.DB.QueryRowContext(ctx, selectGroup+` WHERE id=$1`, id))
+}
+
+func scanGroup(row scanner) (scheduler.SchedulingGroup, error) {
+	var g scheduler.SchedulingGroup
+	err := row.Scan(
 		&g.ID, &g.Name, &g.Weight, &g.BillingResource, &g.FairnessWindowMS, &g.MaxConcurrency, &g.QueueCapacity,
 		&g.AgingAfterMS, &g.FairnessSettledUsage, &g.FairnessReservedUsage, &g.FairnessWindowStartedAt,
 		&g.Enabled, &g.CreatedAt, &g.UpdatedAt)
 	return g, err
 }
 
-func (s Store) Pool(ctx context.Context, id string) (scheduler.ResourcePool, error) {
-	var p scheduler.ResourcePool
-	err := s.DB.QueryRowContext(ctx, `
+const selectPool = `
         SELECT id,name,resource,unit,mode,scope_id,capacity,reserved,consumed,window_ms,
                window_started_at,window_ends_at,cooldown_until,enabled,updated_at
-        FROM scheduler.resource_pools WHERE id=$1`, id).Scan(
+        FROM scheduler.resource_pools`
+
+func (s Store) Pool(ctx context.Context, id string) (scheduler.ResourcePool, error) {
+	return scanPool(s.DB.QueryRowContext(ctx, selectPool+` WHERE id=$1`, id))
+}
+
+func scanPool(row scanner) (scheduler.ResourcePool, error) {
+	var p scheduler.ResourcePool
+	err := row.Scan(
 		&p.ID, &p.Name, &p.Resource, &p.Unit, &p.Mode, &p.ScopeID, &p.Capacity, &p.Reserved, &p.Consumed,
 		&p.WindowMS, &p.WindowStartedAt, &p.WindowEndsAt, &p.CooldownUntil, &p.Enabled, &p.UpdatedAt)
 	return p, err

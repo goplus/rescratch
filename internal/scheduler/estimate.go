@@ -139,3 +139,23 @@ func score(value int64, cost, capacity Estimate, allowZero bool) (density, []str
 	d.value.Quo(&d.value, &peak)
 	return d, nil, nil
 }
+
+// ValidateSpec 在受理前排除会破坏整个队列的非法估计。未知成本可以等待补齐。
+func (p Policy) ValidateSpec(s api.TaskSpec) error {
+	_, _, _, err := p.evaluate(s, Forecast{})
+	return err
+}
+
+func (p Policy) evaluate(s api.TaskSpec, f Forecast) (Estimate, density, []string, error) {
+	profile, ok := p.Types[s.TaskType]
+	capacity, configured := p.Capacities[s.Group]
+	if !ok || !configured || s.ExpectedValue < 0 || s.EligibleAt.IsZero() {
+		return Estimate{}, density{}, nil, errors.New("invalid queued task or unregistered type or group")
+	}
+	cost, err := effective(s, profile.Defaults, f)
+	if err != nil {
+		return Estimate{}, density{}, nil, err
+	}
+	rank, missing, err := score(s.ExpectedValue, cost, capacity, profile.AllowZeroCost)
+	return cost, rank, missing, err
+}
