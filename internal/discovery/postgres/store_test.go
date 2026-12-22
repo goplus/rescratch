@@ -19,18 +19,23 @@ func ptr[T any](v T) *T { return &v }
 var clock = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 
 type fakeCore struct {
-	mu       sync.Mutex
-	tasks    map[d.WorkKey]d.TaskSpec
-	events   []d.InboxEvent
-	items    map[d.TaskID][]d.MetadataResult
-	feedback d.FeedbackKind
-	lose     bool
+	mu       sync.Mutex                      // 保护并发提交时的模拟状态
+	tasks    map[d.WorkKey]d.TaskSpec        // 按工作键保存首次受理的原单
+	events   []d.InboxEvent                  // 模拟订阅返回的事件
+	items    map[d.TaskID][]d.MetadataResult // 按任务 ID 提供的逐项结果
+	feedback d.FeedbackKind                  // 下一次提交要模拟的受理结果
+	lose     bool                            // 是否模拟一次受理响应丢失
 }
 
 func (f *fakeCore) SubmitTask(_ context.Context, s d.TaskSpec) (d.Feedback, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := d.Feedback{Kind: d.Accepted, WorkKey: s.WorkKey, Group: s.Group, TaskID: d.TaskID(s.WorkKey)}
+	out := d.Feedback{
+		Kind:    d.Accepted,
+		WorkKey: s.WorkKey,
+		Group:   s.Group,
+		TaskID:  d.TaskID(s.WorkKey),
+	}
 	if old, ok := f.tasks[s.WorkKey]; ok {
 		if !reflect.DeepEqual(old, s) {
 			return out, errors.New("changed original spec")
@@ -59,26 +64,68 @@ func (f *fakeCore) SubmitTask(_ context.Context, s d.TaskSpec) (d.Feedback, erro
 func (f *fakeCore) GetTask(_ context.Context, id d.TaskID) (d.TaskSnapshot, error) {
 	for _, e := range f.events {
 		if e.TaskID == id {
-			return d.TaskSnapshot{TaskID: id, Terminal: &e}, nil
+			return d.TaskSnapshot{
+				TaskID:   id,
+				Terminal: &e,
+			}, nil
 		}
 	}
 	return d.TaskSnapshot{TaskID: id}, nil
 }
 func (f *fakeCore) WatchEvents(_ context.Context, _ d.EventCursor) (d.EventPage, error) {
-	return d.EventPage{Events: f.events, NextCursor: ptr(d.Cursor("opaque:1"))}, nil
+	return d.EventPage{
+		Events:     f.events,
+		NextCursor: ptr(d.Cursor("opaque:1")),
+	}, nil
 }
 func (f *fakeCore) ReadResult(_ context.Context, ref d.ResultRef, cursor *d.Cursor, limit int) (d.ResultPage, error) {
-	return d.ResultPage{Version: 1, TaskID: d.TaskID(ref), Items: f.items[d.TaskID(ref)]}, nil
+	return d.ResultPage{
+		Version: 1,
+		TaskID:  d.TaskID(ref),
+		Items:   f.items[d.TaskID(ref)],
+	}, nil
 }
 func (f *fakeCore) Defaults(_ context.Context, mode d.ExecutionMode) (d.UsageDefault, error) {
-	return d.UsageDefault{Version: "fixture.v1", TaskType: d.TaskMetadata, BaseObjects: 1, Usage: d.Usage{DownloadBytes: ptr(d.ByteCount(4096)), UploadBytes: ptr(d.ByteCount(3277)), WorkerMS: ptr(d.Milliseconds(240))}}, nil
+	return d.UsageDefault{
+		Version:     "fixture.v1",
+		TaskType:    d.TaskMetadata,
+		BaseObjects: 1,
+		Usage: d.Usage{
+			DownloadBytes: ptr(d.ByteCount(4096)),
+			UploadBytes:   ptr(d.ByteCount(3277)),
+			WorkerMS:      ptr(d.Milliseconds(240)),
+		},
+	}, nil
 }
 func setup(t *testing.T, count int) (p.Store, *fakeCore, d.Engine) {
 	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
-	store := p.Store{DB: db, RetryDelay: func(d.RetryRound) time.Duration { return 0 }}
-	core := &fakeCore{tasks: map[d.WorkKey]d.TaskSpec{}, items: map[d.TaskID][]d.MetadataResult{}}
-	engine := d.Engine{Store: store, Core: core, Results: core, Defaults: core, Settings: d.Settings{Enabled: true, Bounds: d.IDRange{Low: 1, High: d.ProjectID(count)}, BatchSize: 1000, ColdStart: .2, Track: []d.TaskType{d.TaskMetadata}, Concurrency: 2}, Subscription: "scratch"}
+	store := p.Store{
+		DB:         db,
+		RetryDelay: func(d.RetryRound) time.Duration { return 0 },
+	}
+	core := &fakeCore{
+		tasks: map[d.WorkKey]d.TaskSpec{},
+		items: map[d.TaskID][]d.MetadataResult{},
+	}
+	engine := d.Engine{
+		Store:    store,
+		Core:     core,
+		Results:  core,
+		Defaults: core,
+		Settings: d.Settings{
+			Enabled: true,
+			Bounds: d.IDRange{
+				Low:  1,
+				High: d.ProjectID(count),
+			},
+			BatchSize:   1000,
+			ColdStart:   .2,
+			Track:       []d.TaskType{d.TaskMetadata},
+			Concurrency: 2,
+		},
+		Subscription: "scratch",
+	}
 	if err := engine.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -91,12 +138,29 @@ func steps(t *testing.T, e d.Engine, now time.Time) {
 	}
 }
 func saved(id d.ProjectID, now time.Time) d.MetadataResult {
-	return d.MetadataResult{ProjectID: id, Outcome: d.OutcomeSaved, ObservedAt: &now, ObservationRef: ptr(d.ObservationRef(fmt.Sprintf("obs-%d", id))), ReceiptRef: ptr(d.ReceiptRef(fmt.Sprintf("receipt-%d", id))), IndexedNew: ptr(true)}
+	return d.MetadataResult{
+		ProjectID:      id,
+		Outcome:        d.OutcomeSaved,
+		ObservedAt:     &now,
+		ObservationRef: ptr(d.ObservationRef(fmt.Sprintf("obs-%d", id))),
+		ReceiptRef:     ptr(d.ReceiptRef(fmt.Sprintf("receipt-%d", id))),
+		IndexedNew:     ptr(true),
+	}
 }
 func complete(core *fakeCore, key d.WorkKey, items []d.MetadataResult) {
 	id := d.TaskID(key)
 	core.items[id] = items
-	core.events = append(core.events, d.InboxEvent{ID: d.EventID("event-" + key), TaskID: id, TaskStatus: d.TaskSucceeded, ResultRef: ptr(d.ResultRef(id)), Facts: d.EventFacts{Version: 1, OccurredAt: clock.Add(time.Second), ActualUsage: &d.Usage{HTTPRequests: ptr(d.RequestCount(len(items)))}}})
+	core.events = append(core.events, d.InboxEvent{
+		ID:         d.EventID("event-" + key),
+		TaskID:     id,
+		TaskStatus: d.TaskSucceeded,
+		ResultRef:  ptr(d.ResultRef(id)),
+		Facts: d.EventFacts{
+			Version:     1,
+			OccurredAt:  clock.Add(time.Second),
+			ActualUsage: &d.Usage{HTTPRequests: ptr(d.RequestCount(len(items)))},
+		},
+	})
 }
 
 func TestRangeRestartExpansionAndTail(t *testing.T) {
@@ -127,10 +191,16 @@ func TestRangeRestartExpansionAndTail(t *testing.T) {
 	if _, ok := core.tasks["index:v1:2002-2010:1"]; !ok {
 		t.Fatal("extension not allocated")
 	}
-	if err := store.RegisterRange(t.Context(), d.IDRange{Low: 2, High: 2010}); err == nil {
+	if err := store.RegisterRange(t.Context(), d.IDRange{
+		Low:  2,
+		High: 2010,
+	}); err == nil {
 		t.Fatal("changed lower bound accepted")
 	}
-	if err := store.RegisterRange(t.Context(), d.IDRange{Low: 1, High: 2001}); err == nil {
+	if err := store.RegisterRange(t.Context(), d.IDRange{
+		Low:  1,
+		High: 2001,
+	}); err == nil {
 		t.Fatal("shrink accepted")
 	}
 }
@@ -186,9 +256,16 @@ func TestMixedBatchRecoveryAndDeduplicatedDiscovery(t *testing.T) {
 			item.ErrorCode = ptr(d.ErrorCode("SAVE_FAILED"))
 			item.RecoveryRef = ptr(d.RecoveryRef(*item.ObservationRef))
 		case id < 1981:
-			item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeInaccessible, ObservedAt: ptr(clock)}
+			item = d.MetadataResult{
+				ProjectID:  id,
+				Outcome:    d.OutcomeInaccessible,
+				ObservedAt: ptr(clock),
+			}
 		default:
-			item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown}
+			item = d.MetadataResult{
+				ProjectID: id,
+				Outcome:   d.OutcomeUnknown,
+			}
 		}
 		items = append(items, item)
 	}
@@ -202,7 +279,14 @@ func TestMixedBatchRecoveryAndDeduplicatedDiscovery(t *testing.T) {
 	if err != nil || targets != 200 || inaccessible != 780 || unknown != 20 || saveFailed != 10 {
 		t.Fatalf("split %d/%d/%d/%d: %v", targets, inaccessible, unknown, saveFailed, err)
 	}
-	next := d.Candidate{RangeID: 1, Bounds: &d.IDRange{Low: 1, High: 1000}, EligibleAt: clock}
+	next := d.Candidate{
+		RangeID: 1,
+		Bounds: &d.IDRange{
+			Low:  1,
+			High: 1000,
+		},
+		EligibleAt: clock,
+	}
 	input, err := store.EstimateInput(t.Context(), next, clock.Add(3*time.Second))
 	if err != nil || input.Accessible != 200 || input.Inaccessible != 780 {
 		t.Fatalf("estimate %+v, %v", input, err)
@@ -281,11 +365,25 @@ func TestRejectedRangeAndConcurrentClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaults, _ := core.Defaults(t.Context(), d.ExecutionFetch)
-	estimate, err := d.EstimateScan(d.ScanInput{Objects: 1000, AsOf: clock, ColdStart: .2, Mode: d.ExecutionFetch}, defaults)
+	estimate, err := d.EstimateScan(d.ScanInput{
+		Objects:   1000,
+		AsOf:      clock,
+		ColdStart: .2,
+		Mode:      d.ExecutionFetch,
+	}, defaults)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := d.TaskSpec{Submitter: "scratch", WorkKey: candidate.Key(), TaskType: d.TaskMetadata, Group: d.GroupDiscovery, Payload: d.MetadataPayload{Range: candidate.Bounds}, ExpectedValue: estimate.Value, EstimatedUsage: estimate.Usage, EligibleAt: clock}
+	spec := d.TaskSpec{
+		Submitter:      "scratch",
+		WorkKey:        candidate.Key(),
+		TaskType:       d.TaskMetadata,
+		Group:          d.GroupDiscovery,
+		Payload:        d.MetadataPayload{Range: candidate.Bounds},
+		ExpectedValue:  estimate.Value,
+		EstimatedUsage: estimate.Usage,
+		EligibleAt:     clock,
+	}
 	results := make(chan error, 2)
 	for range 2 {
 		go func() { _, err := store.Claim(t.Context(), *candidate, spec, estimate.Snapshot); results <- err }()

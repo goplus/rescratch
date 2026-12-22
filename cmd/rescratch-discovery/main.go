@@ -51,11 +51,26 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	defer db.Close()
 	repo := store.Store{DB: db}
 	client := fixture.Client{Store: repo}
-	settings := d.Settings{Enabled: *cfg.Discovery.Enabled, Bounds: d.IDRange{Low: d.ProjectID(cfg.Discovery.StartID), High: d.ProjectID(cfg.Discovery.EndID)}, BatchSize: int(cfg.Discovery.BatchSize), ColdStart: d.Probability(cfg.Discovery.ColdStart.Discovery)}
+	settings := d.Settings{
+		Enabled: *cfg.Discovery.Enabled,
+		Bounds: d.IDRange{
+			Low:  d.ProjectID(cfg.Discovery.StartID),
+			High: d.ProjectID(cfg.Discovery.EndID),
+		},
+		BatchSize: int(cfg.Discovery.BatchSize),
+		ColdStart: d.Probability(cfg.Discovery.ColdStart.Discovery),
+	}
 	for _, task := range cfg.Discovery.TrackTaskTypes {
 		settings.Track = append(settings.Track, d.TaskType(task))
 	}
-	engine := d.Engine{Store: repo, Core: client, Results: client, Defaults: client, Settings: settings, Subscription: "scratch-fixture"}
+	engine := d.Engine{
+		Store:        repo,
+		Core:         client,
+		Results:      client,
+		Defaults:     client,
+		Settings:     settings,
+		Subscription: "scratch-fixture",
+	}
 	if err = engine.Start(ctx); err != nil {
 		return err
 	}

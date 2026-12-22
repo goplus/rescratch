@@ -10,8 +10,8 @@ import (
 )
 
 type expiredCore struct {
-	*fakeCore
-	expired bool
+	*fakeCore      // 复用模拟任务及结果
+	expired   bool // 是否已模拟过首次订阅过期
 }
 
 func (c *expiredCore) WatchEvents(ctx context.Context, cursor d.EventCursor) (d.EventPage, error) {
@@ -44,11 +44,28 @@ func TestClaimRejectsMismatchedPersistedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaults, _ := core.Defaults(t.Context(), d.ExecutionFetch)
-	estimate, err := d.EstimateScan(d.ScanInput{Objects: 10, AsOf: clock, ColdStart: .2, Mode: d.ExecutionFetch}, defaults)
+	estimate, err := d.EstimateScan(d.ScanInput{
+		Objects:   10,
+		AsOf:      clock,
+		ColdStart: .2,
+		Mode:      d.ExecutionFetch,
+	}, defaults)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := d.TaskSpec{Submitter: "scratch", WorkKey: candidate.Key(), TaskType: d.TaskMetadata, Group: d.GroupDiscovery, Payload: d.MetadataPayload{Range: &d.IDRange{Low: 2, High: 10}}, ExpectedValue: estimate.Value, EstimatedUsage: estimate.Usage, EligibleAt: clock}
+	spec := d.TaskSpec{
+		Submitter: "scratch",
+		WorkKey:   candidate.Key(),
+		TaskType:  d.TaskMetadata,
+		Group:     d.GroupDiscovery,
+		Payload: d.MetadataPayload{Range: &d.IDRange{
+			Low:  2,
+			High: 10,
+		}},
+		ExpectedValue:  estimate.Value,
+		EstimatedUsage: estimate.Usage,
+		EligibleAt:     clock,
+	}
 	if _, err = store.Claim(t.Context(), *candidate, spec, estimate.Snapshot); err == nil {
 		t.Fatal("candidate and payload mismatch accepted")
 	}
@@ -74,7 +91,12 @@ func TestRepeatedTerminalWithNewEventIDs(t *testing.T) {
 	if err := store.DB.QueryRow(`SELECT (SELECT count(*) FROM discovery.targets),(SELECT count(*) FROM discovery.inbox WHERE processed_at IS NOT NULL)`).Scan(&count, &processed); err != nil || count != 1 || processed != 3 {
 		t.Fatal(count, processed, err)
 	}
-	if err := store.RecordFeedback(t.Context(), "index:v1:1-1:1", d.Feedback{Kind: d.Accepted, WorkKey: "index:v1:1-1:1", Group: d.GroupDiscovery, TaskID: "different-task"}, clock); !errors.Is(err, d.ErrConflict) {
+	if err := store.RecordFeedback(t.Context(), "index:v1:1-1:1", d.Feedback{
+		Kind:    d.Accepted,
+		WorkKey: "index:v1:1-1:1",
+		Group:   d.GroupDiscovery,
+		TaskID:  "different-task",
+	}, clock); !errors.Is(err, d.ErrConflict) {
 		t.Fatal(err)
 	}
 }

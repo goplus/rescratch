@@ -15,16 +15,16 @@ var (
 )
 
 type Candidate struct {
-	RangeID     RangeID
-	Bounds      *IDRange
-	SetID       SetID
-	IDs         []ProjectID
-	OriginKey   WorkKey
-	FailureKey  WorkKey
-	Reason      PendingReason
-	RetryRound  RetryRound
-	EligibleAt  time.Time
-	RecoveryRef *RecoveryRef
+	RangeID     RangeID       // 首扫范围编号，补查时为 0
+	Bounds      *IDRange      // 本次待领的首扫闭区间，补查时为空
+	SetID       SetID         // 待处理集合编号，首扫时为 0
+	IDs         []ProjectID   // 从待处理集合中选出的作品 ID
+	OriginKey   WorkKey       // 补查所属的原始批次工作键
+	FailureKey  WorkKey       // 最近失败单的工作键，用于核对恢复依据
+	Reason      PendingReason // 产生待处理集合的原因，首扫时为空
+	RetryRound  RetryRound    // 待领取的补查轮次，首扫时为 0
+	EligibleAt  time.Time     // 本单允许执行的最早时间
+	RecoveryRef *RecoveryRef  // 有可复用结果时只补存，否则重新获取
 }
 
 func (c Candidate) Objects() Count {
@@ -59,12 +59,12 @@ const (
 )
 
 type Feedback struct {
-	Kind    FeedbackKind
-	WorkKey WorkKey
-	Group   Group
-	TaskID  TaskID
-	RetryAt *time.Time
-	Reason  RejectionReason
+	Kind    FeedbackKind    // 受理、队列满或永久拒绝
+	WorkKey WorkKey         // 须与原单一致的工作键
+	Group   Group           // 须与原单一致的调度组
+	TaskID  TaskID          // 受理后返回的 Core 任务 ID
+	RetryAt *time.Time      // 队列满时允许重提的最早 UTC 时间，其他情况为空
+	Reason  RejectionReason // 永久拒绝的原因，其他情况为空
 }
 
 func (f Feedback) Validate(s TaskSpec) error {
@@ -93,31 +93,33 @@ func (f Feedback) Validate(s TaskSpec) error {
 }
 
 type MetadataResult struct {
-	ProjectID      ProjectID
-	ObservedAt     *time.Time
-	Outcome        Outcome
-	ObservationRef *ObservationRef
-	ReceiptRef     *ReceiptRef
-	RecoveryRef    *RecoveryRef
-	ErrorCode      *ErrorCode
-	IndexedNew     *bool
-	Changed        *bool
-	RetryAt        *time.Time
+	ProjectID      ProjectID       // 本条结果对应的作品 ID
+	ObservedAt     *time.Time      // 实际观察时间，未取得观察结果时可为空
+	Outcome        Outcome         // 作品的访问和保存结果
+	ObservationRef *ObservationRef // 本次观察的凭证，保存失败时也须保留
+	ReceiptRef     *ReceiptRef     // 保存回执引用，保存成功时必填
+	RecoveryRef    *RecoveryRef    // 可用于补存的结果引用，缺失时须重新获取
+	ErrorCode      *ErrorCode      // 单个作品的失败原因，保存失败时必填
+	IndexedNew     *bool           // 是否新增索引，未确认保存时为空
+	Changed        *bool           // 与前值相比是否变化，无法比较时为空
+	RetryAt        *time.Time      // 该作品允许重试的最早时间，空表示无额外冷却
 }
 
 type ResultPage struct {
-	Version    FactsVersion
-	TaskID     TaskID
-	Items      []MetadataResult
-	NextCursor *Cursor
+	Version    FactsVersion     // 逐项结果格式版本
+	TaskID     TaskID           // 整页结果所属的 Core 任务 ID
+	Items      []MetadataResult // 本页的逐项元数据结果
+	NextCursor *Cursor          // 下一页读取位置，末页为空
 }
+
 type EventPage struct {
-	Events     []InboxEvent
-	NextCursor *Cursor
+	Events     []InboxEvent // 按订阅顺序返回的事件
+	NextCursor *Cursor      // 整页入库后保存的续读位置
 }
+
 type TaskSnapshot struct {
-	TaskID   TaskID
-	Terminal *InboxEvent
+	TaskID   TaskID      // 被查询的 Core 任务 ID
+	Terminal *InboxEvent // 任务终态对应的事件，尚未结束时为空
 }
 
 type SchedulerClient interface {
@@ -125,9 +127,11 @@ type SchedulerClient interface {
 	GetTask(context.Context, TaskID) (TaskSnapshot, error)
 	WatchEvents(context.Context, EventCursor) (EventPage, error)
 }
+
 type ResultReader interface {
 	ReadResult(context.Context, ResultRef, *Cursor, int) (ResultPage, error)
 }
+
 type UsageDefaults interface {
 	Defaults(context.Context, ExecutionMode) (UsageDefault, error)
 }
@@ -149,21 +153,21 @@ type Repository interface {
 }
 
 type Settings struct {
-	Enabled     bool
-	Bounds      IDRange
-	BatchSize   int
-	ColdStart   Probability
-	Track       []TaskType
-	Concurrency Count
+	Enabled     bool        // 是否允许新领取和重提已确认未受理的原单
+	Bounds      IDRange     // 配置的作品 ID 闭区间
+	BatchSize   int         // 每批最多领取的作品数
+	ColdStart   Probability // 无确认样本时采用的首扫命中率
+	Track       []TaskType  // 成功采集后登记的跟踪类型
+	Concurrency Count       // 预计执行并发数，未知时为 0，不估算耗时
 }
 
 type Engine struct {
-	Store        Repository
-	Core         SchedulerClient
-	Results      ResultReader
-	Defaults     UsageDefaults
-	Settings     Settings
-	Subscription SubscriptionID
+	Store        Repository      // 发现侧的任务、进度及回执存储
+	Core         SchedulerClient // 负责提交任务、查询状态和订阅事件的调度客户端
+	Results      ResultReader    // 凭结果引用分页读取逐项明细
+	Defaults     UsageDefaults   // 历史样本不足时提供基准用量
+	Settings     Settings        // 当前生效的扫描与跟踪配置
+	Subscription SubscriptionID  // 读取和推进事件游标所用的订阅标识
 }
 
 func (e Engine) Start(ctx context.Context) error {
@@ -275,7 +279,21 @@ func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	spec := TaskSpec{Submitter: "scratch", WorkKey: candidate.Key(), TaskType: TaskMetadata, Group: GroupDiscovery, Payload: MetadataPayload{Range: candidate.Bounds, ProjectIDs: candidate.IDs, RecoveryRef: candidate.RecoveryRef}, ExpectedValue: estimate.Value, EstimatedUsage: estimate.Usage, EstimatedDurationMS: estimate.DurationMS, EligibleAt: candidate.EligibleAt}
+	spec := TaskSpec{
+		Submitter: "scratch",
+		WorkKey:   candidate.Key(),
+		TaskType:  TaskMetadata,
+		Group:     GroupDiscovery,
+		Payload: MetadataPayload{
+			Range:       candidate.Bounds,
+			ProjectIDs:  candidate.IDs,
+			RecoveryRef: candidate.RecoveryRef,
+		},
+		ExpectedValue:       estimate.Value,
+		EstimatedUsage:      estimate.Usage,
+		EstimatedDurationMS: estimate.DurationMS,
+		EligibleAt:          candidate.EligibleAt,
+	}
 	snapshot := estimate.Snapshot
 	inputs := snapshot.Inputs.(ScanEstimateInputs)
 	inputs.OriginKey = candidate.OriginKey
@@ -340,7 +358,10 @@ func (e Engine) reconcileTask(ctx context.Context, id TaskID, now time.Time) err
 	if err != nil {
 		return err
 	}
-	return e.Store.Receive(ctx, cursor, EventPage{Events: []InboxEvent{event}, NextCursor: cursor.NextCursor}, now)
+	return e.Store.Receive(ctx, cursor, EventPage{
+		Events:     []InboxEvent{event},
+		NextCursor: cursor.NextCursor,
+	}, now)
 }
 
 func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (bool, error) {
@@ -365,7 +386,11 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 	var items []MetadataResult
 	if event.ResultRef == nil {
 		for _, id := range ids {
-			items = append(items, MetadataResult{ProjectID: id, Outcome: OutcomeUnknown, ErrorCode: event.Facts.ErrorCode})
+			items = append(items, MetadataResult{
+				ProjectID: id,
+				Outcome:   OutcomeUnknown,
+				ErrorCode: event.Facts.ErrorCode,
+			})
 		}
 	} else {
 		var cursor *Cursor

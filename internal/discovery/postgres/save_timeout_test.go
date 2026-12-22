@@ -28,7 +28,10 @@ func TestSaveTimeoutKeepsRecoveryEvidence(t *testing.T) {
 	if retry == "" {
 		t.Fatal("no recovery task")
 	}
-	complete(core, retry, []d.MetadataResult{{ProjectID: 1, Outcome: d.OutcomeUnknown}})
+	complete(core, retry, []d.MetadataResult{{
+		ProjectID: 1,
+		Outcome:   d.OutcomeUnknown,
+	}})
 	steps(t, e, clock.Add(3*time.Second))
 	for key, spec := range core.tasks {
 		if key == initial || key == retry {

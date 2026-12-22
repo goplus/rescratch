@@ -11,37 +11,39 @@ import (
 const ExecutionSave ExecutionMode = "save"
 
 type ScanInput struct {
-	Objects      Count
-	Accessible   Count
-	Inaccessible Count
-	BatchKeys    []WorkKey
-	ColdStart    Probability
-	Mode         ExecutionMode
-	Concurrency  Count
-	AsOf         time.Time
-	Samples      []UsageSample
+	Objects      Count         // 本单作品 ID 数
+	Accessible   Count         // 历史批次中已确认可访问的作品数
+	Inaccessible Count         // 历史批次中已确认不可访问的作品数
+	BatchKeys    []WorkKey     // 选入命中率统计的原始批次工作键
+	ColdStart    Probability   // 无确认结果时的默认命中率
+	Mode         ExecutionMode // 本单重新获取数据或仅补存
+	Concurrency  Count         // 预计执行并发数，未知时为 0
+	AsOf         time.Time     // 估值时点，决定样本可见范围
+	Samples      []UsageSample // 统计窗口内的历史任务用量及耗时
 }
 
 type UsageSample struct {
-	TaskID      TaskID
-	Objects     Count
-	Mode        ExecutionMode
-	OccurredAt  time.Time
-	AppliedAt   time.Time
-	Usage       Usage
-	Succeeded   bool
-	DurationMS  *Milliseconds
-	Concurrency Count
+	TaskID      TaskID        // Core 任务 ID，用于排除重复回执
+	Objects     Count         // 该任务实际对应的对象数
+	Mode        ExecutionMode // 该任务的获取或补存方式
+	OccurredAt  time.Time     // 任务进入终态的时间，用于判断是否落在统计窗口
+	AppliedAt   time.Time     // 发现侧应用回执的时间，晚于估值时点则排除
+	Usage       Usage         // 各维度累计实测用量，缺测维度不参与统计
+	Succeeded   bool          // 任务是否成功且没有未知或保存失败项，用于筛选耗时样本
+	DurationMS  *Milliseconds // 成功尝试的执行毫秒数，缺测时为空
+	Concurrency Count         // 执行并发数，只与相同并发数的任务比较
 }
 
 type ScanEstimate struct {
-	Value      ExpectedValue
-	Usage      Usage
-	DurationMS *Milliseconds
-	Snapshot   Estimate
+	Value      ExpectedValue // 预计发现的作品数，仅补存时为 0
+	Usage      Usage         // 按本批规模估算的四维用量
+	DurationMS *Milliseconds // 预计执行毫秒数，并发未知或样本不足时为空
+	Snapshot   Estimate      // 随原单保存的估值依据
 }
 
-type MissingUsageError struct{ Resource string }
+type MissingUsageError struct {
+	Resource string // 缺少必要默认值的资源维度
+}
 
 func (e *MissingUsageError) Error() string { return "missing default usage: " + e.Resource }
 
@@ -63,7 +65,16 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		out.Value = 0
 	}
 	start := in.AsOf.Add(-30 * 24 * time.Hour)
-	usage := UsageEstimate{Formula: "usage.v1", Group: GroupDiscovery, Scenario: ScenarioInitial, ExecutionMode: in.Mode, Objects: in.Objects, WindowStart: start, WindowEnd: in.AsOf, MinimumSamples: 20}
+	usage := UsageEstimate{
+		Formula:        "usage.v1",
+		Group:          GroupDiscovery,
+		Scenario:       ScenarioInitial,
+		ExecutionMode:  in.Mode,
+		Objects:        in.Objects,
+		WindowStart:    start,
+		WindowEnd:      in.AsOf,
+		MinimumSamples: 20,
+	}
 	requests := RequestCount(in.Objects)
 	perID := RequestCount(1)
 	if in.Mode == ExecutionSave {
@@ -91,9 +102,21 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		value func(Usage) *int64
 		mean  bool
 	}{
-		{"download_bytes", func(u Usage) *int64 { return (*int64)(u.DownloadBytes) }, false},
-		{"upload_bytes", func(u Usage) *int64 { return (*int64)(u.UploadBytes) }, true},
-		{"worker_ms", func(u Usage) *int64 { return (*int64)(u.WorkerMS) }, false},
+		{
+			"download_bytes",
+			func(u Usage) *int64 { return (*int64)(u.DownloadBytes) },
+			false,
+		},
+		{
+			"upload_bytes",
+			func(u Usage) *int64 { return (*int64)(u.UploadBytes) },
+			true,
+		},
+		{
+			"worker_ms",
+			func(u Usage) *int64 { return (*int64)(u.WorkerMS) },
+			false,
+		},
 	} {
 		if dimension.name == "download_bytes" && in.Mode == ExecutionSave {
 			zero := ByteCount(0)
@@ -124,7 +147,10 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		if err != nil {
 			return out, err
 		}
-		b := &UsageBasis{Source: &src, SampleCount: Count(len(values))}
+		b := &UsageBasis{
+			Source:      &src,
+			SampleCount: Count(len(values)),
+		}
 		switch dimension.name {
 		case "download_bytes":
 			out.Usage.DownloadBytes = (*ByteCount)(&amount)
@@ -156,7 +182,25 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		usage.DefaultConfig = &snapshot
 	}
 	usage.Values = out.Usage
-	out.Snapshot = Estimate{Formula: "discovery.v1", Unit: UnitIndex, Scale: 1, AsOf: in.AsOf, Inputs: ScanEstimateInputs{Objects: in.Objects, Accessible: in.Accessible, Inaccessible: in.Inaccessible, HitRate: p, Source: source, WindowStart: &start, WindowEnd: &in.AsOf, Usage: usage, BatchKeys: slices.Clone(in.BatchKeys), Concurrency: in.Concurrency, DurationSamples: Count(len(durations))}}
+	out.Snapshot = Estimate{
+		Formula: "discovery.v1",
+		Unit:    UnitIndex,
+		Scale:   1,
+		AsOf:    in.AsOf,
+		Inputs: ScanEstimateInputs{
+			Objects:         in.Objects,
+			Accessible:      in.Accessible,
+			Inaccessible:    in.Inaccessible,
+			HitRate:         p,
+			Source:          source,
+			WindowStart:     &start,
+			WindowEnd:       &in.AsOf,
+			Usage:           usage,
+			BatchKeys:       slices.Clone(in.BatchKeys),
+			Concurrency:     in.Concurrency,
+			DurationSamples: Count(len(durations)),
+		},
+	}
 	return out, nil
 }
 

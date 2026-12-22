@@ -20,12 +20,21 @@ func TestHistoryUsesLastFiveOriginalBatchesAndActualUsage(t *testing.T) {
 			id := spec.Payload.(d.MetadataPayload).Range.Low
 			item := saved(id, now)
 			if id > 6 {
-				item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeInaccessible, ObservedAt: &now}
+				item = d.MetadataResult{
+					ProjectID:  id,
+					Outcome:    d.OutcomeInaccessible,
+					ObservedAt: &now,
+				}
 			}
 			complete(core, key, []d.MetadataResult{item})
 			event := &core.events[len(core.events)-1]
 			event.Facts.OccurredAt = now
-			event.Facts.ActualUsage = &d.Usage{HTTPRequests: ptr(d.RequestCount(1)), DownloadBytes: ptr(d.ByteCount(12)), UploadBytes: ptr(d.ByteCount(7)), WorkerMS: ptr(d.Milliseconds(0))}
+			event.Facts.ActualUsage = &d.Usage{
+				HTTPRequests:  ptr(d.RequestCount(1)),
+				DownloadBytes: ptr(d.ByteCount(12)),
+				UploadBytes:   ptr(d.ByteCount(7)),
+				WorkerMS:      ptr(d.Milliseconds(0)),
+			}
 			event.Facts.ActualDurationMS = ptr(d.Milliseconds(500))
 		}
 	}
@@ -72,7 +81,14 @@ func TestNonterminalEventAdvancesCursorWithoutApplying(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := d.EventPage{NextCursor: ptr(d.Cursor("after-running")), Events: []d.InboxEvent{{ID: "running", TaskID: "task", TaskStatus: "running"}}}
+	page := d.EventPage{
+		NextCursor: ptr(d.Cursor("after-running")),
+		Events: []d.InboxEvent{{
+			ID:         "running",
+			TaskID:     "task",
+			TaskStatus: "running",
+		}},
+	}
 	if err = store.Receive(t.Context(), cursor, page, clock); err != nil {
 		t.Fatal(err)
 	}

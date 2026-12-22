@@ -64,7 +64,12 @@ func TestLateQueueFullCannotShortenCooldown(t *testing.T) {
 	steps(t, e, clock)
 	key := d.WorkKey("index:v1:1-1:1")
 	for _, delay := range []time.Duration{3 * time.Minute, 2 * time.Minute} {
-		f := d.Feedback{Kind: d.QueueFull, WorkKey: key, Group: d.GroupDiscovery, RetryAt: ptr(clock.Add(delay))}
+		f := d.Feedback{
+			Kind:    d.QueueFull,
+			WorkKey: key,
+			Group:   d.GroupDiscovery,
+			RetryAt: ptr(clock.Add(delay)),
+		}
 		if err := store.RecordFeedback(t.Context(), key, f, clock); err != nil {
 			t.Fatal(err)
 		}

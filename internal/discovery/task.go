@@ -5,12 +5,12 @@ import (
 	"time"
 )
 
-// Usage 的 nil 维度表示缺测；指向 0 表示确认未消耗。累计 Worker 毫秒不是执行耗时。
+// Usage 的 nil 维度表示缺测；指向 0 表示确认未消耗。执行耗时单独记录。
 type Usage struct {
-	HTTPRequests  *RequestCount
-	DownloadBytes *ByteCount
-	UploadBytes   *ByteCount
-	WorkerMS      *Milliseconds
+	HTTPRequests  *RequestCount // HTTP 请求次数，缺测时为空
+	DownloadBytes *ByteCount    // 下载字节数，缺测时为空
+	UploadBytes   *ByteCount    // 上传字节数，缺测时为空
+	WorkerMS      *Milliseconds // 各 Worker 的累计工作毫秒数，缺测时为空
 }
 
 func (u Usage) Validate() error {
@@ -28,55 +28,55 @@ func (u Usage) Complete() bool {
 }
 
 type TaskSpec struct {
-	Submitter           Submitter
-	WorkKey             WorkKey
-	DedupeKey           *DedupeKey
-	TaskType            TaskType
-	Group               Group
-	Payload             Payload
-	ExpectedValue       ExpectedValue
-	EstimatedUsage      Usage
-	EstimatedDurationMS *Milliseconds
-	EligibleAt          time.Time
-	DueAt               *time.Time
-	ExpiresAt           *time.Time
+	Submitter           Submitter     // 提交方标识，限定工作键的唯一范围
+	WorkKey             WorkKey       // 同一工作重发时保持不变的键
+	DedupeKey           *DedupeKey    // 允许跨任务复用结果时使用的业务键，空表示不共享
+	TaskType            TaskType      // 包含版本号的操作类型
+	Group               Group         // 调度组，须与任务类型匹配
+	Payload             Payload       // 与任务类型对应的不可变执行参数
+	ExpectedValue       ExpectedValue // 按组内统一单位折算的预期收益
+	EstimatedUsage      Usage         // 本单预计消耗，提交时四维必须齐全
+	EstimatedDurationMS *Milliseconds // 预计执行毫秒数，样本不足时为空
+	EligibleAt          time.Time     // 最早允许执行的时间
+	DueAt               *time.Time    // 期望完成时间，无期限要求时为空
+	ExpiresAt           *time.Time    // 任务失效时间，空表示不设失效时间
 }
 
 // Payload 只允许已定义的任务参数；不承载外部任意 JSON。
 type Payload interface{ taskType() TaskType }
 
 type MetadataPayload struct {
-	Range       *IDRange // 与 ProjectIDs 二选一；只有批量任务使用范围。
-	ProjectIDs  []ProjectID
-	RecoveryRef *RecoveryRef
+	Range       *IDRange     // 与 ProjectIDs 二选一；只有批量任务使用范围。
+	ProjectIDs  []ProjectID  // 按升序去重的作品 ID，复访时仅含一个作品
+	RecoveryRef *RecoveryRef // 仅补存时复用的结果引用，重新获取时为空
 }
 
 func (MetadataPayload) taskType() TaskType { return TaskMetadata }
 
 type ArchivePayload struct {
-	ProjectID   ProjectID
-	VersionKey  VersionKey // 已知版本指纹或 obs:<观察引用>。
-	RecoveryRef *RecoveryRef
+	ProjectID   ProjectID    // 待归档的作品 ID
+	VersionKey  VersionKey   // 已知版本指纹或 obs:<观察引用>。
+	RecoveryRef *RecoveryRef // 可复用的归档结果引用，重新获取时为空
 }
 
 func (ArchivePayload) taskType() TaskType { return TaskArchive }
 
 type CommentsPayload struct {
-	ProjectID       ProjectID
-	Stream          CommentStream
-	Cursor          *Cursor
-	PageSize        Count
-	StopAtCommentID *CommentID
-	RecoveryRef     *RecoveryRef
+	ProjectID       ProjectID     // 所属作品 ID
+	Stream          CommentStream // 评论流类型，当前仅支持主评论
+	Cursor          *Cursor       // 本页读取位置，首页为空
+	PageSize        Count         // 单页主评论数，固定为 40
+	StopAtCommentID *CommentID    // 增量读取的旧边界，首次采集时为空
+	RecoveryRef     *RecoveryRef  // 可复用的评论页引用，重新获取时为空
 }
 
 func (CommentsPayload) taskType() TaskType { return TaskComments }
 
 type RepairPayload struct {
-	ProjectID   ProjectID
-	VersionKey  VersionKey
-	AssetMD5Ext AssetMD5Ext
-	RecoveryRef *RecoveryRef
+	ProjectID   ProjectID    // 引用缺失素材的作品 ID
+	VersionKey  VersionKey   // 缺失素材所属的版本标识
+	AssetMD5Ext AssetMD5Ext  // 待修复文件的 MD5 和扩展名
+	RecoveryRef *RecoveryRef // 可复用的文件引用，重新获取时为空
 }
 
 func (RepairPayload) taskType() TaskType { return TaskRepair }
@@ -143,11 +143,11 @@ func (s TaskSpec) Validate() error {
 
 // Estimate 保存新单的估值依据，重发时不重新计算。
 type Estimate struct {
-	Formula RuleVersion
-	Unit    ValueUnit
-	Scale   ValueScale
-	AsOf    time.Time
-	Inputs  EstimateInputs
+	Formula RuleVersion    // 收益计算规则版本
+	Unit    ValueUnit      // 调度组内的收益计量单位
+	Scale   ValueScale     // 收益转为整数时的放大倍数
+	AsOf    time.Time      // 估值时点，不使用此后收到的结果
+	Inputs  EstimateInputs // 复算该单收益和用量所需的输入
 }
 
 type ValueUnit string
@@ -170,19 +170,19 @@ const (
 )
 
 type ScanEstimateInputs struct {
-	OriginKey       WorkKey
-	RetryRound      RetryRound
-	Objects         Count
-	Accessible      Count
-	Inaccessible    Count
-	HitRate         Probability
-	Source          SampleSource
-	WindowStart     *time.Time
-	WindowEnd       *time.Time
-	Usage           UsageEstimate
-	BatchKeys       []WorkKey
-	Concurrency     Count
-	DurationSamples Count
+	OriginKey       WorkKey       // 补查所属的原始批次工作键，首扫时为空
+	RetryRound      RetryRound    // 本单补查轮次，原始批次为 0
+	Objects         Count         // 本单作品 ID 数
+	Accessible      Count         // 样本中去重后的可访问作品数
+	Inaccessible    Count         // 样本中去重后的不可访问作品数
+	HitRate         Probability   // 本单采用的命中率，取值为 0 到 1
+	Source          SampleSource  // 命中率来自历史样本或冷启动配置
+	WindowStart     *time.Time    // 用量统计窗口起点，含该时刻
+	WindowEnd       *time.Time    // 用量统计窗口终点，不含该时刻
+	Usage           UsageEstimate // 各维用量的估算依据和最终值
+	BatchKeys       []WorkKey     // 计算命中率的原始批次工作键，最多五批
+	Concurrency     Count         // 执行并发数，未知时为 0
+	DurationSamples Count         // 同规模档和并发数下可用于估时的样本数
 }
 
 func (ScanEstimateInputs) estimateInputs() {}
@@ -196,21 +196,21 @@ type UsageScenario string
 const ScenarioInitial UsageScenario = "initial"
 
 type UsageEstimate struct {
-	Formula        RuleVersion
-	Group          Group
-	Scenario       UsageScenario
-	ExecutionMode  ExecutionMode
-	Objects        Count
-	WindowStart    time.Time
-	WindowEnd      time.Time
-	MinimumSamples Count
-	Values         Usage // 四维最终估计值，保留与原单一致的估算依据。
-	RequestsPerID  *RequestCount
-	HTTPRequests   *UsageBasis
-	DownloadBytes  *UsageBasis
-	UploadBytes    *UsageBasis
-	WorkerMS       *UsageBasis
-	DefaultConfig  *UsageDefault
+	Formula        RuleVersion   // 用量估算规则版本
+	Group          Group         // 用量样本所属的调度组
+	Scenario       UsageScenario // 区分首次采集等业务场景
+	ExecutionMode  ExecutionMode // 重新获取与仅补存分别取样
+	Objects        Count         // 本单用于换算用量的对象数
+	WindowStart    time.Time     // 用量统计窗口起点，含该时刻
+	WindowEnd      time.Time     // 用量统计窗口终点，不含该时刻
+	MinimumSamples Count         // 每个维度独立采用历史值所需的最少样本数
+	Values         Usage         // 四维最终估计值，保留与原单一致的估算依据。
+	RequestsPerID  *RequestCount // 每个作品的计划请求次数，首扫为 1，仅补存为 0
+	HTTPRequests   *UsageBasis   // 请求次数的计算依据
+	DownloadBytes  *UsageBasis   // 下载字节数的估算依据
+	UploadBytes    *UsageBasis   // 上传字节数的估算依据
+	WorkerMS       *UsageBasis   // 累计 Worker 毫秒数的估算依据
+	DefaultConfig  *UsageDefault // 实际采用的默认用量快照，未回退时为空
 }
 
 type UsageBasisKind string
@@ -218,15 +218,15 @@ type UsageBasisKind string
 const BasisPlanCount UsageBasisKind = "plan_count"
 
 type UsageBasis struct {
-	Basis       *UsageBasisKind
-	Source      *SampleSource
-	SampleCount Count
+	Basis       *UsageBasisKind // 可直接计算用量时采用的规则
+	Source      *SampleSource   // 历史或默认样本来源，直接计算时为空
+	SampleCount Count           // 该维度具有实测值的任务数
 }
 
 type UsageDefault struct {
-	Version     RuleVersion
-	TaskType    TaskType
-	BaseObjects Count
-	Multiplier  Count
-	Usage       Usage
+	Version     RuleVersion // 默认用量配置版本
+	TaskType    TaskType    // 默认值适用的任务类型
+	BaseObjects Count       // 基准用量对应的对象数，首扫按一个作品计
+	Multiplier  Count       // 本单换算基准用量的倍数
+	Usage       Usage       // 基准规模下的四维用量
 }

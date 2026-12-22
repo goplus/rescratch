@@ -15,11 +15,46 @@ func TestDiscoveryConfiguration(t *testing.T) {
 		t.Fatalf("defaults: %+v", cfg.Discovery)
 	}
 	for _, tc := range []struct{ old, new string }{
-		{"enabled: true, ", ""}, {"enabled: true", "enabled: null"}, {"start_id: 1", "start_id: 1.5"}, {"end_id: 2001", "end_id: 0"}, {"batch_size: 1000", "batch_size: 0"},
-		{"batch_size: 1000", "batch_size: 2.5"}, {"batch_size: 1000", "batch_size: 1000, track_task_types: [scratch.project.metadata.v1, scratch.project.metadata.v1]"},
-		{"batch_size: 1000", "batch_size: 1000, track_task_types: [scratch.asset.repair.v1]"},
-		{"batch_size: 1000", "batch_size: 1000, cold_start: {discovery: .nan}"},
-		{"batch_size: 1000", "batch_size: 1000, track_task_types: [null]"},
+		{
+			"enabled: true, ",
+			"",
+		},
+		{
+			"enabled: true",
+			"enabled: null",
+		},
+		{
+			"start_id: 1",
+			"start_id: 1.5",
+		},
+		{
+			"end_id: 2001",
+			"end_id: 0",
+		},
+		{
+			"batch_size: 1000",
+			"batch_size: 0",
+		},
+		{
+			"batch_size: 1000",
+			"batch_size: 2.5",
+		},
+		{
+			"batch_size: 1000",
+			"batch_size: 1000, track_task_types: [scratch.project.metadata.v1, scratch.project.metadata.v1]",
+		},
+		{
+			"batch_size: 1000",
+			"batch_size: 1000, track_task_types: [scratch.asset.repair.v1]",
+		},
+		{
+			"batch_size: 1000",
+			"batch_size: 1000, cold_start: {discovery: .nan}",
+		},
+		{
+			"batch_size: 1000",
+			"batch_size: 1000, track_task_types: [null]",
+		},
 	} {
 		input := strings.Replace(good, tc.old, tc.new, 1)
 		if _, err := LoadDiscovery(writeConfig(t, t.TempDir(), "discovery.yaml", input)); err == nil {

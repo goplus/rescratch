@@ -10,8 +10,22 @@ import (
 
 func TestScanEstimateColdStartAndConfirmedResults(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	input := d.ScanInput{Objects: 1000, AsOf: now, ColdStart: .2, Mode: d.ExecutionFetch}
-	defaults := d.UsageDefault{Version: "fixture.v1", TaskType: d.TaskMetadata, BaseObjects: 1, Usage: d.Usage{DownloadBytes: ptr(d.ByteCount(4096)), UploadBytes: ptr(d.ByteCount(3277)), WorkerMS: ptr(d.Milliseconds(240))}}
+	input := d.ScanInput{
+		Objects:   1000,
+		AsOf:      now,
+		ColdStart: .2,
+		Mode:      d.ExecutionFetch,
+	}
+	defaults := d.UsageDefault{
+		Version:     "fixture.v1",
+		TaskType:    d.TaskMetadata,
+		BaseObjects: 1,
+		Usage: d.Usage{
+			DownloadBytes: ptr(d.ByteCount(4096)),
+			UploadBytes:   ptr(d.ByteCount(3277)),
+			WorkerMS:      ptr(d.Milliseconds(240)),
+		},
+	}
 	got, err := d.EstimateScan(input, defaults)
 	if err != nil {
 		t.Fatal(err)
@@ -19,7 +33,8 @@ func TestScanEstimateColdStartAndConfirmedResults(t *testing.T) {
 	if got.Value != 200 || *got.Usage.HTTPRequests != 1000 || *got.Usage.UploadBytes != 3277000 || got.DurationMS != nil {
 		t.Fatalf("cold start: %+v", got)
 	}
-	input.Accessible, input.Inaccessible = 200, 780
+	input.Accessible = 200
+	input.Inaccessible = 780
 	got, err = d.EstimateScan(input, defaults)
 	if err != nil || got.Value != 204 {
 		t.Fatalf("confirmed results: %+v, %v", got, err)
@@ -39,10 +54,39 @@ func TestScanEstimateColdStartAndConfirmedResults(t *testing.T) {
 
 func TestScanEstimateWindowDimensionAndSampleThreshold(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	input := d.ScanInput{Objects: 50, AsOf: now, ColdStart: .2, Mode: d.ExecutionFetch, Concurrency: 2}
-	defaults := d.UsageDefault{Version: "fixture.v1", TaskType: d.TaskMetadata, BaseObjects: 1, Usage: d.Usage{DownloadBytes: ptr(d.ByteCount(99)), UploadBytes: ptr(d.ByteCount(99)), WorkerMS: ptr(d.Milliseconds(99))}}
+	input := d.ScanInput{
+		Objects:     50,
+		AsOf:        now,
+		ColdStart:   .2,
+		Mode:        d.ExecutionFetch,
+		Concurrency: 2,
+	}
+	defaults := d.UsageDefault{
+		Version:     "fixture.v1",
+		TaskType:    d.TaskMetadata,
+		BaseObjects: 1,
+		Usage: d.Usage{
+			DownloadBytes: ptr(d.ByteCount(99)),
+			UploadBytes:   ptr(d.ByteCount(99)),
+			WorkerMS:      ptr(d.Milliseconds(99)),
+		},
+	}
 	for i := range 20 {
-		input.Samples = append(input.Samples, d.UsageSample{TaskID: d.TaskID(string(rune('a' + i))), Objects: 50, Mode: d.ExecutionFetch, OccurredAt: now.Add(-time.Hour), AppliedAt: now.Add(-time.Minute), Concurrency: 2, Succeeded: true, DurationMS: ptr(d.Milliseconds(1000)), Usage: d.Usage{DownloadBytes: ptr(d.ByteCount(100)), UploadBytes: ptr(d.ByteCount(i * 50)), WorkerMS: ptr(d.Milliseconds(0))}})
+		input.Samples = append(input.Samples, d.UsageSample{
+			TaskID:      d.TaskID(string(rune('a' + i))),
+			Objects:     50,
+			Mode:        d.ExecutionFetch,
+			OccurredAt:  now.Add(-time.Hour),
+			AppliedAt:   now.Add(-time.Minute),
+			Concurrency: 2,
+			Succeeded:   true,
+			DurationMS:  ptr(d.Milliseconds(1000)),
+			Usage: d.Usage{
+				DownloadBytes: ptr(d.ByteCount(100)),
+				UploadBytes:   ptr(d.ByteCount(i * 50)),
+				WorkerMS:      ptr(d.Milliseconds(0)),
+			},
+		})
 	}
 	got, err := d.EstimateScan(input, defaults)
 	if err != nil {

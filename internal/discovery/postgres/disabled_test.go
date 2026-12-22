@@ -12,7 +12,11 @@ import (
 type missingDefaults struct{}
 
 func (missingDefaults) Defaults(context.Context, d.ExecutionMode) (d.UsageDefault, error) {
-	return d.UsageDefault{Version: "missing.v1", TaskType: d.TaskMetadata, BaseObjects: 1}, nil
+	return d.UsageDefault{
+		Version:     "missing.v1",
+		TaskType:    d.TaskMetadata,
+		BaseObjects: 1,
+	}, nil
 }
 
 func TestMissingDefaultsDoesNotClaim(t *testing.T) {
@@ -55,7 +59,15 @@ func TestMissingAcknowledgementEventsDoNotStarveBoundTasks(t *testing.T) {
 	}
 	page := d.EventPage{}
 	for i := range 100 {
-		page.Events = append(page.Events, d.InboxEvent{ID: d.EventID(string(rune(1000 + i))), TaskID: "unbound", TaskStatus: d.TaskFailed, Facts: d.EventFacts{Version: 1, OccurredAt: clock}})
+		page.Events = append(page.Events, d.InboxEvent{
+			ID:         d.EventID(string(rune(1000 + i))),
+			TaskID:     "unbound",
+			TaskStatus: d.TaskFailed,
+			Facts: d.EventFacts{
+				Version:    1,
+				OccurredAt: clock,
+			},
+		})
 	}
 	if err = store.Receive(t.Context(), cursor, page, clock); err != nil {
 		t.Fatal(err)

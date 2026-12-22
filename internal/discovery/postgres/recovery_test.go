@@ -45,16 +45,28 @@ func TestSaveRecoveryCountsDiscoveryOnce(t *testing.T) {
 	if err != nil || pending != 0 || savedTargets != 200 || len(core.tasks) != 11 {
 		t.Fatalf("save recovery pending=%d saved=%d tasks=%d err=%v", pending, savedTargets, len(core.tasks), err)
 	}
-	if err = e.Store.RegisterRange(t.Context(), d.IDRange{Low: 1, High: 201}); err != nil {
+	if err = e.Store.RegisterRange(t.Context(), d.IDRange{
+		Low:  1,
+		High: 201,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	input, err := store.EstimateInput(t.Context(), d.Candidate{RangeID: 1, Bounds: &d.IDRange{Low: 1, High: 1}}, clock.Add(time.Minute))
+	input, err := store.EstimateInput(t.Context(), d.Candidate{
+		RangeID: 1,
+		Bounds: &d.IDRange{
+			Low:  1,
+			High: 1,
+		},
+	}, clock.Add(time.Minute))
 	// 同一范围原批已经确认过的 200 个 ID，补存不会增加分子。
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 使用补查候选查询原范围全部已确认批次。
-	input, err = store.EstimateInput(t.Context(), d.Candidate{IDs: []d.ProjectID{191}, OriginKey: key}, clock.Add(time.Minute))
+	input, err = store.EstimateInput(t.Context(), d.Candidate{
+		IDs:       []d.ProjectID{191},
+		OriginKey: key,
+	}, clock.Add(time.Minute))
 	if err != nil || input.Accessible != 200 {
 		t.Fatalf("discovery counted twice: %+v %v", input, err)
 	}
@@ -63,12 +75,18 @@ func TestSaveRecoveryCountsDiscoveryOnce(t *testing.T) {
 func TestUnknownRetriesExhaustWithoutLosingIDs(t *testing.T) {
 	store, core, e := setup(t, 1)
 	steps(t, e, clock)
-	complete(core, "index:v1:1-1:1", []d.MetadataResult{{ProjectID: 1, Outcome: d.OutcomeUnknown}})
+	complete(core, "index:v1:1-1:1", []d.MetadataResult{{
+		ProjectID: 1,
+		Outcome:   d.OutcomeUnknown,
+	}})
 	for round := 0; round < 4; round++ {
 		steps(t, e, clock.Add(time.Duration(round+2)*time.Second))
 		for key := range core.tasks {
 			if core.items[d.TaskID(key)] == nil {
-				complete(core, key, []d.MetadataResult{{ProjectID: 1, Outcome: d.OutcomeUnknown}})
+				complete(core, key, []d.MetadataResult{{
+					ProjectID: 1,
+					Outcome:   d.OutcomeUnknown,
+				}})
 			}
 		}
 	}

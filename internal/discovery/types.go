@@ -197,8 +197,8 @@ func (v VersionID) Valid() bool {
 
 // IDRange 是正整数闭区间；上界为 MaxInt64 时不能表示为有界 int8range。
 type IDRange struct {
-	Low  ProjectID
-	High ProjectID
+	Low  ProjectID // 区间内最小的作品 ID
+	High ProjectID // 区间内最大的作品 ID，须能表示其后继值
 }
 
 func (r IDRange) Validate() error {

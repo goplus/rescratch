@@ -10,7 +10,10 @@ import (
 func TestRejectedRetryCanBeManuallyRescheduledWithNewKey(t *testing.T) {
 	store, core, e := setup(t, 1)
 	steps(t, e, clock)
-	complete(core, "index:v1:1-1:1", []d.MetadataResult{{ProjectID: 1, Outcome: d.OutcomeUnknown}})
+	complete(core, "index:v1:1-1:1", []d.MetadataResult{{
+		ProjectID: 1,
+		Outcome:   d.OutcomeUnknown,
+	}})
 	core.feedback = d.Rejected
 	steps(t, e, clock.Add(2*time.Second))
 	if _, err := store.DB.Exec(`UPDATE discovery.pending_ids SET next_check_at=$1`, clock.Add(3*time.Second)); err != nil {

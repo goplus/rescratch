@@ -11,11 +11,18 @@ import (
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
-type Client struct{ Store d.Repository }
+type Client struct {
+	Store d.Repository // 从发现侧原单构造可重复读取的模拟结果
+}
 
 func ptr[T any](v T) *T { return &v }
 func (c Client) SubmitTask(_ context.Context, s d.TaskSpec) (d.Feedback, error) {
-	return d.Feedback{Kind: d.Accepted, WorkKey: s.WorkKey, Group: s.Group, TaskID: d.TaskID(s.WorkKey)}, nil
+	return d.Feedback{
+		Kind:    d.Accepted,
+		WorkKey: s.WorkKey,
+		Group:   s.Group,
+		TaskID:  d.TaskID(s.WorkKey),
+	}, nil
 }
 func (c Client) WatchEvents(_ context.Context, cursor d.EventCursor) (d.EventPage, error) {
 	return d.EventPage{NextCursor: cursor.NextCursor}, nil
@@ -37,8 +44,26 @@ func (c Client) GetTask(ctx context.Context, id d.TaskID) (d.TaskSnapshot, error
 	if p.RecoveryRef != nil {
 		req = 0
 	}
-	event := d.InboxEvent{ID: d.EventID("fixture:" + id), TaskID: id, ResultRef: ptr(d.ResultRef(id)), TaskStatus: d.TaskSucceeded, Facts: d.EventFacts{Version: 1, OccurredAt: s.CreatedAt, ActualUsage: &d.Usage{HTTPRequests: &req, DownloadBytes: ptr(d.ByteCount(count * 4096)), UploadBytes: ptr(d.ByteCount(count * 3277)), WorkerMS: ptr(d.Milliseconds(count * 240))}}}
-	return d.TaskSnapshot{TaskID: id, Terminal: &event}, nil
+	event := d.InboxEvent{
+		ID:         d.EventID("fixture:" + id),
+		TaskID:     id,
+		ResultRef:  ptr(d.ResultRef(id)),
+		TaskStatus: d.TaskSucceeded,
+		Facts: d.EventFacts{
+			Version:    1,
+			OccurredAt: s.CreatedAt,
+			ActualUsage: &d.Usage{
+				HTTPRequests:  &req,
+				DownloadBytes: ptr(d.ByteCount(count * 4096)),
+				UploadBytes:   ptr(d.ByteCount(count * 3277)),
+				WorkerMS:      ptr(d.Milliseconds(count * 240)),
+			},
+		},
+	}
+	return d.TaskSnapshot{
+		TaskID:   id,
+		Terminal: &event,
+	}, nil
 }
 func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Cursor, limit int) (d.ResultPage, error) {
 	s, err := c.Store.SubmissionForTask(ctx, d.TaskID(ref))
@@ -64,7 +89,10 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 		}
 	}
 	end := min(len(ids), offset+limit)
-	out := d.ResultPage{Version: 1, TaskID: d.TaskID(ref)}
+	out := d.ResultPage{
+		Version: 1,
+		TaskID:  d.TaskID(ref),
+	}
 	for _, id := range ids[offset:end] {
 		observed := s.CreatedAt
 		if p.RecoveryRef != nil {
@@ -78,7 +106,14 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 			}
 		}
 		obs := d.ObservationRef(fmt.Sprintf("fixture-%d|%s", id, observed.Format(time.RFC3339Nano)))
-		item := d.MetadataResult{ProjectID: id, Outcome: d.OutcomeSaved, ObservedAt: &observed, ObservationRef: &obs, ReceiptRef: ptr(d.ReceiptRef("fixture-receipt:" + obs)), IndexedNew: ptr(p.RecoveryRef == nil)}
+		item := d.MetadataResult{
+			ProjectID:      id,
+			Outcome:        d.OutcomeSaved,
+			ObservedAt:     &observed,
+			ObservationRef: &obs,
+			ReceiptRef:     ptr(d.ReceiptRef("fixture-receipt:" + obs)),
+			IndexedNew:     ptr(p.RecoveryRef == nil),
+		}
 		if p.Range != nil {
 			switch {
 			case id%100 < 19:
@@ -89,9 +124,16 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 				item.RecoveryRef = ptr(d.RecoveryRef(obs))
 				item.ErrorCode = ptr(d.ErrorCode("FIXTURE_SAVE_FAILED"))
 			case id%100 < 98:
-				item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeInaccessible, ObservedAt: &observed}
+				item = d.MetadataResult{
+					ProjectID:  id,
+					Outcome:    d.OutcomeInaccessible,
+					ObservedAt: &observed,
+				}
 			default:
-				item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown}
+				item = d.MetadataResult{
+					ProjectID: id,
+					Outcome:   d.OutcomeUnknown,
+				}
 			}
 		}
 		out.Items = append(out.Items, item)
@@ -106,5 +148,15 @@ func (c Client) Defaults(_ context.Context, mode d.ExecutionMode) (d.UsageDefaul
 	if mode == d.ExecutionSave {
 		download = 0
 	}
-	return d.UsageDefault{Version: "fixture-only.v1", TaskType: d.TaskMetadata, BaseObjects: 1, Usage: d.Usage{HTTPRequests: ptr(d.RequestCount(1)), DownloadBytes: &download, UploadBytes: ptr(d.ByteCount(3277)), WorkerMS: ptr(d.Milliseconds(240))}}, nil
+	return d.UsageDefault{
+		Version:     "fixture-only.v1",
+		TaskType:    d.TaskMetadata,
+		BaseObjects: 1,
+		Usage: d.Usage{
+			HTTPRequests:  ptr(d.RequestCount(1)),
+			DownloadBytes: &download,
+			UploadBytes:   ptr(d.ByteCount(3277)),
+			WorkerMS:      ptr(d.Milliseconds(240)),
+		},
+	}, nil
 }

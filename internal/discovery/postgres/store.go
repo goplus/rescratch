@@ -14,8 +14,8 @@ import (
 )
 
 type Store struct {
-	DB         *sql.DB
-	RetryDelay func(d.RetryRound) time.Duration
+	DB         *sql.DB                          // 发现侧数据库连接池
+	RetryDelay func(d.RetryRound) time.Duration // 按补查轮次返回等待时长，未指定时使用随机退避
 }
 
 var _ d.Repository = Store{}
@@ -112,7 +112,10 @@ func (s Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*
 	if err != nil {
 		return nil, err
 	}
-	c.Bounds = &d.IDRange{Low: max(low, high-d.ProjectID(limit)+1), High: high}
+	c.Bounds = &d.IDRange{
+		Low:  max(low, high-d.ProjectID(limit)+1),
+		High: high,
+	}
 	return &c, nil
 }
 
@@ -200,7 +203,11 @@ func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estima
 	payload, ok := spec.Payload.(d.MetadataPayload)
 	inputs, inputOK := estimate.Inputs.(d.ScanEstimateInputs)
 	if !ok || !inputOK || c.Objects() <= 0 || c.Objects() > 1_000_000 || spec.WorkKey != c.Key() || spec.Group != d.GroupDiscovery || spec.Submitter != "scratch" ||
-		!reflect.DeepEqual(payload, d.MetadataPayload{Range: c.Bounds, ProjectIDs: c.IDs, RecoveryRef: c.RecoveryRef}) ||
+		!reflect.DeepEqual(payload, d.MetadataPayload{
+			Range:       c.Bounds,
+			ProjectIDs:  c.IDs,
+			RecoveryRef: c.RecoveryRef,
+		}) ||
 		inputs.Objects != c.Objects() || inputs.OriginKey != c.OriginKey || inputs.RetryRound != c.RetryRound || !spec.EligibleAt.Equal(c.EligibleAt) {
 		return out, fmt.Errorf("submission does not match candidate")
 	}
@@ -274,7 +281,13 @@ func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estima
 	if err = tx.Commit(); err != nil {
 		return out, err
 	}
-	return d.Submission{WorkKey: spec.WorkKey, RangeID: rangeID, Spec: spec, Estimate: estimate, CreatedAt: estimate.AsOf}, nil
+	return d.Submission{
+		WorkKey:   spec.WorkKey,
+		RangeID:   rangeID,
+		Spec:      spec,
+		Estimate:  estimate,
+		CreatedAt: estimate.AsOf,
+	}, nil
 }
 
 func (s Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, enabled bool) (bool, error) {

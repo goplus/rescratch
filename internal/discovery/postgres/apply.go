@@ -148,10 +148,10 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 	}
 	counts := d.MetadataFacts{}
 	type pendingKey struct {
-		reason   d.PendingReason
-		observed time.Time
-		retry    d.RetryRound
-		next     time.Time
+		reason   d.PendingReason // 同一待办集合的失败原因
+		observed time.Time       // 共享的补查轮次
+		retry    d.RetryRound    // 不可访问的观察时间，其他原因使用零值
+		next     time.Time       // 下次可领取时间，零值表示停止自动排期
 	}
 	sets := map[pendingKey][]d.ProjectID{}
 	retry := in.RetryRound
@@ -263,7 +263,10 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 		default:
 			continue
 		}
-		key := pendingKey{reason: reason, retry: retry}
+		key := pendingKey{
+			reason: reason,
+			retry:  retry,
+		}
 		if reason == d.PendingInaccessible {
 			key.observed = *item.ObservedAt
 			key.retry = 0
@@ -329,7 +332,11 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 }
 
 func (s Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time) (d.ScanInput, error) {
-	out := d.ScanInput{Objects: c.Objects(), AsOf: asOf, Mode: c.Mode()}
+	out := d.ScanInput{
+		Objects: c.Objects(),
+		AsOf:    asOf,
+		Mode:    c.Mode(),
+	}
 	rangeID := c.RangeID
 	high := d.ProjectID(0)
 	if c.Bounds != nil {
