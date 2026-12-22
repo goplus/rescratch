@@ -37,7 +37,7 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 		return err
 	}
 	var conflict bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.inbox WHERE task_id=$1 AND facts->>'conflict'='true')`, event.TaskID).Scan(&conflict); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.inbox WHERE task_id=$1 AND conflicting)`, event.TaskID).Scan(&conflict); err != nil {
 		return err
 	}
 	if conflict {
@@ -319,7 +319,9 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET facts=$2,processed_at=$3 WHERE event_id=$1`, event.ID, string(raw), now)
+	_, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET facts=$2,processed_at=$3,
+ result_at=$4,has_confirmed=$5,all_resolved=$6 WHERE event_id=$1`, event.ID, string(raw), now,
+		event.Facts.OccurredAt, counts.Accessible+counts.Inaccessible > 0, counts.Unknown == 0 && counts.SaveFailed == 0)
 	if err != nil {
 		return err
 	}
@@ -339,9 +341,10 @@ func (s Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time)
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT s.work_key FROM discovery.submissions s
  WHERE s.range_id=$1 AND (s.spec->'payload'->>'start_id')::bigint>$2
- AND EXISTS(SELECT 1 FROM discovery.submissions child JOIN discovery.inbox i USING(task_id),jsonb_array_elements(i.facts->'items') item
+ AND EXISTS(SELECT 1 FROM discovery.submissions child JOIN discovery.inbox i USING(task_id)
  WHERE (child.work_key=s.work_key OR child.estimate->'inputs'->>'OriginKey'=s.work_key)
- AND i.processed_at<=$3 AND item->>'Outcome' IN ('saved','unchanged','save_failed','inaccessible'))
+ AND i.processed_at<=$3 AND i.has_confirmed
+ AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=child.task_id AND (conflict.processed_at IS NULL OR conflict.conflicting)))
  ORDER BY (s.spec->'payload'->>'start_id')::bigint LIMIT 5`, rangeID, high, asOf)
 	if err != nil {
 		return out, err
@@ -361,8 +364,8 @@ func (s Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time)
 	}
 	for _, key := range out.BatchKeys {
 		rows, err := s.DB.QueryContext(ctx, `SELECT i.facts FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
- WHERE (s.work_key=$1 OR s.estimate->'inputs'->>'OriginKey'=$1) AND i.processed_at<=$2
- AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.facts->>'conflict'='true'))
+ WHERE (s.work_key=$1 OR s.estimate->'inputs'->>'OriginKey'=$1) AND i.processed_at<=$2 AND i.has_confirmed
+ AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.conflicting))
  ORDER BY i.processed_at,i.event_id`, key, asOf)
 		if err != nil {
 			return out, err
@@ -399,41 +402,23 @@ func (s Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time)
 			return out, err
 		}
 	}
-	rows, err = s.DB.QueryContext(ctx, `SELECT DISTINCT ON(s.task_id) s.task_id,s.spec,s.estimate,s.actual_usage,s.actual_duration_ms,s.applied_at,i.task_status,i.facts
+	rows, err = s.DB.QueryContext(ctx, `SELECT s.task_id,s.estimate#>>'{inputs,Objects}',
+ s.estimate#>>'{inputs,Usage,ExecutionMode}',s.estimate#>>'{inputs,Concurrency}',
+ s.actual_usage,s.actual_duration_ms,s.applied_at,i.result_at,i.task_status='succeeded' AND i.all_resolved
  FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
  WHERE s.spec->>'group'='scratch-discovery' AND s.spec->>'task_type'='scratch.project.metadata.v1'
- AND s.applied_at<=$1 AND i.processed_at<=$1 AND i.facts ? 'items' AND (i.facts->>'occurred_at')::timestamptz >= $2 AND (i.facts->>'occurred_at')::timestamptz < $1
- AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.facts->>'conflict'='true'))
- ORDER BY s.task_id,i.received_at,i.event_id`, asOf, asOf.Add(-30*24*time.Hour))
+ AND s.applied_at<=$1 AND i.processed_at<=$1 AND i.result_at >= $2 AND i.result_at < $1
+ AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.conflicting))`, asOf, asOf.Add(-30*24*time.Hour))
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var sample d.UsageSample
-		var specRaw, estRaw, usageRaw, factRaw []byte
-		var status d.TerminalStatus
-		if err = rows.Scan(&sample.TaskID, &specRaw, &estRaw, &usageRaw, &sample.DurationMS, &sample.AppliedAt, &status, &factRaw); err != nil {
+		var usageRaw []byte
+		if err := rows.Scan(&sample.TaskID, &sample.Objects, &sample.Mode, &sample.Concurrency,
+			&usageRaw, &sample.DurationMS, &sample.AppliedAt, &sample.OccurredAt, &sample.Succeeded); err != nil {
 			return out, err
-		}
-		est, err := decodeEstimate(estRaw)
-		if err != nil {
-			return out, err
-		}
-		inputs := est.Inputs.(d.ScanEstimateInputs)
-		sample.Objects = inputs.Objects
-		sample.Mode = inputs.Usage.ExecutionMode
-		sample.Concurrency = inputs.Concurrency
-		var facts factsJSON
-		if err = json.Unmarshal(factRaw, &facts); err != nil {
-			return out, err
-		}
-		sample.OccurredAt = facts.OccurredAt
-		sample.Succeeded = status == d.TaskSucceeded
-		for _, item := range facts.Items {
-			if item.Outcome == d.OutcomeUnknown || item.Outcome == d.OutcomeSaveFailed {
-				sample.Succeeded = false
-			}
 		}
 		if len(usageRaw) > 0 {
 			var u usageJSON

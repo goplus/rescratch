@@ -142,7 +142,7 @@ type Repository interface {
 	RecordFeedback(context.Context, WorkKey, Feedback, time.Time) error
 	Cursor(context.Context, SubscriptionID) (EventCursor, error)
 	Receive(context.Context, EventCursor, EventPage, time.Time) error
-	Events(context.Context, int) ([]InboxEvent, error)
+	Events(context.Context, int, *InboxEvent) ([]InboxEvent, error)
 	SubmissionForTask(context.Context, TaskID) (*Submission, error)
 	Unfinished(context.Context) ([]Submission, error)
 	Apply(context.Context, InboxEvent, []MetadataResult, []TaskType, time.Time) error
@@ -187,68 +187,79 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 		if err = e.Store.Receive(ctx, cursor, fresh, now); err != nil {
 			return false, err
 		}
-		if err = e.Reconcile(ctx, now); err != nil {
-			return false, err
-		}
-		watchErr = nil
+		watchErr = e.Reconcile(ctx, now)
 	} else if watchErr == nil {
 		if err = e.Store.Receive(ctx, cursor, page, now); err != nil {
 			return false, err
 		}
 	}
+	progress, applyErr := e.applyPending(ctx, now)
+	submitted, submitErr := e.submit(ctx, now)
+	return progress || submitted, errors.Join(watchErr, applyErr, submitErr)
+}
+
+func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
+	const pageSize = 100
+	var after *InboxEvent
+	var applyErr error
 	progress := false
-	events, err := e.Store.Events(ctx, 100)
+	failed := make(map[TaskID]bool)
+	for {
+		events, err := e.Store.Events(ctx, pageSize, after)
+		if err != nil {
+			return progress, errors.Join(applyErr, err)
+		}
+		for _, event := range events {
+			if failed[event.TaskID] {
+				continue
+			}
+			done, err := e.apply(ctx, event, now)
+			if err != nil {
+				failed[event.TaskID] = true
+				applyErr = errors.Join(applyErr, fmt.Errorf("event %s: %w", event.ID, err))
+				continue
+			}
+			progress = progress || done
+		}
+		if len(events) < pageSize || progress {
+			return progress, applyErr
+		}
+		after = &events[len(events)-1]
+	}
+}
+
+func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
+	waiting, err := e.Store.Waiting(ctx)
 	if err != nil {
 		return false, err
 	}
-	var applyErr error
-	failed := make(map[TaskID]bool)
-	for _, event := range events {
-		if failed[event.TaskID] {
-			continue
-		}
-		done, err := e.apply(ctx, event, now)
-		if err != nil {
-			failed[event.TaskID] = true
-			applyErr = errors.Join(applyErr, fmt.Errorf("event %s: %w", event.ID, err))
-			continue
-		}
-		progress = progress || done
-	}
-	if applyErr != nil {
-		return progress, errors.Join(watchErr, applyErr)
-	}
-	waiting, err := e.Store.Waiting(ctx)
-	if err != nil {
-		return progress, err
-	}
 	if waiting != nil {
 		if waiting.RetryAt != nil && (!e.Settings.Enabled || now.Before(*waiting.RetryAt)) {
-			return progress, watchErr
+			return false, nil
 		}
 		ready, err := e.Store.PrepareSend(ctx, waiting.WorkKey, now, e.Settings.Enabled)
 		if err != nil || !ready {
-			return progress, err
+			return false, err
 		}
 		f, err := e.Core.SubmitTask(ctx, waiting.Spec)
 		if err != nil {
-			return progress, err
+			return false, err
 		}
 		if err = f.Validate(waiting.Spec); err != nil {
-			return progress, err
+			return false, err
 		}
 		return true, e.Store.RecordFeedback(ctx, waiting.WorkKey, f, now)
 	}
 	if !e.Settings.Enabled {
-		return progress, watchErr
+		return false, nil
 	}
 	candidate, err := e.Store.SelectCandidate(ctx, e.Settings.BatchSize, now)
 	if err != nil || candidate == nil {
-		return progress, errors.Join(err, watchErr)
+		return false, err
 	}
 	input, err := e.Store.EstimateInput(ctx, *candidate, now)
 	if err != nil {
-		return progress, err
+		return false, err
 	}
 	input.ColdStart = e.Settings.ColdStart
 	input.Concurrency = e.Settings.Concurrency
@@ -257,12 +268,12 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 	if errors.As(err, &missing) {
 		defaults, defaultErr := e.Defaults.Defaults(ctx, candidate.Mode())
 		if defaultErr != nil {
-			return progress, defaultErr
+			return false, defaultErr
 		}
 		estimate, err = EstimateScan(input, defaults)
 	}
 	if err != nil {
-		return progress, err
+		return false, err
 	}
 	spec := TaskSpec{Submitter: "scratch", WorkKey: candidate.Key(), TaskType: TaskMetadata, Group: GroupDiscovery, Payload: MetadataPayload{Range: candidate.Bounds, ProjectIDs: candidate.IDs, RecoveryRef: candidate.RecoveryRef}, ExpectedValue: estimate.Value, EstimatedUsage: estimate.Usage, EstimatedDurationMS: estimate.DurationMS, EligibleAt: candidate.EligibleAt}
 	snapshot := estimate.Snapshot
@@ -271,14 +282,14 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 	inputs.RetryRound = candidate.RetryRound
 	snapshot.Inputs = inputs
 	if err = spec.Validate(); err != nil {
-		return progress, err
+		return false, err
 	}
 	sub, err := e.Store.Claim(ctx, *candidate, spec, snapshot)
 	if errors.Is(err, ErrStaleCandidate) {
-		return progress, nil
+		return false, nil
 	}
 	if err != nil {
-		return progress, err
+		return false, err
 	}
 	f, err := e.Core.SubmitTask(ctx, sub.Spec)
 	if err != nil {
@@ -296,33 +307,40 @@ func (e Engine) Reconcile(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	var failures error
 	for _, s := range pending {
-		if s.TaskID == nil {
-			continue
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
 		}
-		snapshot, err := e.Core.GetTask(ctx, *s.TaskID)
-		if err != nil {
-			return err
-		}
-		if snapshot.TaskID != *s.TaskID {
-			return ErrConflict
-		}
-		if snapshot.Terminal == nil {
-			continue
-		}
-		event := *snapshot.Terminal
-		if event.TaskID != *s.TaskID {
-			return ErrConflict
-		}
-		cursor, err := e.Store.Cursor(ctx, e.Subscription)
-		if err != nil {
-			return err
-		}
-		if err = e.Store.Receive(ctx, cursor, EventPage{Events: []InboxEvent{event}, NextCursor: cursor.NextCursor}, now); err != nil {
-			return err
+		if s.TaskID != nil {
+			if err := e.reconcileTask(ctx, *s.TaskID, now); err != nil {
+				failures = errors.Join(failures, fmt.Errorf("task %s: %w", *s.TaskID, err))
+			}
 		}
 	}
-	return nil
+	return failures
+}
+
+func (e Engine) reconcileTask(ctx context.Context, id TaskID, now time.Time) error {
+	snapshot, err := e.Core.GetTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	if snapshot.TaskID != id {
+		return ErrConflict
+	}
+	if snapshot.Terminal == nil {
+		return nil
+	}
+	event := *snapshot.Terminal
+	if event.TaskID != id {
+		return ErrConflict
+	}
+	cursor, err := e.Store.Cursor(ctx, e.Subscription)
+	if err != nil {
+		return err
+	}
+	return e.Store.Receive(ctx, cursor, EventPage{Events: []InboxEvent{event}, NextCursor: cursor.NextCursor}, now)
 }
 
 func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (bool, error) {

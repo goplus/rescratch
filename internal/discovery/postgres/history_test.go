@@ -50,6 +50,20 @@ func TestHistoryUsesLastFiveOriginalBatchesAndActualUsage(t *testing.T) {
 	if estimate.Value != 1 || *estimate.Usage.DownloadBytes != 12 || *estimate.Usage.UploadBytes != 7 || *estimate.Usage.WorkerMS != 0 || estimate.DurationMS == nil || *estimate.DurationMS != 500 {
 		t.Fatalf("actual feedback estimate %+v", estimate)
 	}
+	conflict := core.events[len(core.events)-1]
+	conflict.ID = "pending-conflict"
+	conflict.Facts.ActualUsage = nil
+	cursor, err := store.Cursor(t.Context(), e.Subscription)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Receive(t.Context(), cursor, d.EventPage{Events: []d.InboxEvent{conflict}}, clock.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	input, err = store.EstimateInput(t.Context(), *candidate, clock.Add(2*time.Minute))
+	if err != nil || input.Accessible != 4 || input.Inaccessible != 1 || len(input.BatchKeys) != 5 || len(input.Samples) != 19 {
+		t.Fatalf("conflict displaced a valid batch: %d/%d %v %v", input.Accessible, input.Inaccessible, input.BatchKeys, err)
+	}
 }
 
 func TestNonterminalEventAdvancesCursorWithoutApplying(t *testing.T) {

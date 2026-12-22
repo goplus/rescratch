@@ -34,3 +34,23 @@ func TestDiscoveryStandaloneRollback(t *testing.T) {
 		t.Fatalf("migration escaped caller transaction: %v, %v", exists, err)
 	}
 }
+
+func TestDiscoveryHistoryBackfill(t *testing.T) {
+	ctx, tx := beginMigrationTest(t)
+	execSQL(t, ctx, tx, migrationSQL(t, "027_discovery.sql"))
+	execSQL(t, ctx, tx, `INSERT INTO discovery.inbox(event_id,task_id,result_ref,task_status,facts,processed_at) VALUES
+ ('a','task','ref','succeeded','{"version":1,"occurred_at":"2026-12-01T00:00:00Z","items":[{"Outcome":"save_failed"},{"Outcome":"unknown"}]}',now()),
+ ('b','task','ref','succeeded','{"version":1,"occurred_at":"2026-12-01T00:00:00Z"}',now()),
+ ('c','other','ref','succeeded','{"version":1,"occurred_at":"2026-12-01T00:00:00Z","items":[{"Outcome":"inaccessible"}]}',now()),
+ ('d','pending','ref','succeeded','{"version":1,"conflict":true}',NULL)`)
+	execSQL(t, ctx, tx, migrationSQL(t, "028_discovery_history.sql"))
+	var matched int
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM discovery.inbox WHERE
+ (event_id='a' AND has_confirmed AND NOT all_resolved AND result_at='2026-12-01T00:00:00Z' AND jsonb_array_length(facts->'items')=2)
+ OR (event_id='b' AND result_at IS NULL)
+ OR (event_id='c' AND has_confirmed AND all_resolved)
+ OR (event_id='d' AND conflicting AND result_at IS NULL)`).Scan(&matched)
+	if err != nil || matched != 4 {
+		t.Fatal(matched, err)
+	}
+}

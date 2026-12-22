@@ -63,11 +63,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	delay := time.Second
 	for {
 		now := time.Now().UTC()
-		err = engine.Reconcile(ctx, now)
-		progress := false
-		if err == nil {
-			progress, err = engine.Step(ctx, now)
-		}
+		reconcileErr := engine.Reconcile(ctx, now)
+		progress, stepErr := engine.Step(ctx, now)
+		err = errors.Join(reconcileErr, stepErr)
 		if *once {
 			if err != nil {
 				return err

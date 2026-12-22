@@ -315,7 +315,7 @@ func (s Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, 
 	case d.Accepted:
 		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET task_id=$2,retry_at=NULL WHERE work_key=$1`, key, f.TaskID)
 	case d.QueueFull:
-		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET retry_at=$2 WHERE work_key=$1`, key, f.RetryAt)
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET retry_at=GREATEST(retry_at,$2) WHERE work_key=$1`, key, f.RetryAt)
 	case d.Rejected:
 		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET rejection_reason=$2,applied_at=$3,retry_at=NULL WHERE work_key=$1`, key, f.Reason, now)
 		if err != nil {
@@ -434,8 +434,13 @@ func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage,
 	}
 	return tx.Commit()
 }
-func (s Store) Events(ctx context.Context, limit int) ([]d.InboxEvent, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL AND EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.task_id=discovery.inbox.task_id) ORDER BY received_at,event_id LIMIT $1`, limit)
+func (s Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
+	var receivedAt *time.Time
+	var eventID d.EventID
+	if after != nil {
+		receivedAt, eventID = &after.ReceivedAt, after.ID
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL AND EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.task_id=discovery.inbox.task_id) AND ($2::timestamptz IS NULL OR (received_at,event_id)>($2,$3)) ORDER BY received_at,event_id LIMIT $1`, limit, receivedAt, eventID)
 	if err != nil {
 		return nil, err
 	}

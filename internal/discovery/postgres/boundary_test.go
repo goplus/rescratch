@@ -89,7 +89,7 @@ func TestIncompleteResultDoesNotBlockIndependentTask(t *testing.T) {
 	if _, err := e.Step(t.Context(), clock.Add(2*time.Second)); err == nil {
 		t.Fatal("incomplete result was not reported")
 	}
-	pending, err := store.Events(t.Context(), 10)
+	pending, err := store.Events(t.Context(), 10, nil)
 	if err != nil || len(pending) != 1 || pending[0].TaskID != "index:v1:1-1:1" {
 		t.Fatal(pending, err)
 	}
