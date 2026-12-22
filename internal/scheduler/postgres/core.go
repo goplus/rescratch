@@ -7,22 +7,32 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/goplus/rescratch/internal/scheduler"
+	"github.com/lib/pq"
 )
 
 // Core 保存一个实例的派生索引，跨实例仲裁由数据库负责。
 type Core struct {
-	db     *sql.DB          // 调度专用连接池
-	policy scheduler.Policy // 固定的类型绑定和评分规则
-	mu     sync.Mutex       // 只保护本实例的队列与游标
-	queue  *scheduler.Queue // 等待任务的内存索引
-	cursor int64            // 已应用的最后一条事件序号
+	db        *sql.DB                       // 调度专用连接池
+	policy    scheduler.Policy              // 固定的类型绑定和评分规则
+	mu        sync.Mutex                    // 只保护本实例的队列与游标
+	queue     *scheduler.Queue              // 等待任务的内存索引
+	epoch     atomic.Int64                  // 接管时领取的调度代次
+	forecasts map[string]scheduler.Forecast // 当前等待队列采用的校准系数
+	cursor    int64                         // 已应用的最后一条事件序号
 }
 
 func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
 	if db == nil {
 		return nil, errors.New("missing scheduler database")
+	}
+	if p.MaxAttempts < 0 {
+		return nil, errors.New("negative scheduler attempt limit")
+	}
+	if p.MaxAttempts == 0 {
+		p.MaxAttempts = 3
 	}
 	p.Types = maps.Clone(p.Types)
 	for kind, t := range p.Types {
@@ -70,6 +80,14 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(max(sequence),0) FROM scheduler.events`).Scan(&end); err != nil {
 		return err
 	}
+	if c.queue != nil && end == c.cursor {
+		return nil
+	}
+	forecasts, changed, err := readForecasts(ctx, tx, c.forecasts)
+	if err != nil {
+		return err
+	}
+	c.forecasts = forecasts
 	query := selectTask + ` WHERE status='queued'`
 	var args []any
 	if c.queue == nil {
@@ -78,18 +96,18 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-	} else if end == c.cursor {
-		return nil
 	} else {
-		query = selectTask + ` WHERE id IN (SELECT task_id FROM scheduler.events WHERE sequence>$1 AND sequence<=$2)`
-		args = []any{c.cursor, end}
+		query = selectTask + ` WHERE id IN (
+   SELECT task_id FROM scheduler.events WHERE sequence>$1 AND sequence<=$2
+   UNION ALL SELECT id FROM scheduler.tasks WHERE status='queued' AND task_type=ANY($3))`
+		args = []any{c.cursor, end, pq.Array(changed)}
 	}
 	if err := each(ctx, tx, query, func(row scanner) error {
 		t, err := scanTask(row)
 		if err != nil {
 			return err
 		}
-		_, err = c.queue.Upsert(t, scheduler.Forecast{})
+		_, err = c.queue.Upsert(t, c.forecasts[t.Spec.TaskType])
 		return err
 	}, args...); err != nil {
 		return err
@@ -98,13 +116,16 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-func lockState(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerState, error) {
+func (c *Core) lockState(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerState, error) {
 	var s scheduler.SchedulerState
 	err := tx.QueryRowContext(ctx, `SELECT scope_id,normal_dispatch_count,emergency_credit,emergency_credit_limit,
-  emergency_ratio,urgent_slack_ms,dispatch_delay_guard_ms,leader_epoch
+  emergency_ratio,urgent_slack_ms,dispatch_delay_guard_ms,leader_epoch,estimator_alpha,ratio_min,ratio_max
   FROM scheduler.scheduler_state WHERE scope_id='default' FOR UPDATE`).Scan(
 		&s.ScopeID, &s.NormalDispatchCount, &s.EmergencyCredit, &s.EmergencyCreditLimit,
-		&s.EmergencyRatio, &s.UrgentSlackMS, &s.DispatchDelayGuardMS, &s.LeaderEpoch)
+		&s.EmergencyRatio, &s.UrgentSlackMS, &s.DispatchDelayGuardMS, &s.LeaderEpoch, &s.EstimatorAlpha, &s.RatioMin, &s.RatioMax)
+	if err == nil && s.LeaderEpoch != c.epoch.Load() {
+		return s, ErrFenced
+	}
 	return s, err
 }
 
@@ -152,10 +173,14 @@ func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState) (sch
 	if err != nil {
 		return r, err
 	}
+	loads, err := readLoads(ctx, tx)
+	if err != nil {
+		return r, err
+	}
 	err = each(ctx, tx, selectExecutor+` WHERE enabled AND last_heartbeat_at IS NOT NULL`, func(row scanner) error {
 		e, err := scanExecutor(row)
 		if err == nil {
-			r.Executors = append(r.Executors, scheduler.ExecutorState{Executor: e, Occupied: occupied[e.ID]})
+			r.Executors = append(r.Executors, scheduler.ExecutorState{Executor: e, Occupied: occupied[e.ID], Smoothed: loads[e.ID]})
 		}
 		return err
 	})

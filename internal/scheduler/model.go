@@ -13,6 +13,7 @@ type Task struct {
 	Spec        api.TaskSpec   // 提交时的不可变输入与初始调度提示
 	InputDigest string         // 不含估值和预计用量的输入摘要
 	Status      api.TaskStatus // 整张任务的状态
+	RetryAt     *time.Time     // 执行失败后独立的退避截止时间
 	CreatedAt   time.Time      // 首次登记时间
 	UpdatedAt   time.Time      // 最近变更时间
 }

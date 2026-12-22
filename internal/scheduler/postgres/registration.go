@@ -35,6 +35,9 @@ func (c *Core) RegisterExecutor(ctx context.Context, r api.ExecutorRegistration)
 		return "", err
 	}
 	defer tx.Rollback()
+	if _, err = c.lockState(ctx, tx); err != nil {
+		return "", err
+	}
 	var session string
 	err = tx.QueryRowContext(ctx, `INSERT INTO scheduler.executors
   (id,name,endpoint,task_types,resource_pool_ids,max_concurrency,session_id)
@@ -73,7 +76,16 @@ func (c *Core) Heartbeat(ctx context.Context, h api.ExecutorSnapshot) error {
 		return err
 	}
 	// 由数据库记录到达时间。乱序、旧会话和过期样本不能续命。
-	result, err := c.db.ExecContext(ctx, `UPDATE scheduler.executors
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	state, err := c.lockState(ctx, tx)
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE scheduler.executors
   SET latest_snapshot=$1,last_heartbeat_at=clock_timestamp(),updated_at=clock_timestamp()
   WHERE id=$2 AND session_id=$3
    AND (latest_snapshot IS NULL OR ((latest_snapshot->>'sequence')::bigint<$4
@@ -88,5 +100,8 @@ func (c *Core) Heartbeat(ctx context.Context, h api.ExecutorSnapshot) error {
 	} else if n != 1 {
 		return ErrStaleHeartbeat
 	}
-	return nil
+	if err = sampleLoad(ctx, tx, h, state.EstimatorAlpha); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

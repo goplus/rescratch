@@ -9,6 +9,7 @@ import (
 func TestSchedulerStandalone(t *testing.T) {
 	ctx, tx := beginMigrationTest(t)
 	execSQL(t, ctx, tx, migrationSQL(t, "026_scheduler_core.sql"))
+	execSQL(t, ctx, tx, migrationSQL(t, "027_scheduler_retry.sql"))
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='scheduler'`).Scan(&count); err != nil || count != 8 {
 		t.Fatal(count, err)
@@ -49,6 +50,9 @@ func TestSchedulerUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, migrationSQL(t, "026_scheduler_core.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "027_scheduler_retry.sql")); err != nil {
 		t.Fatal(err)
 	}
 	var existing, queued int

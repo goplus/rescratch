@@ -15,6 +15,7 @@ type Policy struct {
 	Capacities   map[string]Estimate   // 按组指定同一窗口的评分容量，与当前余额分开
 	Types        map[string]TypePolicy // 完整任务版本及资源池绑定
 	HeartbeatTTL time.Duration         // 心跳和监控样本允许的最大年龄
+	MaxAttempts  int                   // 允许的执行尝试次数，零使用默认值 3
 	MaxPressure  float64               // 可选的物理资源占用率上限。零表示依赖节点主动拒单
 	Weights      LoadWeights           // 非主导资源的相对权重，省略时等权
 }
@@ -209,6 +210,9 @@ func (q *Queue) Upsert(t Task, f Forecast) (missing []string, err error) {
 	}
 	if t.CreatedAt.After(e.ready) {
 		e.ready = t.CreatedAt.UTC()
+	}
+	if t.RetryAt != nil && t.RetryAt.After(e.ready) {
+		e.ready = t.RetryAt.UTC()
 	}
 	if s.DueAt != nil {
 		e.latest = s.DueAt.UTC().Add(-time.Duration(cost.DurationMS) * time.Millisecond)

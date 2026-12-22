@@ -21,7 +21,7 @@ type dispatchRecord struct {
 }
 
 const selectDispatch = `SELECT a.id,a.task_id,a.dispatch_id,a.lease_id,a.lease_expires_at,t.task_type,t.payload,t.expires_at,
- a.effective_usage,a.reserved_usage,a.reservation_refs,t.group_id,a.effective_duration_ms,a.status,a.error_code
+ a.effective_usage,a.reserved_usage,a.reservation_refs,t.group_id,a.effective_duration_ms,a.status,a.error_code,a.checkpoint,a.checkpoint_version
  FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id WHERE a.dispatch_id=$1`
 
 func readDispatch(row scanner) (dispatchRecord, error) {
@@ -31,7 +31,7 @@ func readDispatch(row scanner) (dispatchRecord, error) {
 	var state string
 	var code *string
 	err := row.Scan(&d.AttemptID, &d.TaskID, &d.DispatchID, &d.LeaseID, &d.LeaseExpiresAt, &d.TaskType, &payload, &d.Deadline,
-		&effective, &reserved, &refs, &v.group, &v.duration, &state, &code)
+		&effective, &reserved, &refs, &v.group, &v.duration, &state, &code, (*[]byte)(&d.Checkpoint), &d.CheckpointVersion)
 	if err != nil {
 		return v, err
 	}
@@ -79,7 +79,7 @@ func (c *Core) Record(ctx context.Context, id string, status api.Disposition) (a
 		return api.Unknown, err
 	}
 	defer tx.Rollback()
-	if _, err = lockState(ctx, tx); err != nil {
+	if _, err = c.lockState(ctx, tx); err != nil {
 		return api.Unknown, err
 	}
 	v, err := readDispatch(tx.QueryRowContext(ctx, selectDispatch+` FOR NO KEY UPDATE OF t,a`, id))
@@ -153,7 +153,7 @@ func releaseRejected(ctx context.Context, tx *sql.Tx, v dispatchRecord) error {
 		}
 		if err := requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.resource_pools
     SET reserved=reserved-$2,updated_at=clock_timestamp() WHERE id=$1 AND reserved>=$2
-    AND window_started_at IS NOT DISTINCT FROM $3::timestamptz`, h.ID, h.Amount, h.Window)); err != nil {
+    AND (window_started_at IS NOT DISTINCT FROM $3::timestamptz OR window_started_at>$3)`, h.ID, h.Amount, h.Window)); err != nil {
 			return err
 		}
 	}

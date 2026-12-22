@@ -61,3 +61,10 @@ type ExecutorAdapter interface {
 	Dispatch(context.Context, Target, Dispatch) (Disposition, error)
 	Inspect(context.Context, Target, string) (Disposition, error)
 }
+
+// RecoveryAdapter 通过原派发身份读取持久化的最终回执。仍在执行或无法确认时返回 nil。
+// 只有确认旧执行已停止且无法再次生效时，才能返回允许重试的失败回执。
+type RecoveryAdapter interface {
+	ExecutorAdapter
+	FinalReport(context.Context, Target, string) (*ExecutionReport, error)
+}
