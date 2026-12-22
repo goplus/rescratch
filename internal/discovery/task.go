@@ -170,22 +170,37 @@ const (
 )
 
 type ScanEstimateInputs struct {
-	OriginKey       WorkKey       // 补查所属的原始批次工作键，首扫时为空
-	RetryRound      RetryRound    // 本单补查轮次，原始批次为 0
-	Objects         Count         // 本单作品 ID 数
-	Accessible      Count         // 样本中去重后的可访问作品数
-	Inaccessible    Count         // 样本中去重后的不可访问作品数
-	HitRate         Probability   // 本单采用的命中率，取值为 0 到 1
-	Source          SampleSource  // 命中率来自历史样本或冷启动配置
-	WindowStart     *time.Time    // 用量统计窗口起点，含该时刻
-	WindowEnd       *time.Time    // 用量统计窗口终点，不含该时刻
-	Usage           UsageEstimate // 各维用量的估算依据和最终值
-	BatchKeys       []WorkKey     // 计算命中率的原始批次工作键，最多五批
-	Concurrency     Count         // 执行并发数，未知时为 0
-	DurationSamples Count         // 同规模档和并发数下可用于估时的样本数
+	Follow       *FollowHistory // 复访或复扫原单的分档与平滑依据，首扫为空
+	OriginKey    WorkKey        // 补查所属的原始批次工作键，首扫时为空
+	RetryRound   RetryRound     // 本单补查轮次，原始批次为 0
+	Objects      Count          // 本单作品 ID 数
+	Accessible   Count          // 样本中去重后的可访问作品数
+	Inaccessible Count          // 样本中去重后的不可访问作品数
+	HitRate      Probability    // 本单采用的命中率，取值为 0 到 1
+	Source       SampleSource   // 命中率来自历史样本或冷启动配置
+	WindowStart  *time.Time     // 用量统计窗口起点，含该时刻
+	WindowEnd    *time.Time     // 用量统计窗口终点，不含该时刻
+	Usage        UsageEstimate  // 各维用量的估算依据和最终值
+	BatchKeys    []WorkKey      // 计算命中率的原始批次工作键，最多五批
+	Concurrency  Count          // 执行并发数，未知时为 0
+	Duration     DurationBasis  `json:"duration"` // 生成原单时的耗时依据
 }
 
 func (ScanEstimateInputs) estimateInputs() {}
+
+type DurationBasis struct {
+	WindowStart time.Time     // 历史任务完成时间下界，含该时刻
+	WindowEnd   time.Time     // 历史任务完成时间上界，不含该时刻
+	TaskType    TaskType      // 耗时样本的任务类型
+	Group       Group         // 仅采用同组样本
+	Mode        ExecutionMode // 仅补存和重新获取分别估时
+	Objects     Count         // 本次提交的作品数
+	Bucket      *int          // 首扫和复扫的批量档，单作品复访不分档
+	Concurrency *Count        // 批量任务的执行并发数，未知或不适用时为空
+	Samples     Count         // 满足条件的成功任务数
+	MedianMS    *Milliseconds // 耗时中位数向上取整到毫秒，样本不足时为空
+	Omitted     string        // 省略耗时预测的原因，有预测时为空
+}
 
 type ExecutionMode string
 

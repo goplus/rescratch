@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -15,16 +16,20 @@ var (
 )
 
 type Candidate struct {
-	RangeID     RangeID       // 首扫范围编号，补查时为 0
-	Bounds      *IDRange      // 本次待领的首扫闭区间，补查时为空
-	SetID       SetID         // 待处理集合编号，首扫时为 0
-	IDs         []ProjectID   // 从待处理集合中选出的作品 ID
-	OriginKey   WorkKey       // 补查所属的原始批次工作键
-	FailureKey  WorkKey       // 最近失败单的工作键，用于核对恢复依据
-	Reason      PendingReason // 产生待处理集合的原因，首扫时为空
-	RetryRound  RetryRound    // 待领取的补查轮次，首扫时为 0
-	EligibleAt  time.Time     // 本单允许执行的最早时间
-	RecoveryRef *RecoveryRef  // 有可复用结果时只补存，否则重新获取
+	Target      *TargetGeneration // 单作品复访的目标和待领取代次
+	Previous    *time.Time        // 分档所依据的上次成功或不可访问时间
+	Band        int               // 复扫或复访时间档
+	Parts       []RescanPart      // 同档复扫合并的原集合，保留各自到期时间
+	RangeID     RangeID           // 首扫范围编号，补查时为 0
+	Bounds      *IDRange          // 本次待领的首扫闭区间，补查时为空
+	SetID       SetID             // 待处理集合编号，首扫时为 0
+	IDs         []ProjectID       // 从待处理集合中选出的作品 ID
+	OriginKey   WorkKey           // 补查所属的原始批次工作键
+	FailureKey  WorkKey           // 最近失败单的工作键，用于核对恢复依据
+	Reason      PendingReason     // 产生待处理集合的原因，首扫时为空
+	RetryRound  RetryRound        // 待领取的补查轮次，首扫时为 0
+	EligibleAt  time.Time         // 本单允许执行的最早时间
+	RecoveryRef *RecoveryRef      // 有可复用结果时只补存，否则重新获取
 }
 
 func (c Candidate) Objects() Count {
@@ -39,7 +44,26 @@ func (c Candidate) Mode() ExecutionMode {
 	}
 	return ExecutionFetch
 }
+
+type RescanPart struct {
+	SetID SetID       // 原待办集合
+	IDs   []ProjectID // 本次选中的成员
+	Due   time.Time   // 该集合原定复扫时间
+}
+
+func (c Candidate) Group() Group {
+	if c.Target != nil {
+		return GroupRefresh
+	}
+	if c.Reason == PendingInaccessible || c.Band > 0 {
+		return GroupRescan
+	}
+	return GroupDiscovery
+}
 func (c Candidate) Key() WorkKey {
+	if c.Target != nil {
+		return WorkKey(fmt.Sprintf("refresh:v1:%d:%d", c.Target.TargetID, c.Target.Generation))
+	}
 	if c.Bounds != nil {
 		return WorkKey(fmt.Sprintf("index:v1:%d-%d:1", c.Bounds.Low, c.Bounds.High))
 	}
@@ -93,6 +117,8 @@ func (f Feedback) Validate(s TaskSpec) error {
 }
 
 type MetadataResult struct {
+	Snapshot       *Observation    // 已保存的指标快照，仅保存索引时为空
+	SharedAt       *time.Time      // 作品公开时间，缺测时为空
 	ProjectID      ProjectID       // 本条结果对应的作品 ID
 	ObservedAt     *time.Time      // 实际观察时间，未取得观察结果时可为空
 	Outcome        Outcome         // 作品的访问和保存结果
@@ -141,7 +167,8 @@ type Repository interface {
 	SelectCandidate(context.Context, int, time.Time) (*Candidate, error)
 	EstimateInput(context.Context, Candidate, time.Time) (ScanInput, error)
 	Claim(context.Context, Candidate, TaskSpec, Estimate) (Submission, error)
-	Waiting(context.Context) (*Submission, error)
+	WaitingGroup(context.Context, Group) (*Submission, error)
+	FollowCandidate(context.Context, Group, int, time.Time, bool) (*Candidate, error)
 	PrepareSend(context.Context, WorkKey, time.Time, bool) (bool, error)
 	RecordFeedback(context.Context, WorkKey, Feedback, time.Time) error
 	Cursor(context.Context, SubscriptionID) (EventCursor, error)
@@ -153,6 +180,8 @@ type Repository interface {
 }
 
 type Settings struct {
+	Refresh     Probability // 无可比记录时的元数据变化率
+	Rescan      Probability // 无确认记录时的恢复公开率
 	Enabled     bool        // 是否允许新领取和重提已确认未受理的原单
 	Bounds      IDRange     // 配置的作品 ID 闭区间
 	BatchSize   int         // 每批最多领取的作品数
@@ -174,7 +203,7 @@ func (e Engine) Start(ctx context.Context) error {
 	return e.Store.RegisterRange(ctx, e.Settings.Bounds)
 }
 
-// Step 拉取一页事件、应用已落库结果并至多提交一张单。等待由进程驱动负责。
+// Step 拉取一页事件、应用已落库结果并按组各提交至多一张单。等待由进程驱动负责。
 func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 	now = now.UTC().Truncate(time.Microsecond)
 	cursor, err := e.Store.Cursor(ctx, e.Subscription)
@@ -233,7 +262,19 @@ func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 }
 
 func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
-	waiting, err := e.Store.Waiting(ctx)
+	var failures error
+	progress := false
+	for _, group := range []Group{GroupDiscovery, GroupRefresh, GroupRescan} {
+		done, err := e.submitGroup(ctx, now, group)
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("%s: %w", group, err))
+		}
+		progress = progress || done
+	}
+	return progress, failures
+}
+func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bool, error) {
+	waiting, err := e.Store.WaitingGroup(ctx, group)
 	if err != nil {
 		return false, err
 	}
@@ -257,7 +298,12 @@ func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 	if !e.Settings.Enabled {
 		return false, nil
 	}
-	candidate, err := e.Store.SelectCandidate(ctx, e.Settings.BatchSize, now)
+	var candidate *Candidate
+	if group == GroupDiscovery {
+		candidate, err = e.Store.SelectCandidate(ctx, e.Settings.BatchSize, now)
+	} else {
+		candidate, err = e.Store.FollowCandidate(ctx, group, e.Settings.BatchSize, now, slices.Contains(e.Settings.Track, TaskMetadata))
+	}
 	if err != nil || candidate == nil {
 		return false, err
 	}
@@ -266,6 +312,12 @@ func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 		return false, err
 	}
 	input.ColdStart = e.Settings.ColdStart
+	switch group {
+	case GroupRefresh:
+		input.ColdStart = e.Settings.Refresh
+	case GroupRescan:
+		input.ColdStart = e.Settings.Rescan
+	}
 	input.Concurrency = e.Settings.Concurrency
 	estimate, err := EstimateScan(input, UsageDefault{})
 	var missing *MissingUsageError
@@ -283,7 +335,7 @@ func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 		Submitter: "scratch",
 		WorkKey:   candidate.Key(),
 		TaskType:  TaskMetadata,
-		Group:     GroupDiscovery,
+		Group:     group,
 		Payload: MetadataPayload{
 			Range:       candidate.Bounds,
 			ProjectIDs:  candidate.IDs,
@@ -417,6 +469,13 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 			cursor = p.NextCursor
 		}
 	}
+	if sub.Spec.Group == GroupRefresh {
+		for _, item := range items {
+			if (item.Outcome == OutcomeSaved || item.Outcome == OutcomeUnchanged) && item.Snapshot == nil {
+				return false, fmt.Errorf("refresh result lacks saved snapshot")
+			}
+		}
+	}
 	if err := ValidateResults(ids, items); err != nil {
 		return false, err
 	}
@@ -438,7 +497,7 @@ func ValidateResults(ids []ProjectID, items []MetadataResult) error {
 		delete(wanted, item.ProjectID)
 		switch item.Outcome {
 		case OutcomeSaved, OutcomeUnchanged:
-			if item.ObservedAt == nil || item.ObservedAt.IsZero() || item.ObservationRef == nil || *item.ObservationRef == "" || item.ReceiptRef == nil || *item.ReceiptRef == "" || item.IndexedNew == nil {
+			if item.ObservedAt == nil || item.ObservedAt.IsZero() || item.ObservationRef == nil || *item.ObservationRef == "" || item.ReceiptRef == nil || *item.ReceiptRef == "" || (item.IndexedNew == nil && item.Snapshot == nil) {
 				return fmt.Errorf("saved result lacks observation or receipt")
 			}
 		case OutcomeSaveFailed:
@@ -452,6 +511,16 @@ func ValidateResults(ids []ProjectID, items []MetadataResult) error {
 		case OutcomeUnknown:
 		default:
 			return fmt.Errorf("invalid metadata result outcome")
+		}
+		if item.Snapshot != nil {
+			if item.ObservedAt == nil || !item.Snapshot.ObservedAt.Equal(*item.ObservedAt) || item.Snapshot.ObservationID <= 0 {
+				return ErrConflict
+			}
+			for _, v := range item.Snapshot.Values() {
+				if v != nil && *v < 0 {
+					return ErrConflict
+				}
+			}
 		}
 		if item.RecoveryRef != nil && *item.RecoveryRef == "" {
 			return fmt.Errorf("empty recovery reference")

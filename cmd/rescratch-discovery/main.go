@@ -49,7 +49,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer db.Close()
-	repo := store.Store{DB: db}
+	repo := &store.Store{DB: db}
 	client := fixture.Client{Store: repo}
 	settings := d.Settings{
 		Enabled: *cfg.Discovery.Enabled,
@@ -58,6 +58,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			High: d.ProjectID(cfg.Discovery.EndID),
 		},
 		BatchSize: int(cfg.Discovery.BatchSize),
+		Refresh:   d.Probability(cfg.Discovery.ColdStart.Refresh),
+		Rescan:    d.Probability(cfg.Discovery.ColdStart.Rescan),
 		ColdStart: d.Probability(cfg.Discovery.ColdStart.Discovery),
 	}
 	for _, task := range cfg.Discovery.TrackTaskTypes {

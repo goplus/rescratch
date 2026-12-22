@@ -97,10 +97,10 @@ func (f *fakeCore) Defaults(_ context.Context, mode d.ExecutionMode) (d.UsageDef
 		},
 	}, nil
 }
-func setup(t *testing.T, count int) (p.Store, *fakeCore, d.Engine) {
+func setup(t *testing.T, count int) (*p.Store, *fakeCore, d.Engine) {
 	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
-	store := p.Store{
+	store := &p.Store{
 		DB:         db,
 		RetryDelay: func(d.RetryRound) time.Duration { return 0 },
 	}
@@ -139,7 +139,11 @@ func steps(t *testing.T, e d.Engine, now time.Time) {
 }
 func saved(id d.ProjectID, now time.Time) d.MetadataResult {
 	return d.MetadataResult{
-		ProjectID:      id,
+		ProjectID: id,
+		Snapshot: &d.Observation{
+			ObservationID: int64(id),
+			ObservedAt:    now,
+		},
 		Outcome:        d.OutcomeSaved,
 		ObservedAt:     &now,
 		ObservationRef: ptr(d.ObservationRef(fmt.Sprintf("obs-%d", id))),

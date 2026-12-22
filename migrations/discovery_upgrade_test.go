@@ -54,3 +54,18 @@ func TestDiscoveryHistoryBackfill(t *testing.T) {
 		t.Fatal(matched, err)
 	}
 }
+
+func TestDiscoveryFollowUpgrade(t *testing.T) {
+	ctx, tx := beginMigrationTest(t)
+	execSQL(t, ctx, tx, migrationSQL(t, "027_discovery.sql"))
+	execSQL(t, ctx, tx, migrationSQL(t, "028_discovery_history.sql"))
+	execSQL(t, ctx, tx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,applied_ref,last_success_at)
+ VALUES(1,'scratch.project.metadata.v1','','ungraded','obs1',now()),
+ (2,'scratch.project.metadata.v1','','blocked','obs2',now()),
+ (3,'scratch.project.metadata.v1','','ungraded',NULL,NULL)`)
+	execSQL(t, ctx, tx, migrationSQL(t, "029_discovery_follow.sql"))
+	var id int
+	if err := tx.QueryRowContext(ctx, "SELECT sum(project_id) FROM discovery.targets WHERE next_check_at=last_observed_at AND last_success_at IS NULL AND applied_ref IS NULL AND observed_ref='obs1'").Scan(&id); err != nil || id != 1 {
+		t.Fatal(id, err)
+	}
+}

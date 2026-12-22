@@ -41,6 +41,19 @@ func TestDiscoveryCLIRestart(t *testing.T) {
 	if err != nil || submissions != 2 || targets != 3 || processed != 2 {
 		t.Fatalf("restart %d/%d/%d: %v", submissions, targets, processed, err)
 	}
+	if _, err = db.Exec("UPDATE discovery.targets SET next_check_at=now() WHERE project_id=1"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = run(t.Context(), []string{"-config", path, "-fixture", "-once"}, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var refreshed int
+	if err = db.QueryRow(`SELECT count(*) FROM discovery.submissions s JOIN discovery.targets t USING(target_id)
+ WHERE s.spec->>'group'='scratch-refresh' AND s.applied_at IS NOT NULL AND t.next_check_at>t.last_success_at`).Scan(&refreshed); err != nil || refreshed != 1 {
+		t.Fatal(refreshed, err)
+	}
 	if !strings.Contains(out.String(), "no Scratch requests or Archive writes") {
 		t.Fatal("fixture disclosure missing")
 	}

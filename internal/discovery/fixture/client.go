@@ -16,6 +16,7 @@ type Client struct {
 }
 
 func ptr[T any](v T) *T { return &v }
+
 func (c Client) SubmitTask(_ context.Context, s d.TaskSpec) (d.Feedback, error) {
 	return d.Feedback{
 		Kind:    d.Accepted,
@@ -24,9 +25,11 @@ func (c Client) SubmitTask(_ context.Context, s d.TaskSpec) (d.Feedback, error) 
 		TaskID:  d.TaskID(s.WorkKey),
 	}, nil
 }
+
 func (c Client) WatchEvents(_ context.Context, cursor d.EventCursor) (d.EventPage, error) {
 	return d.EventPage{NextCursor: cursor.NextCursor}, nil
 }
+
 func (c Client) GetTask(ctx context.Context, id d.TaskID) (d.TaskSnapshot, error) {
 	s, err := c.Store.SubmissionForTask(ctx, id)
 	if err != nil {
@@ -65,6 +68,7 @@ func (c Client) GetTask(ctx context.Context, id d.TaskID) (d.TaskSnapshot, error
 		Terminal: &event,
 	}, nil
 }
+
 func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Cursor, limit int) (d.ResultPage, error) {
 	s, err := c.Store.SubmissionForTask(ctx, d.TaskID(ref))
 	if err != nil {
@@ -107,12 +111,25 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 		}
 		obs := d.ObservationRef(fmt.Sprintf("fixture-%d|%s", id, observed.Format(time.RFC3339Nano)))
 		item := d.MetadataResult{
-			ProjectID:      id,
+			ProjectID: id,
+			Snapshot: &d.Observation{
+				ObservationID: observed.UnixMicro(),
+				ObservedAt:    observed,
+				Metrics: d.Metrics{
+					Views:     ptr(d.Count(id % 100)),
+					Loves:     ptr(d.Count(id % 10)),
+					Favorites: ptr(d.Count(id % 5)),
+				},
+			},
 			Outcome:        d.OutcomeSaved,
 			ObservedAt:     &observed,
 			ObservationRef: &obs,
 			ReceiptRef:     ptr(d.ReceiptRef("fixture-receipt:" + obs)),
 			IndexedNew:     ptr(p.RecoveryRef == nil),
+		}
+		if s.Spec.Group == d.GroupRefresh {
+			item.Changed = ptr(false)
+			item.IndexedNew = ptr(false)
 		}
 		if p.Range != nil {
 			switch {
@@ -143,6 +160,7 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 	}
 	return out, nil
 }
+
 func (c Client) Defaults(_ context.Context, mode d.ExecutionMode) (d.UsageDefault, error) {
 	download := d.ByteCount(4096)
 	if mode == d.ExecutionSave {
