@@ -19,6 +19,12 @@ func TestSchedulerStandalone(t *testing.T) {
         INSERT INTO scheduler.executors(id,name,endpoint,task_types,max_concurrency) VALUES ('e','node','local','{test.v1}',1);
         INSERT INTO scheduler.tasks(submitter,work_key,task_type,input_digest,payload,group_id,expected_value,eligible_at)
         VALUES ('site','key','test.v1',repeat('a',64),'{}','g',0,now());`)
+	var indexReady bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+        SELECT 1 FROM pg_indexes WHERE schemaname='scheduler' AND tablename='events' AND indexname='events_unpublished_idx'
+        AND indexdef LIKE '%(sequence) WHERE (published_at IS NULL)%')`).Scan(&indexReady); err != nil || !indexReady {
+		t.Fatal("missing pending event index", err)
+	}
 	const attempt = `INSERT INTO scheduler.task_attempts
         (task_id,executor_id,attempt_no,dispatch_id,lease_id,status,effective_usage,effective_duration_ms,reserved_usage,reservation_refs)
         SELECT id,'e',$1,gen_random_uuid(),gen_random_uuid(),'unknown','{}',1,'{}','[]' FROM scheduler.tasks`

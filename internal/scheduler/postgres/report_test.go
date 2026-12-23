@@ -22,7 +22,7 @@ func reserveOne(t *testing.T, c *Core) *scheduler.Delivery {
 	return d
 }
 
-func reportFor(d *scheduler.Delivery, state string, seq, requests, ms int64) api.ExecutionReport {
+func reportFor(d *scheduler.Delivery, state api.AttemptStatus, seq, requests, ms int64) api.ExecutionReport {
 	return api.ExecutionReport{
 		DispatchID: d.Dispatch.DispatchID, LeaseID: d.Dispatch.LeaseID, SessionID: d.Target.SessionID,
 		State: state, Sequence: seq, ActualUsage: api.ResourceVector{api.HTTPRequests: requests}, DurationMS: &ms,
@@ -225,7 +225,19 @@ func TestLoadEWMAAndProtection(t *testing.T) {
 	if d, err := c.Reserve(ctx); err != nil || d != nil {
 		t.Fatal(d, err)
 	}
-	h.Used = api.ExecutorResources{}
+	h.Used = idleResources()
+	h.Used.TxBytesPerSec = nil
+	h.Sequence++
+	if err := c.Heartbeat(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	for _, metric := range loadMetrics {
+		expectEstimate(t, c, metric, 2, 0.2)
+	}
+	if d, err := c.Reserve(ctx); err != nil || d != nil {
+		t.Fatal(d, err)
+	}
+	h.Used = idleResources()
 	h.Sequence++
 	if err := c.Heartbeat(ctx, h); err != nil {
 		t.Fatal(err)

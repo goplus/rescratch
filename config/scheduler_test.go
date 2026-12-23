@@ -66,3 +66,20 @@ func TestSchedulerRejectsInvalidSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestSchedulerRejectsMergeKeys(t *testing.T) {
+	for _, doc := range []string{
+		`scheduler:
+  scheduling_groups:
+    - id: g
+      weight: 1
+      <<: {max_concurrency: 1.5}`,
+		`scheduler:
+  scheduling_groups: [{id: g, weight: 1, max_concurrency: 1, <<: {max_concurrency: 1.5}}]`,
+		`<<: {scheduler: {scheduling_groups: [{id: g, weight: 1, max_concurrency: 1.5}]}}`,
+	} {
+		if cfg, err := LoadScheduler(writeConfig(t, t.TempDir(), "bad.yaml", doc)); err == nil {
+			t.Errorf("accepted YAML merge: %+v", cfg.SchedulingGroups)
+		}
+	}
+}

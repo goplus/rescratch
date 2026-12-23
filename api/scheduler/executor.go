@@ -26,7 +26,7 @@ type ExecutionReport struct {
 	LeaseID           string          `json:"lease_id"`                // 回报所属租约
 	SessionID         string          `json:"session_id"`              // Executor 会话代次
 	Sequence          int64           `json:"sequence"`                // 同一派发内递增的回报序号
-	State             string          `json:"state"`                   // accepted、running、succeeded、failed、cancelled
+	State             AttemptStatus   `json:"state"`                   // accepted、running、succeeded、failed、cancelled
 	ActualUsage       ResourceVector  `json:"actual_usage"`            // 当前尝试截至本次回报的累计量
 	DurationMS        *int64          `json:"duration_ms,omitempty"`   // 本次执行墙钟毫秒，不含本地排队
 	Checkpoint        json.RawMessage `json:"checkpoint,omitempty"`    // 不透明恢复引用
@@ -38,20 +38,20 @@ type ExecutionReport struct {
 	RetryAt           *time.Time      `json:"retry_at,omitempty"`      // 最早可重试时间
 }
 
-// ExecutorResources 仅用于节点快照，速率与任务的累计用量分开。
+// ExecutorResources 仅用于节点快照。nil 表示缺测，使用量为零表示确认无占用。
 type ExecutorResources struct {
-	CPUMillis     int64 `json:"cpu_millis"`       // 1000 mCPU 为一核
-	MemoryBytes   int64 `json:"memory_bytes"`     // 内存字节数
-	RxBytesPerSec int64 `json:"rx_bytes_per_sec"` // 入站字节/秒
-	TxBytesPerSec int64 `json:"tx_bytes_per_sec"` // 出站字节/秒
-	Slots         int64 `json:"slots"`            // 任务执行位数
+	CPUMillis     *int64 `json:"cpu_millis,omitempty"`       // 1000 mCPU 为一核
+	MemoryBytes   *int64 `json:"memory_bytes,omitempty"`     // 内存字节数
+	RxBytesPerSec *int64 `json:"rx_bytes_per_sec,omitempty"` // 入站字节/秒
+	TxBytesPerSec *int64 `json:"tx_bytes_per_sec,omitempty"` // 出站字节/秒
+	Slots         *int64 `json:"slots,omitempty"`            // 任务执行位数
 }
 
 type ExecutorSnapshot struct {
 	ExecutorID     string            `json:"executor_id"`       // 执行器编号
 	SessionID      string            `json:"session_id"`        // 注册代次
 	Sequence       int64             `json:"sequence"`          // 同一会话内的心跳序号
-	State          string            `json:"state"`             // ready、busy、draining、unhealthy
+	State          ExecutorStatus    `json:"state"`             // ready、busy、draining、unhealthy
 	Capacity       ExecutorResources `json:"capacity"`          // 节点资源上限
 	Used           ExecutorResources `json:"used"`              // 同一窗口的实测值，占位仅用于对账
 	Running        int               `json:"running"`           // 正在执行的任务数
@@ -59,4 +59,19 @@ type ExecutorSnapshot struct {
 	Metrics        json.RawMessage   `json:"metrics,omitempty"` // 可选的延迟和错误率等
 	SampledAt      time.Time         `json:"sampled_at"`        // 采样结束时间
 	SampleWindowMS int64             `json:"sample_window_ms"`  // 统计窗口毫秒数
+}
+
+// Complete 区分零负载和缺测。缺测快照可留作监控，不能用来调度或校准。
+func (r ExecutorResources) Complete() bool {
+	return r.CPUMillis != nil && r.MemoryBytes != nil && r.RxBytesPerSec != nil && r.TxBytesPerSec != nil && r.Slots != nil
+}
+
+// Valid 检查已知的计量值，容量的物理上限必须为正，执行位允许为零。
+func (r ExecutorResources) Valid(capacity bool) bool {
+	for _, v := range []*int64{r.CPUMillis, r.MemoryBytes, r.RxBytesPerSec, r.TxBytesPerSec} {
+		if v != nil && (*v < 0 || capacity && *v == 0) {
+			return false
+		}
+	}
+	return r.Slots == nil || *r.Slots >= 0
 }

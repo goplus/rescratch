@@ -36,7 +36,7 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 	}
 	defer tx.Rollback()
 	// 同组串行检查队列上限。唯一键先仲裁重投，确认是新任务后才检查容量。
-	var limit *int
+	var limit *int32
 	if err = tx.QueryRowContext(ctx, `SELECT queue_capacity FROM scheduler.scheduling_groups
    WHERE id=$1 FOR NO KEY UPDATE`, spec.Group).Scan(&limit); err != nil {
 		return zero, err

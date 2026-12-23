@@ -140,6 +140,7 @@ CREATE TABLE scheduler.events (
     payload jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX events_unpublished_idx ON scheduler.events (sequence) WHERE published_at IS NULL;
 CREATE INDEX events_task_idx ON scheduler.events (task_id, sequence);
 
 -- 插队计数与 EWMA 状态跨重启保留，不从队列长度推算。

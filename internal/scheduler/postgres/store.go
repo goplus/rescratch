@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
 )
@@ -23,6 +24,7 @@ type Store struct {
 // CTE 的快照看不到并发插入，也不通过无意义的 UPDATE 改写已受理任务。
 func (s Store) RegisterTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, error) {
 	var ref api.TaskRef
+	var id uuid.UUID
 	task, err := scheduler.PrepareTask(spec)
 	if err != nil {
 		return ref, err
@@ -42,12 +44,12 @@ func (s Store) RegisterTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
         ON CONFLICT (submitter, work_key) DO NOTHING
         RETURNING id`, spec.Submitter, spec.WorkKey, spec.DedupeKey, spec.TaskType, task.InputDigest, string(spec.Payload), spec.Group,
-		spec.ExpectedValue, string(usage), spec.EstimatedDurationMS, spec.EligibleAt, spec.DueAt, spec.ExpiresAt).Scan(&ref.TaskID)
+		spec.ExpectedValue, string(usage), spec.EstimatedDurationMS, spec.EligibleAt, spec.DueAt, spec.ExpiresAt).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		var stored string
 		err = s.DB.QueryRowContext(ctx, `
             SELECT id,input_digest FROM scheduler.tasks WHERE submitter=$1 AND work_key=$2`,
-			spec.Submitter, spec.WorkKey).Scan(&ref.TaskID, &stored)
+			spec.Submitter, spec.WorkKey).Scan(&id, &stored)
 		if err == nil && stored != task.InputDigest {
 			return api.TaskRef{}, scheduler.ErrInputConflict
 		}
@@ -56,6 +58,7 @@ func (s Store) RegisterTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef
 	if err != nil {
 		return api.TaskRef{}, err
 	}
+	ref.TaskID = id.String()
 	ref.WorkKey = spec.WorkKey
 	return ref, nil
 }
@@ -72,15 +75,17 @@ func (s Store) Task(ctx context.Context, id string) (scheduler.Task, error) {
 
 func scanTask(row scanner) (scheduler.Task, error) {
 	var t scheduler.Task
+	var taskID uuid.UUID
 	spec := &t.Spec
 	var payload, usage []byte
-	err := row.Scan(&t.ID, &spec.Submitter, &spec.WorkKey, &spec.DedupeKey,
+	err := row.Scan(&taskID, &spec.Submitter, &spec.WorkKey, &spec.DedupeKey,
 		&spec.TaskType, &t.InputDigest, &payload, &spec.Group, &spec.ExpectedValue, &usage,
 		&spec.EstimatedDurationMS, &spec.EligibleAt, &spec.DueAt, &spec.ExpiresAt,
 		&t.Status, &t.CreatedAt, &t.UpdatedAt, &t.RetryAt)
 	if err != nil {
 		return scheduler.Task{}, err
 	}
+	t.ID = taskID.String()
 	spec.Payload = payload
 	if err := json.Unmarshal(usage, &spec.EstimatedUsage); err != nil {
 		return scheduler.Task{}, err

@@ -88,15 +88,20 @@ func register(t *testing.T, c *Core) api.ExecutorSnapshot {
 		Sequence:   1,
 		State:      "ready",
 		Capacity: api.ExecutorResources{
-			CPUMillis:     2000,
-			MemoryBytes:   1 << 30,
-			RxBytesPerSec: 1000000,
-			TxBytesPerSec: 1000000,
-			Slots:         4,
+			CPUMillis:     new(int64(2000)),
+			MemoryBytes:   new(int64(1 << 30)),
+			RxBytesPerSec: new(int64(1000000)),
+			TxBytesPerSec: new(int64(1000000)),
+			Slots:         new(int64(4)),
 		},
+		Used:           idleResources(),
 		SampledAt:      time.Now().Add(-time.Second).UTC(),
 		SampleWindowMS: 1000,
 	}
+}
+
+func idleResources() api.ExecutorResources {
+	return api.ExecutorResources{CPUMillis: new(int64), MemoryBytes: new(int64), RxBytesPerSec: new(int64), TxBytesPerSec: new(int64), Slots: new(int64)}
 }
 
 func ready(t *testing.T, c *Core) api.ExecutorSnapshot {

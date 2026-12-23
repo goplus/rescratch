@@ -151,7 +151,7 @@ func TestHeartbeatRefresh(t *testing.T) {
 		func(h *api.ExecutorSnapshot) { h.SampledAt = h.SampledAt.Add(time.Hour) },
 		func(h *api.ExecutorSnapshot) { h.SampledAt = h.SampledAt.Add(-time.Hour) },
 		func(h *api.ExecutorSnapshot) { h.State = "not-ready" },
-		func(h *api.ExecutorSnapshot) { h.Used.MemoryBytes = -1 },
+		func(h *api.ExecutorSnapshot) { h.Used.MemoryBytes = new(int64(-1)) },
 	} {
 		bad := h
 		bad.Sequence++
@@ -291,5 +291,32 @@ func TestTerminalResultParity(t *testing.T) {
 	if e.TaskStatus != snap.Status || !e.OccurredAt.Equal(*snap.OccurredAt) || e.ActualDurationMS == nil ||
 		*e.ActualDurationMS != *snap.ActualDurationMS || e.ActualUsage[api.WorkerMS] != 800 || e.ResultRef != snap.ResultRef {
 		t.Fatal(e)
+	}
+}
+
+func TestMissingTelemetryPausesDispatch(t *testing.T) {
+	c, site := fixture(t)
+	ctx := t.Context()
+	h := ready(t, c)
+	submit(t, site, "missing-load")
+	h.Sequence++
+	h.Used.CPUMillis = nil
+	if err := c.Heartbeat(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := (Store{DB: c.db}).Executor(ctx, h.ExecutorID)
+	if err != nil || stored.LatestSnapshot == nil || stored.LatestSnapshot.Used.CPUMillis != nil {
+		t.Fatal(stored, err)
+	}
+	if v, err := c.Reserve(ctx); err != nil || v != nil {
+		t.Fatal("dispatched with unknown CPU", v, err)
+	}
+	h.Sequence++
+	h.Used.CPUMillis = new(int64)
+	if err := c.Heartbeat(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := c.Reserve(ctx); err != nil || v == nil {
+		t.Fatal("explicit zero should restore scheduling", v, err)
 	}
 }

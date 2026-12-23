@@ -22,16 +22,16 @@ func (c *Core) Report(ctx context.Context, r api.ExecutionReport) error {
 	return c.applyReport(ctx, r, false)
 }
 
-func terminal(state string) bool {
-	return state == "succeeded" || state == "failed" || state == "cancelled"
+func terminal(state api.AttemptStatus) bool {
+	return state == api.AttemptSucceeded || state == api.AttemptFailed || state == api.AttemptCancelled
 }
 
 func validateReport(r api.ExecutionReport) error {
 	if r.DispatchID == "" || r.SessionID == "" || r.LeaseID == "" || r.Sequence <= 0 ||
-		(!terminal(r.State) && r.State != "running" && r.State != "accepted") ||
-		(r.ErrorCode != "" && r.State != "failed" && r.State != "cancelled") ||
+		!r.State.Reportable() ||
+		(r.ErrorCode != "" && r.State != api.AttemptFailed && r.State != api.AttemptCancelled) ||
 		r.ErrorCode == "DISPATCH_REJECTED" || (r.DurationMS != nil && *r.DurationMS < 0) ||
-		r.ActualUsage.Validate() != nil || (r.RetryAt != nil && (r.State != "failed" || r.RetryAt.IsZero())) ||
+		r.ActualUsage.Validate() != nil || (r.RetryAt != nil && (r.State != api.AttemptFailed || r.RetryAt.IsZero())) ||
 		(r.ErrorCode == "RATE_LIMITED" && (r.ScopeID == "" || r.RetryAt == nil)) ||
 		(r.Result != nil && (!terminal(r.State) || !json.Valid(r.Result))) ||
 		r.CheckpointVersion < 0 || (r.Checkpoint == nil) != (r.CheckpointVersion == 0) ||
@@ -81,11 +81,11 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, reconcile
 
 	e := event{
 		task: d.TaskID, attempt: d.AttemptID, executor: v.Target.ExecutorID,
-		kind: "attempt_" + r.State, status: api.TaskRunning,
+		kind: "attempt_" + string(r.State), status: api.TaskRunning,
 		detail: map[string]any{"dispatch_id": r.DispatchID, "sequence": r.Sequence, "error_code": r.ErrorCode,
 			"actual_usage": r.ActualUsage, "duration_ms": r.DurationMS, "retry_at": r.RetryAt, "reconciled": reconciled},
 	}
-	if r.State == "accepted" {
+	if r.State == api.AttemptAccepted {
 		e.status = api.TaskLeased
 	}
 	if terminal(r.State) {
@@ -176,7 +176,7 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.Scheduler
         updated_at=clock_timestamp() WHERE id=$1 AND fairness_reserved_usage>=$2`, v.group, v.duration, charge)); err != nil {
 		return err
 	}
-	if r.State == "failed" && r.RetryAt != nil {
+	if r.State == api.AttemptFailed && r.RetryAt != nil {
 		var retry bool
 		if err := tx.QueryRowContext(ctx, `SELECT count(*)<$2 FROM scheduler.task_attempts
             WHERE task_id=$1 AND error_code IS DISTINCT FROM 'DISPATCH_REJECTED'`, e.task, c.policy.MaxAttempts).Scan(&retry); err != nil {
@@ -188,13 +188,13 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.Scheduler
 		}
 	}
 	e.status = api.TaskStatus(r.State)
-	e.kind = "task_" + r.State
+	e.kind = "task_" + string(r.State)
 	usage, err := totalUsage(ctx, tx, e.task)
 	if err != nil {
 		return err
 	}
 	e.result = api.TaskResult{ActualUsage: usage, Facts: r.Result, ErrorCode: r.ErrorCode}
-	if r.State == "succeeded" {
+	if r.State == api.AttemptSucceeded {
 		e.result.ActualDurationMS = r.DurationMS
 		t, err := (Store{DB: tx}).Task(ctx, e.task)
 		if err != nil {

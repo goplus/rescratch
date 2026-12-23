@@ -85,11 +85,15 @@ var loadMetrics = [4]string{"cpu_ratio", "memory_ratio", "rx_ratio", "tx_ratio"}
 
 func sampleLoad(ctx context.Context, tx *sql.Tx, h api.ExecutorSnapshot, alpha float64) error {
 	c, u := h.Capacity, h.Used
+	// 不完整的快照只用于观测，避免缺测稀释之前的负载。
+	if !c.Complete() || !u.Complete() {
+		return nil
+	}
 	ratios := [4]float64{
-		float64(u.CPUMillis) / float64(c.CPUMillis),
-		float64(u.MemoryBytes) / float64(c.MemoryBytes),
-		float64(u.RxBytesPerSec) / float64(c.RxBytesPerSec),
-		float64(u.TxBytesPerSec) / float64(c.TxBytesPerSec),
+		float64(*u.CPUMillis) / float64(*c.CPUMillis),
+		float64(*u.MemoryBytes) / float64(*c.MemoryBytes),
+		float64(*u.RxBytesPerSec) / float64(*c.RxBytesPerSec),
+		float64(*u.TxBytesPerSec) / float64(*c.TxBytesPerSec),
 	}
 	for i, ratio := range ratios {
 		if err := sample(ctx, tx, "executor", h.ExecutorID, loadMetrics[i], min(1, ratio), alpha); err != nil {

@@ -48,10 +48,16 @@ func TestExecutorGuards(t *testing.T) {
 		"foreign node":      func(e *ExecutorState) { e.LatestSnapshot.ExecutorID = "other" },
 		"busy":              func(e *ExecutorState) { e.LatestSnapshot.State = "busy" },
 		"over registered":   func(e *ExecutorState) { e.MaxConcurrency = 1; e.Occupied = 1 },
-		"over reported":     func(e *ExecutorState) { e.LatestSnapshot.Capacity.Slots = 1; e.Occupied = 2 },
-		"zero slots":        func(e *ExecutorState) { e.LatestSnapshot.Capacity.Slots = 0 },
-		"bad capacity":      func(e *ExecutorState) { e.LatestSnapshot.Capacity.CPUMillis = 0 },
-		"bad usage":         func(e *ExecutorState) { e.LatestSnapshot.Used.MemoryBytes = -1 },
+		"over reported":     func(e *ExecutorState) { e.LatestSnapshot.Capacity.Slots = new(int64(1)); e.Occupied = 2 },
+		"zero slots":        func(e *ExecutorState) { e.LatestSnapshot.Capacity.Slots = new(int64(0)) },
+		"missing CPU":       func(e *ExecutorState) { e.LatestSnapshot.Used.CPUMillis = nil },
+		"missing memory":    func(e *ExecutorState) { e.LatestSnapshot.Used.MemoryBytes = nil },
+		"missing RX":        func(e *ExecutorState) { e.LatestSnapshot.Used.RxBytesPerSec = nil },
+		"missing TX":        func(e *ExecutorState) { e.LatestSnapshot.Used.TxBytesPerSec = nil },
+		"missing slots":     func(e *ExecutorState) { e.LatestSnapshot.Used.Slots = nil },
+		"missing capacity":  func(e *ExecutorState) { e.LatestSnapshot.Capacity.CPUMillis = nil },
+		"bad capacity":      func(e *ExecutorState) { e.LatestSnapshot.Capacity.CPUMillis = new(int64(0)) },
+		"bad usage":         func(e *ExecutorState) { e.LatestSnapshot.Used.MemoryBytes = new(int64(-1)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := roundExample()
