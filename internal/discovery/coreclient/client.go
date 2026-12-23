@@ -13,7 +13,7 @@ import (
 
 type ResultClient interface {
 	ReadResult(context.Context, d.ResultRef, *d.Cursor, int) (d.ResultPage, error)
-	Defaults(context.Context, d.ExecutionMode) (d.UsageDefault, error)
+	Defaults(context.Context, d.TaskType, d.ExecutionMode) (d.UsageDefault, error)
 }
 
 // Client adapts Scheduler Core to Discovery. ResultClient is deliberately separate:
@@ -83,11 +83,11 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 	}
 	return c.Results.ReadResult(ctx, ref, cursor, limit)
 }
-func (c Client) Defaults(ctx context.Context, mode d.ExecutionMode) (d.UsageDefault, error) {
+func (c Client) Defaults(ctx context.Context, task d.TaskType, mode d.ExecutionMode) (d.UsageDefault, error) {
 	if c.Results == nil {
 		return d.UsageDefault{}, errors.New("missing discovery defaults client")
 	}
-	return c.Results.Defaults(ctx, mode)
+	return c.Results.Defaults(ctx, task, mode)
 }
 func usageOut(u d.Usage) schedulerapi.ResourceVector {
 	out := schedulerapi.ResourceVector{}

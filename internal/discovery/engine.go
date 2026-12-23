@@ -121,6 +121,7 @@ func (f Feedback) Validate(s TaskSpec) error {
 }
 
 type MetadataResult struct {
+	ModifiedAt     *time.Time      // 本次元数据的上游修改时间，未取得时为空
 	Snapshot       *Observation    // 已保存的指标快照，仅保存索引时为空
 	SharedAt       *time.Time      // 作品公开时间，缺测时为空
 	ProjectID      ProjectID       // 本条结果对应的作品 ID
@@ -136,10 +137,11 @@ type MetadataResult struct {
 }
 
 type ResultPage struct {
-	Version    FactsVersion     // 逐项结果格式版本
-	TaskID     TaskID           // 整页结果所属的 Core 任务 ID
-	Items      []MetadataResult // 本页的逐项元数据结果
-	NextCursor *Cursor          // 下一页读取位置，末页为空
+	Collection *CollectionResult // 归档、主评论或文件修复的单目标结果
+	Version    FactsVersion      // 逐项结果格式版本
+	TaskID     TaskID            // 整页结果所属的 Core 任务 ID
+	Items      []MetadataResult  // 本页的逐项元数据结果
+	NextCursor *Cursor           // 下一页读取位置，末页为空
 }
 
 type EventPage struct {
@@ -163,10 +165,12 @@ type ResultReader interface {
 }
 
 type UsageDefaults interface {
-	Defaults(context.Context, ExecutionMode) (UsageDefault, error)
+	Defaults(context.Context, TaskType, ExecutionMode) (UsageDefault, error)
 }
 
 type Repository interface {
+	ClaimCollection(context.Context, Group, time.Time, CollectionDefaults, UsageDefaults) (*Submission, error)
+	ApplyCollection(context.Context, InboxEvent, *CollectionResult, time.Time) error
 	RegisterRange(context.Context, IDRange) error
 	SelectCandidate(context.Context, int, time.Time) (*Candidate, error)
 	EstimateInput(context.Context, Candidate, time.Time) (ScanInput, error)
@@ -184,14 +188,15 @@ type Repository interface {
 }
 
 type Settings struct {
-	Refresh     Probability // 无可比记录时的元数据变化率
-	Rescan      Probability // 无确认记录时的恢复公开率
-	Enabled     bool        // 是否允许新领取和重提已确认未受理的原单
-	Bounds      IDRange     // 配置的作品 ID 闭区间
-	BatchSize   int         // 每批最多领取的作品数
-	ColdStart   Probability // 无确认样本时采用的首扫命中率
-	Track       []TaskType  // 成功采集后登记的跟踪类型
-	Concurrency Count       // 预计执行并发数，未知时为 0，不估算耗时
+	Collection  CollectionDefaults // 归档、评论和修复冷启动参数
+	Refresh     Probability        // 无可比记录时的元数据变化率
+	Rescan      Probability        // 无确认记录时的恢复公开率
+	Enabled     bool               // 是否允许新领取和重提已确认未受理的原单
+	Bounds      IDRange            // 配置的作品 ID 闭区间
+	BatchSize   int                // 每批最多领取的作品数
+	ColdStart   Probability        // 无确认样本时采用的首扫命中率
+	Track       []TaskType         // 成功采集后登记的跟踪类型
+	Concurrency Count              // 预计执行并发数，未知时为 0，不估算耗时
 }
 
 type Engine struct {
@@ -269,7 +274,7 @@ func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 	var failures error
 	progress := false
-	for _, group := range []Group{GroupDiscovery, GroupRefresh, GroupRescan} {
+	for _, group := range []Group{GroupDiscovery, GroupRefresh, GroupRescan, GroupArchive, GroupComments, GroupRepair} {
 		done, err := e.submitGroup(ctx, now, group)
 		if err != nil {
 			failures = errors.Join(failures, fmt.Errorf("%s: %w", group, err))
@@ -303,6 +308,21 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 	if !e.Settings.Enabled {
 		return false, nil
 	}
+	task, _ := group.TaskType()
+	if task != TaskMetadata {
+		track := task
+		if task == TaskRepair {
+			track = TaskArchive
+		}
+		if !slices.Contains(e.Settings.Track, track) {
+			return false, nil
+		}
+		sub, err := e.Store.ClaimCollection(ctx, group, now, e.Settings.Collection, e.Defaults)
+		if err != nil || sub == nil {
+			return false, err
+		}
+		return e.send(ctx, *sub, now)
+	}
 	var candidate *Candidate
 	if group == GroupDiscovery {
 		candidate, err = e.Store.SelectCandidate(ctx, e.Settings.BatchSize, now)
@@ -327,7 +347,7 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 	estimate, err := EstimateScan(input, UsageDefault{})
 	var missing *MissingUsageError
 	if errors.As(err, &missing) {
-		defaults, defaultErr := e.Defaults.Defaults(ctx, candidate.Mode())
+		defaults, defaultErr := e.Defaults.Defaults(ctx, TaskMetadata, candidate.Mode())
 		if defaultErr != nil {
 			return false, defaultErr
 		}
@@ -366,6 +386,9 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 	if err != nil {
 		return false, err
 	}
+	return e.send(ctx, sub, now)
+}
+func (e Engine) send(ctx context.Context, sub Submission, now time.Time) (bool, error) {
 	f, err := e.Core.SubmitTask(ctx, sub.Spec)
 	if err != nil {
 		return true, err
@@ -426,7 +449,18 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 	}
 	payload, ok := sub.Spec.Payload.(MetadataPayload)
 	if !ok {
-		return false, fmt.Errorf("unsupported discovery result task")
+		var result *CollectionResult
+		if event.ResultRef != nil {
+			page, err := e.Results.ReadResult(ctx, *event.ResultRef, nil, 1)
+			if err != nil {
+				return false, err
+			}
+			if page.TaskID != event.TaskID || page.Version != 1 || page.Collection == nil || len(page.Items) > 0 || page.NextCursor != nil {
+				return false, ErrConflict
+			}
+			result = page.Collection
+		}
+		return true, e.Store.ApplyCollection(ctx, event, result, now)
 	}
 	ids := payload.ProjectIDs
 	if payload.Range != nil {

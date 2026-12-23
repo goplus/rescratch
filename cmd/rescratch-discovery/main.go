@@ -73,7 +73,21 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	repo := &store.Store{DB: db}
 	client := coreclient.Client{Site: site, Results: defaults}
+	cold := cfg.Discovery.ColdStart
 	settings := d.Settings{
+		Collection: d.CollectionDefaults{
+			Archive:         cold.Archive,
+			InitialMean:     cold.Comments.InitialMean,
+			IncrementalMean: cold.Comments.IncrementalMean,
+			SaveRate:        cold.Comments.SaveRate,
+			Repair: map[d.RepairReason]float64{
+				d.RepairMissing:     cold.Repair.Missing,
+				d.RepairLost:        cold.Repair.Lost,
+				d.RepairBadHash:     cold.Repair.BadHash,
+				d.RepairTimeout:     cold.Repair.Timeout,
+				d.RepairServerError: cold.Repair.ServerError,
+			},
+		},
 		Enabled: *cfg.Discovery.Enabled,
 		Refresh: d.Probability(cfg.Discovery.ColdStart.Refresh), Rescan: d.Probability(cfg.Discovery.ColdStart.Rescan),
 		Bounds:    d.IDRange{Low: d.ProjectID(cfg.Discovery.StartID), High: d.ProjectID(cfg.Discovery.EndID)},
@@ -129,8 +143,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 
 func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Defaults, error) {
 	policy := scheduler.Policy{Capacities: map[string]scheduler.Estimate{}, Types: map[string]scheduler.TypePolicy{}, HeartbeatTTL: time.Minute, MaxAttempts: 3}
-	defaults := coreclient.Defaults{Values: map[d.ExecutionMode]d.UsageDefault{}}
+	defaults := coreclient.Defaults{Values: map[d.TaskType]d.UsageDefault{}}
 	for kind, t := range c.TaskTypes {
+		defaults.Values[d.TaskType(kind)] = d.UsageDefault{Version: "scheduler-config.v1", TaskType: d.TaskType(kind), BaseObjects: 1, Usage: discoveryUsage(t.DefaultUsage)}
 		usage := schedulerapiUsage(t.DefaultUsage)
 		duration := int64(1)
 		if t.DefaultDurationMS != nil {
@@ -138,13 +153,6 @@ func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Default
 		}
 		policy.Types[kind] = scheduler.TypePolicy{Defaults: scheduler.Estimate{DurationMS: duration, Usage: usage}, ResourcePoolIDs: append([]string(nil), t.ResourcePoolIDs...), AllowZeroCost: t.AllowZeroCost}
 	}
-	metadata, ok := c.TaskTypes[string(d.TaskMetadata)]
-	if !ok {
-		return policy, defaults, fmt.Errorf("missing discovery task type %s", d.TaskMetadata)
-	}
-	baseline := d.UsageDefault{Version: "scheduler-config.v1", TaskType: d.TaskMetadata, BaseObjects: 1, Usage: discoveryUsage(metadata.DefaultUsage)}
-	defaults.Values[d.ExecutionFetch] = baseline
-	defaults.Values[d.ExecutionSave] = baseline
 	for _, g := range c.SchedulingGroups {
 		kind := groupTaskType(g.ID)
 		t, ok := c.TaskTypes[kind]

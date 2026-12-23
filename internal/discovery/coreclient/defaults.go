@@ -10,11 +10,11 @@ import (
 // Defaults supplies Scheduler estimates to Discovery until the real result adapter is attached.
 // ReadResult intentionally fails: Core stores only an opaque result_ref.
 type Defaults struct {
-	Values map[discovery.ExecutionMode]discovery.UsageDefault
+	Values map[discovery.TaskType]discovery.UsageDefault
 }
 
-func (d Defaults) Defaults(_ context.Context, mode discovery.ExecutionMode) (discovery.UsageDefault, error) {
-	v, ok := d.Values[mode]
+func (d Defaults) Defaults(_ context.Context, task discovery.TaskType, mode discovery.ExecutionMode) (discovery.UsageDefault, error) {
+	v, ok := d.Values[task]
 	if !ok {
 		return discovery.UsageDefault{}, errors.New("missing discovery usage defaults")
 	}

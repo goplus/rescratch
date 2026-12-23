@@ -43,7 +43,7 @@ func TestClaimRejectsMismatchedPersistedInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaults, _ := core.Defaults(t.Context(), d.ExecutionFetch)
+	defaults, _ := core.Defaults(t.Context(), d.TaskMetadata, d.ExecutionFetch)
 	estimate, err := d.EstimateScan(d.ScanInput{
 		Objects:   10,
 		AsOf:      clock,

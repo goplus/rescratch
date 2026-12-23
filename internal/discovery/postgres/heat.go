@@ -164,7 +164,7 @@ func (s *Store) planHeat(ctx context.Context, items []d.MetadataResult, tracking
 }
 
 // writeTargets 仅给实际更新的目标写入分级，延迟回执不能覆盖新快照。
-func (p heatPlan) writeTargets(ctx context.Context, tx *sql.Tx, items []d.MetadataResult, track []d.TaskType, existingOnly, refresh bool) (map[d.ProjectID]bool, error) {
+func (p heatPlan) writeTargets(ctx context.Context, tx *sql.Tx, items []d.MetadataResult, track []d.TaskType, now time.Time, existingOnly, refresh bool) (map[d.ProjectID]bool, error) {
 	type target struct {
 		ID                d.ProjectID
 		Status            d.TargetStatus
@@ -259,27 +259,42 @@ func (p heatPlan) writeTargets(ctx context.Context, tx *sql.Tx, items []d.Metada
 			return nil, d.ErrStaleCandidate
 		}
 	}
-	for _, task := range track {
-		var key d.ItemKey
-		switch task {
-		case d.TaskArchive:
-			key = d.ArchiveCheckItem
-		case d.TaskComments:
-			key = d.RootCommentsItem
-		default:
-			continue
+	type observation struct {
+		ID           d.ProjectID
+		Ref          *d.ObservationRef
+		At, Modified *time.Time
+	}
+	var observed []observation
+	for _, item := range items {
+		if (item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged) && (!refresh || written[item.ProjectID]) {
+			observed = append(observed, observation{item.ProjectID, item.ObservationRef, item.ObservedAt, item.ModifiedAt})
 		}
-		var ids []int64
-		for _, item := range items {
-			if (item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged) && (!refresh || written[item.ProjectID]) {
-				ids = append(ids, int64(item.ProjectID))
-			}
+	}
+	if len(observed) == 0 {
+		return written, nil
+	}
+	data, err := json.Marshal(observed)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Contains(track, d.TaskArchive) {
+		_, err = tx.ExecContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,status,last_observed_at,checkpoint,next_check_at,observed_modified_at)
+ SELECT "ID",$2,'check','active',"At",jsonb_build_object('Observation',"Ref"),$3,"Modified"
+ FROM jsonb_to_recordset($1) AS x("ID" bigint,"Ref" text,"At" timestamptz,"Modified" timestamptz)
+ ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET
+ observed_modified_at=excluded.observed_modified_at,last_observed_at=excluded.last_observed_at,checkpoint=excluded.checkpoint,status='active',next_check_at=excluded.next_check_at,retry_round=0,recovery_ref=NULL
+ WHERE t.last_observed_at IS NULL OR (t.last_observed_at,t.checkpoint->>'Observation') < (excluded.last_observed_at,excluded.checkpoint->>'Observation')`, string(data), d.TaskArchive, now)
+		if err != nil {
+			return nil, err
 		}
-		if len(ids) > 0 {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status)
- SELECT id,$2,$3,'active' FROM unnest($1::bigint[]) id ON CONFLICT DO NOTHING`, pq.Array(ids), task, key); err != nil {
-				return nil, err
-			}
+	}
+	if slices.Contains(track, d.TaskComments) {
+		_, err = tx.ExecContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,status,next_check_at)
+ SELECT "ID",$2,'roots','active',$3 FROM jsonb_to_recordset($1) AS x("ID" bigint)
+ ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET next_check_at=excluded.next_check_at
+ WHERE t.generation=0 AND t.next_check_at IS NULL AND t.status='active'`, string(data), d.TaskComments, now)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return written, nil

@@ -229,21 +229,11 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	}
 	sets := map[pendingKey][]d.ProjectID{}
 	retry := in.RetryRound
-	var next *time.Time
-	if retry < 3 {
-		retry++
-		ceiling := time.Duration(60*(1<<(retry-1))) * time.Second
-		wait := time.Duration(rand.Int64N(int64(ceiling) + 1))
-		if s.RetryDelay != nil {
-			wait = s.RetryDelay(retry)
-		}
-		if wait < 0 || wait > ceiling {
-			return fmt.Errorf("invalid retry delay")
-		}
-		at := event.Facts.OccurredAt.Add(wait)
-		next = &at
+	retry, next, err := s.retryTime(retry, event.Facts.OccurredAt)
+	if err != nil {
+		return err
 	}
-	written, err := plan.writeTargets(ctx, tx, items, track, p.Range == nil, sub.Target != nil)
+	written, err := plan.writeTargets(ctx, tx, items, track, now, p.Range == nil, sub.Target != nil)
 	if err != nil {
 		return err
 	}
@@ -568,4 +558,22 @@ UNION ALL SELECT 'tasks',0,count(*),'0',1 FROM samples`, in.AsOf, in.AsOf.Add(-3
 		h.Upload.Rate = total.Quo(total, big.NewRat(int64(h.Upload.Count), 1))
 	}
 	return h, rows.Err()
+}
+
+func (s *Store) retryTime(retry d.RetryRound, atTime time.Time) (d.RetryRound, *time.Time, error) {
+	var next *time.Time
+	if retry < 3 {
+		retry++
+		ceiling := time.Duration(60*(1<<(retry-1))) * time.Second
+		wait := time.Duration(rand.Int64N(int64(ceiling) + 1))
+		if s.RetryDelay != nil {
+			wait = s.RetryDelay(retry)
+		}
+		if wait < 0 || wait > ceiling {
+			return retry, nil, fmt.Errorf("invalid retry delay")
+		}
+		at := atTime.Add(wait)
+		next = &at
+	}
+	return retry, next, nil
 }

@@ -55,7 +55,7 @@ func TestDiscoverySchedulerExample(t *testing.T) {
 	if got, want := p.Types[kind].ResourcePoolIDs, c.TaskTypes[kind].ResourcePoolIDs; !slices.Equal(got, want) {
 		t.Errorf("pool bindings %v, want %v", got, want)
 	}
-	est, err := d.EstimateScan(d.ScanInput{Objects: 1000, AsOf: time.Now(), Mode: d.ExecutionFetch, ColdStart: .2}, v.Values[d.ExecutionFetch])
+	est, err := d.EstimateScan(d.ScanInput{Objects: 1000, AsOf: time.Now(), Mode: d.ExecutionFetch, ColdStart: .2}, v.Values[d.TaskMetadata])
 	if err != nil || est.Usage.UploadBytes == nil || *est.Usage.UploadBytes != 3277000 {
 		t.Errorf("cold start upload %v: %v", est.Usage.UploadBytes, err)
 	}
@@ -66,7 +66,10 @@ func TestDiscoverySchedulerExample(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, mode := range []d.ExecutionMode{d.ExecutionFetch, d.ExecutionSave} {
-			x := defaults.Values[mode]
+			x, err := defaults.Defaults(t.Context(), d.TaskMetadata, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if x.TaskType != d.TaskMetadata || x.Usage.WorkerMS == nil || *x.Usage.WorkerMS != 240 {
 				t.Fatalf("%s defaults from %s", mode, x.TaskType)
 			}
