@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +15,25 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 )
 
-var ErrInputConflict = errors.New("work key already registered with different input")
+var (
+	ErrInputConflict   = errors.New("work key already registered with different input")
+	ErrInvalidTaskTime = errors.New("invalid task time")
+	ErrNegativeValue   = errors.New("negative expected value")
+	ErrUnknownTaskType = errors.New("unknown task type")
+	ErrUnknownGroup    = errors.New("unknown scheduling group")
+)
+
+func validateTimes(s api.TaskSpec) error {
+	switch {
+	case s.EligibleAt.IsZero():
+		return fmt.Errorf("%w: eligible_at", ErrInvalidTaskTime)
+	case s.DueAt != nil && s.DueAt.IsZero():
+		return fmt.Errorf("%w: due_at", ErrInvalidTaskTime)
+	case s.ExpiresAt != nil && (s.ExpiresAt.IsZero() || !s.ExpiresAt.After(s.EligibleAt)):
+		return fmt.Errorf("%w: expires_at", ErrInvalidTaskTime)
+	}
+	return nil
+}
 
 // PrepareTask 在校验和计算摘要前将时间统一到 PostgreSQL 可往返的 UTC 微秒精度。
 // 保留首次提交的估值提示，重投时只比较不可变输入。
@@ -43,14 +62,17 @@ func inputDigest(s api.TaskSpec) (string, error) {
 	if s.DedupeKey != nil && strings.TrimSpace(*s.DedupeKey) == "" {
 		return "", errors.New("empty dedupe key")
 	}
-	if s.ExpectedValue < 0 || (s.EstimatedDurationMS != nil && *s.EstimatedDurationMS <= 0) {
+	if s.ExpectedValue < 0 {
+		return "", ErrNegativeValue
+	}
+	if s.EstimatedDurationMS != nil && *s.EstimatedDurationMS <= 0 {
 		return "", errors.New("invalid task estimate")
 	}
 	if err := s.EstimatedUsage.Validate(); err != nil {
 		return "", err
 	}
-	if s.EligibleAt.IsZero() || (s.ExpiresAt != nil && !s.ExpiresAt.After(s.EligibleAt)) {
-		return "", errors.New("invalid task eligibility window")
+	if err := validateTimes(s); err != nil {
+		return "", err
 	}
 	if !utf8.Valid(s.Payload) || !json.Valid(s.Payload) || !validEscapes(s.Payload) {
 		return "", errors.New("invalid task payload")

@@ -170,8 +170,13 @@ func checkIndexes(t *testing.T, q *Queue) {
 		}
 	}
 	for _, e := range q.entries {
-		g := q.groups[e.group]
-		for _, h := range []*taskHeap{&g.due, &g.waiting, &g.benefit, &q.expiry, &q.future} {
+		indexes := []*taskHeap{&q.expiry, &q.future}
+		if g := q.groups[e.queueKey]; g != nil {
+			indexes = append(indexes, &g.due, &g.waiting, &g.benefit)
+		} else if e.pos[byReady] >= 0 || e.pos[byLatest] >= 0 || e.pos[byBenefit] >= 0 {
+			t.Fatal("missing group indexes", e.id, e.pos)
+		}
+		for _, h := range indexes {
 			i := e.pos[h.order]
 			if i >= 0 && (i >= h.Len() || h.items[i] != e) {
 				t.Fatal(e.id, h.order, i)

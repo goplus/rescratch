@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"math/big"
+	"math/bits"
 	"slices"
 	"time"
 
@@ -98,10 +98,30 @@ func effective(spec api.TaskSpec, defaults Estimate, f Forecast) (Estimate, erro
 	return e, nil
 }
 
-// density 仅在入队或重估时计算。用有理数比较，避免大整数被舍入为平局。
+// density 保存 value × capacity / usage。分子最多 126 位，比较时交叉乘积最多 189 位。
 type density struct {
-	free  bool    // 已知成本为零且有正收益
-	value big.Rat // 有限的单位收益
+	free    bool   // 成本为零且有正收益
+	hi, lo  uint64 // 分子的高、低 64 位
+	divisor uint64 // 主导资源的预估用量
+}
+
+// product 返回从高到低的三个字，避免堆比较时分配大整数或损失精度。
+func (d density) product(n uint64) [3]uint64 {
+	mid, lo := bits.Mul64(d.lo, n)
+	hi, extra := bits.Mul64(d.hi, n)
+	mid, carry := bits.Add64(mid, extra, 0)
+	return [3]uint64{hi + carry, mid, lo}
+}
+
+func (d density) compare(other density) int {
+	if d.free != other.free {
+		if d.free {
+			return 1
+		}
+		return -1
+	}
+	a, b := d.product(other.divisor), other.product(d.divisor)
+	return slices.Compare(a[:], b[:])
 }
 
 func score(value int64, cost, capacity Estimate, allowZero bool) (density, []string, error) {
@@ -109,33 +129,61 @@ func score(value int64, cost, capacity Estimate, allowZero bool) (density, []str
 	if cost.DurationMS == 0 {
 		missing = append(missing, "estimated_duration_ms")
 	}
-	var peak, share big.Rat
+	// 直接比较两个用量占比，最大乘积为两个非负 int64 的乘积。
+	usage, limit := uint64(0), uint64(1)
 	if capacity.DurationMS > 0 {
-		peak.SetFrac64(cost.DurationMS, capacity.DurationMS)
+		usage, limit = uint64(cost.DurationMS), uint64(capacity.DurationMS)
 	}
-	for key, limit := range capacity.Usage {
+	for key, cap := range capacity.Usage {
 		n, ok := cost.Usage[key]
 		if !ok {
 			missing = append(missing, key)
 			continue
 		}
-		share.SetFrac64(n, limit)
-		if share.Cmp(&peak) > 0 {
-			peak.Set(&share)
+		ah, al := bits.Mul64(uint64(n), limit)
+		bh, bl := bits.Mul64(usage, uint64(cap))
+		if ah > bh || ah == bh && al > bl {
+			usage, limit = uint64(n), uint64(cap)
 		}
 	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
 		return density{}, missing, nil
 	}
-	if peak.Sign() == 0 {
+	if usage == 0 {
 		if !allowZero {
 			return density{}, nil, errors.New("zero scoring cost not allowed for task type")
 		}
-		return density{free: value > 0}, nil, nil
+		return density{free: value > 0, divisor: 1}, nil, nil
 	}
-	var d density
-	d.value.SetInt64(value)
-	d.value.Quo(&d.value, &peak)
-	return d, nil, nil
+	hi, lo := bits.Mul64(uint64(value), limit)
+	return density{hi: hi, lo: lo, divisor: usage}, nil, nil
+}
+
+// ValidateSpec 在受理前排除会破坏整个队列的非法估计。未知成本可以等待补齐。
+func (p Policy) ValidateSpec(s api.TaskSpec) error {
+	_, _, _, err := p.evaluate(s, Forecast{})
+	return err
+}
+
+func (p Policy) evaluate(s api.TaskSpec, f Forecast) (Estimate, density, []string, error) {
+	profile, ok := p.Types[s.TaskType]
+	capacity, configured := p.Capacities[s.Group]
+	switch {
+	case !ok:
+		return Estimate{}, density{}, nil, fmt.Errorf("%w: %q", ErrUnknownTaskType, s.TaskType)
+	case !configured:
+		return Estimate{}, density{}, nil, fmt.Errorf("%w: %q", ErrUnknownGroup, s.Group)
+	case s.ExpectedValue < 0:
+		return Estimate{}, density{}, nil, ErrNegativeValue
+	}
+	if err := validateTimes(s); err != nil {
+		return Estimate{}, density{}, nil, err
+	}
+	cost, err := effective(s, profile.Defaults, f)
+	if err != nil {
+		return Estimate{}, density{}, nil, err
+	}
+	rank, missing, err := score(s.ExpectedValue, cost, capacity, profile.AllowZeroCost)
+	return cost, rank, missing, err
 }
