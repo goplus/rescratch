@@ -80,10 +80,12 @@ func schedulerInteger(path []string) bool {
 	return false
 }
 
+type schedulerDocument struct {
+	Scheduler SchedulerConfig `yaml:"scheduler"` // 调度配置根节点
+}
+
 func LoadScheduler(path string) (SchedulerConfig, error) {
-	var doc struct {
-		Scheduler SchedulerConfig `yaml:"scheduler"`
-	}
+	var doc schedulerDocument
 	doc.Scheduler = SchedulerConfig{
 		FairnessWindow:       24 * time.Hour,
 		EmergencyRatio:       0.05,

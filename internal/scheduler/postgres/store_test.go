@@ -151,8 +151,8 @@ func TestTaskConcurrentReplay(t *testing.T) {
 		t.Fatal(ref, err)
 	}
 	got, err := s.Task(ctx, ref.TaskID)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || got.ID != ref.TaskID {
+		t.Fatal(got.ID, err)
 	}
 	restored, err := scheduler.PrepareTask(got.Spec)
 	if err != nil || got.InputDigest != restored.InputDigest || got.Status != api.TaskQueued || got.Spec.ExpectedValue != 10 ||
@@ -212,8 +212,8 @@ func TestExecutorPersistence(t *testing.T) {
 		SessionID:      *e.SessionID,
 		Sequence:       42,
 		State:          "ready",
-		Capacity:       api.ExecutorResources{Slots: 4},
-		Used:           api.ExecutorResources{Slots: 2},
+		Capacity:       api.ExecutorResources{Slots: new(int64(4))},
+		Used:           api.ExecutorResources{Slots: new(int64(2))},
 		SampledAt:      now,
 		SampleWindowMS: 1000,
 	}
