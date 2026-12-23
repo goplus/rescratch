@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -51,13 +52,16 @@ func inputDigest(s api.TaskSpec) (string, error) {
 	if s.EligibleAt.IsZero() || (s.ExpiresAt != nil && !s.ExpiresAt.After(s.EligibleAt)) {
 		return "", errors.New("invalid task eligibility window")
 	}
-	if !utf8.Valid(s.Payload) || !json.Valid(s.Payload) {
+	if !utf8.Valid(s.Payload) || !json.Valid(s.Payload) || !validEscapes(s.Payload) {
 		return "", errors.New("invalid task payload")
 	}
 	dec := json.NewDecoder(bytes.NewReader(s.Payload))
 	dec.UseNumber()
-	var payload any
-	if err := dec.Decode(&payload); err != nil || payload == nil {
+	payload, err := readValue(dec)
+	if err != nil {
+		return "", err
+	}
+	if payload == nil {
 		return "", errors.New("invalid task payload")
 	}
 	data, err := json.Marshal(struct {
@@ -90,4 +94,75 @@ func utcMicros(t *time.Time) *time.Time {
 	}
 	u := t.UTC().Truncate(time.Microsecond)
 	return &u
+}
+
+// validEscapes 在 json.Valid 之后检查转义。Go 会将孤立的代理项替换为 U+FFFD，
+// 会使不同输入得到相同的摘要。跳过转义的反斜线，允许字面文本 "\\u0000"。
+func validEscapes(raw []byte) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		i++
+		if raw[i] != 'u' {
+			continue
+		}
+		v, _ := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
+		i += 4
+		switch {
+		case v == 0 || v >= 0xdc00 && v <= 0xdfff:
+			return false
+		case v >= 0xd800 && v <= 0xdbff:
+			if !bytes.HasPrefix(raw[i+1:], []byte(`\u`)) {
+				return false
+			}
+			low, _ := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
+			if low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			i += 6
+		}
+	}
+	return true
+}
+
+// 逐层读取已经通过语法检查的 JSON。对象按解码后的键名检查重复键。
+func readValue(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch tok {
+	case json.Delim('{'):
+		obj := make(map[string]any)
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			name := key.(string)
+			if _, ok := obj[name]; ok {
+				return nil, errors.New("duplicate task payload key")
+			}
+			obj[name], err = readValue(dec)
+			if err != nil {
+				return nil, err
+			}
+		}
+		_, err = dec.Token()
+		return obj, err
+	case json.Delim('['):
+		items := make([]any, 0)
+		for dec.More() {
+			v, err := readValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, v)
+		}
+		_, err = dec.Token()
+		return items, err
+	default:
+		return tok, nil
+	}
 }

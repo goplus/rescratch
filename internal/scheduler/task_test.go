@@ -78,3 +78,24 @@ func TestInvalidTask(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskPayloadCompatibility(t *testing.T) {
+	s := exampleSpec()
+	for _, raw := range []string{
+		`{"x":1,"x":2}`, `[{"x":1,"\u0078":2}]`, `{"x":"\u0000"}`,
+		`{"\u0000":1}`, `"\ud83d"`, `"\ude00"`, `"\ud83d\u0041"`,
+	} {
+		s.Payload = json.RawMessage(raw)
+		if _, err := PrepareTask(s); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"x":[{"x":1},{"x":2},null]}`, `"\\u0000"`, `"\ud83d\ude00"`, `"\ufffd"`,
+	} {
+		s.Payload = json.RawMessage(raw)
+		if _, err := PrepareTask(s); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/goplus/rescratch/internal/scheduler"
 	"github.com/lib/pq"
@@ -12,7 +13,11 @@ import (
 func (s Store) InsertExecutor(ctx context.Context, e scheduler.Executor) error {
 	var snapshot any
 	if e.LatestSnapshot != nil {
-		raw, err := json.Marshal(e.LatestSnapshot)
+		h := e.LatestSnapshot
+		if !h.State.Valid() || !h.Capacity.Valid(true) || !h.Used.Valid(false) {
+			return errors.New("invalid executor snapshot")
+		}
+		raw, err := json.Marshal(h)
 		if err != nil {
 			return err
 		}

@@ -52,7 +52,7 @@ type Selection struct {
 }
 
 func (g GroupState) available() bool {
-	return g.Enabled && g.Weight > 0 && g.BillingResource == "slot_ms" && g.Occupied >= 0 && g.Occupied < g.MaxConcurrency &&
+	return g.Enabled && g.Weight > 0 && g.BillingResource == "slot_ms" && g.Occupied >= 0 && g.Occupied < int(g.MaxConcurrency) &&
 		g.FairnessReservedUsage >= 0 && g.FairnessSettledUsage >= 0 && g.AgingAfterMS >= 0 && g.AgingAfterMS <= maxMillis
 }
 
