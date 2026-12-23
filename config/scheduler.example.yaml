@@ -20,6 +20,9 @@ scheduler:
     - id: scratch-refresh # 元数据复访组
       weight: 2 # 与首扫组在同一窗口内比较
       max_concurrency: 4 # 在途上限，独立于队列容量
+    - id: scratch-rescan # 不可访问作品复扫组
+      weight: 1
+      max_concurrency: 2
   resource_pools:
     - id: scratch-rps # 所有节点共享的请求速率限制
       resource: http_rps # 请求速率
