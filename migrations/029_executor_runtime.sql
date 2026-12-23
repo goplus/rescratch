@@ -37,7 +37,7 @@ ALTER TABLE sync.collection_runs
 -- Keep the legacy Sync invariant while rescratch-sync remains a supported
 -- compatibility entrypoint. Remove this index only in the migration that
 -- retires the old single-round submission path.
-CREATE UNIQUE INDEX IF NOT EXISTS sync.collection_runs_one_running_idx
+CREATE UNIQUE INDEX IF NOT EXISTS collection_runs_one_running_idx
     ON sync.collection_runs ((true)) WHERE status = 'running';
 
 CREATE UNIQUE INDEX IF NOT EXISTS collection_runs_dispatch_id_idx
