@@ -35,19 +35,19 @@ const (
 
 // Run is the immutable dispatch identity plus the latest durable report.
 type Run struct {
-	DispatchID        string
-	TaskID            string
-	AttemptID         string
-	TaskType          api.TaskType
-	LeaseID           string
-	State             RunState
-	Sequence          int64
-	Checkpoint        json.RawMessage
-	CheckpointVersion int64
-	Result            Result
-	Error             string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	DispatchID        string          `json:"dispatch_id"`
+	TaskID            string          `json:"task_id"`
+	AttemptID         string          `json:"attempt_id"`
+	TaskType          api.TaskType    `json:"task_type"`
+	LeaseID           string          `json:"lease_id"`
+	State             RunState        `json:"state"`
+	Sequence          int64           `json:"sequence"`
+	Checkpoint        json.RawMessage `json:"checkpoint,omitempty"`
+	CheckpointVersion int64           `json:"checkpoint_version"`
+	Result            Result          `json:"result,omitempty"`
+	Error             string          `json:"error,omitempty"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
 // Result contains execution facts. It deliberately has no business value. A
@@ -74,6 +74,7 @@ type Store interface {
 	Begin(context.Context, api.Dispatch, time.Time) (Run, bool, error)
 	Update(context.Context, Run) error
 	Get(context.Context, string) (Run, bool, error)
+	FindResult(context.Context, string) (Run, bool, error)
 }
 
 // MemoryStore is useful for tests and for the first in-process runtime. Its
@@ -128,6 +129,17 @@ func (s *MemoryStore) Get(_ context.Context, dispatchID string) (Run, bool, erro
 	defer s.mu.Unlock()
 	run, ok := s.runs[dispatchID]
 	return run, ok, nil
+}
+
+func (s *MemoryStore) FindResult(_ context.Context, resultRef string) (Run, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, run := range s.runs {
+		if run.Result.ResultRef == resultRef {
+			return run, true, nil
+		}
+	}
+	return Run{}, false, nil
 }
 
 // Runtime applies the common execution lifecycle around registered handlers.
