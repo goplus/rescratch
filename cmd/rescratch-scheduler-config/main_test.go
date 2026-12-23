@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
@@ -74,6 +76,32 @@ func TestPublishCoreConfiguration(t *testing.T) {
 	}
 	if _, err = db.Exec("UPDATE scheduler.scheduling_groups SET task_type='scratch.comments.page.v1' WHERE id='scratch-comments'"); err != nil {
 		t.Fatal(err)
+	}
+	role := fmt.Sprintf("rescratch_discovery_%d", time.Now().UnixNano())
+	password := "discovery-test-password"
+	if _, err = db.Exec(fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", role, password)); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DROP ROLE " + role)
+	grants, err := os.ReadFile("../../config/discovery-grants.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(strings.ReplaceAll(string(grants), "rescratch_discovery", role)); err != nil {
+		t.Fatal(err)
+	}
+	restrictedURL := *u
+	restrictedURL.User = url.UserPassword(role, password)
+	restricted, err := sql.Open("postgres", restrictedURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restricted.Close()
+	if err = restricted.PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = schedulerpg.OpenSite(ctx, restricted, "scratch", "scratch-discovery"); err != nil {
+		t.Fatalf("restricted Discovery role cannot start: %v", err)
 	}
 	site, err := schedulerpg.OpenSite(ctx, db, "scratch", "scratch-discovery")
 	if err != nil {

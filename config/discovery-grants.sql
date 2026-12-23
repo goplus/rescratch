@@ -13,7 +13,7 @@ REVOKE UPDATE (scope_id) ON scheduler.scheduler_state FROM rescratch_discovery;
 REVOKE SELECT ON scheduler.scheduler_state, scheduler.resource_pools FROM rescratch_discovery;
 REVOKE SELECT ON scheduler.scheduling_groups FROM rescratch_discovery;
 REVOKE UPDATE (queue_capacity) ON scheduler.scheduling_groups FROM rescratch_discovery;
-GRANT SELECT (id, task_type, queue_capacity) ON scheduler.scheduling_groups TO rescratch_discovery;
+GRANT SELECT (id, task_type, queue_capacity, enabled) ON scheduler.scheduling_groups TO rescratch_discovery;
 GRANT SELECT (id, revision, default_usage, default_duration_ms, allow_zero_cost)
     ON scheduler.task_types TO rescratch_discovery;
 GRANT SELECT, INSERT ON scheduler.tasks, scheduler.events TO rescratch_discovery;
