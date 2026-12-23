@@ -39,18 +39,18 @@ func sampleNode(id string, occupied int, cpu, mem, rx, tx int64) ExecutorState {
 				Sequence:   1,
 				State:      "ready",
 				Capacity: api.ExecutorResources{
-					CPUMillis:     100,
-					MemoryBytes:   100,
-					RxBytesPerSec: 100,
-					TxBytesPerSec: 100,
-					Slots:         10,
+					CPUMillis:     new(int64(100)),
+					MemoryBytes:   new(int64(100)),
+					RxBytesPerSec: new(int64(100)),
+					TxBytesPerSec: new(int64(100)),
+					Slots:         new(int64(10)),
 				},
 				Used: api.ExecutorResources{
-					CPUMillis:     cpu,
-					MemoryBytes:   mem,
-					RxBytesPerSec: rx,
-					TxBytesPerSec: tx,
-					Slots:         int64(occupied),
+					CPUMillis:     new(cpu),
+					MemoryBytes:   new(mem),
+					RxBytesPerSec: new(rx),
+					TxBytesPerSec: new(tx),
+					Slots:         new(int64(occupied)),
 				},
 				SampledAt:      epoch,
 				SampleWindowMS: 1000,
@@ -148,7 +148,7 @@ func TestFairProgressAndReadiness(t *testing.T) {
 	delete(r.Unsettled, "x")
 	for _, change := range []func(*GroupState){
 		func(g *GroupState) { g.Enabled = false },
-		func(g *GroupState) { g.Occupied = g.MaxConcurrency },
+		func(g *GroupState) { g.Occupied = int(g.MaxConcurrency) },
 		func(g *GroupState) { g.Weight = 0 },
 		func(g *GroupState) { g.BillingResource = "worker_ms" },
 	} {
@@ -425,9 +425,9 @@ func TestLimitsAndInvalidInputs(t *testing.T) {
 	v := queued("job", "a", 1)
 	q := queueFor(t, p, v)
 	r := roundExample()
-	r.Executors[0].LatestSnapshot.Used.CPUMillis = 91
+	r.Executors[0].LatestSnapshot.Used.CPUMillis = new(int64(91))
 	choose(t, q, r, "")
-	r.Executors[0].LatestSnapshot.Used.CPUMillis = 90
+	r.Executors[0].LatestSnapshot.Used.CPUMillis = new(int64(90))
 	choose(t, q, r, "job")
 	r.Executors = nil
 	choose(t, q, r, "")
