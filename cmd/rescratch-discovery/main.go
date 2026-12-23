@@ -51,16 +51,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	policy, defaults, err := buildPolicy(schedulerCfg)
+	if err != nil {
+		return err
+	}
 	db, err := postgres.Open(cfg.Database, false)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	if err = schedulerpg.Bootstrap(ctx, db, schedulerCfg); err != nil {
-		return err
-	}
-	policy, defaults, err := buildPolicy(schedulerCfg)
-	if err != nil {
 		return err
 	}
 	core, err := schedulerpg.NewCore(db, policy)
@@ -71,10 +71,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	repo := store.Store{DB: db}
+	repo := &store.Store{DB: db}
 	client := coreclient.Client{Site: site, Results: defaults}
 	settings := d.Settings{
-		Enabled:   *cfg.Discovery.Enabled,
+		Enabled: *cfg.Discovery.Enabled,
+		Refresh: d.Probability(cfg.Discovery.ColdStart.Refresh), Rescan: d.Probability(cfg.Discovery.ColdStart.Rescan),
 		Bounds:    d.IDRange{Low: d.ProjectID(cfg.Discovery.StartID), High: d.ProjectID(cfg.Discovery.EndID)},
 		BatchSize: int(cfg.Discovery.BatchSize), ColdStart: d.Probability(cfg.Discovery.ColdStart.InitialHitRate),
 	}
@@ -155,6 +156,11 @@ func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Default
 			capacity.DurationMS = *t.DefaultDurationMS
 		}
 		policy.Capacities[g.ID] = capacity
+	}
+	for _, group := range []d.Group{d.GroupDiscovery, d.GroupRefresh, d.GroupRescan} {
+		if _, ok := policy.Capacities[string(group)]; !ok {
+			return policy, defaults, fmt.Errorf("missing scheduler group %s", group)
+		}
 	}
 	return policy, defaults, nil
 }

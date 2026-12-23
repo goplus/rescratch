@@ -12,7 +12,7 @@ func TestSchedulerConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.ResourcePools) != 3 || len(cfg.SchedulingGroups) != 2 || cfg.ResourcePools[1].Window != 24*time.Hour ||
+	if len(cfg.ResourcePools) != 3 || len(cfg.SchedulingGroups) != 3 || cfg.SchedulingGroups[2].ID != "scratch-rescan" || cfg.ResourcePools[1].Window != 24*time.Hour ||
 		cfg.SchedulingGroups[1].Name != "scratch-refresh" || *cfg.SchedulingGroups[1].AgingAfter != time.Minute ||
 		cfg.TaskTypes["scratch.project.metadata.v1"].DefaultUsage["worker_ms"] != 240 {
 		t.Fatal(cfg)

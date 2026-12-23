@@ -47,10 +47,13 @@ func TestRepeatedTerminalComparesInstants(t *testing.T) {
 	steps(t, e, clock)
 	key := d.WorkKey("index:v1:1-1:1")
 	item := saved(1, clock)
+	item.SharedAt = ptr(clock.Add(-time.Hour))
 	item.RetryAt = ptr(clock.Add(time.Hour))
 	complete(core, key, []d.MetadataResult{item})
 	steps(t, e, clock.Add(2*time.Second))
 	zone := time.FixedZone("local", 8*3600)
+	item.SharedAt = ptr(item.SharedAt.In(zone))
+	item.Snapshot.ObservedAt = clock.In(zone)
 	item.ObservedAt = ptr(clock.In(zone))
 	item.RetryAt = ptr(item.RetryAt.In(zone))
 	core.items[d.TaskID(key)][0] = item
