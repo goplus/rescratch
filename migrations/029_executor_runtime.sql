@@ -40,7 +40,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS collection_runs_dispatch_id_idx
 CREATE INDEX IF NOT EXISTS collection_runs_task_attempt_idx
     ON sync.collection_runs (task_id, attempt_id) WHERE task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS collection_runs_report_pending_idx
-    ON sync.collection_runs (updated_at, run_id) WHERE report_status <> 'sent';
+    ON sync.collection_runs (started_at, run_id) WHERE report_status <> 'sent';
 
 ALTER TABLE sync.collection_run_results
     ADD COLUMN IF NOT EXISTS task_type text,
