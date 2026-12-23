@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -107,8 +108,8 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		_, err = c.queue.Upsert(t, c.forecasts[t.Spec.TaskType])
-		return err
+		c.indexTask(ctx, t, c.forecasts[t.Spec.TaskType])
+		return nil
 	}, args...); err != nil {
 		return err
 	}
@@ -116,17 +117,44 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// 只隔离估价失败的单条记录。读取、解码和事务错误仍由调用方处理。
+func (c *Core) indexTask(ctx context.Context, t scheduler.Task, forecast scheduler.Forecast) bool {
+	missing, err := c.queue.Upsert(t, forecast)
+	if err != nil {
+		c.queue.Quarantine(t)
+		slog.WarnContext(ctx, "scheduler task isolated", "task_id", t.ID, "task_type", t.Spec.TaskType, "error", err)
+		return false
+	}
+	if len(missing) != 0 {
+		slog.WarnContext(ctx, "scheduler estimate missing", "task_id", t.ID, "metrics", missing)
+		return false
+	}
+	return true
+}
+
 func (c *Core) lockState(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerState, error) {
 	var s scheduler.SchedulerState
 	err := tx.QueryRowContext(ctx, `SELECT scope_id,normal_dispatch_count,emergency_credit,emergency_credit_limit,
   emergency_ratio,urgent_slack_ms,dispatch_delay_guard_ms,leader_epoch,estimator_alpha,ratio_min,ratio_max
-  FROM scheduler.scheduler_state WHERE scope_id='default' FOR UPDATE`).Scan(
+  FROM scheduler.scheduler_state WHERE scope_id='default' FOR NO KEY UPDATE`).Scan(
 		&s.ScopeID, &s.NormalDispatchCount, &s.EmergencyCredit, &s.EmergencyCreditLimit,
 		&s.EmergencyRatio, &s.UrgentSlackMS, &s.DispatchDelayGuardMS, &s.LeaderEpoch, &s.EstimatorAlpha, &s.RatioMin, &s.RatioMax)
 	if err == nil && s.LeaderEpoch != c.epoch.Load() {
 		return s, ErrFenced
 	}
 	return s, err
+}
+
+// KEY SHARE 允许心跳、普通回执与派发并行。接管用 FOR UPDATE 等待所有旧代次事务结束。
+func (c *Core) guardEpoch(ctx context.Context, tx *sql.Tx) (float64, error) {
+	var epoch int64
+	var alpha float64
+	err := tx.QueryRowContext(ctx, `SELECT leader_epoch,estimator_alpha FROM scheduler.scheduler_state
+    WHERE scope_id='default' FOR KEY SHARE`).Scan(&epoch, &alpha)
+	if err == nil && epoch != c.epoch.Load() {
+		return 0, ErrFenced
+	}
+	return alpha, err
 }
 
 func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState) (scheduler.Round, error) {

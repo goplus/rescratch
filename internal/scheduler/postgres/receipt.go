@@ -62,6 +62,9 @@ func readDispatch(row scanner) (dispatchRecord, error) {
 }
 
 func (c *Core) Lookup(ctx context.Context, id string) (*scheduler.Delivery, error) {
+	if err := validateID(id); err != nil {
+		return nil, err
+	}
 	v, err := readDispatch(c.db.QueryRowContext(ctx, selectDispatch, id))
 	if err != nil {
 		return nil, err
@@ -71,6 +74,9 @@ func (c *Core) Lookup(ctx context.Context, id string) (*scheduler.Delivery, erro
 
 // Record 只处理是否受理。重复或迟到的确认不能逆转已确定的受理结果。
 func (c *Core) Record(ctx context.Context, id string, status api.Disposition) (api.Disposition, error) {
+	if err := validateID(id); err != nil {
+		return api.Unknown, err
+	}
 	if status != api.Accepted && status != api.Rejected && status != api.Unknown {
 		return api.Unknown, errors.New("invalid dispatch disposition")
 	}
@@ -79,7 +85,12 @@ func (c *Core) Record(ctx context.Context, id string, status api.Disposition) (a
 		return api.Unknown, err
 	}
 	defer tx.Rollback()
-	if _, err = c.lockState(ctx, tx); err != nil {
+	// 拒单释放要与预算窗口切换串行，其他回执只需锁住对应任务与尝试。
+	if status == api.Rejected {
+		if _, err = c.lockState(ctx, tx); err != nil {
+			return api.Unknown, err
+		}
+	} else if _, err = c.guardEpoch(ctx, tx); err != nil {
 		return api.Unknown, err
 	}
 	v, err := readDispatch(tx.QueryRowContext(ctx, selectDispatch+` FOR NO KEY UPDATE OF t,a`, id))

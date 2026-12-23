@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -22,12 +23,7 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		tx.Rollback()
-		if err != nil {
-			c.queue = nil
-		}
-	}()
+	defer tx.Rollback()
 	state, err := c.lockState(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -35,6 +31,12 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 	if err = advanceWindows(ctx, tx); err != nil {
 		return nil, err
 	}
+	// 从更新派生索引起才需要在失败时重建，等待状态锁失败不影响缓存。
+	defer func() {
+		if err != nil {
+			c.queue = nil
+		}
+	}()
 	if err = c.refresh(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -46,6 +48,7 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 	if err != nil {
 		return nil, err
 	}
+	logMissing(ctx, selection)
 	// 先锁定过期记录，再在事务末尾按提交顺序写事件。
 	expired, err := expireTasks(ctx, tx, selection.Expired)
 	if err != nil {
@@ -73,12 +76,19 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 		}
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, err
+		// 连接可能在数据库提交后中断。调用方须保留 ID 核实提交结果。
+		return delivery, err
 	}
 	if delivery != nil {
 		c.queue.Remove(delivery.Dispatch.TaskID)
 	}
 	return delivery, nil
+}
+
+func logMissing(ctx context.Context, s scheduler.Selection) {
+	if len(s.Missing) > 0 {
+		slog.WarnContext(ctx, "scheduler window usage missing", "tasks", s.Missing, "truncated", s.MissingTruncated)
+	}
 }
 
 func expireTasks(ctx context.Context, tx *sql.Tx, ids []string) ([]string, error) {
@@ -138,8 +148,8 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 		return nil, nil, err
 	}
 	// 等待行锁期间可能发生心跳失效、缩容或冷却。锁后重读并沿用 PR2 的全部规则。
-	if _, err = c.queue.Upsert(task, c.forecasts[task.Spec.TaskType]); err != nil {
-		return nil, nil, err
+	if !c.indexTask(ctx, task, c.forecasts[task.Spec.TaskType]) {
+		return nil, nil, nil
 	}
 	r, err := readRound(ctx, tx, state)
 	if err != nil {
@@ -149,6 +159,7 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 	if err != nil {
 		return nil, nil, err
 	}
+	logMissing(ctx, checked)
 	more, err := expireTasks(ctx, tx, checked.Expired)
 	if err != nil {
 		return nil, nil, err

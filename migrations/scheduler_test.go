@@ -9,7 +9,6 @@ import (
 func TestSchedulerStandalone(t *testing.T) {
 	ctx, tx := beginMigrationTest(t)
 	execSQL(t, ctx, tx, migrationSQL(t, "026_scheduler_core.sql"))
-	execSQL(t, ctx, tx, migrationSQL(t, "027_scheduler_retry.sql"))
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='scheduler'`).Scan(&count); err != nil || count != 8 {
 		t.Fatal(count, err)
@@ -19,6 +18,14 @@ func TestSchedulerStandalone(t *testing.T) {
         INSERT INTO scheduler.executors(id,name,endpoint,task_types,max_concurrency) VALUES ('e','node','local','{test.v1}',1);
         INSERT INTO scheduler.tasks(submitter,work_key,task_type,input_digest,payload,group_id,expected_value,eligible_at)
         VALUES ('site','key','test.v1',repeat('a',64),'{}','g',0,now());`)
+	execSQL(t, ctx, tx, `INSERT INTO scheduler.events(task_id,event_type,payload)
+    SELECT id,'task_submitted','{}' FROM scheduler.tasks`)
+	execSQL(t, ctx, tx, migrationSQL(t, "027_scheduler_events.sql"))
+	execSQL(t, ctx, tx, migrationSQL(t, "028_scheduler_retry.sql"))
+	var submitter string
+	if err := tx.QueryRowContext(ctx, "SELECT submitter FROM scheduler.events").Scan(&submitter); err != nil || submitter != "site" {
+		t.Fatal(submitter, err)
+	}
 	var indexReady bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
         SELECT 1 FROM pg_indexes WHERE schemaname='scheduler' AND tablename='events' AND indexname='events_unpublished_idx'
@@ -58,7 +65,10 @@ func TestSchedulerUpgrade(t *testing.T) {
 	if _, err := db.ExecContext(ctx, migrationSQL(t, "026_scheduler_core.sql")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, migrationSQL(t, "027_scheduler_retry.sql")); err != nil {
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "027_scheduler_events.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "028_scheduler_retry.sql")); err != nil {
 		t.Fatal(err)
 	}
 	var existing, queued int

@@ -277,6 +277,20 @@ func (q *Queue) activate(e *entry) {
 	}
 }
 
+// Quarantine 隔离无法按当前策略估价的存量任务。移除旧排名，只保留到期处理。
+func (q *Queue) Quarantine(t Task) {
+	q.Remove(t.ID)
+	if t.Status != api.TaskQueued || t.Spec.ExpiresAt == nil {
+		return
+	}
+	e := &entry{id: t.ID, expires: t.Spec.ExpiresAt.UTC()}
+	for i := range e.pos {
+		e.pos[i] = -1
+	}
+	q.entries[t.ID] = e
+	heap.Push(&q.expiry, e)
+}
+
 // Remove 用于已成功占位、取消或完成的任务。重复通知无副作用。
 func (q *Queue) Remove(id string) {
 	e := q.entries[id]

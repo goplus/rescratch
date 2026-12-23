@@ -34,7 +34,8 @@ func (d Dispatcher) DispatchNext(ctx context.Context) (*Delivery, error) {
 	}
 	v, err := d.Outbox.Reserve(ctx)
 	if err != nil || v == nil {
-		return nil, err
+		// 提交结果未知时保留派发 ID，只允许对账。
+		return v, err
 	}
 	status, err := d.Adapter.Dispatch(ctx, v.Target, v.Dispatch)
 	return d.record(ctx, v, status, err)

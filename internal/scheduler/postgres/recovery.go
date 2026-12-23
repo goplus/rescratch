@@ -36,6 +36,9 @@ func (c *Core) takeover(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	var epoch int64
+	if _, err = tx.ExecContext(ctx, `SELECT scope_id FROM scheduler.scheduler_state WHERE scope_id='default' FOR UPDATE`); err != nil {
+		return err
+	}
 	if err = tx.QueryRowContext(ctx, `UPDATE scheduler.scheduler_state SET leader_epoch=leader_epoch+1,
         updated_at=clock_timestamp() WHERE scope_id='default' RETURNING leader_epoch`).Scan(&epoch); err != nil {
 		return err
@@ -55,11 +58,13 @@ func (c *Core) takeover(ctx context.Context) error {
 		c.queue = nil
 		return err
 	}
+	// 在释放排他锁前发布本地代次，新请求读到已提交代次时本地值已就绪。
+	c.epoch.Store(epoch)
 	if err = tx.Commit(); err != nil {
+		c.epoch.Store(0)
 		c.queue = nil
 		return err
 	}
-	c.epoch.Store(epoch)
 	return nil
 }
 
