@@ -11,16 +11,17 @@ import (
 const ExecutionSave ExecutionMode = "save"
 
 type ScanInput struct {
-	Objects      Count         // 本单作品 ID 数
-	Accessible   Count         // 历史批次中已确认可访问的作品数
-	Inaccessible Count         // 历史批次中已确认不可访问的作品数
-	BatchKeys    []WorkKey     // 选入命中率统计的原始批次工作键
-	ColdStart    Probability   // 无确认结果时的默认命中率
-	Mode         ExecutionMode // 本单重新获取数据或仅补存
-	Concurrency  Count         // 预计执行并发数，未知时为 0
-	AsOf         time.Time     // 估值时点，决定样本可见范围
-	History      *UsageHistory // 数据库已筛选、去重的统计量，与原始 Samples 二选一
-	Samples      []UsageSample // 统计窗口内的历史任务用量及耗时
+	History      *UsageHistory
+	Follow       *FollowHistory // 非首扫组的历史统计
+	Objects      Count          // 本单作品 ID 数
+	Accessible   Count          // 历史批次中已确认可访问的作品数
+	Inaccessible Count          // 历史批次中已确认不可访问的作品数
+	BatchKeys    []WorkKey      // 选入命中率统计的原始批次工作键
+	ColdStart    Probability    // 无确认结果时的默认命中率
+	Mode         ExecutionMode  // 本单重新获取数据或仅补存
+	Concurrency  Count          // 预计执行并发数，未知时为 0
+	AsOf         time.Time      // 估值时点，决定样本可见范围
+	Samples      []UsageSample  // 统计窗口内的历史任务用量及耗时
 }
 
 // UsageHistory 保存同一执行模式下的单位用量和同一规模档的耗时统计。
@@ -36,6 +37,7 @@ type UsageStatistic struct {
 }
 
 type UsageSample struct {
+	Band        *int          // 复访或复扫的原单间隔档，首扫为空
 	TaskID      TaskID        // Core 任务 ID，用于排除重复回执
 	Objects     Count         // 该任务实际对应的对象数
 	Mode        ExecutionMode // 该任务的获取或补存方式
@@ -74,19 +76,35 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		source = SourceHistory
 	}
 	out.Value = ExpectedValue(math.Round(float64(in.Objects) * float64(p)))
-	if in.Mode == ExecutionSave {
+	group, scale, unit := GroupDiscovery, ValueScale(1), UnitIndex
+	if in.Follow != nil {
+		group, scale = in.Follow.Group, 1000
+		if group != GroupRefresh && group != GroupRescan {
+			return out, fmt.Errorf("invalid follow group")
+		}
+		p, out.Value, source = in.Follow.value(in.Objects, in.ColdStart)
+	}
+	if in.Mode == ExecutionSave || in.Follow != nil && in.Follow.Recovered {
 		out.Value = 0
 	}
 	start := in.AsOf.Add(-30 * 24 * time.Hour)
 	usage := UsageEstimate{
 		Formula:        "usage.v1",
-		Group:          GroupDiscovery,
+		Group:          group,
 		Scenario:       ScenarioInitial,
 		ExecutionMode:  in.Mode,
 		Objects:        in.Objects,
 		WindowStart:    start,
 		WindowEnd:      in.AsOf,
 		MinimumSamples: 20,
+	}
+	switch group {
+	case GroupRefresh:
+		usage.Scenario = "refresh"
+		unit = "changed_project"
+	case GroupRescan:
+		usage.Scenario = "rescan"
+		unit = "reopened_project"
 	}
 	requests := RequestCount(in.Objects)
 	perID := RequestCount(1)
@@ -143,6 +161,9 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		}
 		var values []*big.Rat
 		for _, s := range samples {
+			if in.Follow != nil && dimension.name != "upload_bytes" && (s.Band == nil || *s.Band != in.Follow.Band) {
+				continue
+			}
 			if n := dimension.value(s.Usage); n != nil {
 				values = append(values, big.NewRat(*n, int64(s.Objects)))
 			}
@@ -189,27 +210,57 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 			usage.WorkerMS = b
 		}
 	}
+	duration := DurationBasis{
+		WindowStart: start,
+		WindowEnd:   in.AsOf,
+		TaskType:    TaskMetadata,
+		Group:       group,
+		Mode:        in.Mode,
+		Objects:     in.Objects,
+	}
+	if group != GroupRefresh {
+		bucket := durationBucket(in.Objects)
+		duration.Bucket = &bucket
+		if in.Concurrency > 0 {
+			duration.Concurrency = &in.Concurrency
+		} else {
+			duration.Omitted = "unknown_concurrency"
+		}
+	}
 	var durations []*big.Rat
 	for _, s := range samples {
-		if s.Succeeded && s.DurationMS != nil && *s.DurationMS > 0 && durationBucket(s.Objects) == durationBucket(in.Objects) && in.Concurrency > 0 && s.Concurrency == in.Concurrency {
-			durations = append(durations, big.NewRat(int64(*s.DurationMS), 1))
+		if !s.Succeeded || s.DurationMS == nil || *s.DurationMS <= 0 {
+			continue
 		}
+		if duration.Bucket != nil && (duration.Concurrency == nil || s.Concurrency != in.Concurrency || durationBucket(s.Objects) != *duration.Bucket) {
+			continue
+		}
+		durations = append(durations, big.NewRat(int64(*s.DurationMS), 1))
 	}
-	duration := UsageStatistic{Count: Count(len(durations))}
+	duration.Samples = Count(len(durations))
+	var median *big.Rat
 	if in.History != nil {
-		duration = in.History.Durations[in.Concurrency]
-	} else if duration.Count >= usage.MinimumSamples {
-		duration.Rate = statistic(durations, false)
+		workers := in.Concurrency
+		if group == GroupRefresh {
+			workers = 0
+		}
+		stat := in.History.Durations[workers]
+		duration.Samples, median = stat.Count, stat.Rate
+	} else if duration.Samples >= usage.MinimumSamples {
+		median = statistic(durations, false)
 	}
-	if duration.Count >= usage.MinimumSamples {
-		if duration.Rate == nil || duration.Rate.Sign() <= 0 {
+	if duration.Samples >= usage.MinimumSamples {
+		if median == nil || median.Sign() <= 0 {
 			return out, fmt.Errorf("invalid duration history")
 		}
-		n, err := ceilCount(duration.Rate)
+		n, err := ceilCount(median)
 		if err != nil {
 			return out, err
 		}
 		out.DurationMS = (*Milliseconds)(&n)
+		duration.MedianMS = out.DurationMS
+	} else if duration.Omitted == "" {
+		duration.Omitted = "insufficient_samples"
 	}
 	if usedDefault {
 		snapshot := defaults
@@ -217,23 +268,36 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		usage.DefaultConfig = &snapshot
 	}
 	usage.Values = out.Usage
+	window := start
+	formula := RuleVersion("discovery.v1")
+	if group == GroupRescan {
+		window = in.AsOf.Add(-90 * day)
+		formula = "rescan.v1"
+	}
+	if group == GroupRefresh {
+		formula = "refresh.v1"
+	}
+	if in.Follow != nil {
+		in.Follow.RateWindowStart = window
+	}
 	out.Snapshot = Estimate{
-		Formula: "discovery.v1",
-		Unit:    UnitIndex,
-		Scale:   1,
+		Formula: formula,
+		Unit:    unit,
+		Scale:   scale,
 		AsOf:    in.AsOf,
 		Inputs: ScanEstimateInputs{
-			Objects:         in.Objects,
-			Accessible:      in.Accessible,
-			Inaccessible:    in.Inaccessible,
-			HitRate:         p,
-			Source:          source,
-			WindowStart:     &start,
-			WindowEnd:       &in.AsOf,
-			Usage:           usage,
-			BatchKeys:       slices.Clone(in.BatchKeys),
-			Concurrency:     in.Concurrency,
-			DurationSamples: duration.Count,
+			Follow:       in.Follow,
+			Objects:      in.Objects,
+			Accessible:   in.Accessible,
+			Inaccessible: in.Inaccessible,
+			HitRate:      p,
+			Source:       source,
+			WindowStart:  &start,
+			WindowEnd:    &in.AsOf,
+			Usage:        usage,
+			BatchKeys:    slices.Clone(in.BatchKeys),
+			Concurrency:  in.Concurrency,
+			Duration:     duration,
 		},
 	}
 	return out, nil

@@ -40,6 +40,13 @@ func TestDiscoverySchedulerExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i, g := range c.SchedulingGroups {
+		incomplete := c
+		incomplete.SchedulingGroups = slices.Delete(slices.Clone(c.SchedulingGroups), i, i+1)
+		if _, _, err := buildPolicy(incomplete); err == nil || err.Error() != "missing scheduler group "+g.ID {
+			t.Fatalf("missing %s: %v", g.ID, err)
+		}
+	}
 	p, v, err := buildPolicy(c)
 	if err != nil {
 		t.Fatal(err)
@@ -102,5 +109,23 @@ discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLM
 	var count int
 	if err := db.QueryRow("SELECT count(*) FROM discovery.submissions s JOIN scheduler.tasks t ON t.id::text=s.task_id WHERE t.status='queued' AND t.group_id='scratch-discovery'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("queued submissions=%d err=%v", count, err)
+	}
+
+	// 仅准备到期状态，任务登记和受理走真实的 Scheduler Core。
+	if _, err = db.Exec(`INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at)
+ VALUES(2001,'scratch.project.metadata.v1','','ungraded',now());
+ INSERT INTO discovery.pending_ids(origin_key,last_failure_key,reason,members,inaccessible_since,last_inaccessible_at,next_check_at)
+ SELECT work_key,work_key,'inaccessible','{[2000,2001)}',now()-interval '8 days',now()-interval '8 days',now()-interval '1 day'
+ FROM discovery.submissions`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"-config", path, "-once"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range []string{"scratch-refresh", "scratch-rescan"} {
+		if err := db.QueryRow(`SELECT count(*) FROM discovery.submissions s JOIN scheduler.tasks t ON t.id::text=s.task_id
+ WHERE t.status='queued' AND t.group_id=$1 AND t.task_type='scratch.project.metadata.v1' AND s.spec->>'group'=t.group_id`, group).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("%s queued=%d err=%v", group, count, err)
+		}
 	}
 }

@@ -148,6 +148,9 @@ func decodeEstimate(raw []byte) (d.Estimate, error) {
 }
 
 type factsJSON struct {
+	Heat   map[d.ProjectID]d.HeatDecision `json:"heat,omitempty"`   // 逐作品热度计算依据
+	Follow *followCounts                  `json:"follow,omitempty"` // 本单可计入后续估值的成果
+
 	Conflict      bool               `json:"conflict,omitempty"`           // 同一事件 ID 是否收到互相矛盾的事实
 	Version       d.FactsVersion     `json:"version"`                      // 回执格式版本
 	OccurredAt    time.Time          `json:"occurred_at"`                  // 任务进入终态的时间
