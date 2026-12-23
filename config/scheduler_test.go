@@ -12,7 +12,7 @@ func TestSchedulerConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.ResourcePools) != 3 || len(cfg.SchedulingGroups) != 3 || cfg.SchedulingGroups[2].ID != "scratch-rescan" || cfg.ResourcePools[1].Window != 24*time.Hour ||
+	if len(cfg.ResourcePools) != 3 || len(cfg.SchedulingGroups) != 6 || cfg.SchedulingGroups[2].ID != "scratch-rescan" || cfg.ResourcePools[1].Window != 24*time.Hour ||
 		cfg.SchedulingGroups[1].Name != "scratch-refresh" || *cfg.SchedulingGroups[1].AgingAfter != time.Minute ||
 		cfg.TaskTypes["scratch.project.metadata.v1"].DefaultUsage["worker_ms"] != 240 {
 		t.Fatal(cfg)
@@ -37,7 +37,7 @@ func TestSchedulerRejectsInvalidSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for old, replacement := range map[string]string{
-		"weight: 8":                  "weight: 0",
+		"weight: 40":                 "weight: 0",
 		"max_concurrency: 8":         "max_concurrency: 1.5",
 		"queue_capacity: 1000":       "queue_capacity: 0",
 		"aging_after: 60s":           "aging_after: null",
@@ -61,6 +61,9 @@ func TestSchedulerRejectsInvalidSettings(t *testing.T) {
 		"scheduler:":                 "scheduler:\n  extra: true",
 	} {
 		doc := strings.Replace(string(raw), old, replacement, 1)
+		if doc == string(raw) {
+			t.Fatalf("missing example setting %s", old)
+		}
 		if _, err := LoadScheduler(writeConfig(t, t.TempDir(), "bad.yaml", doc)); err == nil {
 			t.Errorf("accepted %s", replacement)
 		}

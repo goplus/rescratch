@@ -259,6 +259,9 @@ func (p heatPlan) writeTargets(ctx context.Context, tx *sql.Tx, items []d.Metada
 			return nil, d.ErrStaleCandidate
 		}
 	}
+	if !slices.Contains(track, d.TaskArchive) && !slices.Contains(track, d.TaskComments) {
+		return written, nil
+	}
 	type observation struct {
 		ID           d.ProjectID
 		Ref          *d.ObservationRef

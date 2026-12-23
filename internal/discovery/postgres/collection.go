@@ -42,13 +42,12 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 	const candidate = `SELECT target_id,project_id,generation,retry_round,recovery_ref,next_check_at,coalesce(checkpoint,'{}'),observed_modified_at,coalesce(last_observed_at,next_check_at)
  FROM discovery.targets t WHERE task_type=$1 AND next_check_at<=$2 AND status IN ('active','blocked')
  AND (task_type<>'scratch.project.archive.v1' OR item_key='check')
- AND NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE t.task_type='scratch.asset.repair.v1'
- AND owner.task_type=t.task_type AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
- AND owner.target_id<t.target_id AND owner.status<>'done' AND (owner.generation>0 OR owner.next_check_at IS NOT NULL))
+ AND (t.task_type<>'scratch.asset.repair.v1' OR NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE owner.task_type='scratch.asset.repair.v1' AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
+ AND owner.target_id<t.target_id AND owner.status <> 'done' AND owner.next_check_at IS NOT NULL))
  AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL AND
  (s.target_id=t.target_id OR (s.task_id IS NULL AND s.spec->>'group'=$3 AND s.spec->>'submitter'='scratch')
  OR (t.task_type='scratch.asset.repair.v1' AND s.spec->'payload'->>'asset_md5ext'=t.checkpoint->>'Asset')))
- ORDER BY next_check_at,target_id LIMIT 1`
+`
 	read := func(row *sql.Row) (collectionTarget, error) {
 		var t collectionTarget
 		var raw []byte
@@ -58,7 +57,7 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		}
 		return t, err
 	}
-	t, err := read(s.DB.QueryRowContext(ctx, candidate, task, now, g))
+	t, err := read(s.DB.QueryRowContext(ctx, candidate+" ORDER BY next_check_at,target_id LIMIT 1", task, now, g))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -187,7 +186,7 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		return nil, err
 	}
 	defer tx.Rollback()
-	latest, err := read(tx.QueryRowContext(ctx, candidate+" FOR UPDATE", task, now, g))
+	latest, err := read(tx.QueryRowContext(ctx, candidate+" AND t.target_id=$4 FOR UPDATE", task, now, g, original.id))
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !reflect.DeepEqual(latest, original) {
 		return nil, nil
 	}
@@ -200,7 +199,7 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		}
 		status := d.TargetBlocked
 		if current.Complete || len(current.Missing) > 0 {
-			if _, err = saveVersion(ctx, tx, t.project, *current, t.observed, now); err != nil {
+			if err = saveVersion(ctx, tx, t.project, *current, t.observed, now); err != nil {
 				return nil, err
 			}
 			status = d.TargetDone
@@ -224,21 +223,16 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 }
 
 type collectionFacts struct {
-	Result     *d.CollectionResult // 原始结果及保存凭证
-	Success    *bool               // 有明确执行结论时参与统计
-	NewVersion bool                // 该作品首次完整保存此指纹
-	From       *time.Time          // 完整增量时段的上次覆盖时间
-	To         *time.Time          // 本轮首页采样时间
-	Added      d.Count             // 整轮新增主评论
+	Result  *d.CollectionResult // 原始结果及保存凭证
+	Success *bool               // 有明确执行结论时参与统计
+	From    *time.Time          // 完整增量时段的上次覆盖时间
+	To      *time.Time          // 本轮首页采样时间
+	Added   d.Count             // 整轮新增主评论
 }
 
-type historyQuery interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func collectionHistory(ctx context.Context, tx historyQuery, g d.Group, id d.ProjectID, now time.Time, in *d.CollectionInputs) error {
+func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectID, now time.Time, in *d.CollectionInputs) error {
 	start := now.Add(-30 * 24 * time.Hour)
-	rows, err := tx.QueryContext(ctx, `SELECT s.estimate->'inputs',i.facts->'collection',i.result_at,t.project_id,s.task_id,i.processed_at,s.actual_usage,s.actual_duration_ms,i.task_status
+	rows, err := db.QueryContext(ctx, `SELECT s.estimate->'inputs',i.facts->'collection',i.result_at,t.project_id,s.task_id,i.processed_at,s.actual_usage,s.actual_duration_ms,i.task_status
  FROM discovery.inbox i JOIN discovery.submissions s USING(task_id) JOIN discovery.targets t USING(target_id)
  WHERE s.spec->>'group'=$1 AND i.result_at>=$2 AND i.result_at<$3 AND i.processed_at<=$3 AND i.facts ? 'collection'
  AND NOT EXISTS(SELECT 1 FROM discovery.inbox other WHERE other.task_id=i.task_id AND other.conflicting)
@@ -278,9 +272,7 @@ func collectionHistory(ctx context.Context, tx historyQuery, g d.Group, id d.Pro
 		case d.GroupRepair:
 			sameUsage = old.Reason == in.Reason && old.Round == in.Round
 			sameDuration = old.Extension == in.Extension
-		case d.GroupArchive:
-			sameDuration = sameUsage && ((old.Assets == nil && in.Assets == nil) || (old.Assets != nil && in.Assets != nil && d.AssetBand(*old.Assets) == d.AssetBand(*in.Assets)))
-			sameUsage = sameUsage && (in.Assets == nil || sameDuration)
+
 		}
 		if old.SaveOnly == in.SaveOnly && (sameDuration || sameUsage) {
 			sample.Objects = 1
@@ -309,10 +301,6 @@ func collectionHistory(ctx context.Context, tx historyQuery, g d.Group, id d.Pro
 				continue
 			}
 			same = old.Round == in.Round
-		case d.GroupArchive:
-			if in.Assets != nil {
-				same = same && old.Assets != nil && d.AssetBand(*old.Assets) == d.AssetBand(*in.Assets)
-			}
 		case d.GroupComments:
 			if !same || at.Before(now.Add(-7*24*time.Hour)) {
 				continue

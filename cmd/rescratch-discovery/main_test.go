@@ -43,11 +43,11 @@ func TestDiscoverySchedulerExample(t *testing.T) {
 	for i, g := range c.SchedulingGroups {
 		incomplete := c
 		incomplete.SchedulingGroups = slices.Delete(slices.Clone(c.SchedulingGroups), i, i+1)
-		if _, _, err := buildPolicy(incomplete); err == nil || err.Error() != "missing scheduler group "+g.ID {
+		if _, _, err := buildPolicy(incomplete, []string{string(d.TaskArchive), string(d.TaskComments)}); err == nil || err.Error() != "missing scheduler group "+g.ID {
 			t.Fatalf("missing %s: %v", g.ID, err)
 		}
 	}
-	p, v, err := buildPolicy(c)
+	p, v, err := buildPolicy(c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestDiscoverySchedulerExample(t *testing.T) {
 	}
 	c.TaskTypes["scratch.project.archive.v1"] = config.TaskType{DefaultUsage: map[string]int64{"worker_ms": 999}}
 	for i := 0; i < 32; i++ {
-		_, defaults, err := buildPolicy(c)
+		_, defaults, err := buildPolicy(c, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +77,7 @@ func TestDiscoverySchedulerExample(t *testing.T) {
 	}
 }
 
-func TestDiscoveryFirstSubmission(t *testing.T) {
+func TestDiscoverySixGroupSubmission(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
 	cfg := testpostgres.DatabaseConfig(t, db)
 	scheduler, err := filepath.Abs("../../config/scheduler.example.yaml")
@@ -92,6 +92,7 @@ func TestDiscoveryFirstSubmission(t *testing.T) {
 	if !ok {
 		t.Fatal("missing discovery example")
 	}
+	scan = bytes.Replace(scan, []byte("  cold_start:"), []byte("    - scratch.project.archive.v1\n    - scratch.comments.page.v1\n  cold_start:"), 1)
 	path := filepath.Join(t.TempDir(), "discovery.yaml")
 	content := fmt.Sprintf(`database:
   host: %s
@@ -117,6 +118,10 @@ discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLM
 	// 仅准备到期状态，任务登记和受理走真实的 Scheduler Core。
 	if _, err = db.Exec(`INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at)
  VALUES(2001,'scratch.project.metadata.v1','','ungraded',now());
+ INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at,checkpoint) VALUES
+ (2001,'scratch.project.archive.v1','check','active',now(),'{"Observation":"example"}'),
+ (2001,'scratch.comments.page.v1','roots','active',now(),NULL),
+ (2001,'scratch.asset.repair.v1',repeat('a',64)||':00000000000000000000000000000000.png','active',now(),jsonb_build_object('Asset','00000000000000000000000000000000.png','Version',repeat('a',64),'Reason','lost','Round',1));
  INSERT INTO discovery.pending_ids(origin_key,last_failure_key,reason,members,inaccessible_since,last_inaccessible_at,next_check_at)
  SELECT work_key,work_key,'inaccessible','{[2000,2001)}',now()-interval '8 days',now()-interval '8 days',now()-interval '1 day'
  FROM discovery.submissions`); err != nil {
@@ -125,9 +130,10 @@ discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLM
 	if err := run(t.Context(), []string{"-config", path, "-once"}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, group := range []string{"scratch-refresh", "scratch-rescan"} {
+	for _, group := range []d.Group{d.GroupRefresh, d.GroupRescan, d.GroupArchive, d.GroupComments, d.GroupRepair} {
+		task, _ := group.TaskType()
 		if err := db.QueryRow(`SELECT count(*) FROM discovery.submissions s JOIN scheduler.tasks t ON t.id::text=s.task_id
- WHERE t.status='queued' AND t.group_id=$1 AND t.task_type='scratch.project.metadata.v1' AND s.spec->>'group'=t.group_id`, group).Scan(&count); err != nil || count != 1 {
+ WHERE t.status='queued' AND t.group_id=$1 AND t.task_type=$2 AND s.spec->>'group'=t.group_id`, group, task).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("%s queued=%d err=%v", group, count, err)
 		}
 	}

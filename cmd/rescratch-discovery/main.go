@@ -51,7 +51,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	policy, defaults, err := buildPolicy(schedulerCfg)
+	policy, defaults, err := buildPolicy(schedulerCfg, cfg.Discovery.TrackTaskTypes)
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 }
 
-func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Defaults, error) {
+func buildPolicy(c config.SchedulerConfig, track []string) (scheduler.Policy, coreclient.Defaults, error) {
 	policy := scheduler.Policy{Capacities: map[string]scheduler.Estimate{}, Types: map[string]scheduler.TypePolicy{}, HeartbeatTTL: time.Minute, MaxAttempts: 3}
 	defaults := coreclient.Defaults{Values: map[d.TaskType]d.UsageDefault{}}
 	for kind, t := range c.TaskTypes {
@@ -154,7 +154,11 @@ func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Default
 		policy.Types[kind] = scheduler.TypePolicy{Defaults: scheduler.Estimate{DurationMS: duration, Usage: usage}, ResourcePoolIDs: append([]string(nil), t.ResourcePoolIDs...), AllowZeroCost: t.AllowZeroCost}
 	}
 	for _, g := range c.SchedulingGroups {
-		kind := groupTaskType(g.ID)
+		task, known := d.Group(g.ID).TaskType()
+		if !known {
+			continue
+		}
+		kind := string(task)
 		t, ok := c.TaskTypes[kind]
 		if !ok {
 			return policy, defaults, fmt.Errorf("missing task type %s for scheduler group %s", kind, g.ID)
@@ -165,7 +169,16 @@ func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Default
 		}
 		policy.Capacities[g.ID] = capacity
 	}
-	for _, group := range []d.Group{d.GroupDiscovery, d.GroupRefresh, d.GroupRescan} {
+	required := []d.Group{d.GroupDiscovery, d.GroupRefresh, d.GroupRescan}
+	for _, task := range track {
+		switch d.TaskType(task) {
+		case d.TaskArchive:
+			required = append(required, d.GroupArchive, d.GroupRepair)
+		case d.TaskComments:
+			required = append(required, d.GroupComments)
+		}
+	}
+	for _, group := range required {
 		if _, ok := policy.Capacities[string(group)]; !ok {
 			return policy, defaults, fmt.Errorf("missing scheduler group %s", group)
 		}
@@ -173,20 +186,6 @@ func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Default
 	return policy, defaults, nil
 }
 
-func groupTaskType(group string) string {
-	switch group {
-	case "scratch-discovery", "scratch-refresh", "scratch-rescan":
-		return "scratch.project.metadata.v1"
-	case "scratch-archive":
-		return "scratch.project.archive.v1"
-	case "scratch-comments":
-		return "scratch.comments.page.v1"
-	case "scratch-repair":
-		return "scratch.asset.repair.v1"
-	default:
-		return ""
-	}
-}
 func schedulerapiUsage(v map[string]int64) map[string]int64 { return v }
 func discoveryUsage(v map[string]int64) d.Usage {
 	out := d.Usage{}

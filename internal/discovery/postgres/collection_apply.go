@@ -4,21 +4,34 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"slices"
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
-func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time) error {
-	var checked map[d.TargetID]d.Generation
-	if result != nil && result.Repair != nil && result.Repair.Verified != nil && *result.Repair.Verified && result.Receipt != nil {
-		var err error
-		checked, err = s.checkReferences(ctx, result.Repair.Asset, *result.Receipt)
-		if err != nil {
-			return err
-		}
+func sameCollectionResult(a, b *d.CollectionResult) bool {
+	if a == nil || b == nil || a.Comments == nil || b.Comments == nil {
+		return reflect.DeepEqual(a, b)
 	}
+	x, y := *a, *b
+	left, right := *x.Comments, *y.Comments
+	if !left.SampledAt.Equal(right.SampledAt) {
+		return false
+	}
+	left.SampledAt, right.SampledAt = time.Time{}, time.Time{}
+	x.Comments, y.Comments = &left, &right
+	return reflect.DeepEqual(x, y)
+}
+
+func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time) error {
+	return s.applyCollection(ctx, event, result, now, nil)
+}
+
+// 核对共享文件凭证前释放事务，返回后重新校验原单、回执及代次。
+func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time, checked map[d.TargetID]d.Generation) error {
 	tx, err := locked(ctx, s.DB)
 	if err != nil {
 		return err
@@ -62,7 +75,7 @@ func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result 
 			if err = json.Unmarshal(raw, &prior); err != nil {
 				return err
 			}
-			if !reflect.DeepEqual(prior, result) {
+			if !sameCollectionResult(prior, result) {
 				return d.ErrConflict
 			}
 		}
@@ -129,7 +142,16 @@ func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result 
 						facts.Added = c.AddedSoFar + page.Added
 						var in d.CollectionInputs
 						if facts.From != nil {
-							if err = collectionHistory(ctx, tx, d.GroupComments, t.project, now, &in); err != nil {
+							// 只汇总本作品的完整覆盖时段，不在锁内读取全组样本。
+							err = tx.QueryRowContext(ctx, `SELECT coalesce(sum((f->>'Added')::bigint),0),
+ coalesce(sum(extract(epoch FROM ((f->>'To')::timestamptz-(f->>'From')::timestamptz)))/86400,0)
+ FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
+ CROSS JOIN LATERAL (SELECT i.facts->'collection' AS f) data
+ WHERE s.target_id=$1 AND s.outcome<>'superseded' AND i.facts ? 'collection'
+ AND i.result_at>=$2 AND i.result_at<$3 AND i.processed_at<=$3
+ AND (f->>'From')::timestamptz>=$2 AND (f->>'To')::timestamptz<$3
+ AND NOT EXISTS(SELECT 1 FROM discovery.inbox other WHERE other.task_id=i.task_id AND other.conflicting)`, t.id, now.Add(-30*24*time.Hour), now).Scan(&in.Growth, &in.Days)
+							if err != nil {
 								return err
 							}
 							if !facts.From.Before(now.Add(-30 * 24 * time.Hour)) {
@@ -152,7 +174,7 @@ func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result 
 				}
 				if a.Complete || len(a.Missing) > 0 {
 					facts.Success = &a.Complete
-					facts.NewVersion, err = saveVersion(ctx, tx, t.project, *a, at, now)
+					err = saveVersion(ctx, tx, t.project, *a, at, now)
 					if err != nil {
 						return err
 					}
@@ -162,7 +184,7 @@ func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result 
 			}
 		case d.RepairPayload:
 			if r := result.Repair; r != nil {
-				if r.Asset != p.AssetMD5Ext {
+				if r.Asset != p.AssetMD5Ext || p.ProjectID != t.project || t.state.Asset != r.Asset || d.VersionKey(t.state.Version) != p.VersionKey {
 					return d.ErrConflict
 				}
 				if r.Verified != nil {
@@ -170,6 +192,16 @@ func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result 
 					if *r.Verified {
 						if result.Receipt == nil {
 							return d.ErrConflict
+						}
+						if checked == nil {
+							if err = tx.Rollback(); err != nil {
+								return err
+							}
+							refs, err := s.checkReferences(ctx, r.Asset, *result.Receipt)
+							if err != nil {
+								return err
+							}
+							return s.applyCollection(ctx, event, result, now, refs)
 						}
 						if err = finishRepair(ctx, tx, r.Asset, at, checked); err != nil {
 							return err
@@ -240,26 +272,27 @@ func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result 
 	return tx.Commit()
 }
 
-func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveResult, at, now time.Time) (bool, error) {
+func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveResult, at, now time.Time) error {
 	key := "sha256:" + string(a.Version)
-	var known bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.targets WHERE project_id=$1 AND task_type=$2 AND item_key=$3 AND last_success_at IS NOT NULL)`, id, d.TaskArchive, key).Scan(&known)
-	if err != nil {
-		return false, err
-	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,applied_version_id,status,last_success_at,last_observed_at)
  VALUES($1,$2,$3,CASE WHEN $5 THEN $4::text END,CASE WHEN $5 THEN 'done' ELSE 'blocked' END,CASE WHEN $5 THEN $6::timestamptz END,$6)
  ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status=excluded.status,applied_version_id=excluded.applied_version_id,last_success_at=coalesce(excluded.last_success_at,t.last_success_at),last_observed_at=excluded.last_observed_at
  WHERE t.last_observed_at<excluded.last_observed_at`, id, d.TaskArchive, key, a.Version, a.Complete, at)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
 	}
+	seen := make(map[d.AssetMD5Ext]bool)
 	for _, asset := range a.Missing {
-		if asset == "" {
-			return false, d.ErrConflict
+		if seen[asset] {
+			continue
+		}
+		seen[asset] = true
+		key := d.RepairItem(a.Version, asset)
+		if key == "" {
+			return d.ErrConflict
 		}
 		state := collectionState{
 			Asset:   asset,
@@ -273,24 +306,23 @@ func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveRes
 		}
 		b, err := json.Marshal(state)
 		if err != nil {
-			return false, err
+			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,status,checkpoint,next_check_at)
  VALUES($1,$2,$3,'active',$4,$5) ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status='active',checkpoint=excluded.checkpoint,next_check_at=excluded.next_check_at
- WHERE t.status='done' OR (t.next_check_at IS NULL AND t.generation=0)`, id, d.TaskRepair, string(a.Version)+":"+string(asset), string(b), due)
+ WHERE t.status='done' OR (t.next_check_at IS NULL AND t.generation=0)`, id, d.TaskRepair, key, string(b), due)
 		if err != nil {
-			return false, err
+			return err
 		}
 	}
-	return a.Complete && !known, nil
+	return nil
 }
 
 func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receipt d.ReceiptRef) (map[d.TargetID]d.Generation, error) {
 	type reference struct {
 		id         d.TargetID   // 需要核对的文件目标
 		generation d.Generation // 核对时的代次
-		project    d.ProjectID  // 所属作品
-		version    d.VersionID  // 所属版本
+		AssetReference
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT target_id,generation,project_id,checkpoint->>'Version' FROM discovery.targets
  WHERE task_type=$1 AND checkpoint->>'Asset'=$2 AND status<>'done'`, d.TaskRepair, asset)
@@ -301,7 +333,7 @@ func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receip
 	var refs []reference
 	for rows.Next() {
 		var r reference
-		if err = rows.Scan(&r.id, &r.generation, &r.project, &r.version); err != nil {
+		if err = rows.Scan(&r.id, &r.generation, &r.Project, &r.Version); err != nil {
 			return nil, err
 		}
 		refs = append(refs, r)
@@ -310,13 +342,20 @@ func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receip
 		return nil, err
 	}
 	checked := make(map[d.TargetID]d.Generation)
-	if s.VerifyReference != nil {
-		for _, r := range refs {
-			ok, err := s.VerifyReference(ctx, r.project, r.version, asset, receipt)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
+	if s.VerifyReferences == nil && len(refs) > 0 {
+		return nil, errors.New("archive reference verifier unavailable")
+	}
+	for batch := range slices.Chunk(refs, 100) {
+		keys := make([]AssetReference, len(batch))
+		for i, r := range batch {
+			keys[i] = r.AssetReference
+		}
+		verified, err := s.VerifyReferences(ctx, keys, asset, receipt)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range batch {
+			if verified[r.AssetReference] {
 				checked[r.id] = r.generation
 			}
 		}

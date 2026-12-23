@@ -57,11 +57,6 @@ func TestCollectionEstimates(t *testing.T) {
 	if got := increment.Expected(GroupComments, cold); got != 19000 {
 		t.Fatal(got)
 	}
-	for n, band := range map[Count]int{0: 0, 10: 0, 11: 1, 50: 1, 51: 2, 100: 2, 101: 3} {
-		if AssetBand(n) != band {
-			t.Fatal(n)
-		}
-	}
 	for added, hours := range map[Count]int{0: 168, 40: 96, 80: 48, 4000: 1} {
 		if got := CommentInterval(added, 8); got != time.Duration(hours)*time.Hour {
 			t.Fatal(got)
@@ -108,6 +103,18 @@ func TestCollectionUsage(t *testing.T) {
 	if *in.Duration.MedianMS != 11 || *in.Usage.Values.DownloadBytes != 11 || *in.Usage.Values.HTTPRequests != 3 {
 		t.Fatal(in)
 	}
+	in.Samples[19].Usage.DownloadBytes = new(ByteCount(200))
+	for _, g := range []Group{GroupArchive, GroupRepair, GroupComments} {
+		defaults.TaskType, _ = g.TaskType()
+		want := ByteCount(20)
+		if g == GroupComments {
+			want = 11
+		}
+		if err := in.Resources(g, now, defaults); err != nil || *in.Usage.Values.DownloadBytes != want {
+			t.Fatalf("%s download=%v err=%v", g, in.Usage.Values, err)
+		}
+	}
+	defaults.TaskType = TaskArchive
 	in.Samples = in.Samples[:19]
 	if err := in.Resources(GroupArchive, now, defaults); err != nil {
 		t.Fatal(err)

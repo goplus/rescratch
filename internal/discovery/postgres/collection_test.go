@@ -2,11 +2,13 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
+	pg "github.com/goplus/rescratch/internal/discovery/postgres"
 )
 
 func TestCollectionRestart(t *testing.T) {
@@ -19,11 +21,19 @@ func testCollection(t *testing.T, allVerified bool) {
 	t.Helper()
 	store, _, engine := setup(t, 2)
 	client := collectionClient{Store: store}
-	store.VerifyReference = func(ctx context.Context, id d.ProjectID, v d.VersionID, a d.AssetMD5Ext, receipt d.ReceiptRef) (bool, error) {
-		if !allVerified && id == 2 {
-			return false, nil
+	store.VerifyReferences = func(ctx context.Context, refs []pg.AssetReference, a d.AssetMD5Ext, receipt d.ReceiptRef) (map[pg.AssetReference]bool, error) {
+		verified := map[pg.AssetReference]bool{}
+		for _, ref := range refs {
+			if !allVerified && ref.Project == 2 {
+				continue
+			}
+			ok, err := client.VerifyReference(ctx, ref.Project, ref.Version, a, receipt)
+			if err != nil {
+				return nil, err
+			}
+			verified[ref] = ok
 		}
-		return client.VerifyReference(ctx, id, v, a, receipt)
+		return verified, nil
 	}
 	engine.Core = client
 	engine.Results = client
@@ -53,6 +63,14 @@ func testCollection(t *testing.T, allVerified bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	page, err := client.ReadResult(ctx, *snapshot.Terminal.ResultRef, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Collection.Comments.SampledAt = page.Collection.Comments.SampledAt.In(time.FixedZone("other", 8*3600))
+	if err = store.ApplyCollection(ctx, *snapshot.Terminal, page.Collection, now); err != nil {
+		t.Fatal(err)
+	}
 	snapshot.Terminal.ID = "duplicate"
 	cursor, err := store.Cursor(ctx, engine.Subscription)
 	if err != nil {
@@ -80,6 +98,22 @@ func testCollection(t *testing.T, allVerified bool) {
 	var complete int
 	if err := store.DB.QueryRowContext(ctx, `SELECT count(*) FROM discovery.targets WHERE status='done' AND item_key LIKE 'sha256:%'`).Scan(&complete); err != nil || complete != want {
 		t.Fatal(complete, err)
+	}
+	engine.Settings.Enabled = true
+	engine.Settings.Track = []d.TaskType{d.TaskComments}
+	for _, days := range []int{2, 10} {
+		at := now.AddDate(0, 0, days)
+		for i := 0; i < 3; i++ {
+			if err := engine.Reconcile(ctx, at); err != nil {
+				t.Fatal(err)
+			}
+			steps(t, engine, at)
+			at = at.Add(time.Minute)
+		}
+		var scheduled int
+		if err := store.DB.QueryRowContext(ctx, `SELECT count(*) FROM discovery.targets WHERE task_type=$1 AND last_success_at>=$2 AND next_check_at=last_success_at+interval '168 hours'`, d.TaskComments, now.AddDate(0, 0, days)).Scan(&scheduled); err != nil || scheduled != 2 {
+			t.Fatal(days, scheduled, err)
+		}
 	}
 }
 
@@ -124,7 +158,52 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 	}, now); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := store.ClaimCollection(ctx, d.GroupRepair, now, cold, client); err != nil || next != nil {
+	next, err := store.ClaimCollection(ctx, d.GroupRepair, now, cold, client)
+	if err != nil || next == nil || next.Spec.Payload.(d.RepairPayload).ProjectID != 2 {
 		t.Fatal(next, err)
+	}
+
+	feedback, err := client.SubmitTask(ctx, next.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.RecordFeedback(ctx, next.WorkKey, feedback, now); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := client.GetTask(ctx, feedback.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := *snapshot.Terminal
+	cursor, err := store.Cursor(ctx, "review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Receive(ctx, cursor, d.EventPage{Events: []d.InboxEvent{event}}, now); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	store.VerifyReferences = func(ctx context.Context, refs []pg.AssetReference, a d.AssetMD5Ext, receipt d.ReceiptRef) (map[pg.AssetReference]bool, error) {
+		calls++
+		if len(refs) != 2 {
+			t.Fatalf("want both references in one batch: %v", refs)
+		}
+		return map[pg.AssetReference]bool{refs[0]: true, refs[1]: true}, nil
+	}
+	valid := d.CollectionResult{ProjectID: 2, Receipt: ptr(d.ReceiptRef("saved")), Repair: &d.RepairResult{Asset: asset, Verified: ptr(true)}}
+	for _, bad := range []d.CollectionResult{
+		{ProjectID: 1, Receipt: valid.Receipt, Repair: valid.Repair},
+		{ProjectID: 2, Receipt: ptr(d.ReceiptRef("")), Repair: valid.Repair},
+		{ProjectID: 2, Receipt: valid.Receipt, Repair: valid.Repair, Comments: &d.CommentPage{}},
+		{ProjectID: 2, Receipt: valid.Receipt, Repair: &d.RepairResult{Asset: fixtureAsset, Verified: ptr(true)}},
+	} {
+		if err = store.ApplyCollection(ctx, event, &bad, now); !errors.Is(err, d.ErrConflict) || calls != 0 {
+			t.Fatalf("invalid result: err=%v checks=%d", err, calls)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err = store.ApplyCollection(ctx, event, &valid, now); err != nil || calls != 1 {
+			t.Fatalf("apply %d err=%v checks=%d", i, err, calls)
+		}
 	}
 }

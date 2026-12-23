@@ -193,10 +193,8 @@ func estimateResources(in ScanInput, group Group, defaults UsageDefault) (UsageE
 	switch group {
 	case GroupRefresh:
 		usage.Scenario = "refresh"
-
 	case GroupRescan:
 		usage.Scenario = "rescan"
-
 	}
 	requests := RequestCount(in.Objects)
 	perID := RequestCount(1)

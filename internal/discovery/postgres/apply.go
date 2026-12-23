@@ -28,10 +28,11 @@ func sameResult(a, b d.MetadataResult) bool {
 	if !sameInstant(a.ObservedAt, b.ObservedAt) || !sameInstant(a.RetryAt, b.RetryAt) {
 		return false
 	}
-	if !sameInstant(a.SharedAt, b.SharedAt) {
+	if !sameInstant(a.SharedAt, b.SharedAt) || !sameInstant(a.ModifiedAt, b.ModifiedAt) {
 		return false
 	}
 	a.SharedAt, b.SharedAt = nil, nil
+	a.ModifiedAt, b.ModifiedAt = nil, nil
 	if a.Snapshot != nil && b.Snapshot != nil {
 		x, y := *a.Snapshot, *b.Snapshot
 		if !x.ObservedAt.Equal(y.ObservedAt) {

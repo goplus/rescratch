@@ -15,12 +15,18 @@ import (
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
+// AssetReference 标识需要独立核对的作品版本。
+type AssetReference struct {
+	Project d.ProjectID
+	Version d.VersionID
+}
+
 type Store struct {
-	CurrentArchive  func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error)                    // 返回同一修改时间下有凭证的当前版本
-	VerifyReference func(context.Context, d.ProjectID, d.VersionID, d.AssetMD5Ext, d.ReceiptRef) (bool, error) // 在事务外核对单个版本的文件凭证
-	History         MetricsReader                                                                              // 有授权的 Archive 历史只读客户端，模拟模式可为空
-	DB              *sql.DB                                                                                    // 发现侧数据库连接池
-	RetryDelay      func(d.RetryRound) time.Duration                                                           // 按补查轮次返回等待时长，未指定时使用随机退避
+	CurrentArchive   func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error)                               // 返回同一修改时间下有凭证的当前版本
+	VerifyReferences func(context.Context, []AssetReference, d.AssetMD5Ext, d.ReceiptRef) (map[AssetReference]bool, error) // 事务外按批核对，只有明确通过的引用才可完成
+	History          MetricsReader                                                                                         // 有授权的 Archive 历史只读客户端，模拟模式可为空
+	DB               *sql.DB                                                                                               // 发现侧数据库连接池
+	RetryDelay       func(d.RetryRound) time.Duration                                                                      // 按补查轮次返回等待时长，未指定时使用随机退避
 }
 
 var _ d.Repository = (*Store)(nil)

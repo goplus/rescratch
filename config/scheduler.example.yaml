@@ -13,15 +13,24 @@ scheduler:
     ratio_max: 4 # 比值上界，不改变实际结算量
   scheduling_groups:
     - id: scratch-discovery # 首扫组，未设 name 时用此 ID 展示
-      weight: 8 # 执行位时间权重示例
+      weight: 40 # 执行位时间权重示例
       max_concurrency: 8 # 最多同时在途的任务数
       queue_capacity: 1000 # 未过期的排队和在途任务合计上限，省略时不限制
       aging_after: 60s # 等待补偿阈值
     - id: scratch-refresh # 元数据复访组
-      weight: 2 # 与首扫组在同一窗口内比较
+      weight: 20 # 与首扫组在同一窗口内比较
       max_concurrency: 4 # 在途上限，独立于队列容量
     - id: scratch-rescan # 不可访问作品复扫组
-      weight: 1
+      weight: 5
+      max_concurrency: 2
+    - id: scratch-archive # 作品归档
+      weight: 25
+      max_concurrency: 4
+    - id: scratch-comments # 主评论分页
+      weight: 5
+      max_concurrency: 2
+    - id: scratch-repair # 共享素材修复
+      weight: 5
       max_concurrency: 2
   resource_pools:
     - id: scratch-rps # 所有节点共享的请求速率限制
@@ -49,3 +58,19 @@ scheduler:
       default_duration_ms: 500 # 单个基准任务的默认执行毫秒
       default_usage: {http_requests: 1, download_bytes: 4096, upload_bytes: 3277, worker_ms: 240} # 只填写有依据的累计消耗
       allow_zero_cost: false # SubmitTask 受理新任务和调度评分时都拒绝显式零成本
+    # 以下为本地入队示例，部署前按执行器实测用量校准。
+    scratch.project.archive.v1:
+      resource_pool_ids: [scratch-rps, scratch-daily, scratch-projects]
+      default_duration_ms: 3000
+      default_usage: {http_requests: 10, download_bytes: 1048576, upload_bytes: 1048576, worker_ms: 3000}
+      allow_zero_cost: false
+    scratch.comments.page.v1:
+      resource_pool_ids: [scratch-rps, scratch-daily, scratch-projects]
+      default_duration_ms: 500
+      default_usage: {http_requests: 1, download_bytes: 32768, upload_bytes: 32768, worker_ms: 500}
+      allow_zero_cost: false
+    scratch.asset.repair.v1:
+      resource_pool_ids: [scratch-rps, scratch-daily, scratch-projects]
+      default_duration_ms: 500
+      default_usage: {http_requests: 1, download_bytes: 65536, upload_bytes: 65536, worker_ms: 500}
+      allow_zero_cost: false

@@ -168,6 +168,14 @@ const (
 	RootCommentsItem ItemKey = "roots"
 )
 
+// RepairItem 以源码指纹和文件名标识作品内的一条引用。
+func RepairItem(version VersionID, asset AssetMD5Ext) ItemKey {
+	if !version.Valid() || asset == "" {
+		return ""
+	}
+	return ItemKey(string(version) + ":" + string(asset))
+}
+
 func (k ItemKey) ValidFor(t TaskType) bool {
 	switch t {
 	case TaskMetadata:
@@ -177,8 +185,8 @@ func (k ItemKey) ValidFor(t TaskType) bool {
 	case TaskComments:
 		return k == RootCommentsItem
 	case TaskRepair:
-		// #139 尚未定义版本与文件标识的串联格式，不在这里自行规定分隔符。
-		return k != ""
+		version, asset, ok := strings.Cut(string(k), ":")
+		return ok && RepairItem(VersionID(version), AssetMD5Ext(asset)) == k
 	}
 	return false
 }

@@ -15,7 +15,6 @@ type CollectionDefaults struct {
 
 type CollectionInputs struct {
 	Incremental bool          // 已有完整版本或已完成首次评论覆盖
-	Assets      *Count        // 已知待下载文件数，无法确定时按场景汇总
 	Reason      RepairReason  // 提交前确认的文件级错误
 	Round       RepairRound   // 实际文件修复的轮次
 	Page        Count         // 本轮主评论页次
@@ -53,19 +52,6 @@ func (i *CollectionInputs) Resources(g Group, now time.Time, defaults UsageDefau
 		Samples: i.Samples,
 	}, g, defaults)
 	return err
-}
-
-func AssetBand(n Count) int {
-	switch {
-	case n <= 10:
-		return 0
-	case n <= 50:
-		return 1
-	case n <= 100:
-		return 2
-	default:
-		return 3
-	}
 }
 
 func (i *CollectionInputs) Expected(g Group, cold CollectionDefaults) ExpectedValue {
