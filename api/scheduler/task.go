@@ -119,7 +119,7 @@ type TaskResult struct {
 	Facts            json.RawMessage `json:"facts,omitempty"`              // 由提交方解释的结果摘要
 }
 
-// MaxValueComponentsBytes 限制单份收益明细的 JSON 大小，逐项执行结果由结果引用提供。
+// MaxValueComponentsBytes 限制单份收益明细经 json.Marshal 编码后的字节数。
 const MaxValueComponentsBytes = 64 << 10
 
 // ValueFeedback 约定提交方根据执行结果计算的收益。当前仅定义数据格式，
@@ -144,30 +144,67 @@ func (f ValueFeedback) Validate() error {
 	if strings.TrimSpace(f.ValueUnit) == "" || strings.TrimSpace(f.ModelVersion) == "" {
 		return errors.New("value feedback requires value_unit and model_version")
 	}
-	if len(f.Components) > MaxValueComponentsBytes {
-		return errors.New("value feedback components exceed 64 KiB")
-	}
-	if len(f.Components) > 0 && !json.Valid(f.Components) {
-		return errors.New("invalid value feedback components")
+	if len(f.Components) > 0 {
+		// RawMessage 在传输时会压缩空白，并转义 <、>、& 等字符。
+		encoded, err := json.Marshal(f.Components)
+		if err != nil {
+			return errors.New("invalid value feedback components")
+		}
+		if len(encoded) > MaxValueComponentsBytes {
+			return errors.New("value feedback components exceed 64 KiB")
+		}
 	}
 	return nil
 }
 
+// MarshalJSON 避免调用方跳过 Validate 后发送接收方无法解码的反馈。
+func (f ValueFeedback) MarshalJSON() ([]byte, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	type plain ValueFeedback
+	return json.Marshal(plain(f))
+}
+
+// feedbackField 让解码器按结构体标签匹配字段，拒绝同一字段的第二次赋值。
+// 只检查反馈契约的顶层字段，明细内部的格式仍由提交方定义。
+type feedbackField[T any] struct {
+	value T
+	seen  bool
+}
+
+func (field *feedbackField[T]) UnmarshalJSON(data []byte) error {
+	if field.seen {
+		return errors.New("duplicate value feedback field")
+	}
+	field.seen = true
+	return json.Unmarshal(data, &field.value)
+}
+
 // UnmarshalJSON 区分明确上报的零收益与缺失或为 null 的收益。
 func (f *ValueFeedback) UnmarshalJSON(data []byte) error {
-	type plain ValueFeedback
 	var input struct {
-		plain
-		ActualValue *int64 `json:"actual_value"`
+		TaskID       feedbackField[string]          `json:"task_id"`
+		AttemptID    feedbackField[string]          `json:"attempt_id"`
+		ActualValue  feedbackField[*int64]          `json:"actual_value"`
+		ValueUnit    feedbackField[string]          `json:"value_unit"`
+		ModelVersion feedbackField[string]          `json:"model_version"`
+		Components   feedbackField[json.RawMessage] `json:"components"`
 	}
 	if err := json.Unmarshal(data, &input); err != nil {
 		return err
 	}
-	if input.ActualValue == nil {
+	if input.ActualValue.value == nil {
 		return errors.New("value feedback requires actual_value")
 	}
-	next := ValueFeedback(input.plain)
-	next.ActualValue = *input.ActualValue
+	next := ValueFeedback{
+		TaskID:       input.TaskID.value,
+		AttemptID:    input.AttemptID.value,
+		ActualValue:  *input.ActualValue.value,
+		ValueUnit:    input.ValueUnit.value,
+		ModelVersion: input.ModelVersion.value,
+		Components:   input.Components.value,
+	}
 	if err := next.Validate(); err != nil {
 		return err
 	}
