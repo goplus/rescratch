@@ -51,6 +51,7 @@ jobs:
         with:
           name: go-coverage
           path: coverage.txt
+          retention-days: 7
           if-no-files-found: error
 
   web:

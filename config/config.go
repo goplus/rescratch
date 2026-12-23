@@ -274,7 +274,8 @@ func decode(path string, target any) error {
 	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
 		return errors.New("configuration must be a mapping")
 	}
-	if err = validateNodes(document.Content[0], nil); err != nil {
+	_, schedulerConfig := target.(*schedulerDocument)
+	if err = validateNodes(document.Content[0], nil, schedulerConfig); err != nil {
 		return err
 	}
 	var extra yaml.Node
@@ -308,9 +309,24 @@ func safeDecodeError(err error) error {
 	return errors.New("decode configuration: invalid YAML or field type")
 }
 
-func validateNodes(node *yaml.Node, path []string) error {
+func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 	if node.ShortTag() == "!!null" {
 		return fmt.Errorf("%s must not be null", strings.Join(path, "."))
+	}
+	if schedulerConfig {
+		if node.Kind == yaml.AliasNode {
+			return errors.New("scheduler configuration does not support YAML aliases")
+		}
+		if node.Kind == yaml.SequenceNode {
+			for i, child := range node.Content {
+				if err := validateNodes(child, append(path, strconv.Itoa(i)), schedulerConfig); err != nil {
+					return err
+				}
+			}
+		}
+		if schedulerInteger(path) && node.ShortTag() != "!!int" {
+			return fmt.Errorf("%s must be an integer", strings.Join(path, "."))
+		}
 	}
 	if node.Kind != yaml.MappingNode {
 		return nil
@@ -322,12 +338,15 @@ func validateNodes(node *yaml.Node, path []string) error {
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
+		if schedulerConfig && (key.Kind != yaml.ScalarNode || key.Value == "<<") {
+			return errors.New("scheduler configuration requires scalar keys without YAML merges")
+		}
 		fieldPath := append(append([]string{}, path...), key.Value)
 		name := strings.Join(fieldPath, ".")
 		if integer[name] && value.ShortTag() != "!!int" {
 			return fmt.Errorf("%s must be an integer", name)
 		}
-		if err := validateNodes(value, fieldPath); err != nil {
+		if err := validateNodes(value, fieldPath, schedulerConfig); err != nil {
 			return err
 		}
 	}

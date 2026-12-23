@@ -1,0 +1,66 @@
+package migrations
+
+import (
+	"testing"
+
+	"github.com/goplus/rescratch/internal/testpostgres"
+)
+
+func TestSchedulerStandalone(t *testing.T) {
+	ctx, tx := beginMigrationTest(t)
+	execSQL(t, ctx, tx, migrationSQL(t, "026_scheduler_core.sql"))
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='scheduler'`).Scan(&count); err != nil || count != 8 {
+		t.Fatal(count, err)
+	}
+	execSQL(t, ctx, tx, `
+        INSERT INTO scheduler.scheduling_groups(id,name,weight,max_concurrency) VALUES ('g','group',1,1);
+        INSERT INTO scheduler.executors(id,name,endpoint,task_types,max_concurrency) VALUES ('e','node','local','{test.v1}',1);
+        INSERT INTO scheduler.tasks(submitter,work_key,task_type,input_digest,payload,group_id,expected_value,eligible_at)
+        VALUES ('site','key','test.v1',repeat('a',64),'{}','g',0,now());`)
+	var indexReady bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+        SELECT 1 FROM pg_indexes WHERE schemaname='scheduler' AND tablename='events' AND indexname='events_unpublished_idx'
+        AND indexdef LIKE '%(sequence) WHERE (published_at IS NULL)%')`).Scan(&indexReady); err != nil || !indexReady {
+		t.Fatal("missing pending event index", err)
+	}
+	const attempt = `INSERT INTO scheduler.task_attempts
+        (task_id,executor_id,attempt_no,dispatch_id,lease_id,status,effective_usage,effective_duration_ms,reserved_usage,reservation_refs)
+        SELECT id,'e',$1,gen_random_uuid(),gen_random_uuid(),'unknown','{}',1,'{}','[]' FROM scheduler.tasks`
+	if _, err := tx.ExecContext(ctx, attempt, 1); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, ctx, tx, "SAVEPOINT competing_attempt")
+	_, err := tx.ExecContext(ctx, attempt, 2)
+	execSQL(t, ctx, tx, "ROLLBACK TO SAVEPOINT competing_attempt")
+	requireConstraintError(t, err, "23505", "attempts_unsettled_idx")
+	execSQL(t, ctx, tx, `UPDATE scheduler.task_attempts SET status='failed', settled_at=now()`)
+	if _, err := tx.ExecContext(ctx, attempt, 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`[]`, `null`, `{"cpu_millis":2}`, `{"worker_ms":-1}`, `{"upload_bytes":0.1}`, `{"http_requests":null}`, `{"download_bytes":9223372036854775808}`} {
+		execSQL(t, ctx, tx, "SAVEPOINT invalid_usage")
+		_, err := tx.ExecContext(ctx, "UPDATE scheduler.tasks SET estimated_usage=$1", bad)
+		execSQL(t, ctx, tx, "ROLLBACK TO SAVEPOINT invalid_usage")
+		requireConstraintError(t, err, "23514", "tasks_estimated_usage_check")
+	}
+}
+
+func TestSchedulerUpgrade(t *testing.T) {
+	db := testpostgres.NewThrough(t, ".", "025_root_comments.sql")
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `INSERT INTO sync.schedule_submissions
+        (requested_by,client_request_id,status,attempt_count,started_at,updated_at,error_code)
+        VALUES ('scheduler','legacy','failed',1,now(),now(),'INVALID_PROJECT_LIST')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "026_scheduler_core.sql")); err != nil {
+		t.Fatal(err)
+	}
+	var existing, queued int
+	if err := db.QueryRowContext(ctx, `SELECT
+        (SELECT count(*) FROM sync.schedule_submissions WHERE client_request_id='legacy' AND status='failed'),
+        (SELECT count(*) FROM scheduler.tasks)`).Scan(&existing, &queued); err != nil || existing != 1 || queued != 0 {
+		t.Fatal(existing, queued, err)
+	}
+}
