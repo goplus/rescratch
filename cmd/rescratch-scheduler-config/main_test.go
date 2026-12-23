@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,15 @@ func TestPublishCoreConfiguration(t *testing.T) {
 	var reserved int
 	if err = db.QueryRow("SELECT sum(fairness_reserved_usage) FROM scheduler.scheduling_groups").Scan(&reserved); err != nil || reserved != 126 {
 		t.Fatal(reserved, err)
+	}
+	if _, err = db.Exec("UPDATE scheduler.scheduling_groups SET task_type=NULL WHERE id='scratch-comments'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = schedulerpg.OpenSite(ctx, db, "scratch", "scratch-discovery"); err == nil || !strings.Contains(err.Error(), "scratch-comments") {
+		t.Fatalf("accepted incomplete scheduler configuration: %v", err)
+	}
+	if _, err = db.Exec("UPDATE scheduler.scheduling_groups SET task_type='scratch.comments.page.v1' WHERE id='scratch-comments'"); err != nil {
+		t.Fatal(err)
 	}
 	site, err := schedulerpg.OpenSite(ctx, db, "scratch", "scratch-discovery")
 	if err != nil {

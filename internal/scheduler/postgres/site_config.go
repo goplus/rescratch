@@ -75,14 +75,29 @@ func OpenSite(ctx context.Context, db *sql.DB, submitter, subscription string) (
 	if err != nil {
 		return nil, err
 	}
-	var ready bool
-	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scheduler.scheduling_groups WHERE task_type IS NOT NULL)`).Scan(&ready); err != nil {
+	var missingGroup, missingTask string
+	err = db.QueryRowContext(ctx, `
+SELECT required.group_id, required.task_type
+FROM (VALUES
+    ('scratch-discovery', 'scratch.project.metadata.v1'),
+    ('scratch-refresh', 'scratch.project.metadata.v1'),
+    ('scratch-rescan', 'scratch.project.metadata.v1'),
+    ('scratch-archive', 'scratch.project.archive.v1'),
+    ('scratch-comments', 'scratch.comments.page.v1'),
+    ('scratch-repair', 'scratch.asset.repair.v1')
+) AS required(group_id, task_type)
+LEFT JOIN scheduler.scheduling_groups g
+    ON g.id = required.group_id AND g.enabled AND g.task_type = required.task_type
+LEFT JOIN scheduler.task_types t ON t.id = required.task_type
+WHERE g.id IS NULL OR t.id IS NULL
+LIMIT 1`).Scan(&missingGroup, &missingTask)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &configuredSite{s}, nil
+	}
+	if err != nil {
 		return nil, err
 	}
-	if !ready {
-		return nil, errors.New("scheduler is not configured: run rescratch-scheduler-config first")
-	}
-	return &configuredSite{s}, nil
+	return nil, fmt.Errorf("scheduler is not configured: required group %s must be enabled and bound to %s", missingGroup, missingTask)
 }
 
 func (s *configuredSite) GetUsageDefaults(ctx context.Context, task string) (api.UsageDefaults, error) {
