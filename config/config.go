@@ -313,33 +313,23 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 	if node.ShortTag() == "!!null" {
 		return fmt.Errorf("%s must not be null", strings.Join(path, "."))
 	}
-<<<<<<< HEAD
-	if len(path) > 0 && path[0] == "discovery" {
+	if schedulerConfig || len(path) > 0 && path[0] == "discovery" {
 		if node.Kind == yaml.AliasNode {
+			if schedulerConfig {
+				return errors.New("scheduler configuration does not support YAML aliases")
+			}
 			return errors.New("discovery configuration does not support YAML aliases")
 		}
 		if node.Kind == yaml.SequenceNode {
 			for i, child := range node.Content {
-				if err := validateNodes(child, append(append([]string{}, path...), strconv.Itoa(i))); err != nil {
-=======
-	if schedulerConfig {
-		if node.Kind == yaml.AliasNode {
-			return errors.New("scheduler configuration does not support YAML aliases")
-		}
-		if node.Kind == yaml.SequenceNode {
-			for i, child := range node.Content {
 				if err := validateNodes(child, append(path, strconv.Itoa(i)), schedulerConfig); err != nil {
->>>>>>> upstream/main
 					return err
 				}
 			}
 		}
-<<<<<<< HEAD
-=======
-		if schedulerInteger(path) && node.ShortTag() != "!!int" {
+		if schedulerConfig && schedulerInteger(path) && node.ShortTag() != "!!int" {
 			return fmt.Errorf("%s must be an integer", strings.Join(path, "."))
 		}
->>>>>>> upstream/main
 	}
 	if node.Kind != yaml.MappingNode {
 		return nil
