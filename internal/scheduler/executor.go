@@ -9,10 +9,14 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 )
 
+// PhysicalMetrics 是参与平滑的机器负载维度数，执行位使用即时计数。
+const PhysicalMetrics = 4
+
 type ExecutorState struct {
-	Executor                // 注册信息和最新有效快照
-	Occupied      int       // Core 已占位、未结算的尝试数，包含派发结果未知的尝试
-	CooldownUntil time.Time // 节点恢复接单的最早时刻
+	Executor                                // 注册信息和最新有效快照
+	Smoothed      *[PhysicalMetrics]float64 // CPU、内存、入站和出站占用率的平滑值，仅参与排序
+	Occupied      int                       // Core 已占位、未结算的尝试数，包含派发结果未知的尝试
+	CooldownUntil time.Time                 // 节点恢复接单的最早时刻
 }
 
 type LoadWeights struct {
@@ -98,6 +102,9 @@ func (p Policy) nodeLoad(now time.Time, e *ExecutorState) (float64, bool) {
 		ratio := float64(n) / float64(limits[i])
 		if i < len(used)-1 && p.MaxPressure > 0 && ratio > p.MaxPressure {
 			return 0, false
+		}
+		if i < PhysicalMetrics && e.Smoothed != nil {
+			ratio = e.Smoothed[i]
 		}
 		pressure[i] = min(1, ratio)
 		if pressure[i] > pressure[peak] {

@@ -15,13 +15,17 @@ var _ scheduler.Outbox = (*Core)(nil)
 // dispatchRecord 只依赖派发时保存的引用，后续注册或类型配置变化不改变旧预留。
 type dispatchRecord struct {
 	scheduler.Delivery
+	settled  bool       // 尝试是否已结算
+	resumed  bool       // 本次派发是否从上次尝试的断点开始
 	group    string     // 原计费组
 	duration int64      // 预留的执行位毫秒
 	holds    []poolHold // 按原池和窗口释放
 }
 
 const selectDispatch = `SELECT a.id,a.task_id,a.dispatch_id,a.lease_id,a.lease_expires_at,t.task_type,t.payload,t.expires_at,
- a.effective_usage,a.reserved_usage,a.reservation_refs,t.group_id,a.effective_duration_ms,a.status,a.error_code
+ a.effective_usage,a.reserved_usage,a.reservation_refs,t.group_id,a.effective_duration_ms,a.status,a.error_code,a.checkpoint,a.checkpoint_version,
+ a.settled_at IS NOT NULL, EXISTS(SELECT 1 FROM scheduler.task_attempts prev
+ WHERE prev.task_id=a.task_id AND prev.attempt_no=a.attempt_no-1 AND prev.checkpoint IS NOT NULL)
  FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id WHERE a.dispatch_id=$1`
 
 func readDispatch(row scanner) (dispatchRecord, error) {
@@ -31,7 +35,7 @@ func readDispatch(row scanner) (dispatchRecord, error) {
 	var state string
 	var code *string
 	err := row.Scan(&d.AttemptID, &d.TaskID, &d.DispatchID, &d.LeaseID, &d.LeaseExpiresAt, &d.TaskType, &payload, &d.Deadline,
-		&effective, &reserved, &refs, &v.group, &v.duration, &state, &code)
+		&effective, &reserved, &refs, &v.group, &v.duration, &state, &code, (*[]byte)(&d.Checkpoint), &d.CheckpointVersion, &v.settled, &v.resumed)
 	if err != nil {
 		return v, err
 	}
@@ -74,29 +78,37 @@ func (c *Core) Lookup(ctx context.Context, id string) (*scheduler.Delivery, erro
 
 // Record 只处理是否受理。重复或迟到的确认不能逆转已确定的受理结果。
 func (c *Core) Record(ctx context.Context, id string, status api.Disposition) (api.Disposition, error) {
+	result, _, err := c.record(ctx, id, status)
+	return result, err
+}
+
+// 对账时在尝试行锁内核实终态，已结算的尝试不再查询最终回执。
+func (c *Core) record(ctx context.Context, id string, status api.Disposition) (api.Disposition, bool, error) {
 	if err := validateID(id); err != nil {
-		return api.Unknown, err
+		return api.Unknown, false, err
 	}
 	if status != api.Accepted && status != api.Rejected && status != api.Unknown {
-		return api.Unknown, errors.New("invalid dispatch disposition")
+		return api.Unknown, false, errors.New("invalid dispatch disposition")
 	}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
-		return api.Unknown, err
+		return api.Unknown, false, err
 	}
 	defer tx.Rollback()
 	// 拒单释放要与预算窗口切换串行，其他回执只需锁住对应任务与尝试。
 	if status == api.Rejected {
-		if _, err = lockState(ctx, tx); err != nil {
-			return api.Unknown, err
+		if _, err = c.lockState(ctx, tx); err != nil {
+			return api.Unknown, false, err
 		}
+	} else if _, err = c.guardEpoch(ctx, tx); err != nil {
+		return api.Unknown, false, err
 	}
 	v, err := readDispatch(tx.QueryRowContext(ctx, selectDispatch+` FOR NO KEY UPDATE OF t,a`, id))
 	if err != nil {
-		return api.Unknown, err
+		return api.Unknown, false, err
 	}
 	if v.State != api.Unknown {
-		return v.State, nil
+		return v.State, v.settled, nil
 	}
 	e := event{
 		task:     v.Dispatch.TaskID,
@@ -108,33 +120,33 @@ func (c *Core) Record(ctx context.Context, id string, status api.Disposition) (a
 	}
 	if status == api.Rejected {
 		if err = releaseRejected(ctx, tx, v); err != nil {
-			return api.Unknown, err
+			return api.Unknown, false, err
 		}
 		e.status = api.TaskQueued
 	} else {
 		res, err := tx.ExecContext(ctx, `UPDATE scheduler.task_attempts SET status=$2 WHERE dispatch_id=$1 AND status<>$2`, id, status)
 		if err != nil {
-			return api.Unknown, err
+			return api.Unknown, false, err
 		}
 		if n, err := res.RowsAffected(); err != nil {
-			return api.Unknown, err
+			return api.Unknown, false, err
 		} else if n == 0 {
-			return status, nil
+			return status, status == api.Rejected, nil
 		}
 	}
 	if status != api.Unknown {
 		if _, err = tx.ExecContext(ctx, `UPDATE scheduler.events SET published_at=clock_timestamp()
     WHERE task_id=$2 AND attempt_id=$1 AND event_type='attempt_dispatched' AND published_at IS NULL`, e.attempt, e.task); err != nil {
-			return api.Unknown, err
+			return api.Unknown, false, err
 		}
 	}
 	if err = appendEvent(ctx, tx, e); err != nil {
-		return api.Unknown, err
+		return api.Unknown, false, err
 	}
 	if err = tx.Commit(); err != nil {
-		return api.Unknown, err
+		return api.Unknown, false, err
 	}
-	return status, nil
+	return status, status == api.Rejected, nil
 }
 
 func requireRelease(res sql.Result, err error) error {
@@ -162,7 +174,7 @@ func releaseRejected(ctx context.Context, tx *sql.Tx, v dispatchRecord) error {
 		}
 		if err := requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.resource_pools
     SET reserved=reserved-$2,updated_at=clock_timestamp() WHERE id=$1 AND reserved>=$2
-    AND window_started_at IS NOT DISTINCT FROM $3::timestamptz`, h.ID, h.Amount, h.Window)); err != nil {
+    AND (window_started_at IS NOT DISTINCT FROM $3::timestamptz OR window_started_at>$3)`, h.ID, h.Amount, h.Window)); err != nil {
 			return err
 		}
 	}

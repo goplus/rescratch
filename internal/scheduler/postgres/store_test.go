@@ -15,7 +15,7 @@ import (
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
-func seeded(t *testing.T) (*sql.DB, config.SchedulerConfig) {
+func seeded(t testing.TB) (*sql.DB, config.SchedulerConfig) {
 	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
 	cfg, err := config.LoadScheduler("../../../config/scheduler.example.yaml")

@@ -21,6 +21,7 @@ func TestSchedulerStandalone(t *testing.T) {
 	execSQL(t, ctx, tx, `INSERT INTO scheduler.events(task_id,event_type,payload)
     SELECT id,'task_submitted','{}' FROM scheduler.tasks`)
 	execSQL(t, ctx, tx, migrationSQL(t, "027_scheduler_events.sql"))
+	execSQL(t, ctx, tx, migrationSQL(t, "028_scheduler_retry.sql"))
 	var submitter string
 	if err := tx.QueryRowContext(ctx, "SELECT submitter FROM scheduler.events").Scan(&submitter); err != nil || submitter != "site" {
 		t.Fatal(submitter, err)
@@ -62,6 +63,12 @@ func TestSchedulerUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, migrationSQL(t, "026_scheduler_core.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "027_scheduler_events.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "028_scheduler_retry.sql")); err != nil {
 		t.Fatal(err)
 	}
 	var existing, queued int

@@ -16,6 +16,7 @@ type Policy struct {
 	Capacities   map[string]Estimate   // 按组指定同一窗口的评分容量，与当前余额分开
 	Types        map[string]TypePolicy // 完整任务版本及资源池绑定
 	HeartbeatTTL time.Duration         // 心跳和监控样本允许的最大年龄
+	MaxAttempts  int                   // 允许的执行尝试次数，零使用默认值 3
 	MaxPressure  float64               // 可选的物理资源占用率上限。零表示依赖节点主动拒单
 	Weights      LoadWeights           // 非主导资源的相对权重，省略时等权
 }
@@ -58,7 +59,7 @@ type entry struct {
 	id       string          // 稳定任务 ID
 	queueKey                 // 所属排序索引
 	rejected uint64          // 本轮已确认不可执行，跨堆复用
-	ready    time.Time       // 创建和允许执行中较晚的时刻
+	ready    time.Time       // 创建、允许执行和重试时间中的最晚时刻
 	latest   time.Time       // 期望完成时刻减校准耗时，尚未扣派发余量
 	expires  time.Time       // 未设置时为零值
 	cost     Estimate        // 本次采用的校准估计
@@ -236,6 +237,9 @@ func (q *Queue) Upsert(t Task, f Forecast) (missing []string, err error) {
 	}
 	if t.CreatedAt.After(e.ready) {
 		e.ready = t.CreatedAt.UTC()
+	}
+	if t.RetryAt != nil && t.RetryAt.After(e.ready) {
+		e.ready = t.RetryAt.UTC()
 	}
 	if s.DueAt != nil {
 		e.latest = s.DueAt.UTC().Add(-time.Duration(cost.DurationMS) * time.Millisecond)

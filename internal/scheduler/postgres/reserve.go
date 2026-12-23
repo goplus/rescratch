@@ -24,14 +24,11 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 		return nil, err
 	}
 	defer tx.Rollback()
-	state, err := lockState(ctx, tx)
+	state, err := c.lockState(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	// 已结束的空闲预算窗口惰性重开。有余额未结算时保留旧窗口，禁止清空承诺。
-	if _, err = tx.ExecContext(ctx, `UPDATE scheduler.resource_pools
-  SET consumed=0,window_started_at=NULL,window_ends_at=NULL,updated_at=clock_timestamp()
-  WHERE mode='window' AND window_ends_at<=statement_timestamp() AND reserved=0`); err != nil {
+	if err = advanceWindows(ctx, tx); err != nil {
 		return nil, err
 	}
 	// 从更新派生索引起才需要在失败时重建，等待状态锁失败不影响缓存。
@@ -65,7 +62,11 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 		}
 	}
 	for _, id := range expired {
-		if err = appendEvent(ctx, tx, event{task: id, kind: "task_expired", status: api.TaskExpired}); err != nil {
+		usage, err := totalUsage(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err = appendEvent(ctx, tx, event{task: id, kind: "task_expired", status: api.TaskExpired, result: api.TaskResult{ActualUsage: usage}}); err != nil {
 			return nil, err
 		}
 	}
@@ -147,7 +148,7 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 		return nil, nil, err
 	}
 	// 等待行锁期间可能发生心跳失效、缩容或冷却。锁后重读并沿用 PR2 的全部规则。
-	if !c.indexTask(ctx, task, scheduler.Forecast{}) {
+	if !c.indexTask(ctx, task, c.forecasts[task.Spec.TaskType]) {
 		return nil, nil, nil
 	}
 	r, err := readRound(ctx, tx, state)
@@ -211,7 +212,7 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 			return nil, nil, err
 		}
 	}
-	if err = insertAttempt(ctx, tx, ch, &d, ref); err != nil {
+	if err = insertAttempt(ctx, tx, ch, &d, ref, c.policy.HeartbeatTTL); err != nil {
 		return nil, nil, err
 	}
 	audit := event{
@@ -226,7 +227,7 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 	return &scheduler.Delivery{Target: ref.Target, Dispatch: d, State: api.Unknown}, &audit, nil
 }
 
-func insertAttempt(ctx context.Context, tx *sql.Tx, ch *scheduler.Choice, d *api.Dispatch, ref reservation) error {
+func insertAttempt(ctx context.Context, tx *sql.Tx, ch *scheduler.Choice, d *api.Dispatch, ref reservation, ttl time.Duration) error {
 	effective, err := json.Marshal(d.EffectiveUsage)
 	if err != nil {
 		return err
@@ -239,16 +240,23 @@ func insertAttempt(ctx context.Context, tx *sql.Tx, ch *scheduler.Choice, d *api
 	if err != nil {
 		return err
 	}
-	err = tx.QueryRowContext(ctx, `INSERT INTO scheduler.task_attempts
-   (task_id,attempt_no,executor_id,dispatch_id,lease_id,status,effective_usage,effective_duration_ms,reserved_usage,reservation_refs)
-   VALUES ($1, (SELECT COALESCE(max(attempt_no),0)+1 FROM scheduler.task_attempts WHERE task_id=$1),
-           $2,gen_random_uuid(),gen_random_uuid(),'created',$3,$4,$5,$6)
-   RETURNING id,dispatch_id,lease_id`, d.TaskID, ch.ExecutorID, string(effective), ch.Effective.DurationMS, string(reserved), string(refs)).Scan(&d.AttemptID, &d.DispatchID, &d.LeaseID)
+	err = tx.QueryRowContext(ctx, `WITH last_attempt AS (
+        SELECT attempt_no,checkpoint,checkpoint_version FROM scheduler.task_attempts
+        WHERE task_id=$1 ORDER BY attempt_no DESC LIMIT 1
+    ) INSERT INTO scheduler.task_attempts
+        (task_id,attempt_no,executor_id,dispatch_id,lease_id,status,effective_usage,effective_duration_ms,
+         reserved_usage,reservation_refs,lease_expires_at,checkpoint,checkpoint_version)
+    SELECT $1,COALESCE(a.attempt_no,0)+1,$2,gen_random_uuid(),gen_random_uuid(),'created',$3,$4,$5,$6,
+        clock_timestamp()+$7*interval '1 microsecond',a.checkpoint,COALESCE(a.checkpoint_version,0)
+    FROM (VALUES (1)) seed LEFT JOIN last_attempt a ON true
+    RETURNING id,dispatch_id,lease_id,lease_expires_at,checkpoint,checkpoint_version`,
+		d.TaskID, ch.ExecutorID, string(effective), ch.Effective.DurationMS, string(reserved), string(refs), ttl.Microseconds()).
+		Scan(&d.AttemptID, &d.DispatchID, &d.LeaseID, &d.LeaseExpiresAt, (*[]byte)(&d.Checkpoint), &d.CheckpointVersion)
 	if err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status='leased',updated_at=clock_timestamp()
-  WHERE id=$1 AND status='queued' AND eligible_at<=clock_timestamp() AND (expires_at IS NULL OR expires_at>clock_timestamp())`, d.TaskID)
+	result, err := tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status='leased',retry_at=NULL,updated_at=clock_timestamp()
+  WHERE id=$1 AND status='queued' AND eligible_at<=clock_timestamp() AND (retry_at IS NULL OR retry_at<=clock_timestamp()) AND (expires_at IS NULL OR expires_at>clock_timestamp())`, d.TaskID)
 	if err != nil {
 		return err
 	}

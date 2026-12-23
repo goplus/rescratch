@@ -6,18 +6,19 @@ import (
 )
 
 type Dispatch struct {
-	DispatchID      string          `json:"dispatch_id"`                // 传输重试沿用，同一任务的新尝试须换号
-	AttemptID       string          `json:"attempt_id"`                 // 关联执行尝试
-	TaskID          string          `json:"task_id"`                    // 原任务
-	TaskType        string          `json:"task_type"`                  // 含版本的操作类型
-	Payload         json.RawMessage `json:"payload"`                    // 由执行适配器解释的输入
-	Deadline        *time.Time      `json:"deadline,omitempty"`         // 来自任务失效时间
-	LeaseID         string          `json:"lease_id"`                   // 本次执行租约
-	LeaseExpiresAt  *time.Time      `json:"lease_expires_at,omitempty"` // 租约到期时间
-	Checkpoint      json.RawMessage `json:"checkpoint,omitempty"`       // 可选的恢复引用
-	EffectiveUsage  ResourceVector  `json:"effective_usage"`            // 补齐和校准后的用量
-	ReservedUsage   ResourceVector  `json:"reserved_usage"`             // 本次预留的外部累计用量
-	ResourcePoolIDs []string        `json:"resource_pool_ids"`          // 共享限制作用域
+	DispatchID        string          `json:"dispatch_id"`                  // 传输重试沿用，同一任务的新尝试须换号
+	AttemptID         string          `json:"attempt_id"`                   // 关联执行尝试
+	TaskID            string          `json:"task_id"`                      // 原任务
+	TaskType          string          `json:"task_type"`                    // 含版本的操作类型
+	Payload           json.RawMessage `json:"payload"`                      // 由执行适配器解释的输入
+	Deadline          *time.Time      `json:"deadline,omitempty"`           // 来自任务失效时间
+	LeaseID           string          `json:"lease_id"`                     // 本次执行租约
+	LeaseExpiresAt    *time.Time      `json:"lease_expires_at,omitempty"`   // 租约到期时间
+	Checkpoint        json.RawMessage `json:"checkpoint,omitempty"`         // 可选的恢复引用
+	CheckpointVersion int64           `json:"checkpoint_version,omitempty"` // 继续执行时沿用的断点版本
+	EffectiveUsage    ResourceVector  `json:"effective_usage"`              // 补齐和校准后的用量
+	ReservedUsage     ResourceVector  `json:"reserved_usage"`               // 本次预留的外部累计用量
+	ResourcePoolIDs   []string        `json:"resource_pool_ids"`            // 共享限制作用域
 }
 
 type ExecutionReport struct {
