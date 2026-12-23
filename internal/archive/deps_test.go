@@ -55,6 +55,7 @@ func TestArchiveImports(t *testing.T) {
 		forbidden []string
 	}{
 		{"./internal/archive", kernelImportRules},
+		{"./internal/scheduler", append(kernelImportRules, module+"internal/sync/", module+"internal/archive/", module+"internal/scheduler/postgres/")},
 		{"./api/archivebase", []string{module}},
 		{"./internal/archive/http", []string{module + "internal/archive/postgres/", module + "internal/archive/blob/"}},
 		{"./internal/archive/postgres", []string{module + "internal/archive/http/", module + "internal/web/"}},
@@ -88,9 +89,16 @@ func TestArchiveImports(t *testing.T) {
 
 func TestPackageLayout(t *testing.T) {
 	allowed := strings.Fields(`
+<<<<<<< HEAD
 	cmd/rescratch cmd/rescratch-archive cmd/rescratch-schedule cmd/rescratch-sync cmd/rescratch-web cmd/rescratch-discovery
 	api/archive api/archivebase api/sync api/web config migrations
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/postgres internal/discovery/fixture
+=======
+	cmd/rescratch cmd/rescratch-archive cmd/rescratch-schedule cmd/rescratch-sync cmd/rescratch-web
+	api/archive api/archivebase api/scheduler api/sync api/web config migrations
+	internal/scheduler internal/scheduler/postgres
+	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres
+>>>>>>> upstream/main
 	internal/integration/syncarchive internal/integration/webarchive internal/postgres internal/server
 	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http
 	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream tools/package`)

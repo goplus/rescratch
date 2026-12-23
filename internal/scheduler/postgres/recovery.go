@@ -1,0 +1,189 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	api "github.com/goplus/rescratch/api/scheduler"
+)
+
+var ErrFenced = errors.New("scheduler leadership changed")
+
+// Recover 由被选为主实例的新 Core 调用一次。接管提交后即使远端暂时不可达，
+// 也只需重试 ReconcilePending，不要重新接管或清空预留。
+func (c *Core) Recover(ctx context.Context, adapter api.RecoveryAdapter) error {
+	if adapter == nil {
+		return errors.New("missing scheduler recovery adapter")
+	}
+	if err := c.takeover(ctx); err != nil {
+		return err
+	}
+	return c.ReconcilePending(ctx, adapter)
+}
+
+func (c *Core) takeover(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epoch.Load() != 0 {
+		return ErrFenced
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var epoch int64
+	if _, err = tx.ExecContext(ctx, `SELECT scope_id FROM scheduler.scheduler_state WHERE scope_id='default' FOR UPDATE`); err != nil {
+		return err
+	}
+	if err = tx.QueryRowContext(ctx, `UPDATE scheduler.scheduler_state SET leader_epoch=leader_epoch+1,
+        updated_at=clock_timestamp() WHERE scope_id='default' RETURNING leader_epoch`).Scan(&epoch); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE scheduler.executors SET session_id=NULL,latest_snapshot=NULL,
+        last_heartbeat_at=NULL,updated_at=clock_timestamp()`); err != nil {
+		return err
+	}
+	if err = advanceWindows(ctx, tx); err != nil {
+		return err
+	}
+	if err = restoreAccounting(ctx, tx); err != nil {
+		return err
+	}
+	c.queue = nil
+	if err = c.refresh(ctx, tx); err != nil {
+		c.queue = nil
+		return err
+	}
+	// 在释放排他锁前发布本地代次，新请求读到已提交代次时本地值已就绪。
+	c.epoch.Store(epoch)
+	if err = tx.Commit(); err != nil {
+		c.epoch.Store(0)
+		c.queue = nil
+		return err
+	}
+	return nil
+}
+
+// 按原派发引用还原未结清的余额。窗口累计已在每次进度事务内入账，不重放。
+func restoreAccounting(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `WITH pending AS (
+    SELECT t.group_id, sum(a.effective_duration_ms) AS reserved
+    FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id
+    WHERE a.settled_at IS NULL GROUP BY t.group_id
+ ), recent AS (
+    SELECT t.group_id, sum(COALESCE(a.duration_ms,a.effective_duration_ms)) AS settled
+    FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id
+    JOIN scheduler.scheduling_groups g ON g.id=t.group_id
+    WHERE a.settled_at >= (SELECT min(fairness_window_started_at) FROM scheduler.scheduling_groups)
+      AND a.settled_at >= g.fairness_window_started_at AND a.error_code IS DISTINCT FROM 'DISPATCH_REJECTED'
+    GROUP BY t.group_id
+ ) UPDATE scheduler.scheduling_groups g SET fairness_reserved_usage=COALESCE(p.reserved,0),
+    fairness_settled_usage=LEAST(COALESCE(r.settled,0),9223372036854775807)::bigint,updated_at=clock_timestamp()
+    FROM scheduler.scheduling_groups all_groups LEFT JOIN pending p ON p.group_id=all_groups.id
+    LEFT JOIN recent r ON r.group_id=all_groups.id WHERE g.id=all_groups.id;
+ WITH holds AS (
+    SELECT p.id,sum(GREATEST(0,(h->>'amount')::bigint - CASE WHEN p.mode='window'
+        THEN COALESCE((a.actual_usage->>p.resource)::bigint,0) ELSE 0 END)) AS reserved
+    FROM scheduler.task_attempts a CROSS JOIN LATERAL jsonb_array_elements(a.reservation_refs->'holds') h
+    JOIN scheduler.resource_pools p ON p.id=h->>'id'
+    WHERE a.settled_at IS NULL AND p.mode IN ('window','concurrency') GROUP BY p.id
+ ) UPDATE scheduler.resource_pools p SET reserved=COALESCE(h.reserved,0),updated_at=clock_timestamp()
+   FROM scheduler.resource_pools pools LEFT JOIN holds h ON h.id=pools.id
+   WHERE p.id=pools.id AND p.mode IN ('window','concurrency')`)
+	return err
+}
+
+const reconcilePageSize = 128
+
+type pendingDispatch struct {
+	id     string     // 原派发 ID
+	target api.Target // 原执行器会话与地址
+}
+
+// 逐页读出原派发目标，先释放查询连接再调用适配器。扫描期间新增的记录可由下一轮处理。
+func (c *Core) pendingPage(ctx context.Context, after string) ([]pendingDispatch, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.reservation_refs->'target' FROM scheduler.task_attempts a
+   JOIN scheduler.executors e ON e.id=a.executor_id
+   WHERE a.settled_at IS NULL AND a.dispatch_id>$2::uuid AND (a.status IN ('created','unknown') OR a.lease_expires_at IS NULL
+   OR a.lease_expires_at<=statement_timestamp()
+   OR e.session_id IS DISTINCT FROM a.reservation_refs->'target'->>'session_id'
+   OR e.last_heartbeat_at IS NULL OR e.last_heartbeat_at<statement_timestamp()-$1*interval '1 microsecond')
+   ORDER BY a.dispatch_id LIMIT $3`, c.policy.HeartbeatTTL/time.Microsecond, after, reconcilePageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var page []pendingDispatch
+	for rows.Next() {
+		var v pendingDispatch
+		var raw []byte
+		if err = rows.Scan(&v.id, &raw); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(raw, &v.target); err != nil {
+			return nil, err
+		}
+		page = append(page, v)
+	}
+	return page, rows.Err()
+}
+
+// ReconcilePending 在数据库事务外查询原执行器。租约超时本身不授权重新派发。
+func (c *Core) ReconcilePending(ctx context.Context, adapter api.RecoveryAdapter) error {
+	if adapter == nil {
+		return errors.New("missing scheduler recovery adapter")
+	}
+	after := "00000000-0000-0000-0000-000000000000"
+	var failures []error
+	for {
+		page, err := c.pendingPage(ctx, after)
+		if err != nil {
+			return err
+		}
+		for _, v := range page {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err = c.inspect(ctx, adapter, v); err != nil {
+				if errors.Is(err, ErrFenced) {
+					return err
+				}
+				failures = append(failures, fmt.Errorf("inspect dispatch %s: %w", v.id, err))
+			}
+			after = v.id
+		}
+		if len(page) < reconcilePageSize {
+			return errors.Join(failures...)
+		}
+	}
+}
+
+func (c *Core) inspect(ctx context.Context, adapter api.RecoveryAdapter, v pendingDispatch) error {
+	status, err := adapter.Inspect(ctx, v.target, v.id)
+	if err != nil {
+		return err
+	}
+	recorded, settled, err := c.record(ctx, v.id, status)
+	if err != nil || settled {
+		return err
+	}
+	if status == api.Rejected && recorded == api.Accepted {
+		return errors.New("executor rejected a previously accepted dispatch")
+	}
+	if status != api.Accepted || recorded != api.Accepted {
+		return nil
+	}
+	r, err := adapter.FinalReport(ctx, v.target, v.id)
+	if err != nil || r == nil {
+		return err
+	}
+	if r.DispatchID != v.id || !terminal(r.State) {
+		return ErrInvalidReport
+	}
+	return c.applyReport(ctx, *r, true)
+}
