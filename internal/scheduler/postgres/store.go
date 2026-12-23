@@ -27,7 +27,7 @@ func (s Store) RegisterTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef
 	var id uuid.UUID
 	task, err := scheduler.PrepareTask(spec)
 	if err != nil {
-		return ref, err
+		return ref, &api.PermanentRejectError{Code: "INVALID_TASK", Cause: err}
 	}
 	spec = task.Spec
 	if spec.EstimatedUsage == nil {

@@ -60,6 +60,14 @@ func TestQueueAdmission(t *testing.T) {
 	if _, err = s.SubmitTask(ctx, v); !errors.Is(err, scheduler.ErrInputConflict) {
 		t.Fatal(err)
 	}
+	var rejected *api.PermanentRejectError
+	if !errors.As(err, &rejected) || rejected.Code != "INPUT_CONFLICT" {
+		t.Fatal(err)
+	}
+	v.Payload = json.RawMessage("bad")
+	if _, err = s.SubmitTask(ctx, v); !errors.As(err, &rejected) || rejected.Code != "INVALID_TASK" {
+		t.Fatal(err)
+	}
 	other := specFor("refresh")
 	other.Group = "scratch-refresh"
 	if _, err = s.SubmitTask(ctx, other); err != nil {
@@ -122,8 +130,9 @@ func TestSiteIsolationAndExpiry(t *testing.T) {
 	} {
 		spec := specFor("bad")
 		change(&spec)
-		if _, err = s.SubmitTask(ctx, spec); err == nil {
-			t.Fatal("accepted invalid task")
+		var refusal *api.PermanentRejectError
+		if _, err = s.SubmitTask(ctx, spec); !errors.As(err, &refusal) {
+			t.Fatalf("expected permanent refusal, got %v", err)
 		}
 	}
 	verifyEvents(t, s, "task_submitted", "task_expired")

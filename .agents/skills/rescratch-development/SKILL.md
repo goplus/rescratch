@@ -12,6 +12,6 @@ description: 开发或审查 rescratch 的 Go 模型、同步逻辑、HTTP 接�
 
 - 检查进程边界时运行 `go list -deps ./cmd/rescratch-web ./internal/web/...`，确认 Web 未依赖 `internal/archive`。归档协议示例使用 PostgreSQL 测试库运行 `go test -run Example ./internal/archive/http/`。
 
-修改归档、采集或 Web 的包结构时，运行 `go test ./internal/archive -run "TestArchiveImports|TestPackageLayout"`。核对[模块目录和五个启动入口](../../../docs/开发说明.md#2-目录与文档)。
+修改归档、采集或 Web 的包结构时，运行 `go test ./internal/archive -run "TestArchiveImports|TestPackageLayout"`。核对[模块目录和各命令入口](../../../docs/开发说明.md#2-目录与文档)。
 
 文档放置位置、验证命令和提交约定见 [开发说明](../../../docs/开发说明.md)。

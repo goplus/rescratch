@@ -1,0 +1,163 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"math"
+
+	d "github.com/goplus/rescratch/internal/discovery"
+)
+
+type DiscoveryConfig struct {
+	Database  Database  `yaml:"database"`  // 发现侧和 Scheduler Core 共用的数据库连接配置
+	Scheduler Scheduler `yaml:"scheduler"` // Scheduler Core 配置文件
+	Discovery Discovery `yaml:"discovery"` // 首扫范围、跟踪类型和冷启动参数
+}
+
+type Scheduler struct {
+	ConfigPath string `yaml:"config_path"` // Scheduler Core YAML 配置路径
+}
+
+type Discovery struct {
+	Enabled        *bool              `yaml:"enabled"`          // 是否允许新领取和重提已确认未受理的原单，必须显式设置
+	StartID        int64              `yaml:"start_id"`         // 扫描范围下界，包含该作品 ID
+	EndID          int64              `yaml:"end_id"`           // 扫描范围上界，包含该作品 ID
+	BatchSize      int64              `yaml:"batch_size"`       // 单批作品数上限，取值为 1 到 1,000,000
+	TrackTaskTypes []string           `yaml:"track_task_types"` // 成功采集后需要继续跟踪的任务类型
+	ColdStart      DiscoveryColdStart `yaml:"cold_start"`       // 历史样本不足时使用的初始估值参数
+}
+
+type DiscoveryColdStart struct {
+	InitialHitRate float64 `yaml:"discovery"` // 首扫时作品可访问的概率
+	Refresh        float64 `yaml:"refresh"`   // 元数据复访时发生变化的概率
+	Rescan         float64 `yaml:"rescan"`    // 不可访问作品复扫时恢复公开的概率
+	Archive        float64 `yaml:"archive"`   // 归档成功率初值
+	Comments       struct {
+		InitialMean     float64 `yaml:"initial_mean"`     // 首次采集每页预计新增的主评论数
+		IncrementalMean float64 `yaml:"incremental_mean"` // 增量采集每页预计新增的主评论数
+		SaveRate        float64 `yaml:"save_rate"`        // 主评论保存成功率
+	} `yaml:"comments"` // 主评论首次和增量采集的估值参数
+	Repair struct {
+		Missing     float64 `yaml:"missing"`      // 素材缺失时的修复成功率
+		BadHash     float64 `yaml:"bad_hash"`     // 内容校验不符时的修复成功率
+		Lost        float64 `yaml:"lost"`         // 已保存文件丢失后的修复成功率
+		Timeout     float64 `yaml:"timeout"`      // 上次请求超时后的修复成功率
+		ServerError float64 `yaml:"server_error"` // 上次服务端报错后的修复成功率
+	} `yaml:"repair"` // 按文件失败原因区分的修复成功率
+}
+
+func LoadDiscovery(path string) (DiscoveryConfig, error) {
+	var cfg DiscoveryConfig
+	cfg.Database = defaultDatabase("rescratch_discovery", "RESCRATCH_DISCOVERY_DATABASE_PASSWORD")
+	cfg.Database.Name = "rescratch_discovery_test"
+	c := &cfg.Discovery.ColdStart
+	c.InitialHitRate = .2
+	c.Refresh = .2
+	c.Rescan = .01
+	c.Archive = .8
+	c.Comments.InitialMean = 10
+	c.Comments.IncrementalMean = 2
+	c.Comments.SaveRate = .9
+	c.Repair.Missing = .05
+	c.Repair.BadHash = .5
+	c.Repair.Lost = .8
+	c.Repair.Timeout = .7
+	c.Repair.ServerError = .5
+	if err := decode(path, &cfg); err != nil {
+		return cfg, err
+	}
+	resolveDatabasePaths(path, &cfg.Database)
+	if cfg.Scheduler.ConfigPath != "" {
+		cfg.Scheduler.ConfigPath = resolvePath(path, cfg.Scheduler.ConfigPath)
+	}
+	return cfg, cfg.Validate()
+}
+
+func (c DiscoveryConfig) Validate() error {
+	if err := c.Database.Validate(); err != nil {
+		return err
+	}
+	p := c.Discovery
+	if p.Enabled == nil {
+		return errors.New("discovery.enabled is required")
+	}
+	// Scheduler 配置由真实运行入口要求；保持 Discovery 配置可独立用于领域测试。
+	if err := (d.IDRange{
+		Low:  d.ProjectID(p.StartID),
+		High: d.ProjectID(p.EndID),
+	}).Validate(); err != nil {
+		return errors.New("invalid discovery.start_id or discovery.end_id")
+	}
+	if p.BatchSize < 1 || p.BatchSize > d.MaxBatchSize {
+		return fmt.Errorf("discovery.batch_size must be between 1 and %d", d.MaxBatchSize)
+	}
+	seen := map[string]bool{}
+	for _, task := range p.TrackTaskTypes {
+		if seen[task] || (task != string(d.TaskMetadata) && task != string(d.TaskArchive) && task != string(d.TaskComments)) {
+			return errors.New("invalid or duplicate discovery.track_task_types")
+		}
+		seen[task] = true
+	}
+	cold := p.ColdStart
+	for _, v := range []struct {
+		name       string
+		value, max float64
+	}{
+		{
+			"discovery",
+			cold.InitialHitRate,
+			1,
+		}, {
+			"refresh",
+			cold.Refresh,
+			1,
+		}, {
+			"rescan",
+			cold.Rescan,
+			1,
+		}, {
+			"archive",
+			cold.Archive,
+			1,
+		},
+		{
+			"comments.initial_mean",
+			cold.Comments.InitialMean,
+			40,
+		}, {
+			"comments.incremental_mean",
+			cold.Comments.IncrementalMean,
+			40,
+		}, {
+			"comments.save_rate",
+			cold.Comments.SaveRate,
+			1,
+		},
+		{
+			"repair.missing",
+			cold.Repair.Missing,
+			1,
+		}, {
+			"repair.bad_hash",
+			cold.Repair.BadHash,
+			1,
+		}, {
+			"repair.lost",
+			cold.Repair.Lost,
+			1,
+		}, {
+			"repair.timeout",
+			cold.Repair.Timeout,
+			1,
+		}, {
+			"repair.server_error",
+			cold.Repair.ServerError,
+			1,
+		},
+	} {
+		if math.IsNaN(v.value) || math.IsInf(v.value, 0) || v.value < 0 || v.value > v.max {
+			return fmt.Errorf("invalid discovery.cold_start.%s", v.name)
+		}
+	}
+	return nil
+}
