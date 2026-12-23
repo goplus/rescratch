@@ -1,4 +1,4 @@
-// Command package builds the three long-running services into self-contained directories.
+// Command package builds the long-running services into self-contained directories.
 package main
 
 import (
@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync"}
+var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync", "rescratch-executor"}
 
 func main() {
 	flags := flag.NewFlagSet("package", flag.ExitOnError)

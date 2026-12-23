@@ -136,6 +136,11 @@ type SyncConfig struct {
 	Collection Collection  `yaml:"collection"`
 }
 
+// ExecutorConfig keeps the first migration compatible with the existing Sync
+// configuration shape. The schema can be renamed independently once old
+// deployments no longer read sync-prefixed settings.
+type ExecutorConfig = SyncConfig
+
 func defaultDatabase(user, passwordEnv string) Database {
 	return Database{
 		Host:            "localhost",
@@ -201,6 +206,17 @@ func DefaultSync() SyncConfig {
 	}
 }
 
+// DefaultExecutor uses the Executor names for new deployments while retaining
+// the existing root-level YAML fields and collection defaults.
+func DefaultExecutor() ExecutorConfig {
+	cfg := DefaultSync()
+	cfg.Database.User = "rescratch_executor"
+	cfg.Database.PasswordEnv = "RESCRATCH_EXECUTOR_DATABASE_PASSWORD"
+	cfg.Auth.ScheduleTokenEnv = "RESCRATCH_EXECUTOR_CORE_TOKEN"
+	cfg.Auth.ReaderTokenEnv = "RESCRATCH_EXECUTOR_READ_TOKEN"
+	return cfg
+}
+
 func LoadArchive(path string) (ArchiveConfig, error) {
 	cfg := DefaultArchive()
 	if err := decode(path, &cfg); err != nil {
@@ -239,6 +255,21 @@ func LoadSync(path string) (SyncConfig, error) {
 	resolveDatabasePaths(path, &cfg.Database)
 	if err := cfg.Validate(); err != nil {
 		return SyncConfig{}, err
+	}
+	return cfg, nil
+}
+
+// LoadExecutor reads the compatible Executor configuration. The migration
+// deliberately keeps the existing YAML shape so deployments can move one
+// service at a time.
+func LoadExecutor(path string) (ExecutorConfig, error) {
+	cfg := DefaultExecutor()
+	if err := decode(path, &cfg); err != nil {
+		return ExecutorConfig{}, err
+	}
+	resolveDatabasePaths(path, &cfg.Database)
+	if err := cfg.Validate(); err != nil {
+		return ExecutorConfig{}, err
 	}
 	return cfg, nil
 }

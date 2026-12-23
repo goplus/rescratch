@@ -17,6 +17,27 @@ const (
 	WorkerMS      = "worker_ms"      // Worker 累计工作毫秒数
 )
 
+// TaskType identifies a task understood by an Executor Handler. The scheduler
+// treats the value as an opaque, versioned route while the Executor validates
+// its payload and executes the corresponding operation.
+type TaskType string
+
+const (
+	ProjectMetadata TaskType = "project.metadata"
+	ProjectArchive  TaskType = "project.archive"
+	CommentsPage    TaskType = "comments.page"
+	AssetRepair     TaskType = "asset.repair"
+)
+
+func (t TaskType) Valid() bool {
+	switch t {
+	case ProjectMetadata, ProjectArchive, CommentsPage, AssetRepair:
+		return true
+	default:
+		return false
+	}
+}
+
 // Validate 检查外部可上报的累计量。执行位毫秒由 Core 内部计算。
 func (v ResourceVector) Validate() error {
 	for key, n := range v {
@@ -96,6 +117,18 @@ type TaskResult struct {
 	ResultRef        string          `json:"result_ref,omitempty"`         // 逐项结果的不可变引用
 	ErrorCode        string          `json:"error_code,omitempty"`         // 失败原因
 	Facts            json.RawMessage `json:"facts,omitempty"`              // 由提交方解释的结果摘要
+}
+
+// ValueFeedback is produced by the submitting application's value model after
+// it has inspected the immutable Executor result. Core stores it for audit and
+// estimator feedback. Executor never calculates this business-specific value.
+type ValueFeedback struct {
+	TaskID       string          `json:"task_id"`
+	AttemptID    string          `json:"attempt_id"`
+	ActualValue  int64           `json:"actual_value"`
+	ValueUnit    string          `json:"value_unit"`
+	ModelVersion string          `json:"model_version"`
+	Components   json.RawMessage `json:"components,omitempty"`
 }
 
 type TaskSnapshot struct {

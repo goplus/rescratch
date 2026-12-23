@@ -60,3 +60,25 @@ func TestTimeAndResultContract(t *testing.T) {
 		t.Fatalf("missing duration: %s %v", raw, err)
 	}
 }
+
+func TestExecutorTaskTypesAndValueFeedback(t *testing.T) {
+	for _, taskType := range []TaskType{ProjectMetadata, ProjectArchive, CommentsPage, AssetRepair} {
+		if !taskType.Valid() {
+			t.Fatalf("task type %q is invalid", taskType)
+		}
+	}
+	if TaskType("unknown.operation").Valid() {
+		t.Fatal("unknown task type accepted")
+	}
+	feedback := ValueFeedback{
+		TaskID:       "task-1",
+		AttemptID:    "attempt-1",
+		ActualValue:  3,
+		ValueUnit:    "new_comments",
+		ModelVersion: "scratch.v1",
+	}
+	raw, err := json.Marshal(feedback)
+	if err != nil || !strings.Contains(string(raw), `"actual_value":3`) {
+		t.Fatalf("unexpected value feedback: %s %v", raw, err)
+	}
+}

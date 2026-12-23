@@ -39,6 +39,17 @@ func TestExampleConfigs(t *testing.T) {
 	}
 }
 
+func TestExecutorExampleConfig(t *testing.T) {
+	cfg, err := LoadExecutor("rescratch-executor.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := DefaultExecutor()
+	if !reflect.DeepEqual(cfg, want) {
+		t.Fatalf("executor example and defaults differ\n got: %#v\nwant: %#v", cfg, want)
+	}
+}
+
 func TestServiceOverridesAndRelativePaths(t *testing.T) {
 	dir := t.TempDir()
 	archivePath := writeConfig(t, dir, "archive.yaml", `database:
