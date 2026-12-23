@@ -24,6 +24,6 @@ SELECT
 	if err := db.QueryRowContext(t.Context(), `SELECT EXISTS (
         SELECT 1 FROM pg_indexes
         WHERE schemaname='sync' AND indexname='collection_runs_one_running_idx')`).Scan(&singleRound); err != nil || singleRound {
-		t.Fatalf("legacy single-round index remains: %v", err)
+		t.Fatalf("legacy single-round index missing: %v", err)
 	}
 }
