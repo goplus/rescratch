@@ -46,9 +46,10 @@ type Choice struct {
 }
 
 type Selection struct {
-	Choice  *Choice             // 暂无可执行任务时为空
-	Expired []string            // 本轮从索引移除的过期任务，交由调用方确认终态
-	Missing map[string][]string // 检查共享窗口时发现的缺失用量，按任务 ID 返回
+	Choice           *Choice             // 暂无可执行任务时为空
+	Expired          []string            // 本轮从索引移除的过期任务，交由调用方确认终态
+	Missing          map[string][]string // 本轮检查时发现的缺失用量样本，按任务 ID 返回
+	MissingTruncated bool                // 样本已达上限，还有缺失用量未列出
 }
 
 func (g GroupState) available() bool {
@@ -71,39 +72,73 @@ func lessProgress(a, b GroupState) bool {
 	return a.ID < b.ID
 }
 
-func (r Round) fits(e *entry, ids []string, result *Selection) bool {
-	if r.Unsettled[e.id] {
-		return false
-	}
-	var missing []string
-	fits := true
-	for _, id := range ids {
-		p, ok := r.Pools[id]
-		if !ok || !p.Enabled || p.Capacity <= 0 || p.Reserved < 0 || p.Consumed < 0 ||
-			(p.CooldownUntil != nil && r.Now.Before(*p.CooldownUntil)) {
-			return false
+var (
+	ErrInvalidClock    = errors.New("missing scheduling time")
+	ErrClockRollback   = errors.New("scheduling clock moved backwards")
+	ErrEmergencyPolicy = errors.New("invalid emergency policy")
+)
+
+// 同一轮内，每个类型只核对一次共享限制。正余额仍需按每项任务的用量检查。
+type admission struct {
+	node      nodeChoice       // 可用节点
+	limits    map[string]int64 // 同一累计资源取所有窗口中的最小余额
+	exhausted uint8            // 余额为零的资源集合
+}
+
+func (p Policy) admission(r Round, kind string) admission {
+	var a admission
+	for _, id := range p.Types[kind].ResourcePoolIDs {
+		pool, ok := r.Pools[id]
+		if !ok || !pool.Enabled || pool.Capacity <= 0 || pool.Reserved < 0 || pool.Consumed < 0 ||
+			(pool.CooldownUntil != nil && r.Now.Before(*pool.CooldownUntil)) {
+			return admission{}
 		}
-		switch p.Mode {
+		switch pool.Mode {
 		case "window":
-			if (p.WindowStartedAt != nil && r.Now.Before(*p.WindowStartedAt)) ||
-				(p.WindowEndsAt != nil && !r.Now.Before(*p.WindowEndsAt)) {
-				return false
+			if pool.WindowStartedAt != nil && r.Now.Before(*pool.WindowStartedAt) ||
+				pool.WindowEndsAt != nil && !r.Now.Before(*pool.WindowEndsAt) ||
+				pool.Consumed > pool.Capacity || pool.Reserved > pool.Capacity-pool.Consumed {
+				return admission{}
 			}
-			n, ok := e.cost.Usage[p.Resource]
-			if !ok {
-				missing = append(missing, p.Resource)
+			remaining := pool.Capacity - pool.Consumed - pool.Reserved
+			if a.limits == nil {
+				a.limits = make(map[string]int64)
 			}
-			if p.Consumed > p.Capacity || n > p.Capacity-p.Consumed-p.Reserved {
-				fits = false
+			if old, ok := a.limits[pool.Resource]; !ok || remaining < old {
+				a.limits[pool.Resource] = remaining
+			}
+			if remaining == 0 {
+				a.exhausted |= resourceBit(pool.Resource)
 			}
 		case "concurrency":
-			if p.Reserved >= p.Capacity {
-				return false
+			if pool.Reserved >= pool.Capacity {
+				return admission{}
 			}
 		case "rate":
-			// 逐请求限速由共享限速器执行，任务总请求数不与 RPS 比较。
+			// 逐请求限速由共享限速器执行。
 		default:
-			return false
+			return admission{}
+		}
+	}
+	a.node = p.bestNode(r, kind)
+	return a
+}
+
+const maxMissingSamples = 64
+
+func (a admission) fits(e *entry, result *Selection) bool {
+	fits := true
+	var missing []string
+	for key, limit := range a.limits {
+		n, ok := e.cost.Usage[key]
+		if !ok {
+			if len(result.Missing) >= maxMissingSamples {
+				result.MissingTruncated = true
+				return false
+			}
+			missing = append(missing, key)
+		} else if n > limit {
+			fits = false
 		}
 	}
 	if len(missing) > 0 {
@@ -111,10 +146,25 @@ func (r Round) fits(e *entry, ids []string, result *Selection) bool {
 			result.Missing = make(map[string][]string)
 		}
 		slices.Sort(missing)
-		result.Missing[e.id] = slices.Compact(missing)
+		result.Missing[e.id] = missing
 		return false
 	}
 	return fits
+}
+
+// 同一计费组内按临期、久等、收益的顺序合并各索引的候选。
+func betterInGroup(e *entry, tier Tier, best *entry, bestTier Tier) bool {
+	if tier != bestTier {
+		return tier == TierUrgent || tier == TierAging && bestTier == TierNormal
+	}
+	switch tier {
+	case TierUrgent:
+		return before(byLatest, e, best)
+	case TierAging:
+		return before(byReady, e, best)
+	default:
+		return before(byBenefit, e, best)
+	}
 }
 
 // 常规派发次数向上取整，避免非整数比率超发。零比例停用跨组插队。
@@ -175,10 +225,16 @@ func (g *groupQueue) candidates(now, guarded, urgentBefore time.Time, age time.D
 // 占位失败可在同一时刻重选。成功后调用 Remove，并在下一轮使用已提交的进度。
 func (q *Queue) Next(r Round) (Selection, error) {
 	s := r.State
-	if r.Now.IsZero() || r.Now.Before(q.now) || s.DispatchDelayGuardMS < 0 || s.DispatchDelayGuardMS > maxMillis ||
+	if r.Now.IsZero() {
+		return Selection{}, ErrInvalidClock
+	}
+	if r.Now.Before(q.now) {
+		return Selection{}, ErrClockRollback
+	}
+	if s.DispatchDelayGuardMS < 0 || s.DispatchDelayGuardMS > maxMillis ||
 		s.UrgentSlackMS < 0 || s.UrgentSlackMS > maxMillis || !(s.EmergencyRatio >= 0 && s.EmergencyRatio < 1) ||
 		s.EmergencyCredit < 0 || s.EmergencyCredit > s.EmergencyCreditLimit || s.NormalDispatchCount < 0 {
-		return Selection{}, errors.New("invalid scheduling time or emergency policy")
+		return Selection{}, ErrEmergencyPolicy
 	}
 	result := Selection{Expired: q.advance(r.Now)}
 	if len(r.Executors) == 0 {
@@ -188,30 +244,37 @@ func (q *Queue) Next(r Round) (Selection, error) {
 	urgentBefore := guarded.Add(time.Duration(s.UrgentSlackMS) * time.Millisecond)
 	canJump := s.EmergencyCredit > 0 && s.EmergencyRatio > 0
 	full := canJump && s.EmergencyCredit == s.EmergencyCreditLimit
-	// 同版本任务具有相同的节点要求。只在本轮缓存，不跨心跳或占位复用。
-	nodes := make(map[string]nodeChoice)
-	accept := func(e *entry) bool {
-		if !r.fits(e, q.policy.Types[e.kind].ResourcePoolIDs, &result) {
-			return false
-		}
-		node, ok := nodes[e.kind]
-		if !ok {
-			node = q.policy.bestNode(r, e.kind)
-			nodes[e.kind] = node
-		}
-		return node.id != ""
-	}
+	q.round++
+	gates := make(map[string]admission)
 	var chosen, earliest *entry
 	var tier Tier
-	for id, g := range q.groups {
-		state, ok := r.Groups[id]
-		if !ok || state.ID != id || !state.available() {
+	for key, g := range q.groups {
+		state, ok := r.Groups[key.group]
+		if !ok || state.ID != key.group || !state.available() {
 			continue
 		}
+		gate, ok := gates[key.kind]
+		if !ok {
+			gate = q.policy.admission(r, key.kind)
+			gates[key.kind] = gate
+		}
+		if gate.node.id == "" || gate.exhausted&key.positive != 0 {
+			continue
+		}
+		accept := func(e *entry) bool {
+			if e.rejected == q.round {
+				return false
+			}
+			if r.Unsettled[e.id] || !gate.fits(e, &result) {
+				e.rejected = q.round
+				return false
+			}
+			return true
+		}
 		normal, timed, layer := g.candidates(r.Now, guarded, urgentBefore, time.Duration(state.AgingAfterMS)*time.Millisecond, full, accept)
-		if normal != nil && (chosen == nil || lessProgress(state, r.Groups[chosen.group])) {
-			chosen = normal
-			tier = layer
+		if normal != nil && (chosen == nil || lessProgress(state, r.Groups[chosen.group]) ||
+			key.group == chosen.group && betterInGroup(normal, layer, chosen, tier)) {
+			chosen, tier = normal, layer
 		}
 		if timed != nil && (earliest == nil || before(byLatest, timed, earliest)) {
 			earliest = timed
@@ -231,7 +294,7 @@ func (q *Queue) Next(r Round) (Selection, error) {
 			}
 		}
 	}
-	node := nodes[chosen.kind]
+	node := gates[chosen.kind].node
 	result.Choice = &Choice{
 		TaskID:     chosen.id,
 		GroupID:    chosen.group,

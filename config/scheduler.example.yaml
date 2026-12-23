@@ -1,9 +1,10 @@
 # Scheduler Core 初始化样例。仅供加载和测试，现有服务不会自动读取。
+# 派发层用 Go 构造 Policy 的 Capacities、HeartbeatTTL、Weights、MaxPressure，本文件不接收这四项。
 scheduler:
   fairness_window: 24h # 所有组按同一窗口内的执行位毫秒计费
   dispatch_delay_guard_ms: 0 # 计算 Slack 时扣除的派发余量，单位毫秒
   emergency_ratio: 0.05 # 跨组插队占派发次数的目标比例
-  urgent_slack_ms: 5000 # 剩余时间余量不超过 5 秒时视为临期
+  urgent_slack_ms: 5000 # 剩余时间余量非负且小于 5 秒时视为临期
   emergency_credit: 1 # 仅首次初始化时使用，重启保留剩余额度
   emergency_credit_limit: 19 # 最大可累计额度，额度恢复频率由 emergency_ratio 决定
   estimator:
