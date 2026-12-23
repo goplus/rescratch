@@ -13,7 +13,7 @@ import (
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
-func reserveOne(t *testing.T, c *Core) *scheduler.Delivery {
+func reserveOne(t testing.TB, c *Core) *scheduler.Delivery {
 	t.Helper()
 	d, err := c.Reserve(t.Context())
 	if err != nil || d == nil || d.Dispatch.LeaseExpiresAt == nil {
@@ -96,7 +96,7 @@ func TestConcurrentSettlementAndRetry(t *testing.T) {
 	}
 	failed := reportFor(d, "failed", 3, 5, 100)
 	failed.ErrorCode = "TEMPORARY"
-	failed.RetryAt = new(time.Now().Add(-time.Second))
+	failed.RetryAt = new(dbNow(t, c).Add(-time.Second))
 	if err = c.Report(ctx, failed); err != nil {
 		t.Fatal(err)
 	}
@@ -131,8 +131,10 @@ func TestConcurrentSettlementAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectBalance(t, c, 0, 19, 0, 800)
-	expectEstimate(t, c, durationMetric, 1, 1.08)
-	expectEstimate(t, c, api.HTTPRequests, 1, 1.2)
+	var count int
+	if err := c.db.QueryRowContext(ctx, "SELECT count(*) FROM scheduler.estimator_states WHERE scope_type='task_type'").Scan(&count); err != nil || count != 0 {
+		t.Fatal("resumed work changed full task estimates", count, err)
+	}
 	task, err := site.GetTask(ctx, ref.TaskID)
 	if err != nil || task.Status != api.TaskSucceeded || task.ActualDurationMS == nil || *task.ActualDurationMS != 700 ||
 		task.ActualUsage[api.HTTPRequests] != 19 || task.ActualUsage[api.WorkerMS] != 2200 || len(task.Facts) == 0 {
@@ -154,7 +156,7 @@ func TestFeedbackRollbackCooldownAndRetryLimit(t *testing.T) {
 	r := reportFor(d, "failed", 1, 8, 30)
 	r.ErrorCode = "RATE_LIMITED"
 	r.ScopeID = "other"
-	r.RetryAt = new(time.Now().Add(time.Hour))
+	r.RetryAt = new(dbNow(t, c).Add(time.Hour))
 	if err := c.Report(ctx, r); !errors.Is(err, ErrInvalidReport) {
 		t.Fatal(err)
 	}
@@ -189,7 +191,7 @@ func TestFeedbackRollbackCooldownAndRetryLimit(t *testing.T) {
 		}
 		fail := reportFor(next, "failed", 1, 3, 2)
 		fail.ErrorCode = "RUN_ACTIVE"
-		fail.RetryAt = new(time.Now().Add(-time.Second))
+		fail.RetryAt = new(dbNow(t, c).Add(-time.Second))
 		if err = other.Report(ctx, fail); err != nil {
 			t.Fatal(err)
 		}

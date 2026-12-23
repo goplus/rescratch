@@ -125,7 +125,7 @@ func TestRecoverProgressAndCheckpoint(t *testing.T) {
 	}
 	fail := reportFor(d, "failed", 2, 4, 20)
 	fail.ErrorCode = "STOPPED"
-	fail.RetryAt = new(time.Now().Add(-time.Second))
+	fail.RetryAt = new(dbNow(t, next).Add(-time.Second))
 	a.final = &fail
 	if err = next.ReconcilePending(ctx, a); err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestForecastRefreshAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = next.Recover(ctx, &recoveryAdapter{}); err != nil {
+	if err = next.Recover(ctx, noPending(t)); err != nil {
 		t.Fatal(err)
 	}
 	expectBalance(t, next, 0, 77, 0, 5500)

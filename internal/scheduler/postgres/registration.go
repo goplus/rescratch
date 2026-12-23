@@ -74,7 +74,7 @@ func (c *Core) Heartbeat(ctx context.Context, h api.ExecutorSnapshot) error {
 		return err
 	}
 	defer tx.Rollback()
-	state, err := c.lockState(ctx, tx)
+	alpha, err := c.guardEpoch(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func (c *Core) Heartbeat(ctx context.Context, h api.ExecutorSnapshot) error {
 	} else if n != 1 {
 		return ErrStaleHeartbeat
 	}
-	if err = sampleLoad(ctx, tx, h, state.EstimatorAlpha); err != nil {
+	if err = sampleLoad(ctx, tx, h, alpha); err != nil {
 		return err
 	}
 	return tx.Commit()

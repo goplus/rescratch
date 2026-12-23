@@ -7,19 +7,20 @@ import (
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
+	"github.com/lib/pq"
 )
 
 const durationMetric = "estimated_duration_ms"
 
-// 任务修正从 1 开始。节点压力的首个样本直接作为初始值。
-func sample(ctx context.Context, tx *sql.Tx, scope, id, metric string, value, alpha float64) error {
+// 完整任务的资源和耗时修正系数从 1 开始。
+func sampleTask(ctx context.Context, tx *sql.Tx, id, metric string, value, alpha float64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO scheduler.estimator_states AS s
     (scope_type,scope_id,metric,estimate,alpha,sample_count,model_version)
-    VALUES($1,$2,$3,CASE WHEN $1='executor' THEN $4::float8 ELSE 1-$5::float8+$5*$4 END,$5,1,'v1')
+    VALUES('task_type',$1,$2,1-$4::float8+$4*$3::float8,$4,1,'v1')
     ON CONFLICT(scope_type,scope_id,metric,model_version) DO UPDATE SET
-    estimate=(1-excluded.alpha)*s.estimate+excluded.alpha*$4,
+    estimate=(1-excluded.alpha)*s.estimate+excluded.alpha*$3,
     sample_count=s.sample_count+1, alpha=excluded.alpha,updated_at=clock_timestamp()`,
-		scope, id, metric, value, alpha)
+		id, metric, value, alpha)
 	return err
 }
 
@@ -30,7 +31,7 @@ func calibrate(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState, spec
 			return nil
 		}
 		ratio := float64(measured) / float64(original)
-		return sample(ctx, tx, "task_type", spec.TaskType, metric, min(s.RatioMax, max(s.RatioMin, ratio)), s.EstimatorAlpha)
+		return sampleTask(ctx, tx, spec.TaskType, metric, min(s.RatioMax, max(s.RatioMin, ratio)), s.EstimatorAlpha)
 	}
 	if spec.EstimatedDurationMS != nil && r.DurationMS != nil {
 		if err := update(durationMetric, *r.DurationMS, *spec.EstimatedDurationMS); err != nil {
@@ -81,7 +82,7 @@ func readForecasts(ctx context.Context, tx *sql.Tx, old map[string]scheduler.For
 	return next, changed, err
 }
 
-var loadMetrics = [4]string{"cpu_ratio", "memory_ratio", "rx_ratio", "tx_ratio"}
+var loadMetrics = [scheduler.PhysicalMetrics]string{"cpu_ratio", "memory_ratio", "rx_ratio", "tx_ratio"}
 
 func sampleLoad(ctx context.Context, tx *sql.Tx, h api.ExecutorSnapshot, alpha float64) error {
 	c, u := h.Capacity, h.Used
@@ -89,22 +90,27 @@ func sampleLoad(ctx context.Context, tx *sql.Tx, h api.ExecutorSnapshot, alpha f
 	if !c.Complete() || !u.Complete() {
 		return nil
 	}
-	ratios := [4]float64{
+	ratios := [scheduler.PhysicalMetrics]float64{
 		float64(*u.CPUMillis) / float64(*c.CPUMillis),
 		float64(*u.MemoryBytes) / float64(*c.MemoryBytes),
 		float64(*u.RxBytesPerSec) / float64(*c.RxBytesPerSec),
 		float64(*u.TxBytesPerSec) / float64(*c.TxBytesPerSec),
 	}
 	for i, ratio := range ratios {
-		if err := sample(ctx, tx, "executor", h.ExecutorID, loadMetrics[i], min(1, ratio), alpha); err != nil {
-			return err
-		}
+		ratios[i] = min(1, ratio)
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, `INSERT INTO scheduler.estimator_states AS s
+    (scope_type,scope_id,metric,estimate,alpha,sample_count,model_version)
+    SELECT 'executor',$1,metric,ratio,$2,1,'v1' FROM unnest($3::text[],$4::float8[]) AS r(metric,ratio)
+    ON CONFLICT(scope_type,scope_id,metric,model_version) DO UPDATE SET
+    estimate=(1-excluded.alpha)*s.estimate+excluded.alpha*excluded.estimate,
+    sample_count=s.sample_count+1,alpha=excluded.alpha,updated_at=clock_timestamp()`,
+		h.ExecutorID, alpha, pq.Array(loadMetrics[:]), pq.Array(ratios[:]))
+	return err
 }
 
-func readLoads(ctx context.Context, tx *sql.Tx) (map[string]*[4]float64, error) {
-	loads := make(map[string]*[4]float64)
+func readLoads(ctx context.Context, tx *sql.Tx) (map[string]*[scheduler.PhysicalMetrics]float64, error) {
+	loads := make(map[string]*[scheduler.PhysicalMetrics]float64)
 	err := each(ctx, tx, `SELECT scope_id,metric,estimate FROM scheduler.estimator_states
     WHERE scope_type='executor' AND model_version='v1'`, func(row scanner) error {
 		var id, metric string
@@ -115,7 +121,7 @@ func readLoads(ctx context.Context, tx *sql.Tx) (map[string]*[4]float64, error) 
 		for i, name := range loadMetrics {
 			if name == metric {
 				if loads[id] == nil {
-					loads[id] = new([4]float64)
+					loads[id] = new([scheduler.PhysicalMetrics]float64)
 				}
 				loads[id][i] = value
 			}

@@ -15,13 +15,13 @@ import (
 	_ "github.com/lib/pq"
 )
 
-func New(t *testing.T, migrationDir string) *sql.DB {
+func New(t testing.TB, migrationDir string) *sql.DB {
 	t.Helper()
 	return NewThrough(t, migrationDir, "")
 }
 
 // NewThrough creates an isolated database at the named migration for upgrade tests.
-func NewThrough(t *testing.T, migrationDir, last string) *sql.DB {
+func NewThrough(t testing.TB, migrationDir, last string) *sql.DB {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {

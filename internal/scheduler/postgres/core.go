@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/goplus/rescratch/internal/scheduler"
 	"github.com/lib/pq"
@@ -16,13 +17,14 @@ import (
 
 // Core 保存一个实例的派生索引，跨实例仲裁由数据库负责。
 type Core struct {
-	db        *sql.DB                       // 调度专用连接池
-	policy    scheduler.Policy              // 固定的类型绑定和评分规则
-	mu        sync.Mutex                    // 只保护本实例的队列与游标
-	queue     *scheduler.Queue              // 等待任务的内存索引
-	epoch     atomic.Int64                  // 接管时领取的调度代次
-	forecasts map[string]scheduler.Forecast // 当前等待队列采用的校准系数
-	cursor    int64                         // 已应用的最后一条事件序号
+	db           *sql.DB                       // 调度专用连接池
+	policy       scheduler.Policy              // 固定的类型绑定和评分规则
+	mu           sync.Mutex                    // 只保护本实例的队列与游标
+	queue        *scheduler.Queue              // 等待任务的内存索引
+	epoch        atomic.Int64                  // 接管时领取的调度代次
+	forecasts    map[string]scheduler.Forecast // 当前等待队列采用的校准系数
+	nextForecast time.Time                     // 下一次向等待队列发布校准系数的时刻
+	cursor       int64                         // 已应用的最后一条事件序号
 }
 
 func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
@@ -81,14 +83,20 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(max(sequence),0) FROM scheduler.events`).Scan(&end); err != nil {
 		return err
 	}
-	if c.queue != nil && end == c.cursor {
+	// 样本逐次落库，队列沿用同一批估计。首份模型和冷启动立即生效。
+	var changed []string
+	now := time.Now()
+	if c.queue == nil || !now.Before(c.nextForecast) || (len(c.forecasts) == 0 && end != c.cursor) {
+		forecasts, kinds, err := readForecasts(ctx, tx, c.forecasts)
+		if err != nil {
+			return err
+		}
+		c.forecasts, changed = forecasts, kinds
+		c.nextForecast = now.Add(30 * time.Second)
+	}
+	if c.queue != nil && end == c.cursor && len(changed) == 0 {
 		return nil
 	}
-	forecasts, changed, err := readForecasts(ctx, tx, c.forecasts)
-	if err != nil {
-		return err
-	}
-	c.forecasts = forecasts
 	query := selectTask + ` WHERE status='queued'`
 	var args []any
 	if c.queue == nil {

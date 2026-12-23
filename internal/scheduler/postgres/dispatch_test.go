@@ -18,7 +18,7 @@ import (
 
 const kind = "scratch.project.metadata.v1"
 
-func fixture(t *testing.T) (*Core, api.Site) {
+func fixture(t testing.TB) (*Core, api.Site) {
 	t.Helper()
 	db, cfg := seeded(t)
 	profile := cfg.TaskTypes[kind]
@@ -78,7 +78,7 @@ func dbNow(t testing.TB, c *Core) time.Time {
 	return now.UTC()
 }
 
-func register(t *testing.T, c *Core) api.ExecutorSnapshot {
+func register(t testing.TB, c *Core) api.ExecutorSnapshot {
 	t.Helper()
 	r := api.ExecutorRegistration{
 		ExecutorID:      "node",
@@ -113,7 +113,7 @@ func idleResources() api.ExecutorResources {
 	return api.ExecutorResources{CPUMillis: new(int64), MemoryBytes: new(int64), RxBytesPerSec: new(int64), TxBytesPerSec: new(int64), Slots: new(int64)}
 }
 
-func ready(t *testing.T, c *Core) api.ExecutorSnapshot {
+func ready(t testing.TB, c *Core) api.ExecutorSnapshot {
 	t.Helper()
 	h := register(t, c)
 	if err := c.Heartbeat(t.Context(), h); err != nil {

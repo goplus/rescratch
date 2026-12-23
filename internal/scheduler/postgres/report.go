@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
@@ -27,7 +28,7 @@ func terminal(state api.AttemptStatus) bool {
 }
 
 func validateReport(r api.ExecutionReport) error {
-	if r.DispatchID == "" || r.SessionID == "" || r.LeaseID == "" || r.Sequence <= 0 ||
+	if validateID(r.DispatchID) != nil || r.SessionID == "" || r.LeaseID == "" || r.Sequence <= 0 ||
 		!r.State.Reportable() ||
 		(r.ErrorCode != "" && r.State != api.AttemptFailed && r.State != api.AttemptCancelled) ||
 		r.ErrorCode == "DISPATCH_REJECTED" || (r.DurationMS != nil && *r.DurationMS < 0) ||
@@ -59,6 +60,12 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, reconcile
 		return err
 	}
 	d := v.Dispatch
+	if v.settled {
+		if reconciled {
+			return nil
+		}
+		return ErrStaleReport
+	}
 	if r.SessionID != v.Target.SessionID || r.LeaseID != d.LeaseID || (reconciled && !terminal(r.State)) {
 		return ErrStaleReport
 	}
@@ -68,6 +75,15 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, reconcile
 	previous, err := reportBaseline(ctx, tx, d, r, reconciled)
 	if err != nil {
 		return err
+	}
+	if r.RetryAt != nil {
+		var limit time.Time
+		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()+interval '1 hour'`).Scan(&limit); err != nil {
+			return err
+		}
+		if r.RetryAt.After(limit) {
+			r.RetryAt = &limit
+		}
 	}
 	if err = advanceWindows(ctx, tx); err != nil {
 		return err
@@ -172,7 +188,7 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.Scheduler
 		charge = *r.DurationMS
 	}
 	if err := requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.scheduling_groups SET
-        fairness_reserved_usage=fairness_reserved_usage-$2,fairness_settled_usage=fairness_settled_usage+$3,
+        fairness_reserved_usage=fairness_reserved_usage-$2,fairness_settled_usage=LEAST(fairness_settled_usage::numeric+$3,9223372036854775807)::bigint,
         updated_at=clock_timestamp() WHERE id=$1 AND fairness_reserved_usage>=$2`, v.group, v.duration, charge)); err != nil {
 		return err
 	}
@@ -196,6 +212,9 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.Scheduler
 	e.result = api.TaskResult{ActualUsage: usage, Facts: r.Result, ErrorCode: r.ErrorCode}
 	if r.State == api.AttemptSucceeded {
 		e.result.ActualDurationMS = r.DurationMS
+		if v.resumed {
+			return nil
+		}
 		t, err := (Store{DB: tx}).Task(ctx, e.task)
 		if err != nil {
 			return err
@@ -205,17 +224,21 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.Scheduler
 	return nil
 }
 
-// 按已确认用量求和。numeric 求和后转回 bigint，溢出使事务整体回滚。
+// 仅返回可精确表达的合计值。单次实测值仍保存在尝试行，合计溢出不能阻止释放预留。
 func totalUsage(ctx context.Context, tx *sql.Tx, task string) (api.ResourceVector, error) {
 	totals := make(api.ResourceVector)
-	err := each(ctx, tx, `SELECT key,sum(value::bigint)::bigint FROM scheduler.task_attempts a,
+	err := each(ctx, tx, `SELECT key,CASE WHEN sum(value::bigint)<=9223372036854775807 THEN sum(value::bigint)::bigint END FROM scheduler.task_attempts a,
         LATERAL jsonb_each_text(a.actual_usage) WHERE task_id=$1 AND settled_at IS NOT NULL GROUP BY key`, func(row scanner) error {
 		var key string
-		var value int64
+		var value *int64
 		if err := row.Scan(&key, &value); err != nil {
 			return err
 		}
-		totals[key] = value
+		if value == nil {
+			slog.WarnContext(ctx, "scheduler total usage exceeds int64", "task_id", task, "metric", key)
+			return nil
+		}
+		totals[key] = *value
 		return nil
 	}, task)
 	return totals, err

@@ -3,9 +3,10 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"fmt"
 
 	api "github.com/goplus/rescratch/api/scheduler"
+	"github.com/goplus/rescratch/internal/scheduler"
 	"github.com/lib/pq"
 )
 
@@ -22,10 +23,20 @@ func advanceWindows(ctx context.Context, tx *sql.Tx) error {
 
 // 同一读数只收新增量，先抵未结预留，再记超额。共享并发直至终态才释放。
 func chargePools(ctx context.Context, tx *sql.Tx, v dispatchRecord, previous api.ResourceVector, r api.ExecutionReport) error {
+	pools := make(map[string]scheduler.ResourcePool, len(v.holds))
+	if err := each(ctx, tx, selectPool+` WHERE id=ANY($1)`, func(row scanner) error {
+		p, err := scanPool(row)
+		if err == nil {
+			pools[p.ID] = p
+		}
+		return err
+	}, pq.Array(v.Dispatch.ResourcePoolIDs)); err != nil {
+		return err
+	}
 	for _, h := range v.holds {
-		p, err := (Store{DB: tx}).Pool(ctx, h.ID)
-		if err != nil {
-			return err
+		p, ok := pools[h.ID]
+		if !ok {
+			return fmt.Errorf("%w: missing pool %q", ErrInvalidReport, h.ID)
 		}
 		var delta, release int64
 		switch p.Mode {
@@ -37,7 +48,7 @@ func chargePools(ctx context.Context, tx *sql.Tx, v dispatchRecord, previous api
 			}
 		case "window":
 			if h.Window == nil || p.WindowStartedAt == nil || p.WindowStartedAt.Before(*h.Window) {
-				return errors.New("scheduler reservation window mismatch")
+				return fmt.Errorf("%w: reservation window mismatch for pool %q", ErrInvalidReport, h.ID)
 			}
 			old := previous[p.Resource]
 			actual, known := r.ActualUsage[p.Resource]
@@ -55,8 +66,8 @@ func chargePools(ctx context.Context, tx *sql.Tx, v dispatchRecord, previous api
 		if release == 0 && delta == 0 {
 			continue
 		}
-		if err = requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.resource_pools SET
-            reserved=reserved-$2,consumed=consumed+$3,updated_at=clock_timestamp()
+		if err := requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.resource_pools SET
+            reserved=reserved-$2,consumed=LEAST(consumed::numeric+$3,9223372036854775807)::bigint,updated_at=clock_timestamp()
             WHERE id=$1 AND reserved>=$2`, h.ID, release, delta)); err != nil {
 			return err
 		}

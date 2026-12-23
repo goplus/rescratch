@@ -59,7 +59,7 @@ type entry struct {
 	id       string          // 稳定任务 ID
 	queueKey                 // 所属排序索引
 	rejected uint64          // 本轮已确认不可执行，跨堆复用
-	ready    time.Time       // 创建和允许执行中较晚的时刻
+	ready    time.Time       // 创建、允许执行和重试时间中的最晚时刻
 	latest   time.Time       // 期望完成时刻减校准耗时，尚未扣派发余量
 	expires  time.Time       // 未设置时为零值
 	cost     Estimate        // 本次采用的校准估计
