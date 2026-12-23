@@ -119,9 +119,74 @@ func TestValueFeedback(t *testing.T) {
 	checkRoundTrip()
 }
 
+func TestValueFeedbackEncodedSize(t *testing.T) {
+	const prefix = `{"task_id":"t","attempt_id":"a","actual_value":2,"value_unit":"points","model_version":"m","components":`
+	// 每个 <、>、& 在默认 JSON 编码中各占 6 字节，明细外壳占 11 字节。
+	escaped := strings.Repeat("<>&", 3600)
+	boundary := escaped + strings.Repeat("x", MaxValueComponentsBytes-11-len(escaped)*6)
+	for _, tc := range []struct {
+		name string
+		text string
+		size int
+	}{
+		{"评审复现", strings.Repeat("&", 11000), 66011},
+		{"恰好达到上限", boundary, MaxValueComponentsBytes},
+		{"超出一个字节", boundary + "x", MaxValueComponentsBytes + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := `{"text":"` + tc.text + `"}`
+			f := ValueFeedback{TaskID: "t", AttemptID: "a", ActualValue: 2, ValueUnit: "points", ModelVersion: "m", Components: json.RawMessage(detail)}
+			wantOK := tc.size <= MaxValueComponentsBytes
+			if err := f.Validate(); (err == nil) != wantOK {
+				t.Errorf("校验 %d 字节的明细结果有误: %v", tc.size, err)
+			}
+			var got ValueFeedback
+			if err := json.Unmarshal([]byte(prefix+detail+"}"), &got); (err == nil) != wantOK {
+				t.Errorf("接收未转义明细的结果有误: %v", err)
+			}
+			data, err := json.Marshal(f)
+			if (err == nil) != wantOK {
+				t.Fatalf("编码 %d 字节的明细结果有误: %v", tc.size, err)
+			}
+			if !wantOK {
+				return
+			}
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			var value struct{ Text string }
+			if err := json.Unmarshal(got.Components, &value); err != nil || value.Text != tc.text || len(got.Components) != tc.size {
+				t.Fatalf("往返后明细有误，长度 %d: %v", len(got.Components), err)
+			}
+		})
+	}
+}
+
+func TestValueFeedbackCompactComponents(t *testing.T) {
+	// 计量时去掉无关空白，明细中的同名字段与反馈顶层字段相互独立。
+	detail := `{` + strings.Repeat(" ", MaxValueComponentsBytes) + `"actual_value":1}`
+	f := ValueFeedback{TaskID: "t", AttemptID: "a", ActualValue: 2, ValueUnit: "points", ModelVersion: "m", Components: json.RawMessage(detail)}
+	data, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got ValueFeedback
+	if err := json.Unmarshal(data, &got); err != nil || got.ActualValue != 2 || string(got.Components) != `{"actual_value":1}` {
+		t.Fatalf("压缩后的收益明细有误: %v", err)
+	}
+}
+
 func TestValueFeedbackInvalidInput(t *testing.T) {
 	const input = `{"task_id":"t","attempt_id":"a","actual_value":3,"value_unit":"points","model_version":"m"}`
 	for _, tc := range []struct{ old, replacement string }{
+		{`"actual_value":3`, `"actual_value":-1,"actual_value":2`},
+		{`"task_id":"t"`, `"task_id":"first","task_id":"t"`},
+		{`"task_id":"t"`, `"task_id":"first","task_\u0069d":"t"`},
+		{`"attempt_id":"a"`, `"attempt_id":"a","attempt_id":"a"`},
+		{`"actual_value":3`, `"actual_value":3,"ACTUAL_VALUE":2`},
+		{`"points"`, `"points","value_unit":"items"`},
+		{`"m"`, `"m","model_version":"n"`},
+		{`"m"`, `"m","components":{},"components":[]`},
 		{`"actual_value":3,`, ""},
 		{`"actual_value":3`, `"actual_value":null`},
 		{`"actual_value":3`, `"actual_value":-1`},
