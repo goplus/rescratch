@@ -62,8 +62,9 @@ func WarnInsecureHTTP(name, raw string) {
 	slog.Warn("private endpoint uses plain HTTP", "service", name, "url", u.Scheme+"://"+u.Host)
 }
 
-func Serve(ctx context.Context, name, address string, handler http.Handler) error {
-	server := &http.Server{
+// NewHTTPServer 统一设置常驻服务的超时和请求头上限。
+func NewHTTPServer(address string, handler http.Handler) *http.Server {
+	return &http.Server{
 		Addr:              address,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -72,6 +73,10 @@ func Serve(ctx context.Context, name, address string, handler http.Handler) erro
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
+}
+
+func Serve(ctx context.Context, name, address string, handler http.Handler) error {
+	server := NewHTTPServer(address, handler)
 	listener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
 		return fmt.Errorf("%s HTTP listener failed on %s: %w", name, address, err)

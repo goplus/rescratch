@@ -1,7 +1,5 @@
--- Executor runtime fields are additive. Apply this migration after the
--- scheduler core tables exist. The old single-round worker index remains
--- until that worker is fully retired.
--- The sync schema name is intentionally retained for compatibility.
+-- 在采集库原有的 sync 表上增加执行器字段，保留旧 Sync 的单轮限制。
+-- 任务和尝试编号只用于对账，不跨服务建立外键。
 
 ALTER TABLE sync.collection_runs
     ADD COLUMN IF NOT EXISTS task_id uuid,
@@ -33,12 +31,6 @@ ALTER TABLE sync.collection_runs
     ADD CONSTRAINT collection_runs_report_sequence_check CHECK (report_sequence >= 0),
     DROP CONSTRAINT IF EXISTS collection_runs_report_status_check,
     ADD CONSTRAINT collection_runs_report_status_check CHECK (report_status IN ('pending', 'sent', 'failed'));
-
--- Keep the legacy Sync invariant while rescratch-sync remains a supported
--- compatibility entrypoint. Remove this index only in the migration that
--- retires the old single-round submission path.
-CREATE UNIQUE INDEX IF NOT EXISTS collection_runs_one_running_idx
-    ON sync.collection_runs ((true)) WHERE status = 'running';
 
 CREATE UNIQUE INDEX IF NOT EXISTS collection_runs_dispatch_id_idx
     ON sync.collection_runs (dispatch_id) WHERE dispatch_id IS NOT NULL;

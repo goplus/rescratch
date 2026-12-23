@@ -1,0 +1,484 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"time"
+
+	d "github.com/goplus/rescratch/internal/discovery"
+)
+
+type Store struct {
+	DB         *sql.DB                          // 发现侧数据库连接池
+	RetryDelay func(d.RetryRound) time.Duration // 按补查轮次返回等待时长，未指定时使用随机退避
+}
+
+var _ d.Repository = Store{}
+
+// 同一事务锁串行化范围登记、任务领取及回执应用，防止进度与待办集合分叉。
+const discoveryLockID int64 = 139001
+
+func locked(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, discoveryLockID); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+func (s Store) RegisterRange(ctx context.Context, b d.IDRange) error {
+	if err := b.Validate(); err != nil {
+		return err
+	}
+	tx, err := locked(ctx, s.DB)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var low, high sql.NullInt64
+	if err = tx.QueryRowContext(ctx, `SELECT min(low_id),max(high_id) FROM discovery.scan_ranges`).Scan(&low, &high); err != nil {
+		return err
+	}
+	if low.Valid {
+		if int64(b.Low) != low.Int64 || int64(b.High) < high.Int64 {
+			return fmt.Errorf("discovery range may only extend its upper bound")
+		}
+		if int64(b.High) == high.Int64 {
+			return tx.Commit()
+		}
+		b.Low = d.ProjectID(high.Int64 + 1)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO discovery.scan_ranges(low_id,high_id,next_id) VALUES($1,$2,$2)`, b.Low, b.High)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*d.Candidate, error) {
+	if limit < 1 || limit > d.MaxBatchSize {
+		return nil, fmt.Errorf("invalid discovery batch limit")
+	}
+	c := d.Candidate{EligibleAt: now}
+	var idsRaw []byte
+	err := s.DB.QueryRowContext(ctx, `SELECT p.set_id,p.origin_key,p.last_failure_key,p.reason,p.retry_round,p.next_check_at,
+ (SELECT jsonb_agg(id ORDER BY id) FROM (
+    -- multirange 按升序展开区间，先截取前缀，避免对全部作品排序。
+    SELECT generate_series(lower(r),upper(r)-1) id FROM unnest(p.members) r
+    LIMIT CASE WHEN p.reason='save_failed' THEN 1 ELSE $2::bigint END
+ ) x)
+ FROM discovery.pending_ids p JOIN discovery.submissions origin ON origin.work_key=p.origin_key
+ WHERE p.claimed_by IS NULL AND p.next_check_at <= $1 AND p.reason IN ('unknown','save_failed','rejected')
+ AND origin.spec->>'group'='scratch-discovery'
+ ORDER BY p.next_check_at,p.set_id LIMIT 1`, now, limit).Scan(&c.SetID, &c.OriginKey, &c.FailureKey, &c.Reason, &c.RetryRound, &c.EligibleAt, &idsRaw)
+	if err == nil {
+		if err = json.Unmarshal(idsRaw, &c.IDs); err != nil {
+			return nil, err
+		}
+		if c.Reason == d.PendingSaveFailed {
+			// 只取当前作品的可复用引用。无引用或旧回执缺少恢复明细时，按原作品重新获取。
+			err = s.DB.QueryRowContext(ctx, `SELECT item->>'RecoveryRef'
+ FROM discovery.inbox i JOIN discovery.submissions s USING(task_id)
+ CROSS JOIN LATERAL jsonb_array_elements(i.facts->'recovery_items') item
+ WHERE s.work_key=$1 AND i.processed_at IS NOT NULL AND i.facts ? 'items'
+ AND (item->>'ProjectID')::bigint=$2 ORDER BY i.received_at,i.event_id LIMIT 1`, c.FailureKey, c.IDs[0]).Scan(&c.RecoveryRef)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+		}
+		return &c, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	var low, high d.ProjectID
+	err = s.DB.QueryRowContext(ctx, `SELECT range_id,low_id,next_id FROM discovery.scan_ranges WHERE next_id>=low_id ORDER BY high_id DESC LIMIT 1`).Scan(&c.RangeID, &low, &high)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.Bounds = &d.IDRange{
+		Low:  max(low, high-d.ProjectID(limit)+1),
+		High: high,
+	}
+	return &c, nil
+}
+
+const submissionColumns = `work_key,task_id,range_id,spec,estimate,actual_usage,actual_duration_ms,created_at,applied_at,rejection_reason,retry_at`
+
+type rowScanner interface{ Scan(...any) error }
+
+func readSubmission(row rowScanner) (d.Submission, error) {
+	var s d.Submission
+	var spec, estimate, usage []byte
+	err := row.Scan(&s.WorkKey, &s.TaskID, &s.RangeID, &spec, &estimate, &usage, &s.ActualDurationMS, &s.CreatedAt, &s.AppliedAt, &s.RejectionReason, &s.RetryAt)
+	if err != nil {
+		return s, err
+	}
+	s.Spec, err = decodeSpec(spec)
+	if err != nil {
+		return s, err
+	}
+	s.Estimate, err = decodeEstimate(estimate)
+	if err != nil {
+		return s, err
+	}
+	if len(usage) > 0 {
+		var u usageJSON
+		if err = json.Unmarshal(usage, &u); err != nil {
+			return s, err
+		}
+		v := u.domain()
+		s.ActualUsage = &v
+	}
+	return s, nil
+}
+func (s Store) Waiting(ctx context.Context) (*d.Submission, error) {
+	sub, err := readSubmission(s.DB.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE spec->>'submitter'='scratch' AND spec->>'group'='scratch-discovery' AND task_id IS NULL AND applied_at IS NULL ORDER BY created_at LIMIT 1`))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &sub, err
+}
+func (s Store) SubmissionForTask(ctx context.Context, id d.TaskID) (*d.Submission, error) {
+	sub, err := readSubmission(s.DB.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &sub, err
+}
+func (s Store) UnfinishedTaskIDs(ctx context.Context) ([]d.TaskID, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT task_id FROM discovery.submissions WHERE applied_at IS NULL AND task_id IS NOT NULL ORDER BY created_at,work_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []d.TaskID
+	for rows.Next() {
+		var id d.TaskID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+func members(ids []d.ProjectID) string {
+	var out strings.Builder
+	out.WriteByte('{')
+	for i := 0; i < len(ids); i++ {
+		low, high := ids[i], ids[i]
+		for i+1 < len(ids) && ids[i+1] == high+1 {
+			i++
+			high = ids[i]
+		}
+		if out.Len() > 1 {
+			out.WriteByte(',')
+		}
+		fmt.Fprintf(&out, "[%d,%d)", low, high+1)
+	}
+	out.WriteByte('}')
+	return out.String()
+}
+func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estimate d.Estimate) (d.Submission, error) {
+	var out d.Submission
+	if err := spec.Validate(); err != nil {
+		return out, err
+	}
+	payload, ok := spec.Payload.(d.MetadataPayload)
+	inputs, inputOK := estimate.Inputs.(d.ScanEstimateInputs)
+	if !ok || !inputOK || c.Objects() <= 0 || c.Objects() > d.MaxBatchSize || spec.WorkKey != c.Key() || spec.Group != d.GroupDiscovery || spec.Submitter != "scratch" ||
+		!reflect.DeepEqual(payload, d.MetadataPayload{
+			Range:       c.Bounds,
+			ProjectIDs:  c.IDs,
+			RecoveryRef: c.RecoveryRef,
+		}) ||
+		inputs.Objects != c.Objects() || inputs.OriginKey != c.OriginKey || inputs.RetryRound != c.RetryRound || !spec.EligibleAt.Equal(c.EligibleAt) {
+		return out, fmt.Errorf("submission does not match candidate")
+	}
+	specRaw, err := encodeSpec(spec)
+	if err != nil {
+		return out, err
+	}
+	estRaw, err := encodeEstimate(estimate)
+	if err != nil {
+		return out, err
+	}
+	tx, err := locked(ctx, s.DB)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	var waiting bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.submissions WHERE spec->>'submitter'=$1 AND spec->>'group'=$2 AND task_id IS NULL AND applied_at IS NULL)`, spec.Submitter, spec.Group).Scan(&waiting); err != nil {
+		return out, err
+	}
+	if waiting {
+		return out, d.ErrStaleCandidate
+	}
+	var rangeID *d.RangeID
+	if c.Bounds != nil {
+		var next d.ProjectID
+		if err = tx.QueryRowContext(ctx, `SELECT next_id FROM discovery.scan_ranges WHERE range_id=$1 FOR UPDATE`, c.RangeID).Scan(&next); err != nil {
+			return out, err
+		}
+		if next != c.Bounds.High {
+			return out, d.ErrStaleCandidate
+		}
+		rangeID = &c.RangeID
+	} else {
+		var valid bool
+		err = tx.QueryRowContext(ctx, `SELECT claimed_by IS NULL AND members @> $2::int8multirange AND retry_round=$3 AND next_check_at=$4 AND reason=$5 AND origin_key=$6 AND last_failure_key=$7 FROM discovery.pending_ids WHERE set_id=$1 FOR UPDATE`, c.SetID, members(c.IDs), c.RetryRound, c.EligibleAt, c.Reason, c.OriginKey, c.FailureKey).Scan(&valid)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !valid {
+			return out, d.ErrStaleCandidate
+		}
+		if err != nil {
+			return out, err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO discovery.submissions(work_key,range_id,spec,estimate,created_at) VALUES($1,$2,$3,$4,$5)`, spec.WorkKey, rangeID, string(specRaw), string(estRaw), estimate.AsOf)
+	if err != nil {
+		return out, err
+	}
+	if c.Bounds != nil {
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.scan_ranges SET next_id=$2 WHERE range_id=$1`, c.RangeID, c.Bounds.Low-1)
+	} else {
+		selected := members(c.IDs)
+		var rest string
+		if err = tx.QueryRowContext(ctx, `SELECT (members-$2::int8multirange)::text FROM discovery.pending_ids WHERE set_id=$1`, c.SetID, selected).Scan(&rest); err != nil {
+			return out, err
+		}
+		if rest != "{}" {
+			_, err = tx.ExecContext(ctx, `UPDATE discovery.pending_ids SET members=$2 WHERE set_id=$1`, c.SetID, selected)
+			if err != nil {
+				return out, err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key) SELECT origin_key,reason,$2::int8multirange,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key FROM discovery.pending_ids WHERE set_id=$1`, c.SetID, rest)
+			if err != nil {
+				return out, err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.pending_ids SET claimed_by=$2 WHERE set_id=$1`, c.SetID, spec.WorkKey)
+	}
+	if err != nil {
+		return out, err
+	}
+	if err = tx.Commit(); err != nil {
+		return out, err
+	}
+	return d.Submission{
+		WorkKey:   spec.WorkKey,
+		RangeID:   rangeID,
+		Spec:      spec,
+		Estimate:  estimate,
+		CreatedAt: estimate.AsOf,
+	}, nil
+}
+
+func (s Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, enabled bool) (bool, error) {
+	result, err := s.DB.ExecContext(ctx, `UPDATE discovery.submissions SET retry_at=NULL WHERE work_key=$1 AND task_id IS NULL AND applied_at IS NULL AND (retry_at IS NULL OR ($3 AND retry_at<=$2))`, key, now, enabled)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func (s Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, now time.Time) error {
+	tx, err := locked(ctx, s.DB)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	sub, err := readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE work_key=$1 FOR UPDATE`, key))
+	if err != nil {
+		return err
+	}
+	if err = f.Validate(sub.Spec); err != nil {
+		return err
+	}
+	if sub.TaskID != nil {
+		if f.Kind == d.Accepted && *sub.TaskID != f.TaskID {
+			return d.ErrConflict
+		}
+		return tx.Commit()
+	}
+	if sub.AppliedAt != nil {
+		if f.Kind == d.Rejected && sub.RejectionReason != nil && *sub.RejectionReason == f.Reason {
+			return tx.Commit()
+		}
+		return d.ErrConflict
+	}
+	switch f.Kind {
+	case d.Accepted:
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET task_id=$2,retry_at=NULL WHERE work_key=$1`, key, f.TaskID)
+	case d.QueueFull:
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET retry_at=GREATEST(retry_at,$2) WHERE work_key=$1`, key, f.RetryAt)
+	case d.Rejected:
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET rejection_reason=$2,applied_at=$3,retry_at=NULL WHERE work_key=$1`, key, f.Reason, now)
+		if err != nil {
+			return err
+		}
+		p := sub.Spec.Payload.(d.MetadataPayload)
+		if p.Range != nil {
+			_, err = tx.ExecContext(ctx, `INSERT INTO discovery.pending_ids(origin_key,reason,members,last_failure_key) VALUES($1,'rejected',int8multirange(int8range($2,$3,'[]')),$1)`, key, p.Range.Low, p.Range.High)
+		} else {
+			_, err = tx.ExecContext(ctx, `WITH released AS (
+ DELETE FROM discovery.pending_ids WHERE claimed_by=$1
+ RETURNING origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,last_failure_key
+ ) INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,last_failure_key)
+ SELECT origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,last_failure_key FROM released`, key)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s Store) Cursor(ctx context.Context, id d.SubscriptionID) (d.EventCursor, error) {
+	out := d.EventCursor{SubscriptionID: id}
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO discovery.event_cursors(subscription_id) VALUES($1) ON CONFLICT DO NOTHING`, id); err != nil {
+		return out, err
+	}
+	err := s.DB.QueryRowContext(ctx, `SELECT next_cursor,revision FROM discovery.event_cursors WHERE subscription_id=$1`, id).Scan(&out.NextCursor, &out.Revision)
+	return out, err
+}
+func validateEvent(e d.InboxEvent) error {
+	if e.Facts.Version != 1 {
+		return fmt.Errorf("unsupported facts version %d", e.Facts.Version)
+	}
+	if !e.TaskStatus.Valid() {
+		return fmt.Errorf("invalid terminal status %q", e.TaskStatus)
+	}
+	if e.ID == "" || e.TaskID == "" || e.Facts.OccurredAt.IsZero() || e.ResultRef != nil && *e.ResultRef == "" || e.TaskStatus == d.TaskSucceeded && e.ResultRef == nil {
+		return fmt.Errorf("invalid terminal event")
+	}
+	if e.Facts.ActualUsage != nil {
+		if err := e.Facts.ActualUsage.Validate(); err != nil {
+			return err
+		}
+	}
+	if e.Facts.ActualDurationMS != nil && (*e.Facts.ActualDurationMS < 0 || e.TaskStatus != d.TaskSucceeded) {
+		return fmt.Errorf("invalid terminal duration")
+	}
+	return nil
+}
+func sameEvent(a, b d.InboxEvent) bool {
+	af, bf := a.Facts, b.Facts
+	occurredEqual := af.OccurredAt.Equal(bf.OccurredAt)
+	af.OccurredAt = time.Time{}
+	bf.OccurredAt = time.Time{}
+	return a.TaskID == b.TaskID && reflect.DeepEqual(a.ResultRef, b.ResultRef) && a.TaskStatus == b.TaskStatus && occurredEqual && reflect.DeepEqual(af, bf)
+}
+
+const eventColumns = `event_id,task_id,result_ref,task_status,facts,received_at,processed_at`
+
+func readEvent(row rowScanner) (d.InboxEvent, []d.MetadataResult, error) {
+	var e d.InboxEvent
+	var raw []byte
+	err := row.Scan(&e.ID, &e.TaskID, &e.ResultRef, &e.TaskStatus, &raw, &e.ReceivedAt, &e.ProcessedAt)
+	if err != nil {
+		return e, nil, err
+	}
+	var f factsJSON
+	err = json.Unmarshal(raw, &f)
+	e.Facts = f.domain()
+	return e, f.Items, err
+}
+func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 先锁住旧版本。发生内容冲突时保留整页证据，但不能越过有争议的游标。
+	var revision int64
+	err = tx.QueryRowContext(ctx, `SELECT revision FROM discovery.event_cursors WHERE subscription_id=$1 AND revision=$2 FOR UPDATE`, old.SubscriptionID, old.Revision).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	var conflict, invalid error
+	for _, e := range page.Events {
+		switch string(e.TaskStatus) {
+		case "queued", "leased", "running":
+			continue
+		}
+		if cause := validateEvent(e); cause != nil {
+			invalid = errors.Join(invalid, fmt.Errorf("%w %q (task %q): %v", d.ErrInvalidEvent, e.ID, e.TaskID, cause))
+			continue
+		}
+		raw, err := json.Marshal(factsOut(e.Facts))
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `INSERT INTO discovery.inbox(event_id,task_id,result_ref,task_status,facts,received_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(event_id) DO NOTHING`, e.ID, e.TaskID, e.ResultRef, e.TaskStatus, string(raw), now)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("event %s rows affected: %w", e.ID, err)
+		}
+		if n == 0 {
+			existing, _, err := readEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE event_id=$1`, e.ID))
+			if err != nil {
+				return err
+			}
+			if !sameEvent(existing, e) {
+				if _, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET facts=jsonb_set(facts,'{conflict}','true') WHERE event_id=$1 AND NOT conflicting`, e.ID); err != nil {
+					return err
+				}
+				if conflict == nil {
+					conflict = fmt.Errorf("event %s (stored task %s, received task %s): %w", e.ID, existing.TaskID, e.TaskID, d.ErrEventConflict)
+				}
+			}
+		}
+	}
+	if conflict == nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE discovery.event_cursors SET next_cursor=$2,revision=revision+1 WHERE subscription_id=$1`, old.SubscriptionID, page.NextCursor); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return errors.Join(conflict, invalid)
+}
+func (s Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
+	var receivedAt *time.Time
+	var eventID d.EventID
+	if after != nil {
+		receivedAt, eventID = &after.ReceivedAt, after.ID
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL
+ AND EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.task_id=discovery.inbox.task_id)
+ AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
+ AND ($2::timestamptz IS NULL OR (received_at,event_id)>($2,$3)) ORDER BY received_at,event_id LIMIT $1`, limit, receivedAt, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []d.InboxEvent
+	for rows.Next() {
+		e, _, err := readEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

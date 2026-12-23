@@ -8,7 +8,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestHTTPServerLimits(t *testing.T) {
+	srv := NewHTTPServer("127.0.0.1:0", nil)
+	if srv.IdleTimeout != time.Minute || srv.MaxHeaderBytes != 1<<20 ||
+		srv.ReadHeaderTimeout != 5*time.Second || srv.ReadTimeout != 15*time.Second || srv.WriteTimeout != 30*time.Second {
+		t.Fatalf("HTTP 服务默认超时或请求头上限有误: %+v", srv)
+	}
+}
 
 func TestConfigPathPrecedence(t *testing.T) {
 	executable := func() (string, error) { return filepath.Join("", "opt", "rescratch", "rescratch-web"), nil }

@@ -136,9 +136,7 @@ type SyncConfig struct {
 	Collection Collection  `yaml:"collection"`
 }
 
-// ExecutorConfig keeps the first migration compatible with the existing Sync
-// configuration shape. The schema can be renamed independently once old
-// deployments no longer read sync-prefixed settings.
+// ExecutorConfig 沿用 Sync 的配置结构，便于迁移时复用已有的 YAML 文件。
 type ExecutorConfig = SyncConfig
 
 func defaultDatabase(user, passwordEnv string) Database {
@@ -206,11 +204,9 @@ func DefaultSync() SyncConfig {
 	}
 }
 
-// DefaultExecutor uses the Executor names for new deployments while retaining
-// the existing root-level YAML fields and collection defaults.
+// DefaultExecutor 沿用 Sync 的运行账号和端口，仅切换凭据的环境变量名。
 func DefaultExecutor() ExecutorConfig {
 	cfg := DefaultSync()
-	cfg.Database.User = "rescratch_executor"
 	cfg.Database.PasswordEnv = "RESCRATCH_EXECUTOR_DATABASE_PASSWORD"
 	cfg.Auth.ScheduleTokenEnv = "RESCRATCH_EXECUTOR_CORE_TOKEN"
 	cfg.Auth.ReaderTokenEnv = "RESCRATCH_EXECUTOR_READ_TOKEN"
@@ -248,28 +244,21 @@ func LoadWeb(path string) (WebConfig, error) {
 }
 
 func LoadSync(path string) (SyncConfig, error) {
-	cfg := DefaultSync()
-	if err := decode(path, &cfg); err != nil {
-		return SyncConfig{}, err
-	}
-	resolveDatabasePaths(path, &cfg.Database)
-	if err := cfg.Validate(); err != nil {
-		return SyncConfig{}, err
-	}
-	return cfg, nil
+	return loadCollection(path, DefaultSync())
 }
 
-// LoadExecutor reads the compatible Executor configuration. The migration
-// deliberately keeps the existing YAML shape so deployments can move one
-// service at a time.
+// LoadExecutor 以执行器默认值加载配置。旧配置中显式指定的账号和环境变量名仍然生效。
 func LoadExecutor(path string) (ExecutorConfig, error) {
-	cfg := DefaultExecutor()
+	return loadCollection(path, DefaultExecutor())
+}
+
+func loadCollection(path string, cfg SyncConfig) (SyncConfig, error) {
 	if err := decode(path, &cfg); err != nil {
-		return ExecutorConfig{}, err
+		return SyncConfig{}, err
 	}
 	resolveDatabasePaths(path, &cfg.Database)
 	if err := cfg.Validate(); err != nil {
-		return ExecutorConfig{}, err
+		return SyncConfig{}, err
 	}
 	return cfg, nil
 }
@@ -344,9 +333,12 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 	if node.ShortTag() == "!!null" {
 		return fmt.Errorf("%s must not be null", strings.Join(path, "."))
 	}
-	if schedulerConfig {
+	if schedulerConfig || len(path) > 0 && path[0] == "discovery" {
 		if node.Kind == yaml.AliasNode {
-			return errors.New("scheduler configuration does not support YAML aliases")
+			if schedulerConfig {
+				return errors.New("scheduler configuration does not support YAML aliases")
+			}
+			return errors.New("discovery configuration does not support YAML aliases")
 		}
 		if node.Kind == yaml.SequenceNode {
 			for i, child := range node.Content {
@@ -355,7 +347,7 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 				}
 			}
 		}
-		if schedulerInteger(path) && node.ShortTag() != "!!int" {
+		if schedulerConfig && schedulerInteger(path) && node.ShortTag() != "!!int" {
 			return fmt.Errorf("%s must be an integer", strings.Join(path, "."))
 		}
 	}
@@ -366,6 +358,7 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 		"database.port": true, "database.max_open_conns": true, "database.max_idle_conns": true,
 		"collection.workers": true, "collection.metadata_workers": true,
 		"collection.asset_workers": true, "collection.max_projects_per_run": true,
+		"discovery.start_id": true, "discovery.end_id": true, "discovery.batch_size": true,
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]

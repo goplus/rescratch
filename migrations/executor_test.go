@@ -8,7 +8,7 @@ import (
 
 func TestExecutorRuntimeMigration(t *testing.T) {
 	db := testpostgres.NewThrough(t, ".", "028_scheduler_retry.sql")
-	if _, err := db.ExecContext(t.Context(), migrationSQL(t, "029_executor_runtime.sql")); err != nil {
+	if _, err := db.ExecContext(t.Context(), migrationSQL(t, "038_executor_runtime.sql")); err != nil {
 		t.Fatal(err)
 	}
 	var dispatch, checkpoint, report bool
@@ -21,7 +21,7 @@ SELECT
 		t.Fatalf("Executor run columns: dispatch=%v checkpoint=%v report=%v: %v", dispatch, checkpoint, report, err)
 	}
 	var singleRound bool
-    if err := db.QueryRowContext(t.Context(), `SELECT EXISTS (
+	if err := db.QueryRowContext(t.Context(), `SELECT EXISTS (
         SELECT 1 FROM pg_indexes
         WHERE schemaname='sync' AND indexname='collection_runs_one_running_idx')`).Scan(&singleRound); err != nil || !singleRound {
 		t.Fatalf("legacy single-round index missing: %v", err)
