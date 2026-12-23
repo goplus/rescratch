@@ -1,4 +1,4 @@
-# 仅用于显式 -fixture 本地验证，不连接真实 Core、Scratch 或 Archive。
+# 发现侧运行配置，连接真实 Scheduler Core PostgreSQL。
 # 数据库字段均可省略，以下为默认值。仅使用独立测试库。
 database:
   host: localhost # PostgreSQL 主机
@@ -13,6 +13,8 @@ database:
   conn_max_lifetime: 30m # 连接最长使用时间
   conn_max_idle_time: 5m # 连接最长空闲时间
 
+scheduler:
+  config_path: scheduler.example.yaml
 discovery:
   enabled: true # 必填；关闭后停止新领取和重提已确认未受理的原单，仍处理在途结果
   start_id: 1 # 必填；首扫下界，包含该 ID

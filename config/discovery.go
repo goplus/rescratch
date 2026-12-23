@@ -9,8 +9,13 @@ import (
 )
 
 type DiscoveryConfig struct {
-	Database  Database  `yaml:"database"`  // 发现侧使用的数据库连接配置
+	Database  Database  `yaml:"database"`  // 发现侧和 Scheduler Core 共用的数据库连接配置
+	Scheduler Scheduler `yaml:"scheduler"` // Scheduler Core 配置文件
 	Discovery Discovery `yaml:"discovery"` // 首扫范围、跟踪类型和冷启动参数
+}
+
+type Scheduler struct {
+	ConfigPath string `yaml:"config_path"` // Scheduler Core YAML 配置路径
 }
 
 type Discovery struct {
@@ -61,6 +66,9 @@ func LoadDiscovery(path string) (DiscoveryConfig, error) {
 		return cfg, err
 	}
 	resolveDatabasePaths(path, &cfg.Database)
+	if cfg.Scheduler.ConfigPath != "" {
+		cfg.Scheduler.ConfigPath = resolvePath(path, cfg.Scheduler.ConfigPath)
+	}
 	return cfg, cfg.Validate()
 }
 
@@ -72,6 +80,7 @@ func (c DiscoveryConfig) Validate() error {
 	if p.Enabled == nil {
 		return errors.New("discovery.enabled is required")
 	}
+	// Scheduler 配置由真实运行入口要求；保持 Discovery 配置可独立用于领域测试。
 	if err := (d.IDRange{
 		Low:  d.ProjectID(p.StartID),
 		High: d.ProjectID(p.EndID),

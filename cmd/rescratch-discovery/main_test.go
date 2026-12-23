@@ -4,25 +4,21 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
-func TestDiscoveryCLIRequiresExplicitFixture(t *testing.T) {
+func TestDiscoveryCLIRequiresConfig(t *testing.T) {
 	var out bytes.Buffer
-	for _, args := range [][]string{nil, {"-config", "missing.yaml"}, {"-config", "missing.yaml", "extra"}} {
-		if err := run(t.Context(), args, &out); err == nil {
-			t.Fatalf("accepted %v", args)
-		}
+	if err := run(t.Context(), nil, &out); err == nil {
+		t.Fatal("accepted missing config")
 	}
 }
-func TestDiscoveryCLIRestart(t *testing.T) {
+
+func TestDiscoveryCLIRequiresSchedulerConfig(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
 	cfg := testpostgres.DatabaseConfig(t, db)
 	path := filepath.Join(t.TempDir(), "discovery.yaml")
@@ -30,23 +26,7 @@ func TestDiscoveryCLIRestart(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	for range 4 {
-		if err := run(t.Context(), []string{"-config", path, "-fixture", "-once"}, &out); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var submissions, targets, processed int
-	err := db.QueryRow(`SELECT (SELECT count(*) FROM discovery.submissions),(SELECT count(*) FROM discovery.targets),(SELECT count(*) FROM discovery.inbox WHERE processed_at IS NOT NULL)`).Scan(&submissions, &targets, &processed)
-	if err != nil || submissions != 2 || targets != 3 || processed != 2 {
-		t.Fatalf("restart %d/%d/%d: %v", submissions, targets, processed, err)
-	}
-	if !strings.Contains(out.String(), "no Scratch requests or Archive writes") {
-		t.Fatal("fixture disclosure missing")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if err = run(ctx, []string{"-config", path, "-fixture"}, io.Discard); err != nil {
-		t.Fatal(err)
+	if err := run(context.Background(), []string{"-config", path, "-once"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("accepted missing scheduler config")
 	}
 }

@@ -92,7 +92,7 @@ func TestPackageLayout(t *testing.T) {
 <<<<<<< HEAD
 	cmd/rescratch cmd/rescratch-archive cmd/rescratch-schedule cmd/rescratch-sync cmd/rescratch-web cmd/rescratch-discovery
 	api/archive api/archivebase api/sync api/web config migrations
-	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/postgres internal/discovery/fixture
+	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/coreclient internal/discovery/postgres internal/discovery/fixture
 =======
 	cmd/rescratch cmd/rescratch-archive cmd/rescratch-schedule cmd/rescratch-sync cmd/rescratch-web
 	api/archive api/archivebase api/scheduler api/sync api/web config migrations
