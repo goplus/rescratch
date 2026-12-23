@@ -136,9 +136,7 @@ type SyncConfig struct {
 	Collection Collection  `yaml:"collection"`
 }
 
-// ExecutorConfig keeps the first migration compatible with the existing Sync
-// configuration shape. The schema can be renamed independently once old
-// deployments no longer read sync-prefixed settings.
+// ExecutorConfig 沿用 Sync 的配置结构，便于迁移时复用已有的 YAML 文件。
 type ExecutorConfig = SyncConfig
 
 func defaultDatabase(user, passwordEnv string) Database {
@@ -206,8 +204,7 @@ func DefaultSync() SyncConfig {
 	}
 }
 
-// DefaultExecutor uses the Executor names for new deployments while retaining
-// the existing root-level YAML fields and collection defaults.
+// DefaultExecutor 为执行器设置独立的数据库账号和凭据环境变量名，保留 Sync 的采集参数。
 func DefaultExecutor() ExecutorConfig {
 	cfg := DefaultSync()
 	cfg.Database.User = "rescratch_executor"
@@ -259,9 +256,7 @@ func LoadSync(path string) (SyncConfig, error) {
 	return cfg, nil
 }
 
-// LoadExecutor reads the compatible Executor configuration. The migration
-// deliberately keeps the existing YAML shape so deployments can move one
-// service at a time.
+// LoadExecutor 以执行器默认值加载配置。旧配置中显式指定的账号和环境变量名仍然生效。
 func LoadExecutor(path string) (ExecutorConfig, error) {
 	cfg := DefaultExecutor()
 	if err := decode(path, &cfg); err != nil {

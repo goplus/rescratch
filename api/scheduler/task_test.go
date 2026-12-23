@@ -61,24 +61,38 @@ func TestTimeAndResultContract(t *testing.T) {
 	}
 }
 
-func TestExecutorTaskTypesAndValueFeedback(t *testing.T) {
-	for _, taskType := range []TaskType{ProjectMetadata, ProjectArchive, CommentsPage, AssetRepair} {
-		if !taskType.Valid() {
-			t.Fatalf("task type %q is invalid", taskType)
+func TestExecutorTaskTypes(t *testing.T) {
+	for name, typ := range map[string]TaskType{
+		"project.metadata": ProjectMetadata,
+		"project.archive":  ProjectArchive,
+		"comments.page":    CommentsPage,
+		"asset.repair":     AssetRepair,
+	} {
+		if string(typ) != name || !typ.Valid() {
+			t.Errorf("任务类型 %q 应识别为 %q", typ, name)
 		}
 	}
-	if TaskType("unknown.operation").Valid() {
-		t.Fatal("unknown task type accepted")
+	for _, typ := range []TaskType{"", "unknown.operation"} {
+		if typ.Valid() {
+			t.Errorf("错误接受了未知任务类型 %q", typ)
+		}
 	}
-	feedback := ValueFeedback{
-		TaskID:       "task-1",
-		AttemptID:    "attempt-1",
-		ActualValue:  3,
-		ValueUnit:    "new_comments",
-		ModelVersion: "scratch.v1",
+}
+
+func TestValueFeedback(t *testing.T) {
+	var feedback ValueFeedback
+	const input = `{"task_id":"t","attempt_id":"a","actual_value":3,"value_unit":"new_comments","model_version":"scratch.v1","components":{"added":3}}`
+	if err := json.Unmarshal([]byte(input), &feedback); err != nil {
+		t.Fatal(err)
 	}
+	if feedback.TaskID != "t" || feedback.AttemptID != "a" || feedback.ActualValue != 3 ||
+		feedback.ValueUnit != "new_comments" || feedback.ModelVersion != "scratch.v1" || string(feedback.Components) != `{"added":3}` {
+		t.Fatalf("价值反馈字段有误: %+v", feedback)
+	}
+	// 没有新增数据时仍需表达零收益，明细可以省略。
+	feedback.ActualValue, feedback.Components = 0, nil
 	raw, err := json.Marshal(feedback)
-	if err != nil || !strings.Contains(string(raw), `"actual_value":3`) {
-		t.Fatalf("unexpected value feedback: %s %v", raw, err)
+	if err != nil || !strings.Contains(string(raw), `"actual_value":0`) || strings.Contains(string(raw), `"components"`) {
+		t.Fatalf("零收益反馈有误: %s, %v", raw, err)
 	}
 }

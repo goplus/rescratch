@@ -17,18 +17,17 @@ const (
 	WorkerMS      = "worker_ms"      // Worker 累计工作毫秒数
 )
 
-// TaskType identifies a task understood by an Executor Handler. The scheduler
-// treats the value as an opaque, versioned route while the Executor validates
-// its payload and executes the corresponding operation.
+// TaskType 标识采集操作。Core 按类型路由，执行器负责解释和校验任务参数。
 type TaskType string
 
 const (
-	ProjectMetadata TaskType = "project.metadata"
-	ProjectArchive  TaskType = "project.archive"
-	CommentsPage    TaskType = "comments.page"
-	AssetRepair     TaskType = "asset.repair"
+	ProjectMetadata TaskType = "project.metadata" // 检查作品元数据和指标
+	ProjectArchive  TaskType = "project.archive"  // 归档指定版本的源码和素材
+	CommentsPage    TaskType = "comments.page"    // 拉取一页主评论
+	AssetRepair     TaskType = "asset.repair"     // 补齐并校验指定素材
 )
 
+// Valid 只检查当前采集执行器支持的类型，Core 仍允许提交方定义其他任务类型。
 func (t TaskType) Valid() bool {
 	switch t {
 	case ProjectMetadata, ProjectArchive, CommentsPage, AssetRepair:
@@ -119,16 +118,14 @@ type TaskResult struct {
 	Facts            json.RawMessage `json:"facts,omitempty"`              // 由提交方解释的结果摘要
 }
 
-// ValueFeedback is produced by the submitting application's value model after
-// it has inspected the immutable Executor result. Core stores it for audit and
-// estimator feedback. Executor never calculates this business-specific value.
+// ValueFeedback 由提交方根据执行结果计算。任务完成和资源结算无需等待价值反馈。
 type ValueFeedback struct {
-	TaskID       string          `json:"task_id"`
-	AttemptID    string          `json:"attempt_id"`
-	ActualValue  int64           `json:"actual_value"`
-	ValueUnit    string          `json:"value_unit"`
-	ModelVersion string          `json:"model_version"`
-	Components   json.RawMessage `json:"components,omitempty"`
+	TaskID       string          `json:"task_id"`              // 关联的任务编号
+	AttemptID    string          `json:"attempt_id"`           // 产出该结果的执行尝试编号
+	ActualValue  int64           `json:"actual_value"`         // 本次执行带来的实际收益
+	ValueUnit    string          `json:"value_unit"`           // 收益单位，例如新增评论条数
+	ModelVersion string          `json:"model_version"`        // 计算收益时使用的模型版本
+	Components   json.RawMessage `json:"components,omitempty"` // 可选的收益明细，由提交方解释
 }
 
 type TaskSnapshot struct {
