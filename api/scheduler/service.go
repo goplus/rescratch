@@ -38,7 +38,7 @@ type ExecutorRegistration struct {
 	Endpoint        string   `json:"endpoint"`          // 经授权的适配器地址
 	TaskTypes       []string `json:"task_types"`        // 支持的完整任务类型
 	ResourcePoolIDs []string `json:"resource_pool_ids"` // 可用共享池
-	MaxConcurrency  int      `json:"max_concurrency"`   // 接单上限，零暂停接单
+	MaxConcurrency  int32    `json:"max_concurrency"`   // 接单上限，零暂停接单
 }
 
 type Target struct {

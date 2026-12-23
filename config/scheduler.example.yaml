@@ -44,4 +44,4 @@ scheduler:
       resource_pool_ids: [scratch-rps, scratch-daily, scratch-projects] # 绑定的共享限制
       default_duration_ms: 500 # 单个基准任务的默认执行毫秒
       default_usage: {http_requests: 1, download_bytes: 4096, worker_ms: 240} # 只填写有依据的累计消耗
-      allow_zero_cost: false # 仅明确允许的类型能声明零成本
+      allow_zero_cost: false # 仅加载类型策略，登记时不检查，调度评分时决定是否允许总成本为零

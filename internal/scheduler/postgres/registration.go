@@ -56,18 +56,11 @@ func (c *Core) RegisterExecutor(ctx context.Context, r api.ExecutorRegistration)
 }
 
 func (c *Core) Heartbeat(ctx context.Context, h api.ExecutorSnapshot) error {
-	cap, used := h.Capacity, h.Used
 	if h.SessionID == "" || h.Sequence <= 0 || h.SampleWindowMS <= 0 || h.SampledAt.IsZero() ||
-		h.Running < 0 || h.QueueSize < 0 || cap.Slots < 0 || cap.CPUMillis <= 0 || cap.MemoryBytes <= 0 ||
-		cap.RxBytesPerSec <= 0 || cap.TxBytesPerSec <= 0 || used.CPUMillis < 0 || used.MemoryBytes < 0 ||
-		used.RxBytesPerSec < 0 || used.TxBytesPerSec < 0 || used.Slots < 0 {
+		h.Running < 0 || h.QueueSize < 0 || !h.State.Valid() || !h.Capacity.Valid(true) || !h.Used.Valid(false) {
 		return ErrStaleHeartbeat
 	}
-	switch h.State {
-	case "ready", "busy", "draining", "unhealthy":
-	default:
-		return ErrStaleHeartbeat
-	}
+	// 缺测仍更新快照和序号，让节点立即退出候选，避免沿用上一次空闲读数。
 	raw, err := json.Marshal(h)
 	if err != nil {
 		return err

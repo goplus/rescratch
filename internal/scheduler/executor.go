@@ -5,6 +5,8 @@ import (
 	"math"
 	"slices"
 	"time"
+
+	api "github.com/goplus/rescratch/api/scheduler"
 )
 
 type ExecutorState struct {
@@ -74,25 +76,25 @@ func (p Policy) bestNode(r Round, kind string) nodeChoice {
 func (p Policy) nodeLoad(now time.Time, e *ExecutorState) (float64, bool) {
 	s := e.LatestSnapshot
 	if !e.Enabled || e.ID == "" || e.CooldownUntil.After(now) || e.LastHeartbeatAt == nil || s == nil ||
-		s.ExecutorID != e.ID || s.State != "ready" || e.SessionID == nil || *e.SessionID == "" || *e.SessionID != s.SessionID ||
+		s.ExecutorID != e.ID || s.State != api.ExecutorReady || e.SessionID == nil || *e.SessionID == "" || *e.SessionID != s.SessionID ||
 		e.LastHeartbeatAt.After(now) || now.Sub(*e.LastHeartbeatAt) > p.HeartbeatTTL ||
 		s.SampledAt.After(now) || now.Sub(s.SampledAt) > p.HeartbeatTTL || s.SampleWindowMS <= 0 {
 		return 0, false
 	}
 	c, u := s.Capacity, s.Used
-	slots := min(int64(e.MaxConcurrency), c.Slots)
+	if !c.Complete() || !u.Complete() || !c.Valid(true) || !u.Valid(false) {
+		return 0, false
+	}
+	slots := min(int64(e.MaxConcurrency), *c.Slots)
 	if e.Occupied < 0 || int64(e.Occupied) >= slots {
 		return 0, false
 	}
 	// 心跳 Used.Slots 只用于对账，避免将同一个在途任务重复计算。
-	limits := [...]int64{c.CPUMillis, c.MemoryBytes, c.RxBytesPerSec, c.TxBytesPerSec, slots}
-	used := [...]int64{u.CPUMillis, u.MemoryBytes, u.RxBytesPerSec, u.TxBytesPerSec, int64(e.Occupied)}
+	limits := [...]int64{*c.CPUMillis, *c.MemoryBytes, *c.RxBytesPerSec, *c.TxBytesPerSec, slots}
+	used := [...]int64{*u.CPUMillis, *u.MemoryBytes, *u.RxBytesPerSec, *u.TxBytesPerSec, int64(e.Occupied)}
 	var pressure [5]float64
 	peak := 0
 	for i, n := range used {
-		if limits[i] <= 0 || n < 0 {
-			return 0, false
-		}
 		ratio := float64(n) / float64(limits[i])
 		if i < len(used)-1 && p.MaxPressure > 0 && ratio > p.MaxPressure {
 			return 0, false

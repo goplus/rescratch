@@ -39,7 +39,7 @@ func TestTimeAndResultContract(t *testing.T) {
 		t.Fatal(spec)
 	}
 	var report ExecutionReport
-	if err := json.Unmarshal([]byte(`{"dispatch_id":"d","duration_ms":5000,"sequence":2,"actual_usage":{"worker_ms":20000}}`), &report); err != nil {
+	if err := json.Unmarshal([]byte(`{"dispatch_id":"d","state":"succeeded","duration_ms":5000,"sequence":2,"actual_usage":{"worker_ms":20000}}`), &report); err != nil {
 		t.Fatal(err)
 	}
 	if report.DispatchID != "d" || report.Sequence != 2 || report.DurationMS == nil || *report.DurationMS != 5000 {
