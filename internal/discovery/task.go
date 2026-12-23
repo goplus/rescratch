@@ -184,7 +184,7 @@ type ScanEstimateInputs struct {
 	Usage        UsageEstimate  // 各维用量的估算依据和最终值
 	BatchKeys    []WorkKey      // 计算命中率的原始批次工作键，最多五批
 	Concurrency  Count          // 执行并发数，未知时为 0
-	Duration     DurationBasis  `json:"duration"` // 生成原单时的耗时依据
+	Duration     DurationBasis  // 生成原单时的耗时依据
 }
 
 func (ScanEstimateInputs) estimateInputs() {}

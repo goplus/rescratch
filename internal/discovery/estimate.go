@@ -277,6 +277,9 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 	if group == GroupRefresh {
 		formula = "refresh.v1"
 	}
+	if in.Follow != nil {
+		in.Follow.RateWindowStart = window
+	}
 	out.Snapshot = Estimate{
 		Formula: formula,
 		Unit:    unit,
@@ -289,7 +292,7 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 			Inaccessible: in.Inaccessible,
 			HitRate:      p,
 			Source:       source,
-			WindowStart:  &window,
+			WindowStart:  &start,
 			WindowEnd:    &in.AsOf,
 			Usage:        usage,
 			BatchKeys:    slices.Clone(in.BatchKeys),

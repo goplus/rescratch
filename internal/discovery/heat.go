@@ -31,6 +31,16 @@ type Rates [3]*float64
 // Distribution 的各项按增速升序排列，每个作品至多计一次。
 type Distribution [3][]float64
 
+// Reference 在对应指标中返回严格小于给定增速的作品数和总数。
+type Reference interface {
+	Rank(metric int, rate float64) (int64, int64)
+}
+
+func (r Distribution) Rank(metric int, rate float64) (int64, int64) {
+	n, _ := slices.BinarySearch(r[metric], rate)
+	return int64(n), int64(len(r[metric]))
+}
+
 type HeatDecision struct {
 	Version      RuleVersion   // 热度规则版本
 	ReferenceDay time.Time     // 参考分布截止的 UTC 零点
@@ -45,7 +55,8 @@ type HeatDecision struct {
 	Next         time.Time     // 下次允许复访时间
 }
 
-func growth(a, b Observation) (r Rates) {
+// Growth 按实际间隔折算每日增量，缺测维度不参与排名。
+func Growth(a, b Observation) (r Rates) {
 	elapsed := b.ObservedAt.Sub(a.ObservedAt).Seconds()
 	if elapsed <= 0 {
 		return
@@ -60,7 +71,7 @@ func growth(a, b Observation) (r Rates) {
 }
 
 // Grade 的历史输入按采样时间升序，当前采样在最后一位。
-func Grade(samples []Observation, shared *time.Time, prior Heat, source HeatSource, ref Distribution) HeatDecision {
+func Grade(samples []Observation, shared *time.Time, prior Heat, source HeatSource, ref Reference) HeatDecision {
 	current := samples[len(samples)-1]
 	now := current.ObservedAt
 	source.RuleVersion = "heat.v1"
@@ -75,7 +86,7 @@ func Grade(samples []Observation, shared *time.Time, prior Heat, source HeatSour
 	var prev Observation
 	if len(samples) > 1 {
 		prev = samples[len(samples)-2]
-		h.Growth = growth(prev, current)
+		h.Growth = Growth(prev, current)
 	}
 	complete, changed := true, false
 	for i, v := range current.Values() {
@@ -100,11 +111,14 @@ func Grade(samples []Observation, shared *time.Time, prior Heat, source HeatSour
 	var sum, weights float64
 	for i, w := range []float64{40, 25, 20} {
 		g := h.Growth[i]
-		if g == nil || len(ref[i]) < 100 {
+		if g == nil {
 			continue
 		}
-		n, _ := slices.BinarySearch(ref[i], *g)
-		p := float64(n) * 100 / float64(len(ref[i]))
+		n, total := ref.Rank(i, *g)
+		if total < 100 {
+			continue
+		}
+		p := float64(n) * 100 / float64(total)
 		h.Percentiles[i] = &p
 		sum += w * p
 		weights += w
@@ -115,7 +129,7 @@ func Grade(samples []Observation, shared *time.Time, prior Heat, source HeatSour
 	}
 	rapid := false
 	if len(samples) >= 3 && h.Percentiles[0] != nil && *h.Percentiles[0] >= 90 {
-		old := growth(samples[len(samples)-3], prev)[0]
+		old := Growth(samples[len(samples)-3], prev)[0]
 		rapid = old != nil && *h.Growth[0] > *old && *h.Growth[0] >= 2*(*old)
 	}
 	demotions := source.ConsecutiveDemotions
@@ -178,16 +192,17 @@ func RescanDelay(round int32) time.Duration {
 }
 
 type FollowHistory struct {
-	Recovered   bool        // 同一复扫轮次已确认公开，后续恢复不再计入收益
-	Group       Group       // 复访或复扫组
-	Previous    *time.Time  // 原单估值时上次成功采样或不可访问时间
-	Band        int         // 复访间隔档或复扫间隔档，补查沿用原档
-	Positive    Count       // 本作品变化次数或本档恢复公开数
-	Total       Count       // 本作品可比次数或本档确认数
-	AllPositive Count       // 全档变化次数或全部复扫恢复公开数
-	AllTotal    Count       // 全档可比次数或全部复扫确认数
-	Prior       Probability // 整体实测比例或冷启动值
-	Weight      Count       // 平滑时整体比例折合的样本数
+	RateWindowStart time.Time   // 收益统计窗口起点，复访 30 天，复扫 90 天
+	Recovered       bool        // 同一复扫轮次已确认公开，后续恢复不再计入收益
+	Group           Group       // 复访或复扫组
+	Previous        *time.Time  // 原单估值时上次成功采样或不可访问时间
+	Band            int         // 复访间隔档或复扫间隔档，补查沿用原档
+	Positive        Count       // 本作品变化次数或本档恢复公开数
+	Total           Count       // 本作品可比次数或本档确认数
+	AllPositive     Count       // 同档全部作品变化次数或全部复扫恢复公开数
+	AllTotal        Count       // 同档全部作品可比次数或全部复扫确认数
+	Prior           Probability // 整体实测比例或冷启动值
+	Weight          Count       // 平滑时整体比例折合的样本数
 }
 
 func (f *FollowHistory) value(n Count, cold Probability) (Probability, ExpectedValue, SampleSource) {

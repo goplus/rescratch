@@ -9,17 +9,16 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
+
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
 type Store struct {
-	referenceDay atomic.Pointer[dailyReference]   // 仅复用同一 UTC 日期的只读参考分布
-	History      MetricsReader                    // 有授权的 Archive 历史只读客户端，模拟模式可为空
-	DB           *sql.DB                          // 发现侧数据库连接池
-	RetryDelay   func(d.RetryRound) time.Duration // 按补查轮次返回等待时长，未指定时使用随机退避
+	History    MetricsReader                    // 有授权的 Archive 历史只读客户端，模拟模式可为空
+	DB         *sql.DB                          // 发现侧数据库连接池
+	RetryDelay func(d.RetryRound) time.Duration // 按补查轮次返回等待时长，未指定时使用随机退避
 }
 
 var _ d.Repository = (*Store)(nil)
@@ -206,10 +205,13 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 	}
 	payload, ok := spec.Payload.(d.MetadataPayload)
 	inputs, inputOK := estimate.Inputs.(d.ScanEstimateInputs)
+	if !inputOK {
+		return out, fmt.Errorf("invalid scan estimate inputs")
+	}
 	if c.Group() != d.GroupDiscovery && (inputs.Follow == nil || inputs.Follow.Group != c.Group() || inputs.Follow.Band != c.Band || c.EligibleAt.After(estimate.AsOf)) {
 		return out, d.ErrStaleCandidate
 	}
-	if !ok || !inputOK || c.Objects() <= 0 || c.Objects() > d.MaxBatchSize || spec.WorkKey != c.Key() || spec.Group != c.Group() || spec.Submitter != "scratch" ||
+	if !ok || c.Objects() <= 0 || c.Objects() > d.MaxBatchSize || spec.WorkKey != c.Key() || spec.Group != c.Group() || spec.Submitter != "scratch" ||
 		!reflect.DeepEqual(payload, d.MetadataPayload{
 			Range:       c.Bounds,
 			ProjectIDs:  c.IDs,
@@ -258,15 +260,7 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 	} else if len(c.Parts) > 0 {
 		var ids []d.ProjectID
 		for _, part := range c.Parts {
-			var at time.Time
-			err = tx.QueryRowContext(ctx, `SELECT last_inaccessible_at FROM discovery.pending_ids WHERE set_id=$1 AND claimed_by IS NULL AND reason='inaccessible' AND next_check_at=$2 AND members @> $3::int8multirange FOR UPDATE`, part.SetID, part.Due, members(part.IDs)).Scan(&at)
-			if errors.Is(err, sql.ErrNoRows) {
-				return out, d.ErrStaleCandidate
-			}
-			if err != nil {
-				return out, err
-			}
-			if part.Due.After(estimate.AsOf) || d.IntervalBand(d.GroupRescan, estimate.AsOf.Sub(at)) != c.Band {
+			if len(part.IDs) == 0 || part.Due.After(estimate.AsOf) {
 				return out, d.ErrStaleCandidate
 			}
 			ids = append(ids, part.IDs...)
@@ -299,27 +293,7 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 				IDs:   c.IDs,
 			}}
 		}
-		for _, part := range parts {
-			selected := members(part.IDs)
-			var rest string
-			if err = tx.QueryRowContext(ctx, `SELECT (members-$2::int8multirange)::text FROM discovery.pending_ids WHERE set_id=$1`, part.SetID, selected).Scan(&rest); err != nil {
-				return out, err
-			}
-			if rest != "{}" {
-				_, err = tx.ExecContext(ctx, `UPDATE discovery.pending_ids SET members=$2 WHERE set_id=$1`, part.SetID, selected)
-				if err != nil {
-					return out, err
-				}
-				_, err = tx.ExecContext(ctx, `INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key) SELECT origin_key,reason,$2::int8multirange,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key FROM discovery.pending_ids WHERE set_id=$1`, part.SetID, rest)
-				if err != nil {
-					return out, err
-				}
-			}
-			_, err = tx.ExecContext(ctx, `UPDATE discovery.pending_ids SET claimed_by=$2 WHERE set_id=$1`, part.SetID, spec.WorkKey)
-			if err != nil {
-				return out, err
-			}
-		}
+		err = claimSets(ctx, tx, parts, spec.WorkKey, c.Band, estimate.AsOf, len(c.Parts) > 0)
 	}
 	if err != nil {
 		return out, err
@@ -549,4 +523,40 @@ func (s *Store) recovery(ctx context.Context, c *d.Candidate) error {
 		return nil
 	}
 	return err
+}
+
+// claimSets 在同一语句锁定、复核和领取集合，只有未领完的部分才新建待办。
+func claimSets(ctx context.Context, tx *sql.Tx, parts []d.RescanPart, key d.WorkKey, band int, now time.Time, rescan bool) error {
+	type selection struct {
+		ID       d.SetID
+		Due      time.Time
+		Selected string
+	}
+	batch := make([]selection, 0, len(parts))
+	for _, part := range parts {
+		batch = append(batch, selection{part.SetID, part.Due, members(part.IDs)})
+	}
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		return err
+	}
+	var n int
+	err = tx.QueryRowContext(ctx, `WITH locked AS MATERIALIZED (
+ SELECT p.set_id,x."Selected" AS selected,p.members-x."Selected" AS rest
+ FROM discovery.pending_ids p JOIN jsonb_to_recordset($1) AS x("ID" bigint,"Due" timestamptz,"Selected" int8multirange) ON p.set_id=x."ID"
+ WHERE p.claimed_by IS NULL AND p.members @> x."Selected" AND (NOT $3::boolean OR
+ (p.reason='inaccessible' AND p.next_check_at=x."Due" AND
+ width_bucket(extract(epoch from ($4::timestamptz-p.last_inaccessible_at)),array[604800,2592000,7776000,15552000]::numeric[])=$5))
+ ORDER BY p.set_id FOR UPDATE OF p),
+ taken AS (UPDATE discovery.pending_ids p SET members=l.selected,claimed_by=$2 FROM locked l WHERE p.set_id=l.set_id RETURNING p.*,l.rest),
+ remaining AS (INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key)
+ SELECT origin_key,reason,rest,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key FROM taken WHERE NOT isempty(rest))
+ SELECT count(*) FROM taken`, string(raw), key, rescan, now, band).Scan(&n)
+	if err != nil {
+		return err
+	}
+	if n != len(parts) {
+		return d.ErrStaleCandidate
+	}
+	return nil
 }

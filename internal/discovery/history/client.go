@@ -7,13 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
 )
+
+const maxPageBytes = 2 << 20
+const maxPages = 100 // 每次至多 5 万条样本
 
 type Client struct {
 	BaseURL string       // Archive 内部服务地址
@@ -37,11 +42,24 @@ type page struct {
 	Next  *string  `json:"nextCursor"` // 末页为空
 }
 
+// UnavailableProjects 仅在所有页面读完后携带其他作品的完整历史。
+type UnavailableProjects struct {
+	Complete map[d.ProjectID][]d.Observation
+}
+
+func (e *UnavailableProjects) Error() string                                    { return ErrUnavailable.Error() }
+func (e *UnavailableProjects) Unwrap() error                                    { return ErrUnavailable }
+func (e *UnavailableProjects) CompleteMetrics() map[d.ProjectID][]d.Observation { return e.Complete }
+
 var ErrUnavailable = errors.New("archive metrics unavailable")
 
 func (c Client) ReadMetrics(ctx context.Context, ids []d.ProjectID, from, to time.Time) (map[d.ProjectID][]d.Observation, error) {
 	if c.HTTP == nil || len(ids) == 0 || len(ids) > 100 || !from.Before(to) || to.Sub(from) > 90*24*time.Hour {
 		return nil, errors.New("invalid metrics request")
+	}
+	base, err := url.Parse(c.BaseURL)
+	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+		return nil, errors.New("archive metrics requires an absolute HTTPS URL")
 	}
 	q := request{
 		IDs:    ids,
@@ -57,9 +75,13 @@ func (c Client) ReadMetrics(ctx context.Context, ids []d.ProjectID, from, to tim
 		}
 		seen[id] = map[int64]d.Observation{}
 	}
+	unavailable := map[d.ProjectID]bool{}
 	cursors := map[string]bool{}
 	out := map[d.ProjectID][]d.Observation{}
-	for {
+	for pageNo := 0; ; pageNo++ {
+		if pageNo >= maxPages {
+			return nil, fmt.Errorf("metrics page limit exceeded")
+		}
 		p, err := c.readPage(ctx, q)
 		if err != nil {
 			return nil, err
@@ -73,7 +95,12 @@ func (c Client) ReadMetrics(ctx context.Context, ids []d.ProjectID, from, to tim
 			previous, exists := out[id]
 			switch item.Status {
 			case "unavailable":
-				return nil, ErrUnavailable
+				if len(item.Samples) != 0 {
+					return nil, d.ErrConflict
+				}
+				unavailable[id] = true
+				out[id] = nil
+				continue
 			case "no_samples":
 				if len(item.Samples) != 0 || len(previous) > 0 {
 					return nil, d.ErrConflict
@@ -126,6 +153,12 @@ func (c Client) ReadMetrics(ctx context.Context, ids []d.ProjectID, from, to tim
 			return nil, d.ErrConflict
 		}
 	}
+	if len(unavailable) > 0 {
+		for id := range unavailable {
+			delete(out, id)
+		}
+		return nil, &UnavailableProjects{Complete: out}
+	}
 	return out, nil
 }
 
@@ -140,14 +173,23 @@ func (c Client) readPage(ctx context.Context, q request) (page, error) {
 		return p, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := c.HTTP.Do(req)
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
 	if err != nil {
 		return p, err
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusOK:
-		err = json.NewDecoder(res.Body).Decode(&p)
+		raw, err := io.ReadAll(io.LimitReader(res.Body, maxPageBytes+1))
+		if err != nil {
+			return p, err
+		}
+		if len(raw) > maxPageBytes {
+			return p, errors.New("metrics response too large")
+		}
+		err = json.Unmarshal(raw, &p)
 		return p, err
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return p, ErrUnavailable

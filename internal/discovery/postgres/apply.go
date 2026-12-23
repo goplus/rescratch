@@ -28,6 +28,18 @@ func sameResult(a, b d.MetadataResult) bool {
 	if !sameInstant(a.ObservedAt, b.ObservedAt) || !sameInstant(a.RetryAt, b.RetryAt) {
 		return false
 	}
+	if !sameInstant(a.SharedAt, b.SharedAt) {
+		return false
+	}
+	a.SharedAt, b.SharedAt = nil, nil
+	if a.Snapshot != nil && b.Snapshot != nil {
+		x, y := *a.Snapshot, *b.Snapshot
+		if !x.ObservedAt.Equal(y.ObservedAt) {
+			return false
+		}
+		x.ObservedAt, y.ObservedAt = time.Time{}, time.Time{}
+		a.Snapshot, b.Snapshot = &x, &y
+	}
 	a.ObservedAt = nil
 	b.ObservedAt = nil
 	a.RetryAt = nil
@@ -62,10 +74,14 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	if err := validateEvent(event); err != nil {
 		return err
 	}
-	plan, err := s.planHeat(ctx, items, slices.Contains(track, d.TaskMetadata))
-	if err != nil {
-		return err
+	for _, item := range items {
+		if item.Snapshot != nil && (item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged) {
+			return s.apply(ctx, event, items, track, now, nil)
+		}
 	}
+	return s.apply(ctx, event, items, track, now, &heatPlan{})
+}
+func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.MetadataResult, track []d.TaskType, now time.Time, plan *heatPlan) error {
 	tx, err := locked(ctx, s.DB)
 	if err != nil {
 		return err
@@ -122,9 +138,10 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	}
 	slices.SortFunc(items, compareProjectID)
 	var evidence []d.MetadataResult
+	var lastObserved *time.Time
 	if sub.Target != nil {
 		var gen d.Generation
-		if err = tx.QueryRowContext(ctx, `SELECT generation FROM discovery.targets WHERE target_id=$1 FOR UPDATE`, sub.Target.TargetID).Scan(&gen); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT generation,last_observed_at FROM discovery.targets WHERE target_id=$1 FOR UPDATE`, sub.Target.TargetID).Scan(&gen, &lastObserved); err != nil {
 			return err
 		}
 		if gen != sub.Target.Generation {
@@ -134,7 +151,10 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	if p.RecoveryRef != nil {
 		var failureKey d.WorkKey
 		if sub.Target != nil {
-			err = tx.QueryRowContext(ctx, `SELECT work_key FROM discovery.submissions WHERE target_id=$1 AND generation=$2`, sub.Target.TargetID, sub.Target.Generation-1).Scan(&failureKey)
+			err = tx.QueryRowContext(ctx, `SELECT s.work_key FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
+ WHERE s.target_id=$1 AND s.generation<$2 AND i.processed_at IS NOT NULL AND i.facts ? 'items'
+ AND EXISTS(SELECT FROM jsonb_array_elements(i.facts->'recovery_items') r WHERE r->>'RecoveryRef'=$3 AND (r->>'ProjectID')::bigint=$4)
+ ORDER BY s.generation DESC LIMIT 1`, sub.Target.TargetID, sub.Target.Generation, *p.RecoveryRef, items[0].ProjectID).Scan(&failureKey)
 		} else {
 			err = tx.QueryRowContext(ctx, `SELECT last_failure_key FROM discovery.pending_ids WHERE claimed_by=$1`, sub.WorkKey).Scan(&failureKey)
 		}
@@ -169,6 +189,17 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 				return fmt.Errorf("save-only result changed observation")
 			}
 		}
+	}
+	// 首次校验通过后释放事务锁，外部读取结束再重新核对代次和幂等状态。
+	if plan == nil {
+		if err := tx.Rollback(); err != nil {
+			return err
+		}
+		prepared, err := s.planHeat(ctx, items, slices.Contains(track, d.TaskMetadata))
+		if err != nil {
+			return err
+		}
+		return s.apply(ctx, event, items, track, now, &prepared)
 	}
 	resultItems := slices.Clone(items)
 	in := sub.Estimate.Inputs.(d.ScanEstimateInputs)
@@ -212,6 +243,10 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 		at := event.Facts.OccurredAt.Add(wait)
 		next = &at
 	}
+	written, err := plan.writeTargets(ctx, tx, items, track, p.Range == nil, sub.Target != nil)
+	if err != nil {
+		return err
+	}
 	for idx, item := range items {
 		switch item.Outcome {
 		case d.OutcomeSaved, d.OutcomeUnchanged:
@@ -234,6 +269,9 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 		case d.OutcomeUnknown:
 			counts.Unknown++
 		}
+		if item.Outcome == d.OutcomeInaccessible && lastObserved != nil && !item.ObservedAt.After(*lastObserved) {
+			continue
+		}
 		h := history[item.ProjectID]
 		if h == nil {
 			h = &base
@@ -247,62 +285,14 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 				follow.Positive++
 			}
 		}
-		if item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged || item.Outcome == d.OutcomeSaveFailed {
-			tracking := slices.Contains(track, d.TaskMetadata)
-			if tracking || p.Range == nil {
-				status := d.TargetUngraded
-				var applied *d.ObservationRef
-				var success *time.Time
-				if item.Outcome == d.OutcomeSaveFailed {
-					status = d.TargetBlocked
-				} else if item.Snapshot != nil {
-					applied = item.ObservationRef
-					success = item.ObservedAt
-				}
-				result, writeErr := tx.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,observed_ref,applied_ref,last_observed_at,last_success_at,recovery_ref,next_check_at)
- SELECT $1,'scratch.project.metadata.v1','',$2,$3,$4,$5,$6,$7,CASE WHEN $2='blocked' THEN NULL ELSE $5::timestamptz END
- WHERE $8 OR EXISTS (SELECT 1 FROM discovery.targets WHERE project_id=$1 AND task_type='scratch.project.metadata.v1' AND item_key='')
- ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status=excluded.status,observed_ref=excluded.observed_ref,
- applied_ref=coalesce(excluded.applied_ref,discovery.targets.applied_ref),last_observed_at=excluded.last_observed_at,
- last_success_at=coalesce(excluded.last_success_at,discovery.targets.last_success_at),recovery_ref=excluded.recovery_ref,
- next_check_at=excluded.next_check_at,retry_round=0
- WHERE (discovery.targets.last_observed_at IS NULL OR discovery.targets.last_observed_at<=excluded.last_observed_at)
- AND (discovery.targets.heat_updated_at IS NULL OR discovery.targets.heat_updated_at<excluded.last_observed_at)`, item.ProjectID, status, item.ObservationRef, applied, item.ObservedAt, success, item.RecoveryRef, tracking)
-				if writeErr != nil {
-					return writeErr
-				}
-				if n, _ := result.RowsAffected(); n == 0 {
-					delete(plan.decisions, item.ProjectID)
-					if sub.Target != nil {
-						continue
-					}
-				} else if item.Outcome != d.OutcomeSaveFailed {
-					if err = plan.apply(ctx, tx, item); err != nil {
-						return err
-					}
-					if sub.Target != nil && item.Changed != nil && plan.prior[item.ProjectID].updated != nil {
-						follow.Total++
-						if *item.Changed {
-							follow.Positive++
-						}
-					}
-				}
+		if sub.Target != nil && (item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged || item.Outcome == d.OutcomeSaveFailed) {
+			if !written[item.ProjectID] {
+				continue
 			}
-			if item.Outcome != d.OutcomeSaveFailed {
-				for _, task := range track {
-					key := d.ItemKey("")
-					switch task {
-					case d.TaskArchive:
-						key = d.ArchiveCheckItem
-					case d.TaskComments:
-						key = d.RootCommentsItem
-					default:
-						continue
-					}
-					_, err = tx.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status) VALUES($1,$2,$3,'active') ON CONFLICT DO NOTHING`, item.ProjectID, task, key)
-					if err != nil {
-						return err
-					}
+			if item.Outcome != d.OutcomeSaveFailed && item.Changed != nil && plan.prior[item.ProjectID].updated != nil {
+				follow.Total++
+				if *item.Changed {
+					follow.Positive++
 				}
 			}
 		}

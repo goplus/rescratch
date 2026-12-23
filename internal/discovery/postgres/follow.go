@@ -50,16 +50,23 @@ func (s *Store) FollowCandidate(ctx context.Context, group d.Group, limit int, n
 	rows, err := s.DB.QueryContext(ctx, `WITH due AS (
  SELECT p.*,CASE WHEN reason='inaccessible' THEN
  width_bucket(extract(epoch from ($1::timestamptz-last_inaccessible_at)),array[604800,2592000,7776000,15552000]::numeric[])
- ELSE (s.estimate#>>'{inputs,Follow,Band}')::int END AS band
+ WHEN s.estimate#>>'{inputs,Follow,Band}' ~ '^[1-4]$' THEN (s.estimate#>>'{inputs,Follow,Band}')::int END AS band
  FROM discovery.pending_ids p JOIN discovery.submissions s ON s.work_key=p.last_failure_key
  WHERE claimed_by IS NULL AND next_check_at<=$1 AND
  ((reason='inaccessible' AND last_inaccessible_at<=$1::timestamptz-interval '168 hours')
  OR (reason IN ('unknown','save_failed') AND s.spec->>'group'='scratch-rescan'))),
- first_due AS (SELECT * FROM due ORDER BY next_check_at,set_id LIMIT 1)
+ first_due AS (SELECT * FROM due WHERE band BETWEEN 1 AND 4 ORDER BY next_check_at,set_id LIMIT 1),
+ selected AS MATERIALIZED (
+ SELECT p.* FROM due p JOIN first_due f ON p.set_id=f.set_id OR (p.reason='inaccessible' AND f.reason=p.reason AND p.band=f.band)
+ ORDER BY p.next_check_at,p.set_id LIMIT $2),
+ ranges AS (
+ SELECT p.set_id,p.next_check_at,r,
+ coalesce(sum(upper(r)-lower(r)) OVER (ORDER BY p.next_check_at,p.set_id,lower(r) ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior
+ FROM selected p CROSS JOIN LATERAL unnest(p.members) r)
  SELECT p.set_id,p.next_check_at,p.last_inaccessible_at,p.band,p.reason,p.retry_round,p.origin_key,p.last_failure_key,id
- FROM due p JOIN first_due f ON p.set_id=f.set_id OR (p.reason='inaccessible' AND f.reason=p.reason AND p.band=f.band),
- LATERAL unnest(p.members) r,LATERAL generate_series(lower(r),least(upper(r)-1,lower(r)+$2-1)) id
- ORDER BY p.next_check_at,p.set_id,id LIMIT $2`, now, limit)
+ FROM ranges b JOIN selected p USING(set_id)
+ CROSS JOIN LATERAL generate_series(lower(b.r),lower(b.r)+least(upper(b.r)-lower(b.r),$2-b.prior)::bigint-1) id
+ WHERE b.prior<$2 ORDER BY p.next_check_at,p.set_id,id`, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -92,9 +99,6 @@ func (s *Store) FollowCandidate(ctx context.Context, group d.Group, limit int, n
 	}
 	if c.SetID == 0 {
 		return nil, nil
-	}
-	if c.Band < 1 || c.Band > 4 {
-		return nil, d.ErrConflict
 	}
 	if len(c.Parts) > 0 {
 		c.OriginKey = ""

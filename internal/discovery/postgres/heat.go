@@ -4,7 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
+	"errors"
+
 	"slices"
 	"time"
 
@@ -21,50 +22,7 @@ type priorGrade struct {
 	updated    *time.Time      // 前一份快照的采样时间
 	level      d.Heat          // 缺少分级时为 0
 	source     d.HeatSource    // 连续观察状态
-	samples    []d.Observation // 最近两份成功采样
-}
-
-type dailyReference struct {
-	day    time.Time      // 截止到该日 UTC 零点
-	values d.Distribution // 各指标的有序样本，发布后不再修改
-}
-
-func (s *Store) reference(ctx context.Context, day time.Time) (d.Distribution, error) {
-	if cache := s.referenceDay.Load(); cache != nil && cache.day.Equal(day) {
-		return cache.values, nil
-	}
-	var dist d.Distribution
-	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT ON (entry.key,n) n,(entry.value->'Growth'->>n)::float8
- FROM discovery.inbox i CROSS JOIN LATERAL jsonb_each(i.facts->'heat') entry
- CROSS JOIN generate_series(0,2) n
- WHERE i.facts ? 'heat' AND i.processed_at<$1 AND i.processed_at>=$2 AND NOT i.conflicting
- AND (entry.value->'Samples'->-1->>'observedAt')::timestamptz >= $2
- AND (entry.value->'Samples'->-1->>'observedAt')::timestamptz < $1
- AND entry.value->'Growth'->>n IS NOT NULL
- ORDER BY entry.key,n,(entry.value->'Samples'->-1->>'observedAt')::timestamptz DESC,i.event_id`, day, day.AddDate(0, 0, -30))
-	if err != nil {
-		return dist, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var i int
-		var rate float64
-		if err = rows.Scan(&i, &rate); err != nil {
-			return dist, err
-		}
-		dist[i] = append(dist[i], rate)
-	}
-	for _, values := range dist {
-		slices.Sort(values)
-	}
-	if err = rows.Err(); err != nil {
-		return dist, err
-	}
-	s.referenceDay.Store(&dailyReference{
-		day:    day,
-		values: dist,
-	})
-	return dist, nil
+	samples    []d.Observation // 最近至多三份成功采样
 }
 
 func (s *Store) priorGrades(ctx context.Context, ids []int64) (map[d.ProjectID]priorGrade, error) {
@@ -136,10 +94,7 @@ func (s *Store) planHeat(ctx context.Context, items []d.MetadataResult, tracking
 		current[item.ProjectID] = item
 	}
 	for day, projects := range days {
-		dist, err := s.reference(ctx, day)
-		if err != nil {
-			return plan, err
-		}
+		var needed []threshold
 		var missing []d.ProjectID
 		for _, id := range projects {
 			if len(plan.prior[id].samples) < 2 {
@@ -151,7 +106,17 @@ func (s *Store) planHeat(ctx context.Context, items []d.MetadataResult, tracking
 				end := day.AddDate(0, 0, 1)
 				history, err := s.History.ReadMetrics(ctx, batch, end.AddDate(0, 0, -90), end)
 				if err != nil {
-					return plan, err
+					if ctx.Err() != nil {
+						return plan, ctx.Err()
+					}
+					// 只使用已完整读完的作品，其余依赖本地快照。
+					var partial interface {
+						CompleteMetrics() map[d.ProjectID][]d.Observation
+					}
+					if !errors.As(err, &partial) {
+						continue
+					}
+					history = partial.CompleteMetrics()
 				}
 				for _, id := range batch {
 					p := plan.prior[id]
@@ -176,31 +141,146 @@ func (s *Store) planHeat(ctx context.Context, items []d.MetadataResult, tracking
 				}
 			}
 			samples = append(samples, *item.Snapshot)
-			plan.decisions[id] = d.Grade(samples, item.SharedAt, p.level, p.source, dist)
+			p.samples = samples
+			plan.prior[id] = p
+			if n := len(samples); n >= 2 {
+				for metric, v := range d.Growth(samples[n-2], samples[n-1]) {
+					if v != nil {
+						needed = append(needed, threshold{metric, *v})
+					}
+				}
+			}
+		}
+		ref, err := s.reference(ctx, day, needed)
+		if err != nil {
+			return plan, err
+		}
+		for _, id := range projects {
+			p := plan.prior[id]
+			plan.decisions[id] = d.Grade(p.samples, current[id].SharedAt, p.level, p.source, ref)
 		}
 	}
 	return plan, nil
 }
 
-func (p heatPlan) apply(ctx context.Context, tx *sql.Tx, item d.MetadataResult) error {
-	h, ok := p.decisions[item.ProjectID]
-	if !ok {
-		return nil
+// writeTargets 仅给实际更新的目标写入分级，延迟回执不能覆盖新快照。
+func (p heatPlan) writeTargets(ctx context.Context, tx *sql.Tx, items []d.MetadataResult, track []d.TaskType, existingOnly, refresh bool) (map[d.ProjectID]bool, error) {
+	type target struct {
+		ID                d.ProjectID
+		Status            d.TargetStatus
+		Observed, Applied *d.ObservationRef
+		At, Success       *time.Time
+		Recovery          *d.RecoveryRef
 	}
-	prev := p.prior[item.ProjectID]
-	source, err := json.Marshal(h.Source)
-	if err != nil {
-		return err
+	tracking := slices.Contains(track, d.TaskMetadata)
+	var batch []target
+	for _, item := range items {
+		if !tracking && !existingOnly {
+			break
+		}
+		if item.Outcome != d.OutcomeSaved && item.Outcome != d.OutcomeUnchanged && item.Outcome != d.OutcomeSaveFailed {
+			continue
+		}
+		t := target{ID: item.ProjectID, Status: d.TargetUngraded, Observed: item.ObservationRef, At: item.ObservedAt, Recovery: item.RecoveryRef}
+		if item.Outcome == d.OutcomeSaveFailed {
+			t.Status = d.TargetBlocked
+		} else if item.Snapshot != nil {
+			t.Applied, t.Success = item.ObservationRef, item.ObservedAt
+		}
+		batch = append(batch, t)
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE discovery.targets SET status=CASE WHEN $2::smallint=0 THEN 'ungraded' ELSE 'active' END,
- heat=nullif($2,0),heat_updated_at=$3,heat_source=$4,next_check_at=$5,retry_round=0,recovery_ref=NULL
- WHERE project_id=$1 AND task_type='scratch.project.metadata.v1' AND generation=$6 AND heat_updated_at IS NOT DISTINCT FROM $7 AND last_success_at=$3`,
-		item.ProjectID, h.Level, item.ObservedAt, string(source), h.Next, prev.generation, prev.updated)
-	if err != nil {
-		return err
+	written := map[d.ProjectID]bool{}
+	if len(batch) > 0 {
+		raw, err := json.Marshal(batch)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := tx.QueryContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,status,observed_ref,applied_ref,last_observed_at,last_success_at,recovery_ref,next_check_at)
+ SELECT "ID",'scratch.project.metadata.v1','',"Status","Observed","Applied","At","Success","Recovery",CASE WHEN "Status"<>'blocked' THEN "At" END
+ FROM jsonb_to_recordset($1) AS x("ID" bigint,"Status" text,"Observed" text,"Applied" text,"At" timestamptz,"Success" timestamptz,"Recovery" text)
+ WHERE $2 OR EXISTS(SELECT FROM discovery.targets WHERE project_id=x."ID" AND task_type='scratch.project.metadata.v1' AND item_key='')
+ ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status=excluded.status,observed_ref=excluded.observed_ref,
+ applied_ref=coalesce(excluded.applied_ref,t.applied_ref),last_observed_at=excluded.last_observed_at,
+ last_success_at=coalesce(excluded.last_success_at,t.last_success_at),recovery_ref=excluded.recovery_ref,
+ next_check_at=excluded.next_check_at,retry_round=0
+ WHERE (t.last_observed_at IS NULL OR t.last_observed_at<=excluded.last_observed_at)
+ AND (t.heat_updated_at IS NULL OR t.heat_updated_at<excluded.last_observed_at) RETURNING project_id`, string(raw), tracking)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id d.ProjectID
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			written[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
-	if n, _ := result.RowsAffected(); n != 1 {
-		return fmt.Errorf("grade changed for project %d: %w", item.ProjectID, d.ErrStaleCandidate)
+	type grade struct {
+		ID       d.ProjectID
+		Level    d.Heat
+		Source   d.HeatSource
+		Next     time.Time
+		Gen      d.Generation
+		Previous *time.Time
+		At       time.Time
 	}
-	return nil
+	var grades []grade
+	for id, h := range p.decisions {
+		if !written[id] {
+			delete(p.decisions, id)
+			continue
+		}
+		prev := p.prior[id]
+		grades = append(grades, grade{id, h.Level, h.Source, h.Next, prev.generation, prev.updated, h.Samples[len(h.Samples)-1].ObservedAt})
+	}
+	if len(grades) > 0 {
+		raw, err := json.Marshal(grades)
+		if err != nil {
+			return nil, err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE discovery.targets t SET status=CASE WHEN "Level"=0 THEN 'ungraded' ELSE 'active' END,
+ heat=nullif("Level",0),heat_updated_at="At",heat_source="Source",next_check_at="Next",retry_round=0,recovery_ref=NULL
+ FROM jsonb_to_recordset($1) AS x("ID" bigint,"Level" smallint,"Source" jsonb,"Next" timestamptz,"Gen" bigint,"Previous" timestamptz,"At" timestamptz)
+ WHERE t.project_id="ID" AND t.task_type='scratch.project.metadata.v1' AND t.generation="Gen"
+ AND t.heat_updated_at IS NOT DISTINCT FROM "Previous" AND t.last_success_at="At"`, string(raw))
+		if err != nil {
+			return nil, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n != int64(len(grades)) {
+			return nil, d.ErrStaleCandidate
+		}
+	}
+	for _, task := range track {
+		var key d.ItemKey
+		switch task {
+		case d.TaskArchive:
+			key = d.ArchiveCheckItem
+		case d.TaskComments:
+			key = d.RootCommentsItem
+		default:
+			continue
+		}
+		var ids []int64
+		for _, item := range items {
+			if (item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged) && (!refresh || written[item.ProjectID]) {
+				ids = append(ids, int64(item.ProjectID))
+			}
+		}
+		if len(ids) > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status)
+ SELECT id,$2,$3,'active' FROM unnest($1::bigint[]) id ON CONFLICT DO NOTHING`, pq.Array(ids), task, key); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return written, nil
 }

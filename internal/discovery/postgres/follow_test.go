@@ -167,6 +167,10 @@ func TestRescanGroupingAndQueueIsolation(t *testing.T) {
 	if err != nil || waiting == nil {
 		t.Fatal(waiting, err)
 	}
+	input := waiting.Estimate.Inputs.(d.ScanEstimateInputs)
+	if !input.WindowStart.Equal(clock.Add(-30*day)) || !input.Follow.RateWindowStart.Equal(clock.Add(-90*day)) {
+		t.Fatal(input)
+	}
 	p := waiting.Spec.Payload.(d.MetadataPayload)
 	if !slices.Equal(p.ProjectIDs, []d.ProjectID{1, 2}) || !waiting.Spec.EligibleAt.Equal(clock) {
 		t.Fatal(p, waiting.Spec.EligibleAt)
@@ -198,6 +202,44 @@ func TestRefreshSaveOnly(t *testing.T) {
 	item.RecoveryRef = ptr(d.RecoveryRef("saved-result"))
 	item.ReceiptRef = nil
 	finish(core, outstanding(t, core, d.GroupRefresh), now, item)
+	steps(t, e, now)
+	save := outstanding(t, core, d.GroupRefresh)
+	if *save.EstimatedUsage.HTTPRequests != 0 || save.ExpectedValue != 0 {
+		t.Fatal(save)
+	}
+	restored := observed(1, now, 2)
+	restored.Changed = ptr(true)
+	finish(core, save, now.Add(time.Hour), restored)
+	steps(t, e, now.Add(time.Hour))
+	var due time.Time
+	var raw []byte
+	if err := store.DB.QueryRow("SELECT next_check_at,heat_source FROM discovery.targets").Scan(&due, &raw); err != nil || !due.Equal(now.Add(day)) {
+		t.Fatal(due, err)
+	}
+	var source d.HeatSource
+	if err := json.Unmarshal(raw, &source); err != nil || source.CompleteSamples != 1 {
+		t.Fatal(source, err)
+	}
+}
+
+func TestRefreshSaveAfterRejectedGeneration(t *testing.T) {
+	store, core, e := setup(t, 1)
+	steps(t, e, clock)
+	finish(core, outstanding(t, core, d.GroupDiscovery), clock, observed(1, clock, 1))
+	now := clock.Add(day)
+	steps(t, e, now)
+	item := observed(1, now, 2)
+	item.Outcome = d.OutcomeSaveFailed
+	item.ErrorCode = ptr(d.ErrorCode("storage"))
+	item.RecoveryRef = ptr(d.RecoveryRef("saved-result"))
+	item.ReceiptRef = nil
+	finish(core, outstanding(t, core, d.GroupRefresh), now, item)
+	core.feedback = d.Rejected
+	steps(t, e, now)
+	if _, err := store.DB.Exec("UPDATE discovery.targets SET next_check_at=$1 WHERE status='blocked' AND next_check_at IS NULL", now); err != nil {
+		t.Fatal(err)
+	}
+	core.feedback = d.Accepted
 	steps(t, e, now)
 	save := outstanding(t, core, d.GroupRefresh)
 	if *save.EstimatedUsage.HTTPRequests != 0 || save.ExpectedValue != 0 {
@@ -324,5 +366,74 @@ func TestRescanSaveFailureCountsOnceWithoutReusableResult(t *testing.T) {
 	var positive, total int
 	if err := store.DB.QueryRow("SELECT sum(follow_positive),sum(follow_total) FROM discovery.inbox").Scan(&positive, &total); err != nil || positive != 1 || total != 1 {
 		t.Fatal(positive, total, err)
+	}
+}
+
+func TestStaleInaccessibleDoesNotBlockRefresh(t *testing.T) {
+	store, core, e := setup(t, 1)
+	steps(t, e, clock)
+	finish(core, outstanding(t, core, d.GroupDiscovery), clock, observed(1, clock, 1))
+	now := clock.Add(day)
+	steps(t, e, now)
+	finish(core, outstanding(t, core, d.GroupRefresh), now, d.MetadataResult{ProjectID: 1, Outcome: d.OutcomeInaccessible, ObservedAt: ptr(clock.Add(-day))})
+	e.Settings.Enabled = false
+	steps(t, e, now)
+	var ok bool
+	if err := store.DB.QueryRow("SELECT last_success_at=$1 AND next_check_at IS NOT NULL AND NOT EXISTS(SELECT FROM discovery.pending_ids) FROM discovery.targets", clock).Scan(&ok); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+}
+
+type unavailableHistory struct{ calls int }
+
+func (h *unavailableHistory) ReadMetrics(context.Context, []d.ProjectID, time.Time, time.Time) (map[d.ProjectID][]d.Observation, error) {
+	h.calls++
+	return nil, d.ErrCursorExpired
+}
+func TestHistoryFailureAndReplay(t *testing.T) {
+	store, core, e := setup(t, 2)
+	h := &unavailableHistory{}
+	store.History = h
+	steps(t, e, clock)
+	finish(core, outstanding(t, core, d.GroupDiscovery), clock, observed(1, clock, 1), observed(2, clock, 2))
+	e.Settings.Enabled = false
+	steps(t, e, clock.Add(time.Second))
+	core.events[0].ID = "replay"
+	steps(t, e, clock.Add(2*time.Second))
+	var n int
+	if err := store.DB.QueryRow("SELECT count(*) FROM discovery.targets WHERE heat_updated_at=$1", clock).Scan(&n); err != nil || n != 2 || h.calls != 1 {
+		t.Fatal(n, h.calls, err)
+	}
+}
+
+func TestRescanSkipsInvalidBandsAndSplitsOnlyLastSet(t *testing.T) {
+	store, _, e := setup(t, 1000)
+	steps(t, e, clock)
+	_, err := store.DB.Exec(`INSERT INTO discovery.submissions(work_key,task_id,spec,estimate,applied_at)
+ SELECT k,k,spec||jsonb_build_object('work_key',k,'group','scratch-rescan'),v,now() FROM discovery.submissions
+ CROSS JOIN (VALUES('missing','{}'::jsonb),('bad','{"inputs":{"Follow":{"Band":9}}}'::jsonb)) x(k,v)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.DB.Exec(`INSERT INTO discovery.pending_ids(origin_key,reason,members,last_failure_key,next_check_at)
+ VALUES('missing','unknown','{[1,2)}','missing',$1),('bad','unknown','{[2,3)}','bad',$1)`, clock.Add(-day))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.DB.Exec(`INSERT INTO discovery.pending_ids(origin_key,reason,members,last_failure_key,next_check_at,inaccessible_since,last_inaccessible_at)
+ SELECT work_key,'inaccessible',int8multirange(int8range(i,i+2)),work_key,$1,$2,$2 FROM discovery.submissions CROSS JOIN generate_series(3,999,2) i WHERE range_id IS NOT NULL`, clock, clock.Add(-8*day))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := store.FollowCandidate(t.Context(), d.GroupRescan, 997, clock, true)
+	if err != nil || c == nil || len(c.Parts) != 499 || len(c.IDs) != 997 || c.IDs[996] != 999 {
+		t.Fatal(c, err)
+	}
+	e.Settings.BatchSize = 997
+	steps(t, e, clock)
+	var taken, rest int
+	err = store.DB.QueryRow(`SELECT count(claimed_by),count(*) FILTER(WHERE claimed_by IS NULL AND members @> 1000::bigint) FROM discovery.pending_ids`).Scan(&taken, &rest)
+	if err != nil || taken != 499 || rest != 1 {
+		t.Fatal(taken, rest, err)
 	}
 }

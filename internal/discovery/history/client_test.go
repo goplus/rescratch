@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +26,7 @@ func (a authorized) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestAuthorizedMetricsPagination(t *testing.T) {
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	to := from.AddDate(0, 0, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/internal/v1/catalog/metrics/batch-read" || r.Method != "POST" {
 			http.NotFound(w, r)
 			return
@@ -77,9 +79,46 @@ func TestAuthorizedMetricsPagination(t *testing.T) {
 	if err != nil || len(got) != 2 || len(got[1]) != 2 || got[1][0].Loves != nil || *got[1][0].Views != 0 || len(got[2]) != 0 {
 		t.Fatal(got, err)
 	}
+	var missing *UnavailableProjects
+	if partial, err := read(4); !errors.As(err, &missing) || len(missing.Complete[1]) != 1 || len(missing.Complete) != 1 {
+		t.Fatal(partial, err)
+	}
 	for id, want := range map[d.ProjectID]error{1: d.ErrConflict, 3: d.ErrCursorExpired, 4: ErrUnavailable, 5: d.ErrConflict, 6: d.ErrConflict} {
 		if partial, err := read(id); partial != nil || !errors.Is(err, want) {
 			t.Fatal(id, err)
 		}
+	}
+}
+
+func TestMetricsLimits(t *testing.T) {
+	for _, mode := range []string{"redirect", "size", "pages", "plaintext"} {
+		t.Run(mode, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				switch mode {
+				case "redirect":
+					http.Redirect(w, r, "/other", 307)
+				case "size":
+					w.Write([]byte(`{"items":[{"projectId":1,"status":"no_samples"}]}` + strings.Repeat(" ", maxPageBytes)))
+				case "pages":
+					json.NewEncoder(w).Encode(page{Next: func() *string { v := strconv.Itoa(calls); return &v }()})
+				}
+			}))
+			defer srv.Close()
+			c := Client{BaseURL: srv.URL, HTTP: srv.Client()}
+			want := 1
+			if mode == "plaintext" {
+				c.BaseURL = "http://example.invalid"
+				want = 0
+			}
+			if mode == "pages" {
+				want = maxPages
+			}
+			now := time.Now()
+			if _, err := c.ReadMetrics(t.Context(), []d.ProjectID{1}, now.Add(-time.Hour), now); err == nil || calls != want {
+				t.Fatal(err, calls)
+			}
+		})
 	}
 }
