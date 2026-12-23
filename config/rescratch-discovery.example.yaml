@@ -1,0 +1,26 @@
+# 发现侧运行配置，连接真实 Scheduler Core PostgreSQL。
+# 数据库字段均可省略，以下为默认值。仅使用独立测试库。
+database:
+  host: localhost # PostgreSQL 主机
+  port: 5432 # PostgreSQL 端口
+  name: rescratch_discovery_test # 测试数据库名
+  user: rescratch_discovery # 已执行 discovery-grants.sql 授权的运行账号
+  password_env: RESCRATCH_DISCOVERY_DATABASE_PASSWORD # 保存密码的环境变量名，不填写密码本身
+  ssl_mode: disable # 仅用于本机；远程连接建议 verify-full 并配置 ssl_root_cert
+  connect_timeout: 5s # 建立连接的超时时间
+  max_open_conns: 10 # 最大打开连接数
+  max_idle_conns: 5 # 最大空闲连接数
+  conn_max_lifetime: 30m # 连接最长使用时间
+  conn_max_idle_time: 5m # 连接最长空闲时间
+
+scheduler:
+  config_path: scheduler.example.yaml
+discovery:
+  enabled: true # 必填；关闭后停止新领取和重提已确认未受理的原单，仍处理在途结果
+  start_id: 1 # 必填；首扫下界，包含该 ID
+  end_id: 2001 # 必填；首扫上界，包含该 ID，重启后只可扩大上界
+  batch_size: 1000 # 必填；每批最多领取的作品数，范围 1 到 1000000
+  track_task_types: # 可选；省略时不新增跟踪目标
+    - scratch.project.metadata.v1 # 跟踪元数据；也可选择 scratch.project.archive.v1 和 scratch.comments.page.v1
+  cold_start: # 可选；没有确认样本时使用的初值
+    discovery: 0.20 # 可选；首扫可访问概率，默认 0.20，范围 0 到 1

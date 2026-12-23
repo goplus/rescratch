@@ -142,6 +142,8 @@ func TestCommitErrorKeepsDispatchID(t *testing.T) {
 
 func TestMissingPoolUsageAndScoring(t *testing.T) {
 	c, s := fixture(t)
+	// 该场景要求提交单和调度默认值都缺少上传量。
+	delete(c.policy.Types[kind].Defaults.Usage, api.UploadBytes)
 	ctx := t.Context()
 	ready(t, c)
 	if _, err := c.db.ExecContext(ctx, `UPDATE scheduler.resource_pools SET resource='upload_bytes' WHERE mode='window'`); err != nil {

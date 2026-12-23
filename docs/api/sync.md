@@ -2,6 +2,16 @@
 
 调度端向 Sync 提交作品 ID，使用返回的轮次编号查询每个作品的结果。Web 管理接口通过同一组只读接口查运行情况。两端使用各自的令牌。
 
+## Executor 兼容入口
+
+`rescratch-executor` 和 `rescratch-sync` 提供本页相同的路径、鉴权、请求体、响应及错误码。两者默认都监听 `127.0.0.1:8091`。切换时先停止 Sync，让 Executor 接管原端口，网关仍转发 `/internal/v1/sync/*`。本入口暂未开放 Core 派发接口。
+
+可直接指定原 Sync 的完整配置文件。使用 [Executor 示例](../../config/rescratch-executor.example.yaml) 时，调度令牌默认从 `RESCRATCH_EXECUTOR_CORE_TOKEN` 读取，只读令牌从 `RESCRATCH_EXECUTOR_READ_TOKEN` 读取。将令牌值分别与原调用方对齐，详见[启动与切换说明](../开发说明.md#executor-兼容入口)。
+
+```sh
+go run ./cmd/rescratch-executor -config config/rescratch-sync.local.yaml
+```
+
 ## 启动与提交
 
 应用数据库迁移和服务授权后，复制 [Sync YAML 示例](../../config/rescratch-sync.example.yaml) 为 `config/rescratch-sync.local.yaml`，使用 `rescratch_sync` 数据库账号，并将 `archive.url` 改为部署处 archive 的私有 HTTP/HTTPS 地址。在 Sync 的环境里设置 YAML 的 `database.password_env`、`archive.publisher_token_env` 和 `auth.*_token_env` 指定的变量。默认名称分别为 `RESCRATCH_SYNC_DATABASE_PASSWORD`、`RESCRATCH_STORAGE_TOKEN`、`RESCRATCH_SCHEDULE_TOKEN` 和 `RESCRATCH_SYNC_READ_TOKEN`。令牌长度须在 16～4096 字节之间且不含空格、制表符、回车或换行。真实上游请求使用固定 User-Agent `rescratch`，秘密只从环境变量读取。

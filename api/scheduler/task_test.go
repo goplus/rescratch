@@ -2,6 +2,7 @@ package schedulerapi
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -61,24 +62,96 @@ func TestTimeAndResultContract(t *testing.T) {
 	}
 }
 
-func TestExecutorTaskTypesAndValueFeedback(t *testing.T) {
-	for _, taskType := range []TaskType{ProjectMetadata, ProjectArchive, CommentsPage, AssetRepair} {
-		if !taskType.Valid() {
-			t.Fatalf("task type %q is invalid", taskType)
+func TestExecutorTaskTypes(t *testing.T) {
+	for name, typ := range map[string]TaskType{
+		"scratch.project.metadata.v1": ProjectMetadata,
+		"scratch.project.archive.v1":  ProjectArchive,
+		"scratch.comments.page.v1":    CommentsPage,
+		"scratch.asset.repair.v1":     AssetRepair,
+	} {
+		if string(typ) != name || !typ.Valid() {
+			t.Errorf("任务类型 %q 应识别为 %q", typ, name)
+		}
+		raw, err := json.Marshal(typ)
+		if err != nil || string(raw) != `"`+name+`"` {
+			t.Fatalf("任务类型编码错误: %s, %v", raw, err)
+		}
+		var got TaskType
+		if err := json.Unmarshal(raw, &got); err != nil || got != typ {
+			t.Fatalf("任务类型往返后为 %q: %v", got, err)
 		}
 	}
-	if TaskType("unknown.operation").Valid() {
-		t.Fatal("unknown task type accepted")
+	for _, typ := range []TaskType{"", "project.metadata", "scratch.project.metadata.v2", "unknown.operation"} {
+		if typ.Valid() {
+			t.Errorf("错误接受了未知任务类型 %q", typ)
+		}
 	}
-	feedback := ValueFeedback{
-		TaskID:       "task-1",
-		AttemptID:    "attempt-1",
-		ActualValue:  3,
-		ValueUnit:    "new_comments",
-		ModelVersion: "scratch.v1",
+}
+
+func TestValueFeedback(t *testing.T) {
+	var feedback ValueFeedback
+	const input = `{"task_id":"t","attempt_id":"a","actual_value":3,"value_unit":"new_comments","model_version":"scratch.v1","components":{"added":3}}`
+	if err := json.Unmarshal([]byte(input), &feedback); err != nil {
+		t.Fatal(err)
 	}
+	if feedback.TaskID != "t" || feedback.AttemptID != "a" || feedback.ActualValue != 3 ||
+		feedback.ValueUnit != "new_comments" || feedback.ModelVersion != "scratch.v1" || string(feedback.Components) != `{"added":3}` {
+		t.Fatalf("价值反馈字段有误: %+v", feedback)
+	}
+	checkRoundTrip := func() {
+		t.Helper()
+		data, err := json.Marshal(feedback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got ValueFeedback
+		if err := json.Unmarshal(data, &got); err != nil || !reflect.DeepEqual(got, feedback) {
+			t.Fatalf("价值反馈往返后为 %+v: %v", got, err)
+		}
+	}
+	checkRoundTrip()
+	// 没有新增数据时仍需表达零收益，明细可以省略。
+	feedback.ActualValue, feedback.Components = 0, nil
 	raw, err := json.Marshal(feedback)
-	if err != nil || !strings.Contains(string(raw), `"actual_value":3`) {
-		t.Fatalf("unexpected value feedback: %s %v", raw, err)
+	if err != nil || !strings.Contains(string(raw), `"actual_value":0`) || strings.Contains(string(raw), `"components"`) {
+		t.Fatalf("零收益反馈有误: %s, %v", raw, err)
+	}
+	checkRoundTrip()
+}
+
+func TestValueFeedbackInvalidInput(t *testing.T) {
+	const input = `{"task_id":"t","attempt_id":"a","actual_value":3,"value_unit":"points","model_version":"m"}`
+	for _, tc := range []struct{ old, replacement string }{
+		{`"actual_value":3,`, ""},
+		{`"actual_value":3`, `"actual_value":null`},
+		{`"actual_value":3`, `"actual_value":-1`},
+		{`"actual_value":3`, `"actual_value":0.5`},
+		{`"t"`, `" "`},
+		{`"a"`, `""`},
+		{`"points"`, `" "`},
+		{`"m"`, `null`},
+	} {
+		data := strings.Replace(input, tc.old, tc.replacement, 1)
+		previous := ValueFeedback{TaskID: "previous"}
+		got := previous
+		if err := json.Unmarshal([]byte(data), &got); err == nil || !reflect.DeepEqual(got, previous) {
+			t.Errorf("非法输入被接受或覆盖了原值: %s", data)
+		}
+	}
+	var feedback ValueFeedback
+	if err := json.Unmarshal([]byte(input), &feedback); err != nil {
+		t.Fatal(err)
+	}
+	feedback.Components = json.RawMessage(`{`)
+	if feedback.Validate() == nil {
+		t.Error("直接构造的非法明细通过了校验")
+	}
+	for _, n := range []int{MaxValueComponentsBytes, MaxValueComponentsBytes + 1} {
+		detail := `"` + strings.Repeat("x", n-2) + `"`
+		data := strings.TrimSuffix(input, "}") + `,"components":` + detail + `}`
+		err := json.Unmarshal([]byte(data), &feedback)
+		if (err == nil) != (n == MaxValueComponentsBytes) {
+			t.Fatalf("收益明细长度 %d 的校验结果有误: %v", n, err)
+		}
 	}
 }
