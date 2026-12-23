@@ -3,6 +3,7 @@ package scheduler
 import (
 	"container/heap"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -23,10 +24,31 @@ type Policy struct {
 // Queue 是单写者维护的派生索引。调用方串行应用提交、终态和派发事务的结果。
 type Queue struct {
 	policy         Policy
-	now            time.Time              // 最近一次选取时刻
-	entries        map[string]*entry      // 任务 ID 到所有堆位置
-	groups         map[string]*groupQueue // 每组的三个排序索引
-	future, expiry taskHeap               // 尚未就绪和所有带失效时间的任务
+	now            time.Time                // 最近一次选取时刻
+	entries        map[string]*entry        // 任务 ID 到所有堆位置
+	groups         map[queueKey]*groupQueue // 同组按类型和正用量维度分开维护排序索引
+	round          uint64                   // 本次筛选的缓存代次
+	future, expiry taskHeap                 // 尚未就绪和所有带失效时间的任务
+}
+
+// 同一类型的任务可能有不同成本。区分正用量和零用量，预算耗尽时仍能选出零用量任务。
+type queueKey struct {
+	group, kind string // 计费组和完整任务类型
+	positive    uint8  // 需要正额度的累计资源集合
+}
+
+func resourceBit(resource string) uint8 {
+	switch resource {
+	case api.HTTPRequests:
+		return 1
+	case api.DownloadBytes:
+		return 2
+	case api.UploadBytes:
+		return 4
+	case api.WorkerMS:
+		return 8
+	}
+	return 0
 }
 
 type groupQueue struct {
@@ -34,13 +56,15 @@ type groupQueue struct {
 }
 
 type entry struct {
-	id, group, kind string          // 稳定任务 ID、组和完整类型
-	ready           time.Time       // 创建和允许执行中较晚的时刻
-	latest          time.Time       // 期望完成时刻减校准耗时，尚未扣派发余量
-	expires         time.Time       // 未设置时为零值
-	cost            Estimate        // 本次采用的校准估计
-	rank            density         // 固定窗口内的收益密度
-	pos             [indexCount]int // 各堆下标，-1 表示不在该堆中
+	id       string          // 稳定任务 ID
+	queueKey                 // 所属排序索引
+	rejected uint64          // 本轮已确认不可执行，跨堆复用
+	ready    time.Time       // 创建和允许执行中较晚的时刻
+	latest   time.Time       // 期望完成时刻减校准耗时，尚未扣派发余量
+	expires  time.Time       // 未设置时为零值
+	cost     Estimate        // 本次采用的校准估计
+	rank     density         // 固定窗口内的收益密度
+	pos      [indexCount]int // 各堆下标，-1 表示不在该堆中
 }
 
 type index int
@@ -74,10 +98,7 @@ func before(order index, a, b *entry) bool {
 			return a.expires.Before(b.expires)
 		}
 	case byBenefit:
-		if a.rank.free != b.rank.free {
-			return a.rank.free
-		}
-		if c := a.rank.value.Cmp(&b.rank.value); c != 0 {
+		if c := a.rank.compare(b.rank); c != 0 {
 			return c > 0
 		}
 	}
@@ -114,21 +135,25 @@ func (h *taskHeap) remove(e *entry) {
 	}
 }
 
-// first 临时移开受阻的堆顶，选完即恢复，不丢失暂缺预算或执行器的任务。
+// first 在堆上查找排序最靠前的可执行任务。堆顶可用时直接返回，
+// 已找到的候选优于子树根时跳过整棵子树。遍历不修改堆和位置索引。
 func (h *taskHeap) first(accept func(*entry) bool) *entry {
-	var skipped []*entry
-	var found *entry
-	for len(h.items) > 0 {
-		if accept(h.items[0]) {
-			found = h.items[0]
-			break
-		}
-		skipped = append(skipped, heap.Pop(h).(*entry))
+	return h.search(0, nil, accept)
+}
+
+func (h *taskHeap) search(i int, best *entry, accept func(*entry) bool) *entry {
+	if i >= len(h.items) {
+		return best
 	}
-	for _, e := range skipped {
-		heap.Push(h, e)
+	e := h.items[i]
+	if best != nil && !before(h.order, e, best) {
+		return best
 	}
-	return found
+	if accept(e) {
+		return e
+	}
+	best = h.search(2*i+1, best, accept)
+	return h.search(2*i+2, best, accept)
 }
 
 // NewQueue 复制固定输入，避免调用方原地修改容量或默认用量破坏已有堆顺序。
@@ -143,7 +168,7 @@ func NewQueue(p Policy) (*Queue, error) {
 		return nil, err
 	}
 	p.Capacities = maps.Clone(p.Capacities)
-	groups := make(map[string]*groupQueue)
+	groups := make(map[queueKey]*groupQueue)
 	for id, c := range p.Capacities {
 		if id == "" || c.DurationMS < 0 || c.Usage.Validate() != nil || (c.DurationMS == 0 && len(c.Usage) == 0) {
 			return nil, errors.New("invalid scoring capacity")
@@ -155,11 +180,6 @@ func NewQueue(p Policy) (*Queue, error) {
 		}
 		c.Usage = maps.Clone(c.Usage)
 		p.Capacities[id] = c
-		groups[id] = &groupQueue{
-			due:     taskHeap{order: byLatest},
-			waiting: taskHeap{order: byReady},
-			benefit: taskHeap{order: byBenefit},
-		}
 	}
 	p.Types = maps.Clone(p.Types)
 	for name, profile := range p.Types {
@@ -180,7 +200,7 @@ func NewQueue(p Policy) (*Queue, error) {
 }
 
 // Upsert 接受已登记任务。缺估计时仅维护过期索引，补齐后重新调用。
-// 输入无效时保留原索引。终态、已领取或已取消的记录从所有索引删除。
+// 输入无效时保留原索引。非 queued 状态的记录从所有索引删除。
 func (q *Queue) Upsert(t Task, f Forecast) (missing []string, err error) {
 	if t.ID == "" {
 		return nil, errors.New("empty task ID")
@@ -191,19 +211,26 @@ func (q *Queue) Upsert(t Task, f Forecast) (missing []string, err error) {
 	}
 	s := t.Spec
 	if t.CreatedAt.IsZero() {
-		return nil, errors.New("missing creation time")
+		return nil, fmt.Errorf("%w: created_at for task %q", ErrInvalidTaskTime, t.ID)
 	}
 	cost, rank, missing, err := q.policy.evaluate(s, f)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("task %q: %w", t.ID, err)
+	}
+	key := queueKey{group: s.Group, kind: s.TaskType}
+	if len(q.policy.Types[s.TaskType].ResourcePoolIDs) > 0 {
+		for resource, n := range cost.Usage {
+			if n > 0 {
+				key.positive |= resourceBit(resource)
+			}
+		}
 	}
 	e := &entry{
-		id:    t.ID,
-		group: s.Group,
-		kind:  s.TaskType,
-		ready: s.EligibleAt.UTC(),
-		rank:  rank,
-		cost:  cost,
+		id:       t.ID,
+		queueKey: key,
+		ready:    s.EligibleAt.UTC(),
+		rank:     rank,
+		cost:     cost,
 	}
 	for i := range e.pos {
 		e.pos[i] = -1
@@ -234,7 +261,15 @@ func (q *Queue) Upsert(t Task, f Forecast) (missing []string, err error) {
 }
 
 func (q *Queue) activate(e *entry) {
-	g := q.groups[e.group]
+	g := q.groups[e.queueKey]
+	if g == nil {
+		g = &groupQueue{
+			due:     taskHeap{order: byLatest},
+			waiting: taskHeap{order: byReady},
+			benefit: taskHeap{order: byBenefit},
+		}
+		q.groups[e.queueKey] = g
+	}
 	heap.Push(&g.waiting, e)
 	heap.Push(&g.benefit, e)
 	if !e.latest.IsZero() && !e.latest.Before(q.now) {
@@ -248,10 +283,15 @@ func (q *Queue) Remove(id string) {
 	if e == nil {
 		return
 	}
-	g := q.groups[e.group]
-	g.waiting.remove(e)
-	g.benefit.remove(e)
-	g.due.remove(e)
+	if e.pos[byReady] >= 0 {
+		g := q.groups[e.queueKey]
+		g.waiting.remove(e)
+		g.benefit.remove(e)
+		g.due.remove(e)
+		if g.waiting.Len() == 0 {
+			delete(q.groups, e.queueKey)
+		}
+	}
 	q.future.remove(e)
 	q.expiry.remove(e)
 	delete(q.entries, id)

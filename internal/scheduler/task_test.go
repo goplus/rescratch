@@ -65,6 +65,8 @@ func TestInvalidTask(t *testing.T) {
 		func(s *api.TaskSpec) { s.EstimatedDurationMS = new(int64(0)) },
 		func(s *api.TaskSpec) { s.EstimatedUsage = api.ResourceVector{"worker_ms": -1} },
 		func(s *api.TaskSpec) { s.EligibleAt = time.Time{} },
+		func(s *api.TaskSpec) { s.DueAt = new(time.Time) },
+		func(s *api.TaskSpec) { s.ExpiresAt = new(time.Time) },
 		func(s *api.TaskSpec) { s.ExpiresAt = &s.EligibleAt },
 		func(s *api.TaskSpec) { s.ExpiresAt = new(s.EligibleAt.Add(time.Nanosecond)) },
 		func(s *api.TaskSpec) { s.Payload = nil },
