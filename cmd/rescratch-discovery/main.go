@@ -136,17 +136,20 @@ func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Default
 			duration = *t.DefaultDurationMS
 		}
 		policy.Types[kind] = scheduler.TypePolicy{Defaults: scheduler.Estimate{DurationMS: duration, Usage: usage}, ResourcePoolIDs: append([]string(nil), t.ResourcePoolIDs...), AllowZeroCost: t.AllowZeroCost}
-		defaults.Values[d.ExecutionFetch] = d.UsageDefault{Version: "scheduler-config.v1", TaskType: d.TaskType(kind), BaseObjects: 1, Usage: discoveryUsage(t.DefaultUsage)}
-		defaults.Values[d.ExecutionSave] = defaults.Values[d.ExecutionFetch]
 	}
+	metadata, ok := c.TaskTypes[string(d.TaskMetadata)]
+	if !ok {
+		return policy, defaults, fmt.Errorf("missing discovery task type %s", d.TaskMetadata)
+	}
+	baseline := d.UsageDefault{Version: "scheduler-config.v1", TaskType: d.TaskMetadata, BaseObjects: 1, Usage: discoveryUsage(metadata.DefaultUsage)}
+	defaults.Values[d.ExecutionFetch] = baseline
+	defaults.Values[d.ExecutionSave] = baseline
 	for _, g := range c.SchedulingGroups {
 		kind := groupTaskType(g.ID)
 		t, ok := c.TaskTypes[kind]
 		if !ok {
 			return policy, defaults, fmt.Errorf("missing task type %s for scheduler group %s", kind, g.ID)
 		}
-		pools := append([]string(nil), t.ResourcePoolIDs...)
-		policy.Types[kind] = mergePools(policy.Types[kind], pools)
 		capacity := scheduler.Estimate{DurationMS: 1, Usage: schedulerapiUsage(t.DefaultUsage)}
 		if t.DefaultDurationMS != nil {
 			capacity.DurationMS = *t.DefaultDurationMS
@@ -156,10 +159,6 @@ func buildPolicy(c config.SchedulerConfig) (scheduler.Policy, coreclient.Default
 	return policy, defaults, nil
 }
 
-func mergePools(p scheduler.TypePolicy, ids []string) scheduler.TypePolicy {
-	p.ResourcePoolIDs = append(p.ResourcePoolIDs, ids...)
-	return p
-}
 func groupTaskType(group string) string {
 	switch group {
 	case "scratch-discovery", "scratch-refresh", "scratch-rescan":
