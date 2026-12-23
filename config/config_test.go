@@ -65,6 +65,12 @@ func TestExecutorExampleConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := DefaultExecutor()
+	if cfg.Database.User != "rescratch_sync" || cfg.Server.Listen != "127.0.0.1:8091" ||
+		cfg.Database.PasswordEnv != "RESCRATCH_EXECUTOR_DATABASE_PASSWORD" ||
+		cfg.Auth.ScheduleTokenEnv != "RESCRATCH_EXECUTOR_CORE_TOKEN" ||
+		cfg.Auth.ReaderTokenEnv != "RESCRATCH_EXECUTOR_READ_TOKEN" {
+		t.Fatalf("执行器默认账号、端口或凭据变量名与部署约定不符: %+v", cfg)
+	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("执行器示例与默认配置不同\n实际: %#v\n预期: %#v", cfg, want)
 	}

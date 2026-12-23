@@ -204,10 +204,9 @@ func DefaultSync() SyncConfig {
 	}
 }
 
-// DefaultExecutor 为执行器设置独立的数据库账号和凭据环境变量名，保留 Sync 的采集参数。
+// DefaultExecutor 沿用 Sync 的运行账号和端口，仅切换凭据的环境变量名。
 func DefaultExecutor() ExecutorConfig {
 	cfg := DefaultSync()
-	cfg.Database.User = "rescratch_executor"
 	cfg.Database.PasswordEnv = "RESCRATCH_EXECUTOR_DATABASE_PASSWORD"
 	cfg.Auth.ScheduleTokenEnv = "RESCRATCH_EXECUTOR_CORE_TOKEN"
 	cfg.Auth.ReaderTokenEnv = "RESCRATCH_EXECUTOR_READ_TOKEN"
@@ -245,26 +244,21 @@ func LoadWeb(path string) (WebConfig, error) {
 }
 
 func LoadSync(path string) (SyncConfig, error) {
-	cfg := DefaultSync()
-	if err := decode(path, &cfg); err != nil {
-		return SyncConfig{}, err
-	}
-	resolveDatabasePaths(path, &cfg.Database)
-	if err := cfg.Validate(); err != nil {
-		return SyncConfig{}, err
-	}
-	return cfg, nil
+	return loadCollection(path, DefaultSync())
 }
 
 // LoadExecutor 以执行器默认值加载配置。旧配置中显式指定的账号和环境变量名仍然生效。
 func LoadExecutor(path string) (ExecutorConfig, error) {
-	cfg := DefaultExecutor()
+	return loadCollection(path, DefaultExecutor())
+}
+
+func loadCollection(path string, cfg SyncConfig) (SyncConfig, error) {
 	if err := decode(path, &cfg); err != nil {
-		return ExecutorConfig{}, err
+		return SyncConfig{}, err
 	}
 	resolveDatabasePaths(path, &cfg.Database)
 	if err := cfg.Validate(); err != nil {
-		return ExecutorConfig{}, err
+		return SyncConfig{}, err
 	}
 	return cfg, nil
 }

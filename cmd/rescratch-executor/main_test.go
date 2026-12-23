@@ -58,6 +58,20 @@ func rejectStartup(t *testing.T, cfg config.ExecutorConfig, want string) {
 }
 
 func TestStartupValidation(t *testing.T) {
+	t.Run("默认查找可执行文件同目录的配置", func(t *testing.T) {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("RESCRATCH_CONFIG", "")
+		t.Chdir(t.TempDir())
+		err = run(t.Context(), nil, net.Listen)
+		var missing *os.PathError
+		want := filepath.Join(filepath.Dir(exe), "rescratch-executor.yaml")
+		if !errors.Is(err, os.ErrNotExist) || !errors.As(err, &missing) || missing.Path != want {
+			t.Fatalf("期望从 %q 读取默认配置，得到 %v", want, err)
+		}
+	})
 	t.Run("拒绝监听所有网卡", func(t *testing.T) {
 		cfg := executorConfig(t)
 		cfg.Server.Listen = "0.0.0.0:8091"

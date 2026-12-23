@@ -94,7 +94,7 @@ func TestPackageLayout(t *testing.T) {
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/coreclient internal/discovery/postgres
 	internal/scheduler internal/scheduler/postgres
 	internal/integration/syncarchive internal/integration/webarchive internal/postgres internal/server
-	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http
+	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http internal/sync/service
 	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream tools/package`)
 	for _, pkg := range strings.Fields(goList(t, "./...")) {
 		if !slices.Contains(allowed, strings.TrimPrefix(pkg, module)) {

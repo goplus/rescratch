@@ -1,7 +1,7 @@
 # rescratch-executor 的完整配置。打包时复制为 rescratch-executor.yaml。
 # HTTP 服务配置。
 server:
-  # Executor 私有接口监听地址；只能使用回环地址，由部署网关按需提供 HTTPS。
+  # 兼容入口替换 Sync，启动前先停止原进程。网关仍将 /internal/v1/sync/ 转发到此回环地址。
   listen: 127.0.0.1:8091
 
 # PostgreSQL 连接和连接池配置。
@@ -12,8 +12,8 @@ database:
   port: 5432
   # 数据库名称。
   name: rescratch
-  # Executor 使用的数据库账号。
-  user: rescratch_executor
+  # 复用 service-grants.sql 已授权的采集账号，仅访问 sync 下的采集表。
+  user: rescratch_sync
   # 保存数据库密码的环境变量名称；不要在 YAML 中填写密码。
   password_env: RESCRATCH_EXECUTOR_DATABASE_PASSWORD
   # PostgreSQL SSL 模式：disable、allow、prefer、require、verify-ca 或 verify-full。

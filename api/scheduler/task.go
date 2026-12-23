@@ -4,6 +4,7 @@ package schedulerapi
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -21,10 +22,10 @@ const (
 type TaskType string
 
 const (
-	ProjectMetadata TaskType = "project.metadata" // 检查作品元数据和指标
-	ProjectArchive  TaskType = "project.archive"  // 归档指定版本的源码和素材
-	CommentsPage    TaskType = "comments.page"    // 拉取一页主评论
-	AssetRepair     TaskType = "asset.repair"     // 补齐并校验指定素材
+	ProjectMetadata TaskType = "scratch.project.metadata.v1" // 检查作品元数据和指标
+	ProjectArchive  TaskType = "scratch.project.archive.v1"  // 归档指定版本的源码和素材
+	CommentsPage    TaskType = "scratch.comments.page.v1"    // 拉取一页主评论
+	AssetRepair     TaskType = "scratch.asset.repair.v1"     // 补齐并校验指定素材
 )
 
 // Valid 只检查当前采集执行器支持的类型，Core 仍允许提交方定义其他任务类型。
@@ -118,7 +119,11 @@ type TaskResult struct {
 	Facts            json.RawMessage `json:"facts,omitempty"`              // 由提交方解释的结果摘要
 }
 
-// ValueFeedback 由提交方根据执行结果计算。任务完成和资源结算无需等待价值反馈。
+// MaxValueComponentsBytes 限制单份收益明细的 JSON 大小，逐项执行结果由结果引用提供。
+const MaxValueComponentsBytes = 64 << 10
+
+// ValueFeedback 约定提交方根据执行结果计算的收益。当前仅定义数据格式，
+// Core 尚未接入反馈存储，任务完成和资源结算无需等待业务评分。
 type ValueFeedback struct {
 	TaskID       string          `json:"task_id"`              // 关联的任务编号
 	AttemptID    string          `json:"attempt_id"`           // 产出该结果的执行尝试编号
@@ -126,6 +131,48 @@ type ValueFeedback struct {
 	ValueUnit    string          `json:"value_unit"`           // 收益单位，例如新增评论条数
 	ModelVersion string          `json:"model_version"`        // 计算收益时使用的模型版本
 	Components   json.RawMessage `json:"components,omitempty"` // 可选的收益明细，由提交方解释
+}
+
+// Validate 同时用于校验直接构造的反馈和从 JSON 解码的反馈。
+func (f ValueFeedback) Validate() error {
+	if strings.TrimSpace(f.TaskID) == "" || strings.TrimSpace(f.AttemptID) == "" {
+		return errors.New("value feedback requires task_id and attempt_id")
+	}
+	if f.ActualValue < 0 {
+		return errors.New("actual_value must be non-negative")
+	}
+	if strings.TrimSpace(f.ValueUnit) == "" || strings.TrimSpace(f.ModelVersion) == "" {
+		return errors.New("value feedback requires value_unit and model_version")
+	}
+	if len(f.Components) > MaxValueComponentsBytes {
+		return errors.New("value feedback components exceed 64 KiB")
+	}
+	if len(f.Components) > 0 && !json.Valid(f.Components) {
+		return errors.New("invalid value feedback components")
+	}
+	return nil
+}
+
+// UnmarshalJSON 区分明确上报的零收益与缺失或为 null 的收益。
+func (f *ValueFeedback) UnmarshalJSON(data []byte) error {
+	type plain ValueFeedback
+	var input struct {
+		plain
+		ActualValue *int64 `json:"actual_value"`
+	}
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	if input.ActualValue == nil {
+		return errors.New("value feedback requires actual_value")
+	}
+	next := ValueFeedback(input.plain)
+	next.ActualValue = *input.ActualValue
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	*f = next
+	return nil
 }
 
 type TaskSnapshot struct {
