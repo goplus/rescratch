@@ -1,4 +1,5 @@
 -- 由迁移账号执行。服务使用各自的普通 LOGIN 账号，表所有权保留给迁移账号。
+-- 独立的发现侧模拟库只使用 config/discovery-grants.sql，不依赖这里的三个服务账号。
 GRANT USAGE ON SCHEMA sync TO rescratch_sync;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA sync TO rescratch_sync;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA sync TO rescratch_sync;

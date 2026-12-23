@@ -1,0 +1,464 @@
+package discovery
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	ErrConflict = errors.New("discovery state conflict")
+	// ErrInvalidEvent 表示非法事件已跳过，未结算任务由 Reconcile 补收，同页正常事件已持久化。
+	ErrInvalidEvent = errors.New("invalid discovery event")
+	// ErrEventConflict 表示冲突及同页终态已落库，订阅游标未推进。
+	ErrEventConflict  = fmt.Errorf("conflicting duplicate event: %w", ErrConflict)
+	ErrStaleCandidate = errors.New("discovery candidate changed")
+	ErrCursorExpired  = errors.New("event cursor expired")
+)
+
+type Candidate struct {
+	RangeID     RangeID       // 首扫范围编号，补查时为 0
+	Bounds      *IDRange      // 本次待领的首扫闭区间，补查时为空
+	SetID       SetID         // 待处理集合编号，首扫时为 0
+	IDs         []ProjectID   // 从待处理集合中选出的作品 ID
+	OriginKey   WorkKey       // 补查所属的原始批次工作键
+	FailureKey  WorkKey       // 最近失败单的工作键，用于核对恢复依据
+	Reason      PendingReason // 产生待处理集合的原因，首扫时为空
+	RetryRound  RetryRound    // 待领取的补查轮次，首扫时为 0
+	EligibleAt  time.Time     // 本单允许执行的最早时间
+	RecoveryRef *RecoveryRef  // 有可复用结果时只补存，否则重新获取
+}
+
+func (c Candidate) Objects() Count {
+	if c.Bounds != nil {
+		return Count(c.Bounds.High - c.Bounds.Low + 1)
+	}
+	return Count(len(c.IDs))
+}
+func (c Candidate) Mode() ExecutionMode {
+	if c.RecoveryRef != nil {
+		return ExecutionSave
+	}
+	return ExecutionFetch
+}
+func (c Candidate) Key() WorkKey {
+	if c.Bounds != nil {
+		return WorkKey(fmt.Sprintf("index:v1:%d-%d:1", c.Bounds.Low, c.Bounds.High))
+	}
+	keys := sha256.New()
+	for _, id := range c.IDs {
+		fmt.Fprintf(keys, "%d,", id)
+	}
+	return WorkKey(fmt.Sprintf("index:v1:pending-%d:%x:%d", c.SetID, keys.Sum(nil), c.RetryRound))
+}
+
+type FeedbackKind string
+
+const (
+	Accepted  FeedbackKind = "accepted"
+	QueueFull FeedbackKind = "queue_full"
+	Rejected  FeedbackKind = "rejected"
+)
+
+type Feedback struct {
+	Kind    FeedbackKind    // 受理、队列满或永久拒绝
+	WorkKey WorkKey         // 须与原单一致的工作键
+	Group   Group           // 须与原单一致的调度组
+	TaskID  TaskID          // 受理后返回的 Core 任务 ID
+	RetryAt *time.Time      // 队列满时允许重提的最早 UTC 时间，其他情况为空
+	Reason  RejectionReason // 永久拒绝的原因，其他情况为空
+}
+
+func (f Feedback) Validate(s TaskSpec) error {
+	if f.WorkKey != s.WorkKey || f.Group != s.Group {
+		return fmt.Errorf("feedback identity mismatch")
+	}
+	switch f.Kind {
+	case Accepted:
+		if f.TaskID != "" && f.RetryAt == nil && f.Reason == "" {
+			return nil
+		}
+	case QueueFull:
+		if f.TaskID == "" && f.RetryAt != nil && !f.RetryAt.IsZero() && f.Reason == "" {
+			_, offset := f.RetryAt.Zone()
+			if offset != 0 {
+				return fmt.Errorf("retry time must use UTC")
+			}
+			return nil
+		}
+	case Rejected:
+		if f.TaskID == "" && f.Reason != "" && f.RetryAt == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid submission feedback")
+}
+
+type MetadataResult struct {
+	ProjectID      ProjectID       `json:"ProjectID"`      // 本条结果对应的作品 ID
+	ObservedAt     *time.Time      `json:"ObservedAt"`     // 实际观察时间，未取得观察结果时可为空
+	Outcome        Outcome         `json:"Outcome"`        // 作品的访问和保存结果
+	ObservationRef *ObservationRef `json:"ObservationRef"` // 本次观察的凭证，保存失败时也须保留
+	ReceiptRef     *ReceiptRef     `json:"ReceiptRef"`     // 保存回执引用，保存成功时必填
+	RecoveryRef    *RecoveryRef    `json:"RecoveryRef"`    // 可用于补存的结果引用，缺失时须重新获取
+	ErrorCode      *ErrorCode      `json:"ErrorCode"`      // 单个作品的失败原因，保存失败时必填
+	IndexedNew     *bool           `json:"IndexedNew"`     // 是否新增索引，未确认保存时为空
+	Changed        *bool           `json:"Changed"`        // 与前值相比是否变化，无法比较时为空
+	RetryAt        *time.Time      `json:"RetryAt"`        // 该作品允许重试的最早时间，空表示无额外冷却
+}
+
+type ResultPage struct {
+	Version    FactsVersion     // 逐项结果格式版本
+	TaskID     TaskID           // 整页结果所属的 Core 任务 ID
+	Items      []MetadataResult // 本页的逐项元数据结果
+	NextCursor *Cursor          // 下一页读取位置，末页为空
+}
+
+type EventPage struct {
+	Events     []InboxEvent // 按订阅顺序返回的事件
+	NextCursor *Cursor      // 整页入库后保存的续读位置
+}
+
+type TaskSnapshot struct {
+	TaskID   TaskID      // 被查询的 Core 任务 ID
+	Terminal *InboxEvent // 任务终态对应的事件，尚未结束时为空
+}
+
+type SchedulerClient interface {
+	SubmitTask(context.Context, TaskSpec) (Feedback, error)
+	GetTask(context.Context, TaskID) (TaskSnapshot, error)
+	WatchEvents(context.Context, EventCursor) (EventPage, error)
+}
+
+type ResultReader interface {
+	ReadResult(context.Context, ResultRef, *Cursor, int) (ResultPage, error)
+}
+
+type UsageDefaults interface {
+	Defaults(context.Context, ExecutionMode) (UsageDefault, error)
+}
+
+type Repository interface {
+	RegisterRange(context.Context, IDRange) error
+	SelectCandidate(context.Context, int, time.Time) (*Candidate, error)
+	EstimateInput(context.Context, Candidate, time.Time) (ScanInput, error)
+	Claim(context.Context, Candidate, TaskSpec, Estimate) (Submission, error)
+	Waiting(context.Context) (*Submission, error)
+	PrepareSend(context.Context, WorkKey, time.Time, bool) (bool, error)
+	RecordFeedback(context.Context, WorkKey, Feedback, time.Time) error
+	Cursor(context.Context, SubscriptionID) (EventCursor, error)
+	Receive(context.Context, EventCursor, EventPage, time.Time) error
+	Events(context.Context, int, *InboxEvent) ([]InboxEvent, error)
+	SubmissionForTask(context.Context, TaskID) (*Submission, error)
+	UnfinishedTaskIDs(context.Context) ([]TaskID, error)
+	Apply(context.Context, InboxEvent, []MetadataResult, []TaskType, time.Time) error
+}
+
+type Settings struct {
+	Enabled     bool        // 是否允许新领取和重提已确认未受理的原单
+	Bounds      IDRange     // 配置的作品 ID 闭区间
+	BatchSize   int         // 每批最多领取的作品数
+	ColdStart   Probability // 无确认样本时采用的首扫命中率
+	Track       []TaskType  // 成功采集后登记的跟踪类型
+	Concurrency Count       // 预计执行并发数，未知时为 0，不估算耗时
+}
+
+type Engine struct {
+	Store        Repository      // 发现侧的任务、进度及回执存储
+	Core         SchedulerClient // 负责提交任务、查询状态和订阅事件的调度客户端
+	Results      ResultReader    // 凭结果引用分页读取逐项明细
+	Defaults     UsageDefaults   // 历史样本不足时提供基准用量
+	Settings     Settings        // 当前生效的扫描与跟踪配置
+	Subscription SubscriptionID  // 读取和推进事件游标所用的订阅标识
+}
+
+func (e Engine) Start(ctx context.Context) error {
+	return e.Store.RegisterRange(ctx, e.Settings.Bounds)
+}
+
+// Step 拉取一页事件、应用已落库结果并至多提交一张单。等待由进程驱动负责。
+func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
+	now = now.UTC().Truncate(time.Microsecond)
+	cursor, err := e.Store.Cursor(ctx, e.Subscription)
+	if err != nil {
+		return false, err
+	}
+	page, watchErr := e.Core.WatchEvents(ctx, cursor)
+	expired := errors.Is(watchErr, ErrCursorExpired)
+	if expired {
+		page, watchErr = e.Core.WatchEvents(ctx, EventCursor{SubscriptionID: e.Subscription})
+		if watchErr != nil {
+			return false, watchErr
+		}
+	}
+	if watchErr == nil {
+		watchErr = e.Store.Receive(ctx, cursor, page, now)
+		if watchErr != nil && !errors.Is(watchErr, ErrEventConflict) && !errors.Is(watchErr, ErrInvalidEvent) {
+			return false, watchErr
+		}
+		if expired && !errors.Is(watchErr, ErrEventConflict) {
+			watchErr = errors.Join(watchErr, e.Reconcile(ctx, now))
+		}
+	}
+	progress, applyErr := e.applyPending(ctx, now)
+	submitted, submitErr := e.submit(ctx, now)
+	return progress || submitted, errors.Join(watchErr, applyErr, submitErr)
+}
+
+func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
+	const pageSize = 100
+	var after *InboxEvent
+	var applyErr error
+	progress := false
+	failed := make(map[TaskID]bool)
+	for {
+		events, err := e.Store.Events(ctx, pageSize, after)
+		if err != nil {
+			return progress, errors.Join(applyErr, err)
+		}
+		for _, event := range events {
+			if failed[event.TaskID] {
+				continue
+			}
+			done, err := e.apply(ctx, event, now)
+			if err != nil {
+				failed[event.TaskID] = true
+				applyErr = errors.Join(applyErr, fmt.Errorf("event %s: %w", event.ID, err))
+				continue
+			}
+			progress = progress || done
+		}
+		if len(events) < pageSize || progress {
+			return progress, applyErr
+		}
+		after = &events[len(events)-1]
+	}
+}
+
+func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
+	waiting, err := e.Store.Waiting(ctx)
+	if err != nil {
+		return false, err
+	}
+	if waiting != nil {
+		if waiting.RetryAt != nil && (!e.Settings.Enabled || now.Before(*waiting.RetryAt)) {
+			return false, nil
+		}
+		ready, err := e.Store.PrepareSend(ctx, waiting.WorkKey, now, e.Settings.Enabled)
+		if err != nil || !ready {
+			return false, err
+		}
+		f, err := e.Core.SubmitTask(ctx, waiting.Spec)
+		if err != nil {
+			return false, err
+		}
+		if err = f.Validate(waiting.Spec); err != nil {
+			return false, err
+		}
+		return true, e.Store.RecordFeedback(ctx, waiting.WorkKey, f, now)
+	}
+	if !e.Settings.Enabled {
+		return false, nil
+	}
+	candidate, err := e.Store.SelectCandidate(ctx, e.Settings.BatchSize, now)
+	if err != nil || candidate == nil {
+		return false, err
+	}
+	input, err := e.Store.EstimateInput(ctx, *candidate, now)
+	if err != nil {
+		return false, err
+	}
+	input.ColdStart = e.Settings.ColdStart
+	input.Concurrency = e.Settings.Concurrency
+	estimate, err := EstimateScan(input, UsageDefault{})
+	var missing *MissingUsageError
+	if errors.As(err, &missing) {
+		defaults, defaultErr := e.Defaults.Defaults(ctx, candidate.Mode())
+		if defaultErr != nil {
+			return false, defaultErr
+		}
+		estimate, err = EstimateScan(input, defaults)
+	}
+	if err != nil {
+		return false, err
+	}
+	spec := TaskSpec{
+		Submitter: "scratch",
+		WorkKey:   candidate.Key(),
+		TaskType:  TaskMetadata,
+		Group:     GroupDiscovery,
+		Payload: MetadataPayload{
+			Range:       candidate.Bounds,
+			ProjectIDs:  candidate.IDs,
+			RecoveryRef: candidate.RecoveryRef,
+		},
+		ExpectedValue:       estimate.Value,
+		EstimatedUsage:      estimate.Usage,
+		EstimatedDurationMS: estimate.DurationMS,
+		EligibleAt:          candidate.EligibleAt,
+	}
+	snapshot := estimate.Snapshot
+	inputs := snapshot.Inputs.(ScanEstimateInputs)
+	inputs.OriginKey = candidate.OriginKey
+	inputs.RetryRound = candidate.RetryRound
+	snapshot.Inputs = inputs
+	if err = spec.Validate(); err != nil {
+		return false, err
+	}
+	sub, err := e.Store.Claim(ctx, *candidate, spec, snapshot)
+	if errors.Is(err, ErrStaleCandidate) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	f, err := e.Core.SubmitTask(ctx, sub.Spec)
+	if err != nil {
+		return true, err
+	}
+	if err = f.Validate(sub.Spec); err != nil {
+		return true, err
+	}
+	return true, e.Store.RecordFeedback(ctx, sub.WorkKey, f, now)
+}
+
+// Reconcile 补收未结算任务的终态。定期调用，事件订阅故障时仍可恢复。
+func (e Engine) Reconcile(ctx context.Context, now time.Time) error {
+	pending, err := e.Store.UnfinishedTaskIDs(ctx)
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, id := range pending {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
+		if err := e.reconcileTask(ctx, id, now); err != nil {
+			failures = errors.Join(failures, fmt.Errorf("task %s: %w", id, err))
+		}
+	}
+	return failures
+}
+
+func (e Engine) reconcileTask(ctx context.Context, id TaskID, now time.Time) error {
+	snapshot, err := e.Core.GetTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	if snapshot.TaskID != id {
+		return ErrConflict
+	}
+	if snapshot.Terminal == nil {
+		return nil
+	}
+	event := *snapshot.Terminal
+	if event.TaskID != id {
+		return ErrConflict
+	}
+	cursor, err := e.Store.Cursor(ctx, e.Subscription)
+	if err != nil {
+		return err
+	}
+	return e.Store.Receive(ctx, cursor, EventPage{
+		Events:     []InboxEvent{event},
+		NextCursor: cursor.NextCursor,
+	}, now)
+}
+
+func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (bool, error) {
+	sub, err := e.Store.SubmissionForTask(ctx, event.TaskID)
+	if err != nil || sub == nil {
+		return false, err
+	}
+	payload, ok := sub.Spec.Payload.(MetadataPayload)
+	if !ok {
+		return false, fmt.Errorf("unsupported discovery result task")
+	}
+	ids := payload.ProjectIDs
+	if payload.Range != nil {
+		if payload.Range.High-payload.Range.Low >= MaxBatchSize {
+			return false, fmt.Errorf("result range exceeds batch limit")
+		}
+		ids = make([]ProjectID, 0, payload.Range.High-payload.Range.Low+1)
+		for id := payload.Range.Low; id <= payload.Range.High; id++ {
+			ids = append(ids, id)
+		}
+	}
+	var items []MetadataResult
+	if event.ResultRef == nil {
+		for _, id := range ids {
+			items = append(items, MetadataResult{
+				ProjectID: id,
+				Outcome:   OutcomeUnknown,
+				ErrorCode: event.Facts.ErrorCode,
+			})
+		}
+	} else {
+		var cursor *Cursor
+		visited := map[Cursor]bool{}
+		for {
+			p, err := e.Results.ReadResult(ctx, *event.ResultRef, cursor, 1000)
+			if err != nil {
+				return false, err
+			}
+			if p.Version != 1 || p.TaskID != event.TaskID || len(p.Items) > 1000 {
+				return false, ErrConflict
+			}
+			items = append(items, p.Items...)
+			if len(items) > len(ids) {
+				return false, ErrConflict
+			}
+			if p.NextCursor == nil {
+				break
+			}
+			if *p.NextCursor == "" || visited[*p.NextCursor] {
+				return false, ErrConflict
+			}
+			visited[*p.NextCursor] = true
+			cursor = p.NextCursor
+		}
+	}
+	if err := ValidateResults(ids, items); err != nil {
+		return false, err
+	}
+	return true, e.Store.Apply(ctx, event, items, e.Settings.Track, now)
+}
+
+func ValidateResults(ids []ProjectID, items []MetadataResult) error {
+	if len(ids) != len(items) {
+		return fmt.Errorf("incomplete result items")
+	}
+	wanted := make(map[ProjectID]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	for _, item := range items {
+		if !wanted[item.ProjectID] {
+			return fmt.Errorf("duplicate or out-of-range result")
+		}
+		delete(wanted, item.ProjectID)
+		switch item.Outcome {
+		case OutcomeSaved, OutcomeUnchanged:
+			if item.ObservedAt == nil || item.ObservedAt.IsZero() || item.ObservationRef == nil || *item.ObservationRef == "" || item.ReceiptRef == nil || *item.ReceiptRef == "" || item.IndexedNew == nil {
+				return fmt.Errorf("saved result lacks observation or receipt")
+			}
+		case OutcomeSaveFailed:
+			if item.ObservedAt == nil || item.ObservedAt.IsZero() || item.ObservationRef == nil || *item.ObservationRef == "" || item.ErrorCode == nil || *item.ErrorCode == "" {
+				return fmt.Errorf("save failure lacks observation evidence")
+			}
+		case OutcomeInaccessible:
+			if item.ObservedAt == nil || item.ObservedAt.IsZero() {
+				return fmt.Errorf("inaccessible result lacks observation time")
+			}
+		case OutcomeUnknown:
+		default:
+			return fmt.Errorf("invalid metadata result outcome")
+		}
+		if item.RecoveryRef != nil && *item.RecoveryRef == "" {
+			return fmt.Errorf("empty recovery reference")
+		}
+	}
+	return nil
+}

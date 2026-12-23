@@ -32,6 +32,21 @@ type QueueFullError struct {
 
 func (e *QueueFullError) Error() string { return "scheduler queue full" }
 
+// PermanentRejectError 表示请求已确认不会被 Scheduler 受理；调用方不得重提原单。
+type PermanentRejectError struct {
+	Code  string
+	Cause error
+}
+
+func (e *PermanentRejectError) Unwrap() error { return e.Cause }
+
+func (e *PermanentRejectError) Error() string {
+	if e.Cause == nil {
+		return "scheduler permanently rejected task: " + e.Code
+	}
+	return "scheduler permanently rejected task: " + e.Code + ": " + e.Cause.Error()
+}
+
 type ExecutorRegistration struct {
 	ExecutorID      string   `json:"executor_id"`       // 稳定节点 ID
 	Name            string   `json:"name"`              // 显示名称

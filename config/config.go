@@ -339,9 +339,12 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 	if node.ShortTag() == "!!null" {
 		return fmt.Errorf("%s must not be null", strings.Join(path, "."))
 	}
-	if schedulerConfig {
+	if schedulerConfig || len(path) > 0 && path[0] == "discovery" {
 		if node.Kind == yaml.AliasNode {
-			return errors.New("scheduler configuration does not support YAML aliases")
+			if schedulerConfig {
+				return errors.New("scheduler configuration does not support YAML aliases")
+			}
+			return errors.New("discovery configuration does not support YAML aliases")
 		}
 		if node.Kind == yaml.SequenceNode {
 			for i, child := range node.Content {
@@ -350,7 +353,7 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 				}
 			}
 		}
-		if schedulerInteger(path) && node.ShortTag() != "!!int" {
+		if schedulerConfig && schedulerInteger(path) && node.ShortTag() != "!!int" {
 			return fmt.Errorf("%s must be an integer", strings.Join(path, "."))
 		}
 	}
@@ -361,6 +364,7 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 		"database.port": true, "database.max_open_conns": true, "database.max_idle_conns": true,
 		"collection.workers": true, "collection.metadata_workers": true,
 		"collection.asset_workers": true, "collection.max_projects_per_run": true,
+		"discovery.start_id": true, "discovery.end_id": true, "discovery.batch_size": true,
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]

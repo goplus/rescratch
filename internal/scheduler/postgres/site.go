@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/scheduler"
+	scheduler "github.com/goplus/rescratch/internal/scheduler"
 )
 
 var ErrInvalidID = errors.New("invalid scheduler UUID")
@@ -38,7 +39,7 @@ func (c *Core) Site(submitter, subscription string) (api.Site, error) {
 func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, error) {
 	var zero api.TaskRef
 	if spec.Submitter != s.submitter {
-		return zero, errors.New("submitter mismatch")
+		return zero, &api.PermanentRejectError{Code: "PERMISSION_DENIED", Cause: errors.New("submitter mismatch")}
 	}
 	tx, err := s.core.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -49,6 +50,9 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 	var limit *int32
 	const capacity = `SELECT queue_capacity FROM scheduler.scheduling_groups WHERE id=$1`
 	if err = tx.QueryRowContext(ctx, capacity, spec.Group).Scan(&limit); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return zero, &api.PermanentRejectError{Code: "UNKNOWN_GROUP", Cause: scheduler.ErrUnknownGroup}
+		}
 		return zero, err
 	}
 	if limit != nil {
@@ -59,13 +63,16 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 	store := Store{DB: tx}
 	ref, err := store.RegisterTask(ctx, spec)
 	if err != nil {
+		if errors.Is(err, scheduler.ErrInputConflict) {
+			return zero, &api.PermanentRejectError{Code: "INPUT_CONFLICT", Cause: err}
+		}
 		return zero, err
 	}
 	if ref.Reused {
 		return ref, nil
 	}
 	if err = s.core.policy.ValidateSpec(spec); err != nil {
-		return zero, err
+		return zero, &api.PermanentRejectError{Code: "INVALID_TASK", Cause: err}
 	}
 	if limit != nil {
 		var full bool
