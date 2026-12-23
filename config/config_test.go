@@ -41,9 +41,7 @@ func TestExampleConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantDiscovery, err := LoadDiscovery(writeConfig(t, t.TempDir(), "required.yaml", `scheduler:
-  config_path: scheduler.example.yaml
-discovery:
+	wantDiscovery, err := LoadDiscovery(writeConfig(t, t.TempDir(), "required.yaml", `discovery:
   enabled: true
   start_id: 1
   end_id: 2001
@@ -53,7 +51,7 @@ discovery:
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantDiscovery.Scheduler.ConfigPath = discovery.Scheduler.ConfigPath
+
 	if !reflect.DeepEqual(discovery, wantDiscovery) {
 		t.Fatalf("discovery example and defaults differ: got=%+v want=%+v", discovery, wantDiscovery)
 	}

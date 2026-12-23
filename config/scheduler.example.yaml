@@ -1,4 +1,5 @@
-# Scheduler Core 初始化样例。仅供加载和测试，现有服务不会自动读取。
+# Scheduler Core 初始化样例。使用 rescratch-scheduler-config 写入独立测试库。
+# 站点按 task_type 读取单个基准对象的用量，同类型可绑定多个调度组。
 # 派发层用 Go 构造 Policy 的 Capacities、HeartbeatTTL、Weights、MaxPressure，本文件不接收这四项。
 scheduler:
   fairness_window: 24h # 所有组按同一窗口内的执行位毫秒计费
@@ -13,23 +14,29 @@ scheduler:
     ratio_max: 4 # 比值上界，不改变实际结算量
   scheduling_groups:
     - id: scratch-discovery # 首扫组，未设 name 时用此 ID 展示
+      task_type: scratch.project.metadata.v1
       weight: 40 # 执行位时间权重示例
       max_concurrency: 8 # 最多同时在途的任务数
       queue_capacity: 1000 # 未过期的排队和在途任务合计上限，省略时不限制
       aging_after: 60s # 等待补偿阈值
     - id: scratch-refresh # 元数据复访组
+      task_type: scratch.project.metadata.v1
       weight: 20 # 与首扫组在同一窗口内比较
       max_concurrency: 4 # 在途上限，独立于队列容量
     - id: scratch-rescan # 不可访问作品复扫组
+      task_type: scratch.project.metadata.v1
       weight: 5
       max_concurrency: 2
     - id: scratch-archive # 作品归档
+      task_type: scratch.project.archive.v1
       weight: 25
       max_concurrency: 4
     - id: scratch-comments # 主评论分页
+      task_type: scratch.comments.page.v1
       weight: 5
       max_concurrency: 2
     - id: scratch-repair # 共享素材修复
+      task_type: scratch.asset.repair.v1
       weight: 5
       max_concurrency: 2
   resource_pools:

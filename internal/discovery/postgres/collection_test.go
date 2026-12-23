@@ -140,13 +140,13 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sub, err := store.ClaimCollection(ctx, d.GroupArchive, now, d.CollectionDefaults{}, client)
+		sub, _, err := store.ClaimCollection(ctx, d.GroupArchive, now, d.CollectionDefaults{}, client)
 		if err != nil || sub != nil {
 			t.Fatal(sub, err)
 		}
 	}
 	cold := d.CollectionDefaults{Repair: map[d.RepairReason]float64{d.RepairTimeout: .7}}
-	sub, err := store.ClaimCollection(ctx, d.GroupRepair, now, cold, client)
+	sub, _, err := store.ClaimCollection(ctx, d.GroupRepair, now, cold, client)
 	if err != nil || sub == nil || sub.Spec.ExpectedValue != 700 {
 		t.Fatal(sub, err)
 	}
@@ -158,7 +158,7 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 	}, now); err != nil {
 		t.Fatal(err)
 	}
-	next, err := store.ClaimCollection(ctx, d.GroupRepair, now, cold, client)
+	next, _, err := store.ClaimCollection(ctx, d.GroupRepair, now, cold, client)
 	if err != nil || next == nil || next.Spec.Payload.(d.RepairPayload).ProjectID != 2 {
 		t.Fatal(next, err)
 	}
@@ -205,5 +205,193 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 		if err = store.ApplyCollection(ctx, event, &valid, now); err != nil || calls != 1 {
 			t.Fatalf("apply %d err=%v checks=%d", i, err, calls)
 		}
+	}
+}
+
+func archiveChecks(t *testing.T, count int) (*pg.Store, d.Engine, time.Time) {
+	t.Helper()
+	s, _, e := setup(t, count)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	e.Settings.Track = []d.TaskType{d.TaskArchive}
+	e.Defaults = collectionClient{Store: s}
+	execCheck(t, s, "UPDATE discovery.scan_ranges SET next_id=0")
+	execCheck(t, s, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,last_observed_at,observed_modified_at,next_check_at,checkpoint)
+ SELECT id,$1,'check','active',$2,$2,$2,'{"Observation":"example"}' FROM generate_series(1,$3) id`, d.TaskArchive, now, count)
+	return s, e, now
+}
+func execCheck(t *testing.T, s *pg.Store, q string, args ...any) {
+	t.Helper()
+	if _, err := s.DB.ExecContext(t.Context(), q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestArchiveLookupIsolation(t *testing.T) {
+	s, e, now := archiveChecks(t, 2)
+	failed := errors.New("offline")
+	var ids []d.ProjectID
+	s.CurrentArchive = func(_ context.Context, id d.ProjectID, _ time.Time) (*d.ArchiveResult, error) {
+		ids = append(ids, id)
+		if id == 1 {
+			return nil, failed
+		}
+		return &d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), Complete: true}, nil
+	}
+	for i, at := range []time.Time{now, now, now.Add(time.Hour)} {
+		_, err := e.Step(t.Context(), at)
+		if !errors.Is(err, []error{failed, nil, failed}[i]) || len(ids) != i+1 || ids[i] != []d.ProjectID{1, 2, 1}[i] {
+			t.Fatal(ids, err)
+		}
+	}
+}
+func TestArchiveProgress(t *testing.T) {
+	s, e, now := archiveChecks(t, 2)
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) {
+		return &d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), Complete: true}, nil
+	}
+	for _, want := range []bool{true, true, false} {
+		if got, err := e.Step(t.Context(), now); err != nil || got != want {
+			t.Fatal(got, want, err)
+		}
+	}
+}
+func TestArchiveManifest(t *testing.T) {
+	s, e, now := archiveChecks(t, 2)
+	v := d.VersionID(strings.Repeat("a", 64))
+	a, b := fixtureAsset, d.AssetMD5Ext(strings.Repeat("d", 32)+".png")
+	result := d.ArchiveResult{Version: v, Missing: []d.AssetMD5Ext{a, b}, Errors: map[d.AssetMD5Ext]d.RepairReason{a: d.RepairLost, b: d.RepairLost}}
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) { return &result, nil }
+	execCheck(t, s, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,last_observed_at) VALUES(1,$1,$2,'done',$3)`, d.TaskArchive, "sha256:"+string(v), now.Add(time.Minute))
+	check := func(want int) {
+		t.Helper()
+		now = now.Add(2 * time.Minute)
+		if _, _, err := s.ClaimCollection(t.Context(), d.GroupArchive, now, e.Settings.Collection, e.Defaults); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := s.DB.QueryRow("SELECT count(*) FROM discovery.targets WHERE task_type=$1 AND status<>'done' AND next_check_at IS NOT NULL", d.TaskRepair).Scan(&n); err != nil || n != want {
+			t.Fatal(n, want, err)
+		}
+	}
+	check(2)
+	check(4)
+	for i, want := range []int{3, 2} {
+		execCheck(t, s, "UPDATE discovery.targets SET status='active',next_check_at=$1,last_observed_at=$1 WHERE project_id=1 AND item_key='check'", now)
+		result.Missing = result.Missing[1:]
+		result.Complete = i == 1
+		check(want)
+	}
+	var id int
+	if err := s.DB.QueryRow("SELECT DISTINCT project_id FROM discovery.targets WHERE task_type=$1 AND status<>'done'", d.TaskRepair).Scan(&id); err != nil || id != 2 {
+		t.Fatal(id, err)
+	}
+}
+func TestCommentsInaccessible(t *testing.T) {
+	s, _, e := setup(t, 1)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	steps(t, e, now)
+	execCheck(t, s, `INSERT INTO discovery.pending_ids(origin_key,reason,members,last_failure_key,inaccessible_since,last_inaccessible_at)
+ SELECT work_key,'unknown','{[1,2)}',work_key,$1,$1 FROM discovery.submissions`, now)
+	execCheck(t, s, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at,checkpoint,retry_round)
+ VALUES(1,$1,'roots','blocked',$2,'{"Comments":{"Stream":"roots","PageNo":2,"NextCursor":"next"}}',1)`, d.TaskComments, now)
+	claim := func() *d.Submission {
+		sub, _, err := s.ClaimCollection(t.Context(), d.GroupComments, now, d.CollectionDefaults{InitialMean: 10, SaveRate: .9}, collectionClient{Store: s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	if claim() != nil {
+		t.Fatal("retried inaccessible project")
+	}
+	execCheck(t, s, "UPDATE discovery.targets SET recovery_ref='saved' WHERE item_key='roots'")
+	sub := claim()
+	if sub == nil {
+		t.Fatal("save blocked")
+	}
+	p := sub.Spec.Payload.(d.CommentsPayload)
+	if p.RecoveryRef == nil || p.Cursor == nil || *p.Cursor != "next" {
+		t.Fatal(p)
+	}
+}
+
+func TestArchiveLookupNewObservation(t *testing.T) {
+	s, e, now := archiveChecks(t, 1)
+	failed := errors.New("offline")
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) {
+		execCheck(t, s, `UPDATE discovery.targets SET checkpoint='{"Observation":"new"}' WHERE item_key='check'`)
+		return nil, failed
+	}
+	if _, err := e.Step(t.Context(), now); !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	var due time.Time
+	if err := s.DB.QueryRow("SELECT next_check_at FROM discovery.targets WHERE item_key='check' AND status='active'").Scan(&due); err != nil || !due.Equal(now) {
+		t.Fatal(due, err)
+	}
+}
+func TestArchiveLookupNewerVersion(t *testing.T) {
+	s, e, now := archiveChecks(t, 1)
+	v := d.VersionID(strings.Repeat("a", 64))
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) {
+		execCheck(t, s, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,last_observed_at) VALUES(1,$1,$2,'done',$3)`, d.TaskArchive, "sha256:"+string(v), now.Add(time.Second))
+		return &d.ArchiveResult{Version: v, Missing: []d.AssetMD5Ext{fixtureAsset}}, nil
+	}
+	steps(t, e, now)
+	var due time.Time
+	if err := s.DB.QueryRow(`SELECT next_check_at FROM discovery.targets WHERE item_key='check' AND status='active'
+ AND NOT EXISTS(SELECT 1 FROM discovery.targets WHERE task_type=$1)`, d.TaskRepair).Scan(&due); err != nil || !due.After(now) {
+		t.Fatal(due, err)
+	}
+}
+func TestCommentsInaccessibleAfterQueueFull(t *testing.T) {
+	s, _, e := setup(t, 1)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	steps(t, e, now)
+	execCheck(t, s, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at)
+ VALUES(1,$1,'roots','blocked',$2)`, d.TaskComments, now)
+	claim := func() *d.Submission {
+		sub, _, err := s.ClaimCollection(t.Context(), d.GroupComments, now, d.CollectionDefaults{InitialMean: 10, SaveRate: .9}, collectionClient{Store: s})
+		if err != nil || sub == nil {
+			t.Fatal(sub, err)
+		}
+		return sub
+	}
+	sub := claim()
+	if err := s.RecordFeedback(t.Context(), sub.WorkKey, d.Feedback{WorkKey: sub.WorkKey, Group: d.GroupComments, Kind: d.QueueFull, RetryAt: &now}, now); err != nil {
+		t.Fatal(err)
+	}
+	execCheck(t, s, `INSERT INTO discovery.pending_ids(origin_key,reason,members,last_failure_key,inaccessible_since,last_inaccessible_at)
+ SELECT work_key,'inaccessible','{[1,2)}',work_key,$1,$1 FROM discovery.submissions WHERE range_id IS NOT NULL`, now)
+	if ready, err := s.PrepareSend(t.Context(), sub.WorkKey, now, true); err != nil || ready {
+		t.Fatal(ready, err)
+	}
+	execCheck(t, s, "DELETE FROM discovery.pending_ids")
+	if claim().WorkKey == sub.WorkKey {
+		t.Fatal("stale submission")
+	}
+}
+func TestArchiveManifestLateRepair(t *testing.T) {
+	s, e, now := archiveChecks(t, 1)
+	ctx := t.Context()
+	client := collectionClient{Store: s}
+	e.Core = client
+	e.Results = client
+	e.Settings.Collection.Repair = map[d.RepairReason]float64{d.RepairLost: .8}
+	result := d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), Missing: []d.AssetMD5Ext{fixtureAsset}, Errors: map[d.AssetMD5Ext]d.RepairReason{fixtureAsset: d.RepairLost}}
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) { return &result, nil }
+	steps(t, e, now)
+	now = now.Add(time.Minute)
+	result.Complete = true
+	result.Missing = nil
+	execCheck(t, s, "UPDATE discovery.targets SET status='active',next_check_at=$1 WHERE item_key='check'", now)
+	steps(t, e, now)
+	if err := e.Reconcile(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	steps(t, e, now)
+	var outcome string
+	if err := s.DB.QueryRow(`SELECT outcome FROM discovery.submissions JOIN discovery.targets USING(target_id)
+ WHERE status='done' AND next_check_at IS NULL AND task_type=$1`, d.TaskRepair).Scan(&outcome); err != nil || outcome != "superseded" {
+		t.Fatal(outcome, err)
 	}
 }

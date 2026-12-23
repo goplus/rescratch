@@ -320,12 +320,25 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 }
 
 func (s *Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, enabled bool) (bool, error) {
-	result, err := s.DB.ExecContext(ctx, `UPDATE discovery.submissions SET retry_at=NULL WHERE work_key=$1 AND task_id IS NULL AND applied_at IS NULL AND (retry_at IS NULL OR ($3 AND retry_at<=$2))`, key, now, enabled)
-	if err != nil {
-		return false, err
+	// 队列满明确表示尚未受理，重发前可撤销已过期的领取，释放组内等待位。
+	// 受理状态未知时 retry_at 为空，仍按原工作键确认。
+	var ready bool
+	err := s.DB.QueryRowContext(ctx, `WITH pending AS (
+ SELECT s.work_key,coalesce(s.retry_at IS NOT NULL AND (
+ t.generation<>s.generation OR (t.task_type='scratch.comments.page.v1' AND t.recovery_ref IS NULL
+ AND EXISTS (SELECT 1 FROM discovery.pending_ids p WHERE p.inaccessible_since IS NOT NULL AND p.members @> t.project_id))
+ ),false) AS cancel
+ FROM discovery.submissions s LEFT JOIN discovery.targets t USING(target_id)
+ WHERE s.work_key=$1 AND s.task_id IS NULL AND s.applied_at IS NULL AND (s.retry_at IS NULL OR ($3 AND s.retry_at<=$2))
+ FOR UPDATE OF s)
+ UPDATE discovery.submissions s SET retry_at=NULL,
+ rejection_reason=CASE WHEN p.cancel THEN 'discovery_target_unavailable' END,
+ outcome=CASE WHEN p.cancel THEN 'rejected' END,applied_at=CASE WHEN p.cancel THEN $2 END
+ FROM pending p WHERE s.work_key=p.work_key RETURNING NOT p.cancel`, key, now, enabled).Scan(&ready)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	n, err := result.RowsAffected()
-	return n == 1, err
+	return ready, err
 }
 
 func (s *Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, now time.Time) error {

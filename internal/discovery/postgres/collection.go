@@ -34,13 +34,15 @@ type collectionTarget struct {
 	state      collectionState // 当前进度
 }
 
-func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, cold d.CollectionDefaults, provider d.UsageDefaults) (*d.Submission, error) {
+func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, cold d.CollectionDefaults, provider d.UsageDefaults) (*d.Submission, bool, error) {
 	task, ok := g.TaskType()
 	if !ok || task == d.TaskMetadata {
-		return nil, d.ErrConflict
+		return nil, false, d.ErrConflict
 	}
 	const candidate = `SELECT target_id,project_id,generation,retry_round,recovery_ref,next_check_at,coalesce(checkpoint,'{}'),observed_modified_at,coalesce(last_observed_at,next_check_at)
  FROM discovery.targets t WHERE task_type=$1 AND next_check_at<=$2 AND status IN ('active','blocked')
+ AND (t.task_type<>'scratch.comments.page.v1' OR t.recovery_ref IS NOT NULL OR NOT EXISTS (
+ SELECT 1 FROM discovery.pending_ids p WHERE p.inaccessible_since IS NOT NULL AND p.members @> t.project_id))
  AND (task_type<>'scratch.project.archive.v1' OR item_key='check')
  AND (t.task_type<>'scratch.asset.repair.v1' OR NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE owner.task_type='scratch.asset.repair.v1' AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
  AND owner.target_id<t.target_id AND owner.status <> 'done' AND owner.next_check_at IS NOT NULL))
@@ -59,22 +61,68 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 	}
 	t, err := read(s.DB.QueryRowContext(ctx, candidate+" ORDER BY next_check_at,target_id LIMIT 1", task, now, g))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var current *d.ArchiveResult
-	if g == d.GroupArchive && t.modified != nil && t.recovery == nil {
-		if s.CurrentArchive == nil {
-			return nil, fmt.Errorf("archive state reader unavailable")
-		}
-		current, err = s.CurrentArchive(ctx, t.project, *t.modified)
+	original := t
+	// 外部查询和估值不持锁，写入前按原观察、代次和排期重新领取。
+	recheck := func() (*sql.Tx, error) {
+		tx, err := locked(ctx, s.DB)
 		if err != nil {
 			return nil, err
 		}
+		latest, err := read(tx.QueryRowContext(ctx, candidate+" AND t.target_id=$4 FOR UPDATE", task, now, g, original.id))
+		if err == nil && reflect.DeepEqual(latest, original) {
+			return tx, nil
+		}
+		tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		}
+		return nil, err
 	}
-	original := t
+	if g == d.GroupArchive && t.modified != nil && t.recovery == nil {
+		if s.CurrentArchive == nil {
+			return nil, false, fmt.Errorf("archive state reader unavailable")
+		}
+		current, lookupErr := s.CurrentArchive(ctx, t.project, *t.modified)
+		if current != nil || lookupErr != nil {
+			tx, err := recheck()
+			if err != nil || tx == nil {
+				return nil, false, errors.Join(lookupErr, err)
+			}
+			defer tx.Rollback()
+			if lookupErr == nil && (!current.Version.Valid() || current.Complete && len(current.Missing) > 0) {
+				lookupErr = d.ErrConflict
+			}
+			status := d.TargetBlocked
+			var next *time.Time
+			if lookupErr != nil {
+				// 状态核对不消耗执行器的补查轮次。
+				due := now.Add(time.Minute)
+				next = &due
+			} else if current.Complete || len(current.Missing) > 0 {
+				// 以本轮核对开始时间排序，元数据采样可能早于上一次归档。
+				written, err := saveVersion(ctx, tx, t.project, *current, now, now)
+				if err != nil {
+					return nil, false, err
+				}
+				status = d.TargetDone
+				if !written {
+					status = d.TargetActive
+					due := now.Add(time.Minute)
+					next = &due
+				}
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE discovery.targets SET status=$2,next_check_at=$3 WHERE target_id=$1`, t.id, status, next)
+			if err == nil {
+				err = tx.Commit()
+			}
+			return nil, err == nil, errors.Join(lookupErr, err)
+		}
+	}
 	t.generation++
 	spec := d.TaskSpec{
 		Submitter:  "scratch",
@@ -90,7 +138,7 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 	switch g {
 	case d.GroupArchive:
 		if t.state.Observation == "" {
-			return nil, d.ErrConflict
+			return nil, false, d.ErrConflict
 		}
 		spec.Payload = d.ArchivePayload{
 			ProjectID:   t.project,
@@ -99,7 +147,7 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		}
 		err = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.targets WHERE project_id=$1 AND task_type=$2 AND item_key<>'check' AND last_success_at IS NOT NULL)`, t.project, task).Scan(&in.Incremental)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	case d.GroupComments:
 		unit = "root_comment"
@@ -134,7 +182,7 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		in.Reason = t.state.Reason
 		in.Round = t.state.Round
 		if !in.Reason.Valid() || in.Round < 1 || !t.state.Version.Valid() {
-			return nil, d.ErrConflict
+			return nil, false, d.ErrConflict
 		}
 		spec.Payload = d.RepairPayload{
 			ProjectID:   t.project,
@@ -144,7 +192,7 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		}
 	}
 	if err = collectionHistory(ctx, s.DB, g, t.project, now, &in); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	mode := d.ExecutionFetch
 	if in.SaveOnly {
@@ -152,19 +200,19 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 	}
 	defaults, err := provider.Defaults(ctx, task, mode)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if defaults.TaskType != task || defaults.BaseObjects != 1 || defaults.Version == "" {
-		return nil, d.ErrConflict
+		return nil, false, d.ErrConflict
 	}
 	if err = in.Resources(g, now, defaults); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	spec.EstimatedUsage = in.Usage.Values
 	spec.EstimatedDurationMS = in.Duration.MedianMS
 	spec.ExpectedValue = in.Expected(g, cold)
 	if err = spec.Validate(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	estimate := d.Estimate{
 		Formula: d.RuleVersion(string(g) + ".v1"),
@@ -175,51 +223,27 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 	}
 	wire, err := encodeSpec(spec)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	snapshot, err := encodeEstimate(estimate)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	tx, err := locked(ctx, s.DB)
-	if err != nil {
-		return nil, err
+	tx, err := recheck()
+	if err != nil || tx == nil {
+		return nil, false, err
 	}
 	defer tx.Rollback()
-	latest, err := read(tx.QueryRowContext(ctx, candidate+" AND t.target_id=$4 FOR UPDATE", task, now, g, original.id))
-	if errors.Is(err, sql.ErrNoRows) || err == nil && !reflect.DeepEqual(latest, original) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if current != nil {
-		if !current.Version.Valid() || current.Complete && len(current.Missing) > 0 {
-			return nil, d.ErrConflict
-		}
-		status := d.TargetBlocked
-		if current.Complete || len(current.Missing) > 0 {
-			if err = saveVersion(ctx, tx, t.project, *current, t.observed, now); err != nil {
-				return nil, err
-			}
-			status = d.TargetDone
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE discovery.targets SET status=$2,next_check_at=NULL WHERE target_id=$1`, t.id, status)
-		if err != nil {
-			return nil, err
-		}
-		return nil, tx.Commit()
-	}
 	_, err = tx.ExecContext(ctx, `UPDATE discovery.targets SET generation=$2 WHERE target_id=$1`, t.id, t.generation)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	sub, err := readSubmission(tx.QueryRowContext(ctx, `INSERT INTO discovery.submissions(work_key,target_id,generation,spec,estimate,created_at)
  VALUES($1,$2,$3,$4,$5,$6) RETURNING `+submissionColumns, spec.WorkKey, t.id, t.generation, string(wire), string(snapshot), now))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &sub, tx.Commit()
+	return &sub, false, tx.Commit()
 }
 
 type collectionFacts struct {

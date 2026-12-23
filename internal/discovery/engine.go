@@ -169,7 +169,7 @@ type UsageDefaults interface {
 }
 
 type Repository interface {
-	ClaimCollection(context.Context, Group, time.Time, CollectionDefaults, UsageDefaults) (*Submission, error)
+	ClaimCollection(context.Context, Group, time.Time, CollectionDefaults, UsageDefaults) (*Submission, bool, error)
 	ApplyCollection(context.Context, InboxEvent, *CollectionResult, time.Time) error
 	RegisterRange(context.Context, IDRange) error
 	SelectCandidate(context.Context, int, time.Time) (*Candidate, error)
@@ -317,9 +317,9 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 		if !slices.Contains(e.Settings.Track, track) {
 			return false, nil
 		}
-		sub, err := e.Store.ClaimCollection(ctx, group, now, e.Settings.Collection, e.Defaults)
+		sub, local, err := e.Store.ClaimCollection(ctx, group, now, e.Settings.Collection, e.Defaults)
 		if err != nil || sub == nil {
-			return false, err
+			return local, err
 		}
 		return e.send(ctx, *sub, now)
 	}

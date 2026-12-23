@@ -16,7 +16,6 @@ import (
 	"github.com/goplus/rescratch/internal/discovery/coreclient"
 	store "github.com/goplus/rescratch/internal/discovery/postgres"
 	"github.com/goplus/rescratch/internal/postgres"
-	scheduler "github.com/goplus/rescratch/internal/scheduler"
 	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
 )
 
@@ -43,36 +42,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	schedulerPath := cfg.Scheduler.ConfigPath
-	if schedulerPath == "" {
-		return errors.New("scheduler.config_path is required")
-	}
-	schedulerCfg, err := config.LoadScheduler(schedulerPath)
-	if err != nil {
-		return err
-	}
-	policy, defaults, err := buildPolicy(schedulerCfg, cfg.Discovery.TrackTaskTypes)
-	if err != nil {
-		return err
-	}
 	db, err := postgres.Open(cfg.Database, false)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	if err = schedulerpg.Bootstrap(ctx, db, schedulerCfg); err != nil {
-		return err
-	}
-	core, err := schedulerpg.NewCore(db, policy)
-	if err != nil {
-		return err
-	}
-	site, err := core.Site("scratch", "scratch-discovery")
+	site, err := schedulerpg.OpenSite(ctx, db, "scratch", "scratch-discovery")
 	if err != nil {
 		return err
 	}
 	repo := &store.Store{DB: db}
-	client := coreclient.Client{Site: site, Results: defaults}
+	client := coreclient.Client{Site: site}
 	cold := cfg.Discovery.ColdStart
 	settings := d.Settings{
 		Collection: d.CollectionDefaults{
@@ -139,71 +119,4 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		case <-timer.C:
 		}
 	}
-}
-
-func buildPolicy(c config.SchedulerConfig, track []string) (scheduler.Policy, coreclient.Defaults, error) {
-	policy := scheduler.Policy{Capacities: map[string]scheduler.Estimate{}, Types: map[string]scheduler.TypePolicy{}, HeartbeatTTL: time.Minute, MaxAttempts: 3}
-	defaults := coreclient.Defaults{Values: map[d.TaskType]d.UsageDefault{}}
-	for kind, t := range c.TaskTypes {
-		defaults.Values[d.TaskType(kind)] = d.UsageDefault{Version: "scheduler-config.v1", TaskType: d.TaskType(kind), BaseObjects: 1, Usage: discoveryUsage(t.DefaultUsage)}
-		usage := schedulerapiUsage(t.DefaultUsage)
-		duration := int64(1)
-		if t.DefaultDurationMS != nil {
-			duration = *t.DefaultDurationMS
-		}
-		policy.Types[kind] = scheduler.TypePolicy{Defaults: scheduler.Estimate{DurationMS: duration, Usage: usage}, ResourcePoolIDs: append([]string(nil), t.ResourcePoolIDs...), AllowZeroCost: t.AllowZeroCost}
-	}
-	for _, g := range c.SchedulingGroups {
-		task, known := d.Group(g.ID).TaskType()
-		if !known {
-			continue
-		}
-		kind := string(task)
-		t, ok := c.TaskTypes[kind]
-		if !ok {
-			return policy, defaults, fmt.Errorf("missing task type %s for scheduler group %s", kind, g.ID)
-		}
-		capacity := scheduler.Estimate{DurationMS: 1, Usage: schedulerapiUsage(t.DefaultUsage)}
-		if t.DefaultDurationMS != nil {
-			capacity.DurationMS = *t.DefaultDurationMS
-		}
-		policy.Capacities[g.ID] = capacity
-	}
-	required := []d.Group{d.GroupDiscovery, d.GroupRefresh, d.GroupRescan}
-	for _, task := range track {
-		switch d.TaskType(task) {
-		case d.TaskArchive:
-			required = append(required, d.GroupArchive, d.GroupRepair)
-		case d.TaskComments:
-			required = append(required, d.GroupComments)
-		}
-	}
-	for _, group := range required {
-		if _, ok := policy.Capacities[string(group)]; !ok {
-			return policy, defaults, fmt.Errorf("missing scheduler group %s", group)
-		}
-	}
-	return policy, defaults, nil
-}
-
-func schedulerapiUsage(v map[string]int64) map[string]int64 { return v }
-func discoveryUsage(v map[string]int64) d.Usage {
-	out := d.Usage{}
-	if n, ok := v["http_requests"]; ok {
-		x := d.RequestCount(n)
-		out.HTTPRequests = &x
-	}
-	if n, ok := v["download_bytes"]; ok {
-		x := d.ByteCount(n)
-		out.DownloadBytes = &x
-	}
-	if n, ok := v["upload_bytes"]; ok {
-		x := d.ByteCount(n)
-		out.UploadBytes = &x
-	}
-	if n, ok := v["worker_ms"]; ok {
-		x := d.Milliseconds(n)
-		out.WorkerMS = &x
-	}
-	return out
 }

@@ -31,7 +31,7 @@ func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result 
 }
 
 // 核对共享文件凭证前释放事务，返回后重新校验原单、回执及代次。
-func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time, checked map[d.TargetID]d.Generation) error {
+func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time, checked map[d.TargetID]referenceCheck) error {
 	tx, err := locked(ctx, s.DB)
 	if err != nil {
 		return err
@@ -88,7 +88,7 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 	var t collectionTarget
 	var raw []byte
 	t.id = sub.Target.TargetID
-	err = tx.QueryRowContext(ctx, `SELECT project_id,retry_round,coalesce(checkpoint,'{}') FROM discovery.targets WHERE target_id=$1 AND generation=$2 FOR UPDATE`, t.id, sub.Target.Generation).Scan(&t.project, &t.retry, &raw)
+	err = tx.QueryRowContext(ctx, `SELECT project_id,retry_round,coalesce(checkpoint,'{}'),generation FROM discovery.targets WHERE target_id=$1 FOR UPDATE`, t.id).Scan(&t.project, &t.retry, &raw, &t.generation)
 	if err != nil {
 		return err
 	}
@@ -97,6 +97,12 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 	}
 	if result != nil && result.ProjectID != t.project {
 		return d.ErrConflict
+	}
+	if t.generation != sub.Target.Generation {
+		if sub.Spec.Group != d.GroupRepair || t.generation < sub.Target.Generation {
+			return d.ErrConflict
+		}
+		return settleCollection(ctx, tx, event, d.OutcomeSuperseded, collectionFacts{}, now)
 	}
 	facts := collectionFacts{Result: result}
 	outcome := d.OutcomeUnknown
@@ -174,11 +180,15 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 				}
 				if a.Complete || len(a.Missing) > 0 {
 					facts.Success = &a.Complete
-					err = saveVersion(ctx, tx, t.project, *a, at, now)
+					written, err := saveVersion(ctx, tx, t.project, *a, at, now)
 					if err != nil {
 						return err
 					}
 					status = d.TargetDone
+					if !written {
+						status = d.TargetActive
+						next = &now
+					}
 					outcome = d.OutcomeSaved
 				}
 			}
@@ -206,7 +216,7 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 						if err = finishRepair(ctx, tx, r.Asset, at, checked); err != nil {
 							return err
 						}
-						if generation, ok := checked[t.id]; ok && generation == sub.Target.Generation {
+						if ref := checked[t.id]; ref.verified && ref.generation == sub.Target.Generation {
 							status = d.TargetDone
 						}
 						outcome = d.OutcomeSaved
@@ -249,6 +259,11 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 	if err != nil {
 		return err
 	}
+	return settleCollection(ctx, tx, event, outcome, facts, now)
+}
+
+func settleCollection(ctx context.Context, tx *sql.Tx, event d.InboxEvent, outcome d.Outcome, facts collectionFacts, now time.Time) error {
+	at := event.Facts.OccurredAt
 	var usage any
 	if event.Facts.ActualUsage != nil {
 		b, err := json.Marshal(usageOut(*event.Facts.ActualUsage))
@@ -257,7 +272,7 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 		}
 		usage = string(b)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET outcome=$2,actual_usage=$3,actual_duration_ms=$4,applied_at=$5 WHERE task_id=$1`, event.TaskID, outcome, usage, event.Facts.ActualDurationMS, now)
+	_, err := tx.ExecContext(ctx, `UPDATE discovery.submissions SET outcome=$2,actual_usage=$3,actual_duration_ms=$4,applied_at=$5 WHERE task_id=$1`, event.TaskID, outcome, usage, event.Facts.ActualDurationMS, now)
 	if err != nil {
 		return err
 	}
@@ -272,17 +287,28 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 	return tx.Commit()
 }
 
-func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveResult, at, now time.Time) error {
+func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveResult, at, now time.Time) (bool, error) {
 	key := "sha256:" + string(a.Version)
 	res, err := tx.ExecContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,applied_version_id,status,last_success_at,last_observed_at)
  VALUES($1,$2,$3,CASE WHEN $5 THEN $4::text END,CASE WHEN $5 THEN 'done' ELSE 'blocked' END,CASE WHEN $5 THEN $6::timestamptz END,$6)
  ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status=excluded.status,applied_version_id=excluded.applied_version_id,last_success_at=coalesce(excluded.last_success_at,t.last_success_at),last_observed_at=excluded.last_observed_at
  WHERE t.last_observed_at<excluded.last_observed_at`, id, d.TaskArchive, key, a.Version, a.Complete, at)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return err
+		return false, err
+	}
+	// 完整和部分清单都替换同作品同版本的缺件集合。递增代次使旧回执失效。
+	missing, err := json.Marshal(append([]d.AssetMD5Ext{}, a.Missing...))
+	if err != nil {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE discovery.targets SET status='done',next_check_at=NULL,recovery_ref=NULL,retry_round=0,generation=generation+1
+ WHERE project_id=$1 AND task_type=$2 AND checkpoint->>'Version'=$3 AND status<>'done'
+ AND NOT ($4::jsonb ? (checkpoint->>'Asset'))`, id, d.TaskRepair, a.Version, string(missing))
+	if err != nil {
+		return false, err
 	}
 	seen := make(map[d.AssetMD5Ext]bool)
 	for _, asset := range a.Missing {
@@ -292,7 +318,7 @@ func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveRes
 		seen[asset] = true
 		key := d.RepairItem(a.Version, asset)
 		if key == "" {
-			return d.ErrConflict
+			return false, d.ErrConflict
 		}
 		state := collectionState{
 			Asset:   asset,
@@ -306,19 +332,24 @@ func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveRes
 		}
 		b, err := json.Marshal(state)
 		if err != nil {
-			return err
+			return false, err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,status,checkpoint,next_check_at)
  VALUES($1,$2,$3,'active',$4,$5) ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status='active',checkpoint=excluded.checkpoint,next_check_at=excluded.next_check_at
  WHERE t.status='done' OR (t.next_check_at IS NULL AND t.generation=0)`, id, d.TaskRepair, key, string(b), due)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return true, nil
 }
 
-func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receipt d.ReceiptRef) (map[d.TargetID]d.Generation, error) {
+type referenceCheck struct {
+	generation d.Generation
+	verified   bool
+}
+
+func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receipt d.ReceiptRef) (map[d.TargetID]referenceCheck, error) {
 	type reference struct {
 		id         d.TargetID   // 需要核对的文件目标
 		generation d.Generation // 核对时的代次
@@ -341,7 +372,7 @@ func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receip
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	checked := make(map[d.TargetID]d.Generation)
+	checked := make(map[d.TargetID]referenceCheck)
 	if s.VerifyReferences == nil && len(refs) > 0 {
 		return nil, errors.New("archive reference verifier unavailable")
 	}
@@ -355,29 +386,23 @@ func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receip
 			return nil, err
 		}
 		for _, r := range batch {
-			if verified[r.AssetReference] {
-				checked[r.id] = r.generation
-			}
+			checked[r.id] = referenceCheck{r.generation, verified[r.AssetReference]}
 		}
 	}
 	return checked, nil
 }
 
 // 查凭证期间新增的引用保留待核对状态，不能根据同名文件推断完整。
-func finishRepair(ctx context.Context, tx *sql.Tx, asset d.AssetMD5Ext, at time.Time, checked map[d.TargetID]d.Generation) error {
-	_, err := tx.ExecContext(ctx, `UPDATE discovery.targets SET status='blocked',next_check_at=NULL
- WHERE task_type=$1 AND checkpoint->>'Asset'=$2 AND status<>'done'`, d.TaskRepair, asset)
-	if err != nil {
-		return err
-	}
-	for id, generation := range checked {
-		_, err = tx.ExecContext(ctx, `UPDATE discovery.targets SET status='done',last_success_at=$3,recovery_ref=NULL
- WHERE target_id=$1 AND generation=$2 AND checkpoint->>'Asset'=$4`, id, generation, at, asset)
+func finishRepair(ctx context.Context, tx *sql.Tx, asset d.AssetMD5Ext, at time.Time, checked map[d.TargetID]referenceCheck) error {
+	for id, ref := range checked {
+		_, err := tx.ExecContext(ctx, `UPDATE discovery.targets SET status=CASE WHEN $5 THEN 'done' ELSE 'blocked' END,
+ next_check_at=NULL,last_success_at=CASE WHEN $5 THEN $3 ELSE last_success_at END,recovery_ref=NULL
+ WHERE target_id=$1 AND generation=$2 AND checkpoint->>'Asset'=$4 AND status<>'done'`, id, ref.generation, at, asset, ref.verified)
 		if err != nil {
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE discovery.targets v SET status='done',last_success_at=$1,last_observed_at=greatest(v.last_observed_at,$1),applied_version_id=substring(v.item_key FROM 8)
+	_, err := tx.ExecContext(ctx, `UPDATE discovery.targets v SET status='done',last_success_at=$1,last_observed_at=greatest(v.last_observed_at,$1),applied_version_id=substring(v.item_key FROM 8)
  WHERE v.task_type=$2 AND v.status='blocked' AND v.item_key LIKE 'sha256:%'
  AND EXISTS (SELECT 1 FROM discovery.targets r WHERE r.project_id=v.project_id AND r.task_type=$3 AND r.checkpoint->>'Version'=substring(v.item_key FROM 8) AND r.checkpoint->>'Asset'=$4)
  AND NOT EXISTS (SELECT 1 FROM discovery.targets r WHERE r.project_id=v.project_id AND r.task_type=$3 AND r.checkpoint->>'Version'=substring(v.item_key FROM 8) AND r.status<>'done')`, at, d.TaskArchive, d.TaskRepair, asset)
