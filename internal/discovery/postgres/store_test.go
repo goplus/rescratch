@@ -85,7 +85,7 @@ func (f *fakeCore) ReadResult(_ context.Context, ref d.ResultRef, cursor *d.Curs
 		Items:   f.items[d.TaskID(ref)],
 	}, nil
 }
-func (f *fakeCore) Defaults(_ context.Context, mode d.ExecutionMode) (d.UsageDefault, error) {
+func (f *fakeCore) Defaults(_ context.Context, task d.TaskType, mode d.ExecutionMode) (d.UsageDefault, error) {
 	return d.UsageDefault{
 		Version:     "fixture.v1",
 		TaskType:    d.TaskMetadata,
@@ -368,7 +368,7 @@ func TestRejectedRangeAndConcurrentClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaults, _ := core.Defaults(t.Context(), d.ExecutionFetch)
+	defaults, _ := core.Defaults(t.Context(), d.TaskMetadata, d.ExecutionFetch)
 	estimate, err := d.EstimateScan(d.ScanInput{
 		Objects:   1000,
 		AsOf:      clock,

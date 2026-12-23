@@ -12,6 +12,19 @@ type Site interface {
 	WatchEvents(context.Context, EventCursor) (EventPage, error)
 }
 
+// ConfiguredSite 提供提交和估算所需的只读信息，不暴露调度参数。
+type ConfiguredSite interface {
+	Site
+	GetUsageDefaults(context.Context, string) (UsageDefaults, error)
+}
+
+// UsageDefaults 表示一个基准任务的默认用量，配置变更不改写已提交的估计。
+type UsageDefaults struct {
+	Version     string
+	BaseObjects int64
+	Usage       ResourceVector
+}
+
 type EventCursor struct {
 	SubscriptionID string `json:"subscription_id"`  // 已授权的事件流
 	Cursor         string `json:"cursor,omitempty"` // 上一页的 next_cursor，首次留空

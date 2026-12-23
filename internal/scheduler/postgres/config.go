@@ -20,6 +20,14 @@ func Bootstrap(ctx context.Context, db *sql.DB, c config.SchedulerConfig) error 
 		return err
 	}
 	defer tx.Rollback()
+	if err = bootstrap(ctx, tx, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func bootstrap(ctx context.Context, tx *sql.Tx, c config.SchedulerConfig) error {
+	var err error
 	if _, err = tx.ExecContext(ctx, `
         INSERT INTO scheduler.scheduler_state
             (scope_id,emergency_ratio,dispatch_delay_guard_ms,estimator_alpha,ratio_min,ratio_max,
@@ -60,7 +68,7 @@ func Bootstrap(ctx context.Context, db *sql.DB, c config.SchedulerConfig) error 
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 const selectGroup = `

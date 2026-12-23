@@ -12,7 +12,7 @@ func TestSchedulerConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.ResourcePools) != 3 || len(cfg.SchedulingGroups) != 3 || cfg.SchedulingGroups[2].ID != "scratch-rescan" || cfg.ResourcePools[1].Window != 24*time.Hour ||
+	if len(cfg.ResourcePools) != 3 || len(cfg.SchedulingGroups) != 6 || cfg.SchedulingGroups[2].ID != "scratch-rescan" || cfg.ResourcePools[1].Window != 24*time.Hour ||
 		cfg.SchedulingGroups[1].Name != "scratch-refresh" || *cfg.SchedulingGroups[1].AgingAfter != time.Minute ||
 		cfg.TaskTypes["scratch.project.metadata.v1"].DefaultUsage["worker_ms"] != 240 {
 		t.Fatal(cfg)
@@ -37,30 +37,34 @@ func TestSchedulerRejectsInvalidSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for old, replacement := range map[string]string{
-		"weight: 8":                  "weight: 0",
-		"max_concurrency: 8":         "max_concurrency: 1.5",
-		"queue_capacity: 1000":       "queue_capacity: 0",
-		"aging_after: 60s":           "aging_after: null",
-		"id: scratch-refresh":        "id: scratch-discovery",
-		"id: scratch-daily":          "id: scratch-rps",
-		"dispatch_delay_guard_ms: 0": "dispatch_delay_guard_ms: -1",
-		"emergency_ratio: 0.05":      "emergency_ratio: 1",
-		"emergency_credit: 1":        "emergency_credit: 20",
-		"emergency_credit_limit: 19": "emergency_credit_limit: 1.5",
-		"urgent_slack_ms: 5000":      "urgent_slack_ms: -1",
-		"alpha: 0.2":                 "alpha: .nan",
-		"ratio_min: 0.25":            "ratio_min: 2",
-		"ratio_max: 4":               "ratio_max: .inf",
-		"mode: rate":                 "mode: unknown",
-		"unit: request_per_second":   "unit: request",
-		"window: 24h # 计量":           "window: 0s # 计量",
-		"http_requests: 1":           "cpu_millis: 10",
-		"worker_ms: 240":             "worker_ms: 0.5",
-		"default_duration_ms: 500":   "default_duration_ms: -1",
-		"[scratch-rps,":              "[missing,",
-		"scheduler:":                 "scheduler:\n  extra: true",
+		"task_type: scratch.project.metadata.v1": "task_type: unknown",
+		"weight: 40":                             "weight: 0",
+		"max_concurrency: 8":                     "max_concurrency: 1.5",
+		"queue_capacity: 1000":                   "queue_capacity: 0",
+		"aging_after: 60s":                       "aging_after: null",
+		"id: scratch-refresh":                    "id: scratch-discovery",
+		"id: scratch-daily":                      "id: scratch-rps",
+		"dispatch_delay_guard_ms: 0":             "dispatch_delay_guard_ms: -1",
+		"emergency_ratio: 0.05":                  "emergency_ratio: 1",
+		"emergency_credit: 1":                    "emergency_credit: 20",
+		"emergency_credit_limit: 19":             "emergency_credit_limit: 1.5",
+		"urgent_slack_ms: 5000":                  "urgent_slack_ms: -1",
+		"alpha: 0.2":                             "alpha: .nan",
+		"ratio_min: 0.25":                        "ratio_min: 2",
+		"ratio_max: 4":                           "ratio_max: .inf",
+		"mode: rate":                             "mode: unknown",
+		"unit: request_per_second":               "unit: request",
+		"window: 24h # 计量":                       "window: 0s # 计量",
+		"http_requests: 1":                       "cpu_millis: 10",
+		"worker_ms: 240":                         "worker_ms: 0.5",
+		"default_duration_ms: 500":               "default_duration_ms: -1",
+		"[scratch-rps,":                          "[missing,",
+		"scheduler:":                             "scheduler:\n  extra: true",
 	} {
 		doc := strings.Replace(string(raw), old, replacement, 1)
+		if doc == string(raw) {
+			t.Fatalf("missing example setting %s", old)
+		}
 		if _, err := LoadScheduler(writeConfig(t, t.TempDir(), "bad.yaml", doc)); err == nil {
 			t.Errorf("accepted %s", replacement)
 		}

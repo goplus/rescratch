@@ -13,13 +13,12 @@ import (
 
 type ResultClient interface {
 	ReadResult(context.Context, d.ResultRef, *d.Cursor, int) (d.ResultPage, error)
-	Defaults(context.Context, d.ExecutionMode) (d.UsageDefault, error)
 }
 
 // Client adapts Scheduler Core to Discovery. ResultClient is deliberately separate:
 // Core returns an opaque result_ref, while a site adapter reads its result store.
 type Client struct {
-	Site    schedulerapi.Site
+	Site    schedulerapi.ConfiguredSite
 	Results ResultClient
 }
 
@@ -83,11 +82,19 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 	}
 	return c.Results.ReadResult(ctx, ref, cursor, limit)
 }
-func (c Client) Defaults(ctx context.Context, mode d.ExecutionMode) (d.UsageDefault, error) {
-	if c.Results == nil {
-		return d.UsageDefault{}, errors.New("missing discovery defaults client")
+func (c Client) Defaults(ctx context.Context, task d.TaskType, _ d.ExecutionMode) (d.UsageDefault, error) {
+	if c.Site == nil {
+		return d.UsageDefault{}, errors.New("missing scheduler site")
 	}
-	return c.Results.Defaults(ctx, mode)
+	defaults, err := c.Site.GetUsageDefaults(ctx, string(task))
+	if err != nil {
+		return d.UsageDefault{}, err
+	}
+	usage := usageIn(defaults.Usage)
+	if usage == nil || defaults.BaseObjects != 1 || defaults.Version == "" {
+		return d.UsageDefault{}, fmt.Errorf("invalid usage defaults for %s", task)
+	}
+	return d.UsageDefault{Version: d.RuleVersion(defaults.Version), TaskType: task, BaseObjects: 1, Usage: *usage}, nil
 }
 func usageOut(u d.Usage) schedulerapi.ResourceVector {
 	out := schedulerapi.ResourceVector{}
