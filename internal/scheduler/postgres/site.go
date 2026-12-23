@@ -8,8 +8,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/scheduler"
 )
+
+var ErrInvalidID = errors.New("invalid scheduler UUID")
+
+func validateID(id string) error {
+	if _, err := uuid.Parse(id); err != nil || len(id) != 36 {
+		return ErrInvalidID
+	}
+	return nil
+}
 
 type site struct {
 	core         *Core  // 共享调度范围
@@ -35,11 +45,16 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 		return zero, err
 	}
 	defer tx.Rollback()
-	// 同组串行检查队列上限。唯一键先仲裁重投，确认是新任务后才检查容量。
+	// 仅有限额的组需要串行仲裁。加锁后重读，允许管理员并发解除限额。
 	var limit *int32
-	if err = tx.QueryRowContext(ctx, `SELECT queue_capacity FROM scheduler.scheduling_groups
-   WHERE id=$1 FOR NO KEY UPDATE`, spec.Group).Scan(&limit); err != nil {
+	const capacity = `SELECT queue_capacity FROM scheduler.scheduling_groups WHERE id=$1`
+	if err = tx.QueryRowContext(ctx, capacity, spec.Group).Scan(&limit); err != nil {
 		return zero, err
+	}
+	if limit != nil {
+		if err = tx.QueryRowContext(ctx, capacity+" FOR NO KEY UPDATE", spec.Group).Scan(&limit); err != nil {
+			return zero, err
+		}
 	}
 	store := Store{DB: tx}
 	ref, err := store.RegisterTask(ctx, spec)
@@ -56,7 +71,7 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 		var full bool
 		var retryAt time.Time
 		err = tx.QueryRowContext(ctx, `SELECT count(*) >= $2, statement_timestamp()+interval '1 second'
-    FROM scheduler.tasks WHERE group_id=$1 AND status='queued' AND id<>$3
+    FROM scheduler.tasks WHERE group_id=$1 AND status IN ('queued','leased','running') AND id<>$3
     AND (expires_at IS NULL OR expires_at>statement_timestamp())`, spec.Group, *limit, ref.TaskID).Scan(&full, &retryAt)
 		if err != nil {
 			return zero, err
@@ -112,13 +127,17 @@ func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock('scheduler.events'::regclass::bigint)`); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO scheduler.events(task_id,attempt_id,executor_id,event_type,payload,created_at)
- VALUES(NULLIF($1,'')::uuid,NULLIF($2,'')::uuid,NULLIF($3,''),$4,$5,clock_timestamp())`, e.task, e.attempt, e.executor, e.kind, string(raw))
+	_, err = tx.ExecContext(ctx, `INSERT INTO scheduler.events(task_id,attempt_id,executor_id,event_type,payload,created_at,submitter)
+ VALUES(NULLIF($1,'')::uuid,NULLIF($2,'')::uuid,NULLIF($3,''),$4,$5,clock_timestamp(),
+ (SELECT submitter FROM scheduler.tasks WHERE id=NULLIF($1,'')::uuid))`, e.task, e.attempt, e.executor, e.kind, string(raw))
 	return err
 }
 
 func (s *site) GetTask(ctx context.Context, id string) (api.TaskSnapshot, error) {
 	var v api.TaskSnapshot
+	if err := validateID(id); err != nil {
+		return v, err
+	}
 	var payload []byte
 	err := s.core.db.QueryRowContext(ctx, `SELECT t.id,t.status,e.created_at,e.payload
  FROM scheduler.tasks t LEFT JOIN LATERAL (
@@ -142,6 +161,9 @@ func (s *site) WatchEvents(ctx context.Context, c api.EventCursor) (api.EventPag
 	}
 	var after int64
 	if c.Cursor != "" {
+		if err := validateID(c.Cursor); err != nil {
+			return page, err
+		}
 		err := s.core.db.QueryRowContext(ctx, `SELECT e.sequence FROM scheduler.events e JOIN scheduler.tasks t ON e.task_id=t.id
    WHERE e.id=$1 AND t.submitter=$2`, c.Cursor, s.submitter).Scan(&after)
 		if err != nil {
@@ -150,7 +172,7 @@ func (s *site) WatchEvents(ctx context.Context, c api.EventCursor) (api.EventPag
 	}
 	rows, err := s.core.db.QueryContext(ctx, `SELECT e.id,e.task_id,e.event_type,e.created_at,e.payload
   FROM scheduler.events e JOIN scheduler.tasks t ON e.task_id=t.id
-  WHERE t.submitter=$1 AND e.sequence>$2 ORDER BY e.sequence LIMIT $3`, s.submitter, after, c.Limit)
+  WHERE e.submitter=$1 AND t.submitter=$1 AND e.sequence>$2 ORDER BY e.sequence LIMIT $3`, s.submitter, after, c.Limit)
 	if err != nil {
 		return page, err
 	}

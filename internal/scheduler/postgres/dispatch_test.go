@@ -69,6 +69,15 @@ func submit(t *testing.T, s api.Site, id string) api.TaskRef {
 	return ref
 }
 
+func dbNow(t testing.TB, c *Core) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := c.db.QueryRowContext(t.Context(), "SELECT clock_timestamp()").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	return now.UTC()
+}
+
 func register(t *testing.T, c *Core) api.ExecutorSnapshot {
 	t.Helper()
 	r := api.ExecutorRegistration{
@@ -95,7 +104,7 @@ func register(t *testing.T, c *Core) api.ExecutorSnapshot {
 			Slots:         new(int64(4)),
 		},
 		Used:           idleResources(),
-		SampledAt:      time.Now().Add(-time.Second).UTC(),
+		SampledAt:      dbNow(t, c).Add(-time.Second),
 		SampleWindowMS: 1000,
 	}
 }
@@ -314,7 +323,7 @@ func TestCreditAndWindowReservation(t *testing.T) {
 	submit(t, site, "regular")
 	urgent := specFor("urgent")
 	urgent.Group = "scratch-refresh"
-	urgent.DueAt = new(time.Now().UTC().Add(30 * time.Second))
+	urgent.DueAt = new(dbNow(t, c).Add(30 * time.Second))
 	ref, err := site.SubmitTask(ctx, urgent)
 	if err != nil {
 		t.Fatal(err)

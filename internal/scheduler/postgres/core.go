@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -89,13 +90,28 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		_, err = c.queue.Upsert(t, scheduler.Forecast{})
-		return err
+		c.indexTask(ctx, t, scheduler.Forecast{})
+		return nil
 	}, args...); err != nil {
 		return err
 	}
 	c.cursor = end
 	return nil
+}
+
+// 只隔离估价失败的单条记录。读取、解码和事务错误仍由调用方处理。
+func (c *Core) indexTask(ctx context.Context, t scheduler.Task, forecast scheduler.Forecast) bool {
+	missing, err := c.queue.Upsert(t, forecast)
+	if err != nil {
+		c.queue.Quarantine(t)
+		slog.WarnContext(ctx, "scheduler task isolated", "task_id", t.ID, "task_type", t.Spec.TaskType, "error", err)
+		return false
+	}
+	if len(missing) != 0 {
+		slog.WarnContext(ctx, "scheduler estimate missing", "task_id", t.ID, "metrics", missing)
+		return false
+	}
+	return true
 }
 
 func lockState(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerState, error) {
