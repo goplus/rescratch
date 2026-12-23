@@ -76,7 +76,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	settings := d.Settings{
 		Enabled:   *cfg.Discovery.Enabled,
 		Bounds:    d.IDRange{Low: d.ProjectID(cfg.Discovery.StartID), High: d.ProjectID(cfg.Discovery.EndID)},
-		BatchSize: int(cfg.Discovery.BatchSize), ColdStart: d.Probability(cfg.Discovery.ColdStart.Discovery),
+		BatchSize: int(cfg.Discovery.BatchSize), ColdStart: d.Probability(cfg.Discovery.ColdStart.InitialHitRate),
 	}
 	for _, task := range cfg.Discovery.TrackTaskTypes {
 		settings.Track = append(settings.Track, d.TaskType(task))

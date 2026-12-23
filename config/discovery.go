@@ -28,11 +28,11 @@ type Discovery struct {
 }
 
 type DiscoveryColdStart struct {
-	Discovery float64 `yaml:"discovery"` // 首扫时作品可访问的概率
-	Refresh   float64 `yaml:"refresh"`   // 元数据复访时发生变化的概率
-	Rescan    float64 `yaml:"rescan"`    // 不可访问作品复扫时恢复公开的概率
-	Archive   float64 `yaml:"archive"`   // 归档成功率初值
-	Comments  struct {
+	InitialHitRate float64 `yaml:"discovery"` // 首扫时作品可访问的概率
+	Refresh        float64 `yaml:"refresh"`   // 元数据复访时发生变化的概率
+	Rescan         float64 `yaml:"rescan"`    // 不可访问作品复扫时恢复公开的概率
+	Archive        float64 `yaml:"archive"`   // 归档成功率初值
+	Comments       struct {
 		InitialMean     float64 `yaml:"initial_mean"`     // 首次采集每页预计新增的主评论数
 		IncrementalMean float64 `yaml:"incremental_mean"` // 增量采集每页预计新增的主评论数
 		SaveRate        float64 `yaml:"save_rate"`        // 主评论保存成功率
@@ -49,8 +49,9 @@ type DiscoveryColdStart struct {
 func LoadDiscovery(path string) (DiscoveryConfig, error) {
 	var cfg DiscoveryConfig
 	cfg.Database = defaultDatabase("rescratch_discovery", "RESCRATCH_DISCOVERY_DATABASE_PASSWORD")
+	cfg.Database.Name = "rescratch_discovery_test"
 	c := &cfg.Discovery.ColdStart
-	c.Discovery = .2
+	c.InitialHitRate = .2
 	c.Refresh = .2
 	c.Rescan = .01
 	c.Archive = .8
@@ -87,8 +88,8 @@ func (c DiscoveryConfig) Validate() error {
 	}).Validate(); err != nil {
 		return errors.New("invalid discovery.start_id or discovery.end_id")
 	}
-	if p.BatchSize < 1 || p.BatchSize > 1_000_000 {
-		return errors.New("discovery.batch_size must be between 1 and 1000000")
+	if p.BatchSize < 1 || p.BatchSize > d.MaxBatchSize {
+		return fmt.Errorf("discovery.batch_size must be between 1 and %d", d.MaxBatchSize)
 	}
 	seen := map[string]bool{}
 	for _, task := range p.TrackTaskTypes {
@@ -104,7 +105,7 @@ func (c DiscoveryConfig) Validate() error {
 	}{
 		{
 			"discovery",
-			cold.Discovery,
+			cold.InitialHitRate,
 			1,
 		}, {
 			"refresh",

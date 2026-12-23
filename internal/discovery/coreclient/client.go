@@ -38,6 +38,10 @@ func (c Client) SubmitTask(ctx context.Context, s d.TaskSpec) (d.Feedback, error
 			retry := full.RetryAt
 			return d.Feedback{Kind: d.QueueFull, WorkKey: s.WorkKey, Group: s.Group, RetryAt: &retry}, nil
 		}
+		var rejected *schedulerapi.PermanentRejectError
+		if errors.As(err, &rejected) {
+			return d.Feedback{Kind: d.Rejected, WorkKey: s.WorkKey, Group: s.Group, Reason: d.RejectionReason(rejected.Code)}, nil
+		}
 		return d.Feedback{}, err
 	}
 	return d.Feedback{Kind: d.Accepted, WorkKey: s.WorkKey, Group: s.Group, TaskID: d.TaskID(ref.TaskID)}, nil
@@ -66,7 +70,7 @@ func (c Client) WatchEvents(ctx context.Context, cursor d.EventCursor) (d.EventP
 	out := d.EventPage{NextCursor: cursorIn(page.NextCursor)}
 	for _, e := range page.Events {
 		status := d.TerminalStatus(e.TaskStatus)
-		if !status.Valid() {
+		if e.TaskStatus == schedulerapi.TaskQueued || e.TaskStatus == schedulerapi.TaskLeased || e.TaskStatus == schedulerapi.TaskRunning {
 			continue
 		}
 		out.Events = append(out.Events, d.InboxEvent{ID: d.EventID(e.EventID), TaskID: d.TaskID(e.TaskID), TaskStatus: status, ResultRef: stringPtrResult(e.ResultRef), Facts: d.EventFacts{Version: 1, OccurredAt: e.OccurredAt.UTC(), ActualUsage: usageIn(e.ActualUsage), ActualDurationMS: durationIn(e.ActualDurationMS), ErrorCode: errorCodeIn(e.ErrorCode)}})

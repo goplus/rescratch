@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -101,8 +102,8 @@ func (s TaskSpec) Validate() error {
 			}
 		}
 		for i, id := range p.ProjectIDs {
-			if id <= 0 || (i > 0 && p.ProjectIDs[i-1] >= id) {
-				return fmt.Errorf("project IDs must be positive, sorted and unique")
+			if id <= 0 || id == math.MaxInt64 || (i > 0 && p.ProjectIDs[i-1] >= id) {
+				return fmt.Errorf("project IDs must be positive, below MaxInt64, sorted and unique")
 			}
 		}
 		if s.Group == GroupRefresh && (p.Range != nil || len(p.ProjectIDs) != 1) {

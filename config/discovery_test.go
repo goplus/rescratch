@@ -11,7 +11,7 @@ func TestDiscoveryConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !*cfg.Discovery.Enabled || cfg.Discovery.ColdStart.Discovery != .2 || cfg.Discovery.ColdStart.Comments.SaveRate != .9 {
+	if !*cfg.Discovery.Enabled || cfg.Discovery.ColdStart.InitialHitRate != .2 || cfg.Discovery.ColdStart.Comments.SaveRate != .9 {
 		t.Fatalf("defaults: %+v", cfg.Discovery)
 	}
 	for _, tc := range []struct{ old, new string }{
@@ -63,7 +63,16 @@ func TestDiscoveryConfiguration(t *testing.T) {
 	}
 	zero := strings.Replace(good, "batch_size: 1000", "batch_size: 1000, cold_start: {discovery: 0}", 1)
 	cfg, err = LoadDiscovery(writeConfig(t, t.TempDir(), "zero.yaml", zero))
-	if err != nil || cfg.Discovery.ColdStart.Discovery != 0 {
+	if err != nil || cfg.Discovery.ColdStart.InitialHitRate != 0 {
 		t.Fatalf("explicit zero: %v", err)
+	}
+}
+
+func TestDiscoveryDatabaseIsolation(t *testing.T) {
+	for _, path := range []string{"rescratch-discovery.example.yaml", writeConfig(t, t.TempDir(), "default.yaml", "discovery: {enabled: true, start_id: 1, end_id: 1, batch_size: 1000000}")} {
+		cfg, err := LoadDiscovery(path)
+		if err != nil || cfg.Database.Name != "rescratch_discovery_test" {
+			t.Fatal(path, cfg.Database.Name, err)
+		}
 	}
 }

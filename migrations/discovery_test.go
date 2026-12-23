@@ -12,9 +12,10 @@ import (
 
 func TestDiscoveryMigration(t *testing.T) {
 	db := testpostgres.New(t, ".")
-	var tables int
-	if err := db.QueryRow(`SELECT count(*) FROM information_schema.tables WHERE table_schema='discovery' AND table_type='BASE TABLE'`).Scan(&tables); err != nil || tables != 6 {
-		t.Fatalf("discovery tables = %d, err = %v; want 6", tables, err)
+	const want = "event_cursors,inbox,pending_ids,scan_ranges,submissions,targets"
+	var tables string
+	if err := db.QueryRow(`SELECT string_agg(table_name,',' ORDER BY table_name) FROM information_schema.tables WHERE table_schema='discovery' AND table_type='BASE TABLE'`).Scan(&tables); err != nil || tables != want {
+		t.Fatalf("discovery tables = %s, err = %v; want %s", tables, err, want)
 	}
 
 	t.Run("closed scan ranges and allocation cursor", func(t *testing.T) {

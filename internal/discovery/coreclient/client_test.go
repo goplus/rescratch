@@ -90,3 +90,25 @@ func TestMissingSite(t *testing.T) {
 		t.Fatal("expected missing site error")
 	}
 }
+
+func TestUnknownStatusReachesEventValidation(t *testing.T) {
+	f := &fakeSite{page: schedulerapi.EventPage{Events: []schedulerapi.Event{{EventID: "bad-status", TaskStatus: "unexpected"}}}}
+	page, err := (Client{Site: f}).WatchEvents(t.Context(), d.EventCursor{})
+	if err != nil || len(page.Events) != 1 || page.Events[0].ID != "bad-status" {
+		t.Fatal(page, err)
+	}
+}
+
+func TestSubmitRejectOnlyOnExplicitRefusal(t *testing.T) {
+	f := &fakeSite{err: errors.Join(errors.New("submit"), &schedulerapi.PermanentRejectError{Code: "INVALID_TASK"})}
+	c := Client{Site: f}
+	spec := testSpec()
+	got, err := c.SubmitTask(t.Context(), spec)
+	if err != nil || got.Kind != d.Rejected || got.WorkKey != spec.WorkKey || got.Group != spec.Group || got.Reason != "INVALID_TASK" {
+		t.Fatal(got, err)
+	}
+	f.err = context.DeadlineExceeded
+	if got, err = c.SubmitTask(t.Context(), spec); !errors.Is(err, f.err) || got.Kind == d.Rejected {
+		t.Fatal(got, err)
+	}
+}

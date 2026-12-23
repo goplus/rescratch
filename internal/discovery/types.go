@@ -1,4 +1,4 @@
-// Package discovery 定义 Scratch 发现侧领域模型；数据库约束由 migrations/027_discovery.sql 维护。
+// Package discovery 定义 Scratch 发现侧领域模型；数据库约束由 migrations/033_discovery.sql 维护。
 // JSON 编解码和外部协议校验留在适配边界，本包不依赖 Core、Archive 或数据库驱动。
 package discovery
 
@@ -194,6 +194,9 @@ func (v VersionID) Valid() bool {
 	}
 	return true
 }
+
+// MaxBatchSize 限制一次首扫或补查可处理的作品数。
+const MaxBatchSize = 1_000_000
 
 // IDRange 是正整数闭区间；上界为 MaxInt64 时不能表示为有界 int8range。
 type IDRange struct {

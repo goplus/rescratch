@@ -3,7 +3,7 @@
 database:
   host: localhost # PostgreSQL 主机
   port: 5432 # PostgreSQL 端口
-  name: rescratch # 测试数据库名
+  name: rescratch_discovery_test # 测试数据库名
   user: rescratch_discovery # 已执行 discovery-grants.sql 授权的运行账号
   password_env: RESCRATCH_DISCOVERY_DATABASE_PASSWORD # 保存密码的环境变量名，不填写密码本身
   ssl_mode: disable # 仅用于本机；远程连接建议 verify-full 并配置 ssl_root_cert

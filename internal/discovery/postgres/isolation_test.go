@@ -103,7 +103,7 @@ func TestUsageSummaryOutsideRecentBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	input, err := store.EstimateInput(t.Context(), *candidate, clock.Add(time.Minute))
-	if err != nil || len(input.Samples) != 7 || input.Accessible != 5 {
-		t.Fatal(len(input.Samples), input.Accessible, err)
+	if err != nil || input.History.Tasks != 7 || input.Accessible != 5 {
+		t.Fatal(input.History, input.Accessible, err)
 	}
 }

@@ -20,12 +20,15 @@ type Store struct {
 
 var _ d.Repository = Store{}
 
+// 同一事务锁串行化范围登记、任务领取及回执应用，防止进度与待办集合分叉。
+const discoveryLockID int64 = 139001
+
 func locked(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(139001)`); err != nil {
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, discoveryLockID); err != nil {
 		tx.Rollback()
 		return nil, err
 	}
@@ -61,13 +64,17 @@ func (s Store) RegisterRange(ctx context.Context, b d.IDRange) error {
 }
 
 func (s Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*d.Candidate, error) {
-	if limit < 1 || limit > 1_000_000 {
+	if limit < 1 || limit > d.MaxBatchSize {
 		return nil, fmt.Errorf("invalid discovery batch limit")
 	}
 	c := d.Candidate{EligibleAt: now}
 	var idsRaw []byte
 	err := s.DB.QueryRowContext(ctx, `SELECT p.set_id,p.origin_key,p.last_failure_key,p.reason,p.retry_round,p.next_check_at,
- (SELECT jsonb_agg(id ORDER BY id) FROM (SELECT generate_series(lower(r),upper(r)-1) id FROM unnest(p.members) r ORDER BY id LIMIT $2) x)
+ (SELECT jsonb_agg(id ORDER BY id) FROM (
+    -- multirange 按升序展开区间，先截取前缀，避免对全部作品排序。
+    SELECT generate_series(lower(r),upper(r)-1) id FROM unnest(p.members) r
+    LIMIT CASE WHEN p.reason='save_failed' THEN 1 ELSE $2::bigint END
+ ) x)
  FROM discovery.pending_ids p JOIN discovery.submissions origin ON origin.work_key=p.origin_key
  WHERE p.claimed_by IS NULL AND p.next_check_at <= $1 AND p.reason IN ('unknown','save_failed','rejected')
  AND origin.spec->>'group'='scratch-discovery'
@@ -77,7 +84,6 @@ func (s Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*
 			return nil, err
 		}
 		if c.Reason == d.PendingSaveFailed {
-			c.IDs = c.IDs[:1]
 			// 只取当前作品的可复用引用。无引用或旧回执缺少恢复明细时，按原作品重新获取。
 			err = s.DB.QueryRowContext(ctx, `SELECT item->>'RecoveryRef'
  FROM discovery.inbox i JOIN discovery.submissions s USING(task_id)
@@ -191,7 +197,7 @@ func (s Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estima
 	}
 	payload, ok := spec.Payload.(d.MetadataPayload)
 	inputs, inputOK := estimate.Inputs.(d.ScanEstimateInputs)
-	if !ok || !inputOK || c.Objects() <= 0 || c.Objects() > 1_000_000 || spec.WorkKey != c.Key() || spec.Group != d.GroupDiscovery || spec.Submitter != "scratch" ||
+	if !ok || !inputOK || c.Objects() <= 0 || c.Objects() > d.MaxBatchSize || spec.WorkKey != c.Key() || spec.Group != d.GroupDiscovery || spec.Submitter != "scratch" ||
 		!reflect.DeepEqual(payload, d.MetadataPayload{
 			Range:       c.Bounds,
 			ProjectIDs:  c.IDs,
@@ -349,7 +355,13 @@ func (s Store) Cursor(ctx context.Context, id d.SubscriptionID) (d.EventCursor, 
 	return out, err
 }
 func validateEvent(e d.InboxEvent) error {
-	if e.ID == "" || e.TaskID == "" || !e.TaskStatus.Valid() || e.Facts.Version != 1 || e.Facts.OccurredAt.IsZero() || e.ResultRef != nil && *e.ResultRef == "" || e.TaskStatus == d.TaskSucceeded && e.ResultRef == nil {
+	if e.Facts.Version != 1 {
+		return fmt.Errorf("unsupported facts version %d", e.Facts.Version)
+	}
+	if !e.TaskStatus.Valid() {
+		return fmt.Errorf("invalid terminal status %q", e.TaskStatus)
+	}
+	if e.ID == "" || e.TaskID == "" || e.Facts.OccurredAt.IsZero() || e.ResultRef != nil && *e.ResultRef == "" || e.TaskStatus == d.TaskSucceeded && e.ResultRef == nil {
 		return fmt.Errorf("invalid terminal event")
 	}
 	if e.Facts.ActualUsage != nil {
@@ -385,18 +397,6 @@ func readEvent(row rowScanner) (d.InboxEvent, []d.MetadataResult, error) {
 	return e, f.Items, err
 }
 func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage, now time.Time) error {
-	var terminal []d.InboxEvent
-	for _, event := range page.Events {
-		switch string(event.TaskStatus) {
-		case "queued", "leased", "running":
-			continue
-		}
-		if err := validateEvent(event); err != nil {
-			return err
-		}
-		terminal = append(terminal, event)
-	}
-	page.Events = terminal
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -411,8 +411,16 @@ func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage,
 	if err != nil {
 		return err
 	}
-	var conflict error
+	var conflict, invalid error
 	for _, e := range page.Events {
+		switch string(e.TaskStatus) {
+		case "queued", "leased", "running":
+			continue
+		}
+		if cause := validateEvent(e); cause != nil {
+			invalid = errors.Join(invalid, fmt.Errorf("%w %q (task %q): %v", d.ErrInvalidEvent, e.ID, e.TaskID, cause))
+			continue
+		}
 		raw, err := json.Marshal(factsOut(e.Facts))
 		if err != nil {
 			return err
@@ -421,7 +429,11 @@ func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage,
 		if err != nil {
 			return err
 		}
-		if n, _ := result.RowsAffected(); n == 0 {
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("event %s rows affected: %w", e.ID, err)
+		}
+		if n == 0 {
 			existing, _, err := readEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE event_id=$1`, e.ID))
 			if err != nil {
 				return err
@@ -444,7 +456,7 @@ func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage,
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return conflict
+	return errors.Join(conflict, invalid)
 }
 func (s Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
 	var receivedAt *time.Time

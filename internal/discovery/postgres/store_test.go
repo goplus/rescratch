@@ -400,3 +400,24 @@ func TestRejectedRangeAndConcurrentClaims(t *testing.T) {
 		t.Fatal(reason, due, err)
 	}
 }
+
+func TestPermanentFailuresKeepEvidenceWithoutRetry(t *testing.T) {
+	store, core, e := setup(t, 3)
+	steps(t, e, clock)
+	later := clock.Add(time.Hour)
+	complete(core, "index:v1:1-3:1", []d.MetadataResult{
+		{ProjectID: 1, Outcome: d.OutcomeUnknown, ErrorCode: ptr(d.ErrorCode("INVALID_ARGUMENT")), RetryAt: &later},
+		{ProjectID: 2, Outcome: d.OutcomeSaveFailed, ObservedAt: ptr(clock), ObservationRef: ptr(d.ObservationRef("obs")), ErrorCode: ptr(d.ErrorCode("PERMISSION_DENIED")), RetryAt: &later},
+		{ProjectID: 3, Outcome: d.OutcomeUnknown, ErrorCode: ptr(d.ErrorCode("TIMEOUT")), RetryAt: &later},
+	})
+	e.Settings.Enabled = false
+	steps(t, e, clock.Add(2*time.Second))
+	var n int
+	err := store.DB.QueryRow(`SELECT count(*) FROM discovery.pending_ids p JOIN discovery.submissions s ON s.work_key=p.last_failure_key JOIN discovery.inbox i USING(task_id)
+ WHERE (p.members @> 1::bigint AND p.next_check_at IS NULL AND i.facts#>>'{items,0,ErrorCode}'='INVALID_ARGUMENT')
+ OR (p.members @> 2::bigint AND p.next_check_at IS NULL AND i.facts#>>'{items,1,ErrorCode}'='PERMISSION_DENIED')
+ OR (p.members @> 3::bigint AND p.next_check_at=$1)`, later).Scan(&n)
+	if err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+}

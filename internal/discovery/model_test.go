@@ -491,3 +491,15 @@ func validSpec() discovery.TaskSpec {
 }
 
 func ptr[T any](value T) *T { return &value }
+
+func TestExplicitProjectIDUpperBound(t *testing.T) {
+	s := validSpec()
+	s.Payload = discovery.MetadataPayload{ProjectIDs: []discovery.ProjectID{math.MaxInt64 - 1}}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s.Payload = discovery.MetadataPayload{ProjectIDs: []discovery.ProjectID{math.MaxInt64}}
+	if s.Validate() == nil {
+		t.Fatal("accepted overflowing upper bound")
+	}
+}

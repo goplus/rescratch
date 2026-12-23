@@ -10,6 +10,8 @@ import (
 
 var (
 	ErrConflict = errors.New("discovery state conflict")
+	// ErrInvalidEvent 表示非法事件已跳过，未结算任务由 Reconcile 补收，同页正常事件已持久化。
+	ErrInvalidEvent = errors.New("invalid discovery event")
 	// ErrEventConflict 表示冲突及同页终态已落库，订阅游标未推进。
 	ErrEventConflict  = fmt.Errorf("conflicting duplicate event: %w", ErrConflict)
 	ErrStaleCandidate = errors.New("discovery candidate changed")
@@ -193,11 +195,11 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 	}
 	if watchErr == nil {
 		watchErr = e.Store.Receive(ctx, cursor, page, now)
-		if watchErr != nil && !errors.Is(watchErr, ErrEventConflict) {
+		if watchErr != nil && !errors.Is(watchErr, ErrEventConflict) && !errors.Is(watchErr, ErrInvalidEvent) {
 			return false, watchErr
 		}
-		if expired && watchErr == nil {
-			watchErr = e.Reconcile(ctx, now)
+		if expired && !errors.Is(watchErr, ErrEventConflict) {
+			watchErr = errors.Join(watchErr, e.Reconcile(ctx, now))
 		}
 	}
 	progress, applyErr := e.applyPending(ctx, now)
@@ -376,7 +378,7 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 	}
 	ids := payload.ProjectIDs
 	if payload.Range != nil {
-		if payload.Range.High-payload.Range.Low >= 1_000_000 {
+		if payload.Range.High-payload.Range.Low >= MaxBatchSize {
 			return false, fmt.Errorf("result range exceeds batch limit")
 		}
 		ids = make([]ProjectID, 0, payload.Range.High-payload.Range.Low+1)

@@ -1,10 +1,12 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -12,6 +14,8 @@ import (
 
 	d "github.com/goplus/rescratch/internal/discovery"
 )
+
+func compareProjectID(a, b d.MetadataResult) int { return cmp.Compare(a.ProjectID, b.ProjectID) }
 
 func sameInstant(a, b *time.Time) bool {
 	if a == nil || b == nil {
@@ -40,6 +44,18 @@ func payloadIDs(p d.MetadataPayload) []d.ProjectID {
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+func isPermanentError(code *d.ErrorCode) bool {
+	if code == nil {
+		return false
+	}
+	switch string(*code) {
+	case "INVALID_ARGUMENT", "PERMISSION_DENIED", "UNAUTHENTICATED":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.MetadataResult, track []d.TaskType, now time.Time) error {
@@ -77,15 +93,7 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 		if err != nil {
 			return err
 		}
-		slices.SortFunc(items, func(a, b d.MetadataResult) int {
-			if a.ProjectID < b.ProjectID {
-				return -1
-			}
-			if a.ProjectID > b.ProjectID {
-				return 1
-			}
-			return 0
-		})
+		slices.SortFunc(items, compareProjectID)
 		if !sameEvent(prior, event) || !slices.EqualFunc(priorItems, items, sameResult) {
 			return d.ErrConflict
 		}
@@ -96,21 +104,13 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 		return tx.Commit()
 	}
 	p := sub.Spec.Payload.(d.MetadataPayload)
-	if p.Range != nil && p.Range.High-p.Range.Low >= 1_000_000 {
+	if p.Range != nil && p.Range.High-p.Range.Low >= d.MaxBatchSize {
 		return fmt.Errorf("batch exceeds result limit")
 	}
 	if err = d.ValidateResults(payloadIDs(p), items); err != nil {
 		return err
 	}
-	slices.SortFunc(items, func(a, b d.MetadataResult) int {
-		if a.ProjectID < b.ProjectID {
-			return -1
-		}
-		if a.ProjectID > b.ProjectID {
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(items, compareProjectID)
 	var evidence []d.MetadataResult
 	if p.RecoveryRef != nil {
 		var failureKey d.WorkKey
@@ -188,7 +188,8 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 		at := event.Facts.OccurredAt.Add(wait)
 		next = &at
 	}
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
 		switch item.Outcome {
 		case d.OutcomeSaved, d.OutcomeUnchanged:
 			counts.Accessible++
@@ -220,12 +221,7 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 				item.RecoveryRef = prior.RecoveryRef
 				break
 			}
-			for i := range items {
-				if items[i].ProjectID == item.ProjectID {
-					items[i] = item
-					break
-				}
-			}
+
 		}
 		var reason d.PendingReason
 		switch item.Outcome {
@@ -249,7 +245,7 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 			key.observed = *item.ObservedAt
 			key.retry = 0
 			key.next = item.ObservedAt.Add(7 * 24 * time.Hour)
-		} else if next != nil {
+		} else if next != nil && !isPermanentError(item.ErrorCode) {
 			key.next = *next
 			if item.RetryAt != nil && item.RetryAt.After(key.next) {
 				key.next = *item.RetryAt
@@ -412,32 +408,94 @@ func (s Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time)
 		out.Accessible += accessible
 		out.Inaccessible += inaccessible
 	}
-	rows, err = s.DB.QueryContext(ctx, `SELECT s.task_id,s.estimate#>>'{inputs,Objects}',
- s.estimate#>>'{inputs,Usage,ExecutionMode}',s.estimate#>>'{inputs,Concurrency}',
- s.actual_usage,s.actual_duration_ms,s.applied_at,i.result_at,i.task_status='succeeded' AND i.all_resolved
+	out.History, err = s.usageHistory(ctx, out)
+	return out, err
+}
+
+// 中位数只取中间一至两条原始分数。上传量按相同对象数求和，
+// 在 Go 中合并分数，避免数据库除法舍入导致向上取整多算一个单位。
+func (s Store) usageHistory(ctx context.Context, in d.ScanInput) (*d.UsageHistory, error) {
+	rows, err := s.DB.QueryContext(ctx, `WITH samples AS (
+ SELECT DISTINCT ON (s.task_id) s.task_id,
+ (s.estimate#>>'{inputs,Objects}')::bigint AS objects,
+ (s.estimate#>>'{inputs,Concurrency}')::bigint AS concurrency,
+ (s.actual_usage->>'download_bytes')::bigint AS download,
+ (s.actual_usage->>'upload_bytes')::bigint AS upload,
+ (s.actual_usage->>'worker_ms')::bigint AS worker,
+ CASE WHEN i.task_status='succeeded' AND i.all_resolved THEN s.actual_duration_ms END AS duration
  FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
  WHERE s.spec->>'group'='scratch-discovery' AND s.spec->>'task_type'='scratch.project.metadata.v1'
+ AND s.estimate#>>'{inputs,Usage,ExecutionMode}'=$3 AND (s.estimate#>>'{inputs,Objects}')::bigint>0
  AND s.applied_at<=$1 AND i.processed_at<=$1 AND i.result_at >= $2 AND i.result_at < $1
- AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.conflicting))`, asOf, asOf.Add(-30*24*time.Hour))
+ AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.conflicting))
+ ORDER BY s.task_id,i.processed_at,i.event_id
+), ranked AS (
+ SELECT v.*, count(*) OVER part AS n,
+ row_number() OVER (part ORDER BY amount::numeric(60,36)/base) AS pos
+ FROM samples CROSS JOIN LATERAL (VALUES
+ ('download',download,objects,0),('worker',worker,objects,0),
+ ('duration',CASE WHEN duration>0 AND concurrency>0 AND
+ width_bucket(objects,ARRAY[11,101,1001]::bigint[])=width_bucket($4::bigint,ARRAY[11,101,1001]::bigint[])
+ THEN duration END,1,concurrency)
+ ) AS v(kind,amount,base,workers)
+ WHERE amount IS NOT NULL
+ WINDOW part AS (PARTITION BY kind,workers)
+)
+SELECT kind,workers,n,amount::text,base FROM ranked WHERE pos BETWEEN (n+1)/2 AND (n+2)/2
+UNION ALL SELECT 'upload',0,count(*),sum(upload)::text,objects FROM samples WHERE upload IS NOT NULL GROUP BY objects
+UNION ALL SELECT 'tasks',0,count(*),'0',1 FROM samples`, in.AsOf, in.AsOf.Add(-30*24*time.Hour), in.Mode, in.Objects)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	defer rows.Close()
+	h := &d.UsageHistory{Durations: make(map[d.Count]d.UsageStatistic)}
+	total := new(big.Rat)
 	for rows.Next() {
-		var sample d.UsageSample
-		var usageRaw []byte
-		if err := rows.Scan(&sample.TaskID, &sample.Objects, &sample.Mode, &sample.Concurrency,
-			&usageRaw, &sample.DurationMS, &sample.AppliedAt, &sample.OccurredAt, &sample.Succeeded); err != nil {
-			return out, err
+		var kind, raw string
+		var workers, n d.Count
+		var base int64
+		if err := rows.Scan(&kind, &workers, &n, &raw, &base); err != nil {
+			return nil, err
 		}
-		if len(usageRaw) > 0 {
-			var u usageJSON
-			if err = json.Unmarshal(usageRaw, &u); err != nil {
-				return out, err
-			}
-			sample.Usage = u.domain()
+		if kind == "tasks" {
+			h.Tasks = n
+			continue
 		}
-		out.Samples = append(out.Samples, sample)
+		value, ok := new(big.Rat).SetString(raw)
+		if !ok || base <= 0 || value.Sign() < 0 {
+			return nil, fmt.Errorf("invalid %s sample", kind)
+		}
+		value.Quo(value, big.NewRat(base, 1))
+		if kind == "upload" {
+			total.Add(total, value)
+			h.Upload.Count += n
+			continue
+		}
+		var stat d.UsageStatistic
+		switch kind {
+		case "download":
+			stat = h.Download
+		case "worker":
+			stat = h.Worker
+		case "duration":
+			stat = h.Durations[workers]
+		}
+		if stat.Rate != nil {
+			value.Add(value, stat.Rate)
+			value.Quo(value, big.NewRat(2, 1))
+		}
+		stat = d.UsageStatistic{Count: n, Rate: value}
+		switch kind {
+		case "download":
+			h.Download = stat
+		case "worker":
+			h.Worker = stat
+		case "duration":
+			h.Durations[workers] = stat
+		}
 	}
-	return out, rows.Err()
+	if h.Upload.Count > 0 {
+		h.Upload.Rate = total.Quo(total, big.NewRat(int64(h.Upload.Count), 1))
+	}
+	return h, rows.Err()
 }

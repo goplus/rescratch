@@ -19,7 +19,20 @@ type ScanInput struct {
 	Mode         ExecutionMode // 本单重新获取数据或仅补存
 	Concurrency  Count         // 预计执行并发数，未知时为 0
 	AsOf         time.Time     // 估值时点，决定样本可见范围
+	History      *UsageHistory // 数据库已筛选、去重的统计量，与原始 Samples 二选一
 	Samples      []UsageSample // 统计窗口内的历史任务用量及耗时
+}
+
+// UsageHistory 保存同一执行模式下的单位用量和同一规模档的耗时统计。
+type UsageHistory struct {
+	Tasks                    Count
+	Download, Upload, Worker UsageStatistic
+	Durations                map[Count]UsageStatistic // 按并发数分组
+}
+
+type UsageStatistic struct {
+	Count Count
+	Rate  *big.Rat // 每个对象的平均上传量、下载量中位数、工作时间中位数或整单耗时中位数
 }
 
 type UsageSample struct {
@@ -49,7 +62,7 @@ func (e *MissingUsageError) Error() string { return "missing default usage: " + 
 
 func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 	var out ScanEstimate
-	if in.Objects <= 0 || in.Objects > 1_000_000 || in.AsOf.IsZero() || in.Accessible < 0 || in.Inaccessible < 0 || math.IsNaN(float64(in.ColdStart)) || in.ColdStart < 0 || in.ColdStart > 1 || (in.Mode != ExecutionFetch && in.Mode != ExecutionSave) {
+	if in.Objects <= 0 || in.Objects > MaxBatchSize || in.AsOf.IsZero() || in.Accessible < 0 || in.Inaccessible < 0 || math.IsNaN(float64(in.ColdStart)) || in.ColdStart < 0 || in.ColdStart > 1 || (in.Mode != ExecutionFetch && in.Mode != ExecutionSave) {
 		return out, fmt.Errorf("invalid scan estimate input")
 	}
 	if err := defaults.Usage.Validate(); err != nil {
@@ -84,6 +97,9 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 	usage.RequestsPerID = &perID
 	basis := BasisPlanCount
 	usage.HTTPRequests = &UsageBasis{Basis: &basis}
+	if in.History != nil && len(in.Samples) > 0 {
+		return out, fmt.Errorf("ambiguous usage history")
+	}
 	seen := make(map[TaskID]bool)
 	var samples []UsageSample
 	for _, s := range in.Samples {
@@ -98,24 +114,25 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 	}
 	usedDefault := false
 	for _, dimension := range []struct {
-		name  string
-		value func(Usage) *int64
-		mean  bool
+		name    string
+		value   func(Usage) *int64
+		mean    bool
+		history func(*UsageHistory) UsageStatistic
 	}{
 		{
 			"download_bytes",
 			func(u Usage) *int64 { return (*int64)(u.DownloadBytes) },
-			false,
+			false, func(h *UsageHistory) UsageStatistic { return h.Download },
 		},
 		{
 			"upload_bytes",
 			func(u Usage) *int64 { return (*int64)(u.UploadBytes) },
-			true,
+			true, func(h *UsageHistory) UsageStatistic { return h.Upload },
 		},
 		{
 			"worker_ms",
 			func(u Usage) *int64 { return (*int64)(u.WorkerMS) },
-			false,
+			false, func(h *UsageHistory) UsageStatistic { return h.Worker },
 		},
 	} {
 		if dimension.name == "download_bytes" && in.Mode == ExecutionSave {
@@ -132,8 +149,17 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		}
 		src := SourceHistory
 		var rate *big.Rat
-		if len(values) >= 20 {
+		count := Count(len(values))
+		if in.History != nil {
+			stat := dimension.history(in.History)
+			count, rate = stat.Count, stat.Rate
+		} else if count >= usage.MinimumSamples {
 			rate = statistic(values, dimension.mean)
+		}
+		if count >= usage.MinimumSamples {
+			if rate == nil || rate.Sign() < 0 {
+				return out, fmt.Errorf("invalid %s history", dimension.name)
+			}
 		} else {
 			src = SourceDefault
 			n := dimension.value(defaults.Usage)
@@ -149,7 +175,7 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 		}
 		b := &UsageBasis{
 			Source:      &src,
-			SampleCount: Count(len(values)),
+			SampleCount: count,
 		}
 		switch dimension.name {
 		case "download_bytes":
@@ -169,8 +195,17 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 			durations = append(durations, big.NewRat(int64(*s.DurationMS), 1))
 		}
 	}
-	if len(durations) >= 20 {
-		n, err := ceilCount(statistic(durations, false))
+	duration := UsageStatistic{Count: Count(len(durations))}
+	if in.History != nil {
+		duration = in.History.Durations[in.Concurrency]
+	} else if duration.Count >= usage.MinimumSamples {
+		duration.Rate = statistic(durations, false)
+	}
+	if duration.Count >= usage.MinimumSamples {
+		if duration.Rate == nil || duration.Rate.Sign() <= 0 {
+			return out, fmt.Errorf("invalid duration history")
+		}
+		n, err := ceilCount(duration.Rate)
 		if err != nil {
 			return out, err
 		}
@@ -198,7 +233,7 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 			Usage:           usage,
 			BatchKeys:       slices.Clone(in.BatchKeys),
 			Concurrency:     in.Concurrency,
-			DurationSamples: Count(len(durations)),
+			DurationSamples: duration.Count,
 		},
 	}
 	return out, nil
