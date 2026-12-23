@@ -1,4 +1,4 @@
-// Package postgres 提供 Scheduler Core 的 PostgreSQL 存储，不发起调度或网络请求。
+// Package postgres 提供 Scheduler Core 的数据库事务、调度快照和派发预留。
 package postgres
 
 import (
@@ -63,16 +63,22 @@ func (s Store) RegisterTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef
 	return ref, nil
 }
 
+const selectTask = `
+        SELECT id,submitter,work_key,dedupe_key,task_type,input_digest,payload,group_id,
+               expected_value,estimated_usage,estimated_duration_ms,eligible_at,due_at,expires_at,
+               status,created_at,updated_at
+        FROM scheduler.tasks`
+
 func (s Store) Task(ctx context.Context, id string) (scheduler.Task, error) {
+	return scanTask(s.DB.QueryRowContext(ctx, selectTask+` WHERE id=$1`, id))
+}
+
+func scanTask(row scanner) (scheduler.Task, error) {
 	var t scheduler.Task
 	var taskID uuid.UUID
 	spec := &t.Spec
 	var payload, usage []byte
-	err := s.DB.QueryRowContext(ctx, `
-        SELECT id,submitter,work_key,dedupe_key,task_type,input_digest,payload,group_id,
-               expected_value,estimated_usage,estimated_duration_ms,eligible_at,due_at,expires_at,
-               status,created_at,updated_at
-        FROM scheduler.tasks WHERE id=$1`, id).Scan(&taskID, &spec.Submitter, &spec.WorkKey, &spec.DedupeKey,
+	err := row.Scan(&taskID, &spec.Submitter, &spec.WorkKey, &spec.DedupeKey,
 		&spec.TaskType, &t.InputDigest, &payload, &spec.Group, &spec.ExpectedValue, &usage,
 		&spec.EstimatedDurationMS, &spec.EligibleAt, &spec.DueAt, &spec.ExpiresAt,
 		&t.Status, &t.CreatedAt, &t.UpdatedAt)
