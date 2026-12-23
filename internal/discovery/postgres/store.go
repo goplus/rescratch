@@ -78,25 +78,14 @@ func (s Store) SelectCandidate(ctx context.Context, limit int, now time.Time) (*
 		}
 		if c.Reason == d.PendingSaveFailed {
 			c.IDs = c.IDs[:1]
-			var raw []byte
-			err = s.DB.QueryRowContext(ctx, `SELECT i.facts FROM discovery.inbox i JOIN discovery.submissions s USING(task_id) WHERE s.work_key=$1 AND i.processed_at IS NOT NULL AND i.facts ? 'items' ORDER BY i.received_at,i.event_id LIMIT 1`, c.FailureKey).Scan(&raw)
-			if err != nil {
+			// 只取当前作品的可复用引用。无引用或旧回执缺少恢复明细时，按原作品重新获取。
+			err = s.DB.QueryRowContext(ctx, `SELECT item->>'RecoveryRef'
+ FROM discovery.inbox i JOIN discovery.submissions s USING(task_id)
+ CROSS JOIN LATERAL jsonb_array_elements(i.facts->'recovery_items') item
+ WHERE s.work_key=$1 AND i.processed_at IS NOT NULL AND i.facts ? 'items'
+ AND (item->>'ProjectID')::bigint=$2 ORDER BY i.received_at,i.event_id LIMIT 1`, c.FailureKey, c.IDs[0]).Scan(&c.RecoveryRef)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
-			}
-			var f factsJSON
-			if err = json.Unmarshal(raw, &f); err != nil {
-				return nil, err
-			}
-			found := false
-			for _, item := range f.RecoveryItems {
-				if item.ProjectID == c.IDs[0] {
-					c.RecoveryRef = item.RecoveryRef
-					found = true
-					break
-				}
-			}
-			if !found {
-				return nil, d.ErrConflict
 			}
 		}
 		return &c, nil
@@ -162,21 +151,21 @@ func (s Store) SubmissionForTask(ctx context.Context, id d.TaskID) (*d.Submissio
 	}
 	return &sub, err
 }
-func (s Store) Unfinished(ctx context.Context) ([]d.Submission, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE applied_at IS NULL ORDER BY created_at`)
+func (s Store) UnfinishedTaskIDs(ctx context.Context) ([]d.TaskID, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT task_id FROM discovery.submissions WHERE applied_at IS NULL AND task_id IS NOT NULL ORDER BY created_at,work_key`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []d.Submission
+	var ids []d.TaskID
 	for rows.Next() {
-		v, err := readSubmission(rows)
-		if err != nil {
+		var id d.TaskID
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		out = append(out, v)
+		ids = append(ids, id)
 	}
-	return out, rows.Err()
+	return ids, rows.Err()
 }
 func members(ids []d.ProjectID) string {
 	var out strings.Builder
@@ -413,19 +402,22 @@ func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage,
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE discovery.event_cursors SET next_cursor=$3,revision=revision+1 WHERE subscription_id=$1 AND revision=$2`, old.SubscriptionID, old.Revision, page.NextCursor)
+	// 先锁住旧版本。发生内容冲突时保留整页证据，但不能越过有争议的游标。
+	var revision int64
+	err = tx.QueryRowContext(ctx, `SELECT revision FROM discovery.event_cursors WHERE subscription_id=$1 AND revision=$2 FOR UPDATE`, old.SubscriptionID, old.Revision).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d.ErrConflict
+	}
 	if err != nil {
 		return err
 	}
-	if n, _ := result.RowsAffected(); n != 1 {
-		return d.ErrConflict
-	}
+	var conflict error
 	for _, e := range page.Events {
 		raw, err := json.Marshal(factsOut(e.Facts))
 		if err != nil {
 			return err
 		}
-		result, err = tx.ExecContext(ctx, `INSERT INTO discovery.inbox(event_id,task_id,result_ref,task_status,facts,received_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(event_id) DO NOTHING`, e.ID, e.TaskID, e.ResultRef, e.TaskStatus, string(raw), now)
+		result, err := tx.ExecContext(ctx, `INSERT INTO discovery.inbox(event_id,task_id,result_ref,task_status,facts,received_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(event_id) DO NOTHING`, e.ID, e.TaskID, e.ResultRef, e.TaskStatus, string(raw), now)
 		if err != nil {
 			return err
 		}
@@ -435,17 +427,24 @@ func (s Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage,
 				return err
 			}
 			if !sameEvent(existing, e) {
-				if err = tx.Rollback(); err != nil {
+				if _, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET facts=jsonb_set(facts,'{conflict}','true') WHERE event_id=$1 AND NOT conflicting`, e.ID); err != nil {
 					return err
 				}
-				if _, err = s.DB.ExecContext(ctx, `UPDATE discovery.inbox SET facts=jsonb_set(facts,'{conflict}','true') WHERE event_id=$1`, e.ID); err != nil {
-					return err
+				if conflict == nil {
+					conflict = fmt.Errorf("event %s (stored task %s, received task %s): %w", e.ID, existing.TaskID, e.TaskID, d.ErrEventConflict)
 				}
-				return d.ErrConflict
 			}
 		}
 	}
-	return tx.Commit()
+	if conflict == nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE discovery.event_cursors SET next_cursor=$2,revision=revision+1 WHERE subscription_id=$1`, old.SubscriptionID, page.NextCursor); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return conflict
 }
 func (s Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
 	var receivedAt *time.Time
@@ -453,7 +452,10 @@ func (s Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.
 	if after != nil {
 		receivedAt, eventID = &after.ReceivedAt, after.ID
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL AND EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.task_id=discovery.inbox.task_id) AND ($2::timestamptz IS NULL OR (received_at,event_id)>($2,$3)) ORDER BY received_at,event_id LIMIT $1`, limit, receivedAt, eventID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL
+ AND EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.task_id=discovery.inbox.task_id)
+ AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
+ AND ($2::timestamptz IS NULL OR (received_at,event_id)>($2,$3)) ORDER BY received_at,event_id LIMIT $1`, limit, receivedAt, eventID)
 	if err != nil {
 		return nil, err
 	}

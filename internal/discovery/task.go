@@ -7,10 +7,10 @@ import (
 
 // Usage 的 nil 维度表示缺测；指向 0 表示确认未消耗。执行耗时单独记录。
 type Usage struct {
-	HTTPRequests  *RequestCount // HTTP 请求次数，缺测时为空
-	DownloadBytes *ByteCount    // 下载字节数，缺测时为空
-	UploadBytes   *ByteCount    // 上传字节数，缺测时为空
-	WorkerMS      *Milliseconds // 各 Worker 的累计工作毫秒数，缺测时为空
+	HTTPRequests  *RequestCount `json:"HTTPRequests"`  // HTTP 请求次数，缺测时为空
+	DownloadBytes *ByteCount    `json:"DownloadBytes"` // 下载字节数，缺测时为空
+	UploadBytes   *ByteCount    `json:"UploadBytes"`   // 上传字节数，缺测时为空
+	WorkerMS      *Milliseconds `json:"WorkerMS"`      // 各 Worker 的累计工作毫秒数，缺测时为空
 }
 
 func (u Usage) Validate() error {
@@ -170,19 +170,19 @@ const (
 )
 
 type ScanEstimateInputs struct {
-	OriginKey       WorkKey       // 补查所属的原始批次工作键，首扫时为空
-	RetryRound      RetryRound    // 本单补查轮次，原始批次为 0
-	Objects         Count         // 本单作品 ID 数
-	Accessible      Count         // 样本中去重后的可访问作品数
-	Inaccessible    Count         // 样本中去重后的不可访问作品数
-	HitRate         Probability   // 本单采用的命中率，取值为 0 到 1
-	Source          SampleSource  // 命中率来自历史样本或冷启动配置
-	WindowStart     *time.Time    // 用量统计窗口起点，含该时刻
-	WindowEnd       *time.Time    // 用量统计窗口终点，不含该时刻
-	Usage           UsageEstimate // 各维用量的估算依据和最终值
-	BatchKeys       []WorkKey     // 计算命中率的原始批次工作键，最多五批
-	Concurrency     Count         // 执行并发数，未知时为 0
-	DurationSamples Count         // 同规模档和并发数下可用于估时的样本数
+	OriginKey       WorkKey       `json:"OriginKey"`       // 补查所属的原始批次工作键，首扫时为空
+	RetryRound      RetryRound    `json:"RetryRound"`      // 本单补查轮次，原始批次为 0
+	Objects         Count         `json:"Objects"`         // 本单作品 ID 数
+	Accessible      Count         `json:"Accessible"`      // 样本中去重后的可访问作品数
+	Inaccessible    Count         `json:"Inaccessible"`    // 样本中去重后的不可访问作品数
+	HitRate         Probability   `json:"HitRate"`         // 本单采用的命中率，取值为 0 到 1
+	Source          SampleSource  `json:"Source"`          // 命中率来自历史样本或冷启动配置
+	WindowStart     *time.Time    `json:"WindowStart"`     // 用量统计窗口起点，含该时刻
+	WindowEnd       *time.Time    `json:"WindowEnd"`       // 用量统计窗口终点，不含该时刻
+	Usage           UsageEstimate `json:"Usage"`           // 各维用量的估算依据和最终值
+	BatchKeys       []WorkKey     `json:"BatchKeys"`       // 计算命中率的原始批次工作键，最多五批
+	Concurrency     Count         `json:"Concurrency"`     // 执行并发数，未知时为 0
+	DurationSamples Count         `json:"DurationSamples"` // 同规模档和并发数下可用于估时的样本数
 }
 
 func (ScanEstimateInputs) estimateInputs() {}
@@ -196,21 +196,21 @@ type UsageScenario string
 const ScenarioInitial UsageScenario = "initial"
 
 type UsageEstimate struct {
-	Formula        RuleVersion   // 用量估算规则版本
-	Group          Group         // 用量样本所属的调度组
-	Scenario       UsageScenario // 区分首次采集等业务场景
-	ExecutionMode  ExecutionMode // 重新获取与仅补存分别取样
-	Objects        Count         // 本单用于换算用量的对象数
-	WindowStart    time.Time     // 用量统计窗口起点，含该时刻
-	WindowEnd      time.Time     // 用量统计窗口终点，不含该时刻
-	MinimumSamples Count         // 每个维度独立采用历史值所需的最少样本数
-	Values         Usage         // 四维最终估计值，保留与原单一致的估算依据。
-	RequestsPerID  *RequestCount // 每个作品的计划请求次数，首扫为 1，仅补存为 0
-	HTTPRequests   *UsageBasis   // 请求次数的计算依据
-	DownloadBytes  *UsageBasis   // 下载字节数的估算依据
-	UploadBytes    *UsageBasis   // 上传字节数的估算依据
-	WorkerMS       *UsageBasis   // 累计 Worker 毫秒数的估算依据
-	DefaultConfig  *UsageDefault // 实际采用的默认用量快照，未回退时为空
+	Formula        RuleVersion   `json:"Formula"`        // 用量估算规则版本
+	Group          Group         `json:"Group"`          // 用量样本所属的调度组
+	Scenario       UsageScenario `json:"Scenario"`       // 区分首次采集等业务场景
+	ExecutionMode  ExecutionMode `json:"ExecutionMode"`  // 重新获取与仅补存分别取样
+	Objects        Count         `json:"Objects"`        // 本单用于换算用量的对象数
+	WindowStart    time.Time     `json:"WindowStart"`    // 用量统计窗口起点，含该时刻
+	WindowEnd      time.Time     `json:"WindowEnd"`      // 用量统计窗口终点，不含该时刻
+	MinimumSamples Count         `json:"MinimumSamples"` // 每个维度独立采用历史值所需的最少样本数
+	Values         Usage         `json:"Values"`         // 四维最终估计值，保留与原单一致的估算依据。
+	RequestsPerID  *RequestCount `json:"RequestsPerID"`  // 每个作品的计划请求次数，首扫为 1，仅补存为 0
+	HTTPRequests   *UsageBasis   `json:"HTTPRequests"`   // 请求次数的计算依据
+	DownloadBytes  *UsageBasis   `json:"DownloadBytes"`  // 下载字节数的估算依据
+	UploadBytes    *UsageBasis   `json:"UploadBytes"`    // 上传字节数的估算依据
+	WorkerMS       *UsageBasis   `json:"WorkerMS"`       // 累计 Worker 毫秒数的估算依据
+	DefaultConfig  *UsageDefault `json:"DefaultConfig"`  // 实际采用的默认用量快照，未回退时为空
 }
 
 type UsageBasisKind string
@@ -218,15 +218,15 @@ type UsageBasisKind string
 const BasisPlanCount UsageBasisKind = "plan_count"
 
 type UsageBasis struct {
-	Basis       *UsageBasisKind // 可直接计算用量时采用的规则
-	Source      *SampleSource   // 历史或默认样本来源，直接计算时为空
-	SampleCount Count           // 该维度具有实测值的任务数
+	Basis       *UsageBasisKind `json:"Basis"`       // 可直接计算用量时采用的规则
+	Source      *SampleSource   `json:"Source"`      // 历史或默认样本来源，直接计算时为空
+	SampleCount Count           `json:"SampleCount"` // 该维度具有实测值的任务数
 }
 
 type UsageDefault struct {
-	Version     RuleVersion // 默认用量配置版本
-	TaskType    TaskType    // 默认值适用的任务类型
-	BaseObjects Count       // 基准用量对应的对象数，首扫按一个作品计
-	Multiplier  Count       // 本单换算基准用量的倍数
-	Usage       Usage       // 基准规模下的四维用量
+	Version     RuleVersion `json:"Version"`     // 默认用量配置版本
+	TaskType    TaskType    `json:"TaskType"`    // 默认值适用的任务类型
+	BaseObjects Count       `json:"BaseObjects"` // 基准用量对应的对象数，首扫按一个作品计
+	Multiplier  Count       `json:"Multiplier"`  // 本单换算基准用量的倍数
+	Usage       Usage       `json:"Usage"`       // 基准规模下的四维用量
 }

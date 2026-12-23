@@ -76,9 +76,15 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fmt.Fprintln(out, "fixture mode: no Scratch requests or Archive writes")
 	delay := time.Second
+	var nextReconcile time.Time
 	for {
 		now := time.Now().UTC()
-		reconcileErr := engine.Reconcile(ctx, now)
+		// 启动时立即恢复，持续运行时按时间核对，不随提交吞吐反复遍历在途任务。
+		var reconcileErr error
+		if !now.Before(nextReconcile) {
+			reconcileErr = engine.Reconcile(ctx, now)
+			nextReconcile = time.Now().UTC().Add(time.Second)
+		}
 		progress, stepErr := engine.Step(ctx, now)
 		err = errors.Join(reconcileErr, stepErr)
 		if *once {

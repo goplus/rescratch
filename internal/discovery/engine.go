@@ -9,7 +9,9 @@ import (
 )
 
 var (
-	ErrConflict       = errors.New("discovery state conflict")
+	ErrConflict = errors.New("discovery state conflict")
+	// ErrEventConflict 表示冲突及同页终态已落库，订阅游标未推进。
+	ErrEventConflict  = fmt.Errorf("conflicting duplicate event: %w", ErrConflict)
 	ErrStaleCandidate = errors.New("discovery candidate changed")
 	ErrCursorExpired  = errors.New("event cursor expired")
 )
@@ -93,16 +95,16 @@ func (f Feedback) Validate(s TaskSpec) error {
 }
 
 type MetadataResult struct {
-	ProjectID      ProjectID       // 本条结果对应的作品 ID
-	ObservedAt     *time.Time      // 实际观察时间，未取得观察结果时可为空
-	Outcome        Outcome         // 作品的访问和保存结果
-	ObservationRef *ObservationRef // 本次观察的凭证，保存失败时也须保留
-	ReceiptRef     *ReceiptRef     // 保存回执引用，保存成功时必填
-	RecoveryRef    *RecoveryRef    // 可用于补存的结果引用，缺失时须重新获取
-	ErrorCode      *ErrorCode      // 单个作品的失败原因，保存失败时必填
-	IndexedNew     *bool           // 是否新增索引，未确认保存时为空
-	Changed        *bool           // 与前值相比是否变化，无法比较时为空
-	RetryAt        *time.Time      // 该作品允许重试的最早时间，空表示无额外冷却
+	ProjectID      ProjectID       `json:"ProjectID"`      // 本条结果对应的作品 ID
+	ObservedAt     *time.Time      `json:"ObservedAt"`     // 实际观察时间，未取得观察结果时可为空
+	Outcome        Outcome         `json:"Outcome"`        // 作品的访问和保存结果
+	ObservationRef *ObservationRef `json:"ObservationRef"` // 本次观察的凭证，保存失败时也须保留
+	ReceiptRef     *ReceiptRef     `json:"ReceiptRef"`     // 保存回执引用，保存成功时必填
+	RecoveryRef    *RecoveryRef    `json:"RecoveryRef"`    // 可用于补存的结果引用，缺失时须重新获取
+	ErrorCode      *ErrorCode      `json:"ErrorCode"`      // 单个作品的失败原因，保存失败时必填
+	IndexedNew     *bool           `json:"IndexedNew"`     // 是否新增索引，未确认保存时为空
+	Changed        *bool           `json:"Changed"`        // 与前值相比是否变化，无法比较时为空
+	RetryAt        *time.Time      `json:"RetryAt"`        // 该作品允许重试的最早时间，空表示无额外冷却
 }
 
 type ResultPage struct {
@@ -148,7 +150,7 @@ type Repository interface {
 	Receive(context.Context, EventCursor, EventPage, time.Time) error
 	Events(context.Context, int, *InboxEvent) ([]InboxEvent, error)
 	SubmissionForTask(context.Context, TaskID) (*Submission, error)
-	Unfinished(context.Context) ([]Submission, error)
+	UnfinishedTaskIDs(context.Context) ([]TaskID, error)
 	Apply(context.Context, InboxEvent, []MetadataResult, []TaskType, time.Time) error
 }
 
@@ -182,19 +184,20 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 		return false, err
 	}
 	page, watchErr := e.Core.WatchEvents(ctx, cursor)
-	if errors.Is(watchErr, ErrCursorExpired) {
-		fresh, err := e.Core.WatchEvents(ctx, EventCursor{SubscriptionID: e.Subscription})
-		if err != nil {
-			return false, err
+	expired := errors.Is(watchErr, ErrCursorExpired)
+	if expired {
+		page, watchErr = e.Core.WatchEvents(ctx, EventCursor{SubscriptionID: e.Subscription})
+		if watchErr != nil {
+			return false, watchErr
 		}
-		// 新起点先落库，未结算任务在每轮核对，重启也不会跳过对账。
-		if err = e.Store.Receive(ctx, cursor, fresh, now); err != nil {
-			return false, err
+	}
+	if watchErr == nil {
+		watchErr = e.Store.Receive(ctx, cursor, page, now)
+		if watchErr != nil && !errors.Is(watchErr, ErrEventConflict) {
+			return false, watchErr
 		}
-		watchErr = e.Reconcile(ctx, now)
-	} else if watchErr == nil {
-		if err = e.Store.Receive(ctx, cursor, page, now); err != nil {
-			return false, err
+		if expired && watchErr == nil {
+			watchErr = e.Reconcile(ctx, now)
 		}
 	}
 	progress, applyErr := e.applyPending(ctx, now)
@@ -321,19 +324,17 @@ func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 
 // Reconcile 补收未结算任务的终态。定期调用，事件订阅故障时仍可恢复。
 func (e Engine) Reconcile(ctx context.Context, now time.Time) error {
-	pending, err := e.Store.Unfinished(ctx)
+	pending, err := e.Store.UnfinishedTaskIDs(ctx)
 	if err != nil {
 		return err
 	}
 	var failures error
-	for _, s := range pending {
+	for _, id := range pending {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failures, err)
 		}
-		if s.TaskID != nil {
-			if err := e.reconcileTask(ctx, *s.TaskID, now); err != nil {
-				failures = errors.Join(failures, fmt.Errorf("task %s: %w", *s.TaskID, err))
-			}
+		if err := e.reconcileTask(ctx, id, now); err != nil {
+			failures = errors.Join(failures, fmt.Errorf("task %s: %w", id, err))
 		}
 	}
 	return failures

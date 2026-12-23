@@ -37,6 +37,23 @@ func TestExampleConfigs(t *testing.T) {
 	if !reflect.DeepEqual(sync, DefaultSync()) {
 		t.Fatal("sync example and defaults differ")
 	}
+	discovery, err := LoadDiscovery("rescratch-discovery.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDiscovery, err := LoadDiscovery(writeConfig(t, t.TempDir(), "required.yaml", `discovery:
+  enabled: true
+  start_id: 1
+  end_id: 2001
+  batch_size: 1000
+  track_task_types: [scratch.project.metadata.v1]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(discovery, wantDiscovery) {
+		t.Fatal("discovery example and defaults differ")
+	}
 }
 
 func TestServiceOverridesAndRelativePaths(t *testing.T) {

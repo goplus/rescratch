@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -11,6 +12,24 @@ import (
 
 	d "github.com/goplus/rescratch/internal/discovery"
 )
+
+func sameInstant(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+func sameResult(a, b d.MetadataResult) bool {
+	if !sameInstant(a.ObservedAt, b.ObservedAt) || !sameInstant(a.RetryAt, b.RetryAt) {
+		return false
+	}
+	a.ObservedAt = nil
+	b.ObservedAt = nil
+	a.RetryAt = nil
+	b.RetryAt = nil
+	return reflect.DeepEqual(a, b)
+}
 
 func payloadIDs(p d.MetadataPayload) []d.ProjectID {
 	if p.Range == nil {
@@ -36,16 +55,16 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 	if err != nil {
 		return err
 	}
+	stored, _, err := readEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE event_id=$1 FOR UPDATE`, event.ID))
+	if err != nil {
+		return err
+	}
 	var conflict bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.inbox WHERE task_id=$1 AND conflicting)`, event.TaskID).Scan(&conflict); err != nil {
 		return err
 	}
 	if conflict {
 		return d.ErrConflict
-	}
-	stored, _, err := readEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE event_id=$1 FOR UPDATE`, event.ID))
-	if err != nil {
-		return err
 	}
 	if !sameEvent(stored, event) {
 		return d.ErrConflict
@@ -67,7 +86,7 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 			}
 			return 0
 		})
-		if !sameEvent(prior, event) || !reflect.DeepEqual(priorItems, items) {
+		if !sameEvent(prior, event) || !slices.EqualFunc(priorItems, items, sameResult) {
 			return d.ErrConflict
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET processed_at=$2 WHERE event_id=$1`, event.ID, now)
@@ -149,8 +168,8 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 	counts := d.MetadataFacts{}
 	type pendingKey struct {
 		reason   d.PendingReason // 同一待办集合的失败原因
-		observed time.Time       // 共享的补查轮次
-		retry    d.RetryRound    // 不可访问的观察时间，其他原因使用零值
+		observed time.Time       // 不可访问的观察时间，其他原因使用零值
+		retry    d.RetryRound    // 共享的补查轮次
 		next     time.Time       // 下次可领取时间，零值表示停止自动排期
 	}
 	sets := map[pendingKey][]d.ProjectID{}
@@ -190,47 +209,6 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 			counts.Inaccessible++
 		case d.OutcomeUnknown:
 			counts.Unknown++
-		}
-		if item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged || item.Outcome == d.OutcomeSaveFailed {
-			tracking := slices.Contains(track, d.TaskMetadata)
-			if tracking || p.Range == nil {
-				status := d.TargetUngraded
-				var applied *d.ObservationRef
-				var success *time.Time
-				if item.Outcome == d.OutcomeSaveFailed {
-					status = d.TargetBlocked
-				} else {
-					applied = item.ObservationRef
-					success = item.ObservedAt
-				}
-				_, err = tx.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,observed_ref,applied_ref,last_observed_at,last_success_at,recovery_ref)
- SELECT $1,'scratch.project.metadata.v1','',$2,$3,$4,$5,$6,$7
- WHERE $8 OR EXISTS (SELECT 1 FROM discovery.targets WHERE project_id=$1 AND task_type='scratch.project.metadata.v1' AND item_key='')
- ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status=excluded.status,observed_ref=excluded.observed_ref,
- applied_ref=coalesce(excluded.applied_ref,discovery.targets.applied_ref),last_observed_at=excluded.last_observed_at,
- last_success_at=coalesce(excluded.last_success_at,discovery.targets.last_success_at),recovery_ref=excluded.recovery_ref
- WHERE discovery.targets.last_observed_at IS NULL OR discovery.targets.last_observed_at<=excluded.last_observed_at`, item.ProjectID, status, item.ObservationRef, applied, item.ObservedAt, success, item.RecoveryRef, tracking)
-				if err != nil {
-					return err
-				}
-			}
-			if item.Outcome != d.OutcomeSaveFailed {
-				for _, task := range track {
-					key := d.ItemKey("")
-					switch task {
-					case d.TaskArchive:
-						key = d.ArchiveCheckItem
-					case d.TaskComments:
-						key = d.RootCommentsItem
-					default:
-						continue
-					}
-					_, err = tx.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status) VALUES($1,$2,$3,'active') ON CONFLICT DO NOTHING`, item.ProjectID, task, key)
-					if err != nil {
-						return err
-					}
-				}
-			}
 		}
 		if item.Outcome == d.OutcomeUnknown && p.RecoveryRef != nil {
 			for _, prior := range evidence {
@@ -328,7 +306,54 @@ func (s Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadata
 	if err != nil {
 		return err
 	}
+	if counts.Accessible > 0 {
+		if err := writeTargets(ctx, tx, event.ID, track, p.Range == nil); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// writeTargets 复用本事务刚写入的原始明细。补存即使已取消跟踪也要更新已有目标。
+func writeTargets(ctx context.Context, tx *sql.Tx, eventID d.EventID, track []d.TaskType, retry bool) error {
+	metadata := slices.Contains(track, d.TaskMetadata)
+	if metadata || retry {
+		_, err := tx.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,observed_ref,applied_ref,last_observed_at,last_success_at,recovery_ref)
+ SELECT r."ProjectID",'scratch.project.metadata.v1','',
+ CASE WHEN r."Outcome"='save_failed' THEN 'blocked' ELSE 'ungraded' END,
+ r."ObservationRef", CASE WHEN r."Outcome"<>'save_failed' THEN r."ObservationRef" END,
+ r."ObservedAt", CASE WHEN r."Outcome"<>'save_failed' THEN r."ObservedAt" END, r."RecoveryRef"
+ FROM discovery.inbox i CROSS JOIN LATERAL jsonb_to_recordset(i.facts->'items') AS r(
+ "ProjectID" bigint, "Outcome" text, "ObservationRef" text, "ObservedAt" timestamptz, "RecoveryRef" text)
+ WHERE i.event_id=$1 AND r."Outcome" IN ('saved','unchanged','save_failed')
+ AND ($2 OR EXISTS (SELECT 1 FROM discovery.targets WHERE project_id=r."ProjectID" AND task_type='scratch.project.metadata.v1' AND item_key=''))
+ ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status=excluded.status,observed_ref=excluded.observed_ref,
+ applied_ref=coalesce(excluded.applied_ref,discovery.targets.applied_ref),last_observed_at=excluded.last_observed_at,
+ last_success_at=coalesce(excluded.last_success_at,discovery.targets.last_success_at),recovery_ref=excluded.recovery_ref
+ WHERE discovery.targets.last_observed_at IS NULL OR discovery.targets.last_observed_at<=excluded.last_observed_at`, eventID, metadata)
+		if err != nil {
+			return err
+		}
+	}
+	for _, task := range track {
+		var key d.ItemKey
+		switch task {
+		case d.TaskArchive:
+			key = d.ArchiveCheckItem
+		case d.TaskComments:
+			key = d.RootCommentsItem
+		default:
+			continue
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status)
+ SELECT r."ProjectID",$2,$3,'active' FROM discovery.inbox i
+ CROSS JOIN LATERAL jsonb_to_recordset(i.facts->'items') AS r("ProjectID" bigint,"Outcome" text)
+ WHERE i.event_id=$1 AND r."Outcome" IN ('saved','unchanged') ON CONFLICT DO NOTHING`, eventID, task, key)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time) (d.ScanInput, error) {
@@ -369,45 +394,23 @@ func (s Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time)
 	if err != nil {
 		return out, err
 	}
+	// 只统计每个原批次中每个作品的首个确认结果；补存不能重复贡献发现收益。
 	for _, key := range out.BatchKeys {
-		rows, err := s.DB.QueryContext(ctx, `SELECT i.facts FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
+		var accessible, inaccessible d.Count
+		err = s.DB.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE outcome<>'inaccessible'),
+ count(*) FILTER (WHERE outcome='inaccessible') FROM (
+ SELECT DISTINCT ON (r."ProjectID") r."Outcome" AS outcome
+ FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
+ CROSS JOIN LATERAL jsonb_to_recordset(i.facts->'items') AS r("ProjectID" bigint,"Outcome" text)
  WHERE (s.work_key=$1 OR s.estimate->'inputs'->>'OriginKey'=$1) AND i.processed_at<=$2 AND i.has_confirmed
  AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.conflicting))
- ORDER BY i.processed_at,i.event_id`, key, asOf)
+ AND r."Outcome" IN ('saved','unchanged','save_failed','inaccessible')
+ ORDER BY r."ProjectID",i.processed_at,i.event_id) confirmed`, key, asOf).Scan(&accessible, &inaccessible)
 		if err != nil {
 			return out, err
 		}
-		seen := map[d.ProjectID]bool{}
-		for rows.Next() {
-			var raw []byte
-			if err = rows.Scan(&raw); err != nil {
-				rows.Close()
-				return out, err
-			}
-			var facts factsJSON
-			if err = json.Unmarshal(raw, &facts); err != nil {
-				rows.Close()
-				return out, err
-			}
-			for _, item := range facts.Items {
-				if seen[item.ProjectID] {
-					continue
-				}
-				switch item.Outcome {
-				case d.OutcomeSaved, d.OutcomeUnchanged, d.OutcomeSaveFailed:
-					out.Accessible++
-					seen[item.ProjectID] = true
-				case d.OutcomeInaccessible:
-					out.Inaccessible++
-					seen[item.ProjectID] = true
-				}
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return out, err
-		}
+		out.Accessible += accessible
+		out.Inaccessible += inaccessible
 	}
 	rows, err = s.DB.QueryContext(ctx, `SELECT s.task_id,s.estimate#>>'{inputs,Objects}',
  s.estimate#>>'{inputs,Usage,ExecutionMode}',s.estimate#>>'{inputs,Concurrency}',

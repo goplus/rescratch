@@ -14,7 +14,7 @@ type DiscoveryConfig struct {
 }
 
 type Discovery struct {
-	Enabled        *bool              `yaml:"enabled"`          // 是否允许新增领取，必须显式设置
+	Enabled        *bool              `yaml:"enabled"`          // 是否允许新领取和重提已确认未受理的原单，必须显式设置
 	StartID        int64              `yaml:"start_id"`         // 扫描范围下界，包含该作品 ID
 	EndID          int64              `yaml:"end_id"`           // 扫描范围上界，包含该作品 ID
 	BatchSize      int64              `yaml:"batch_size"`       // 单批作品数上限，取值为 1 到 1,000,000
