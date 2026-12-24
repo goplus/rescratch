@@ -6,6 +6,7 @@
 
 | 模块 | 文档 | 当前范围 |
 | --- | --- | --- |
+| Scheduler Core | [站点 Go 接口](../开发说明.md#core-的六个调度组) | 任务提交、查询、事件订阅及按任务类型读取默认用量 |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
 | Web Server | [作者与评论](web/discussion.md) | 作者列表、用户资料、头像、一级评论分页和互动趋势 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |

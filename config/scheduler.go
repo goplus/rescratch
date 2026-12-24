@@ -25,6 +25,7 @@ type SchedulerConfig struct {
 }
 
 type SchedulingGroup struct {
+	TaskType       string         `yaml:"task_type"`       // 使用数据库站点接入时绑定的任务类型
 	ID             string         `yaml:"id"`              // 稳定组名
 	Name           string         `yaml:"name"`            // 省略时使用 ID
 	Weight         int64          `yaml:"weight"`          // 长期执行位时间份额权重
@@ -141,6 +142,11 @@ func (c SchedulerConfig) Validate() error {
 		if strings.TrimSpace(g.ID) == "" || groups[g.ID] || g.Weight <= 0 || g.MaxConcurrency <= 0 ||
 			(g.QueueCapacity != nil && *g.QueueCapacity <= 0) || g.AgingAfter == nil || *g.AgingAfter < 0 || *g.AgingAfter%time.Millisecond != 0 {
 			return fmt.Errorf("invalid scheduler.scheduling_groups[%d]", i)
+		}
+		if g.TaskType != "" {
+			if _, ok := c.TaskTypes[g.TaskType]; !ok {
+				return fmt.Errorf("unknown task type %q for group %s", g.TaskType, g.ID)
+			}
 		}
 		groups[g.ID] = true
 	}
