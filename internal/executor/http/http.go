@@ -1,4 +1,4 @@
-// Package executorhttp exposes the private Executor dispatch and result APIs.
+// Package executorhttp 处理执行器私有接口的任务派发、状态查询和结果读取。
 package executorhttp
 
 import (
@@ -22,7 +22,7 @@ type Service struct {
 }
 
 func NewHandler(service Service) (http.Handler, error) {
-	if service.Runtime == nil || !validToken(service.Token) {
+	if service.Runtime == nil || service.Runtime.Store == nil || !validToken(service.Token) {
 		return nil, errors.New("invalid Executor HTTP settings")
 	}
 	tokenHash := sha256.Sum256([]byte(service.Token))
@@ -40,11 +40,21 @@ func NewHandler(service Service) (http.Handler, error) {
 				return
 			}
 			run, err := service.Runtime.Execute(r.Context(), dispatch)
-			if err != nil {
-				writeJSON(w, http.StatusUnprocessableEntity, run)
-				return
+			switch {
+			case err == nil:
+				writeJSON(w, http.StatusOK, run)
+			case errors.Is(err, executor.ErrReconcile):
+				writeJSON(w, http.StatusAccepted, run)
+			case errors.Is(err, executor.ErrDispatchConflict):
+				writeError(w, http.StatusConflict, "DISPATCH_CONFLICT")
+			case errors.Is(err, executor.ErrDispatchExpired):
+				writeError(w, http.StatusUnprocessableEntity, "DISPATCH_EXPIRED")
+			case errors.Is(err, executor.ErrInvalidDispatch), errors.Is(err, executor.ErrHandlerMissing):
+				writeError(w, http.StatusUnprocessableEntity, "INVALID_DISPATCH")
+			default:
+				// 写入失败时构造出的结果尚未确认，不能向调用方展示为成功。
+				writeError(w, http.StatusServiceUnavailable, "EXECUTOR_UNAVAILABLE")
 			}
-			writeJSON(w, http.StatusOK, run)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, executorapi.DispatchPath+"/"):
 			id := strings.TrimPrefix(r.URL.Path, executorapi.DispatchPath+"/")
 			run, ok, err := service.Runtime.Store.Get(r.Context(), id)

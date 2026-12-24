@@ -1,4 +1,4 @@
-// Package executor defines the private HTTP contract exposed by an Executor.
+// Package executor 定义执行器私有 HTTP 接口路径。
 package executor
 
 const (

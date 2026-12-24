@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	schedulerapi "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
@@ -20,7 +21,7 @@ func testHandler(t *testing.T) http.Handler {
 	runtime := &executor.Runtime{
 		Store: executor.NewMemoryStore(),
 		Handlers: handler.Registry(handler.Operations{
-			Metadata: func(context.Context, handler.ProjectMetadataPayload) (executor.Result, error) {
+			Metadata: func(context.Context, handler.ProjectMetadataPayload, executor.Progress) (executor.Result, error) {
 				return executor.Result{ResultRef: "result/meta-1", Facts: json.RawMessage(`{"changed":true}`)}, nil
 			},
 		}),
@@ -125,4 +126,48 @@ func mustJSON(v any) string {
 		panic(err)
 	}
 	return string(raw)
+}
+
+func TestRuntimeDispatchResponses(t *testing.T) {
+	rt := &executor.Runtime{
+		Store:    executor.NewMemoryStore(),
+		Handlers: handler.Registry(handler.Operations{}),
+	}
+	h, err := NewHandler(Service{Runtime: rt, Token: testToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := schedulerapi.Dispatch{
+		DispatchID: "dispatch", TaskID: "t", AttemptID: "a", LeaseID: "l",
+		TaskType: string(schedulerapi.ProjectMetadata), Payload: json.RawMessage(`{"project_id":1}`),
+	}
+	post := func(want int) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/internal/v1/executor/dispatch", strings.NewReader(mustJSON(d)))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("响应 %d，期望 %d，内容 %s", rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	if _, _, err := rt.Store.Begin(t.Context(), d, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := post(http.StatusAccepted); !strings.Contains(got, `"state":"accepted"`) {
+		t.Fatal(got)
+	}
+	d.TaskID = "other"
+	post(http.StatusConflict)
+	d.DispatchID = "another"
+	first := post(http.StatusOK)
+	if !strings.Contains(first, `"state":"failed"`) || first != post(http.StatusOK) {
+		t.Fatal(first)
+	}
+	d.DispatchID = "expired"
+	d.Deadline = new(time.Unix(10, 0))
+	post(http.StatusUnprocessableEntity)
+	d.DispatchID = ""
+	post(http.StatusUnprocessableEntity)
 }

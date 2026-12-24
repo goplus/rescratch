@@ -17,7 +17,7 @@ type testHandler struct {
 
 func (h *testHandler) Type() api.TaskType { return h.taskType }
 
-func (h *testHandler) Execute(context.Context, api.Dispatch) (Result, error) {
+func (h *testHandler) Execute(context.Context, api.Dispatch, Progress) (Result, error) {
 	h.calls++
 	return Result{
 		Facts:       json.RawMessage(`{"changed":true}`),
@@ -75,8 +75,15 @@ func TestRuntimeRejectsConflictingDispatchIdentity(t *testing.T) {
 func TestRuntimeRequiresHandlerAndValidDispatch(t *testing.T) {
 	runtime := Runtime{Store: NewMemoryStore(), Handlers: map[api.TaskType]Handler{}}
 	run, err := runtime.Execute(t.Context(), validDispatch())
-	if !errors.Is(err, ErrHandlerMissing) || run.State != RunFailed {
+	if !errors.Is(err, ErrHandlerMissing) || run.State != "" {
 		t.Fatalf("missing handler = %+v, %v", run, err)
+	}
+	if _, found, err := runtime.Store.Get(t.Context(), validDispatch().DispatchID); err != nil || found {
+		t.Fatalf("缺少处理器时不应占用派发编号: %v, %v", found, err)
+	}
+	runtime.Handlers[api.ProjectMetadata] = &testHandler{taskType: api.ProjectMetadata}
+	if run, err = runtime.Execute(t.Context(), validDispatch()); err != nil || run.State != RunSucceeded {
+		t.Fatalf("补齐处理器后重投失败: %+v, %v", run, err)
 	}
 	bad := validDispatch()
 	bad.Payload = json.RawMessage(`{"project_id":`)
