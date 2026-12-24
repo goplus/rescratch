@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	executorapi "github.com/goplus/rescratch/api/executor"
 	schedulerapi "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
@@ -170,4 +171,58 @@ func TestRuntimeDispatchResponses(t *testing.T) {
 	post(http.StatusUnprocessableEntity)
 	d.DispatchID = ""
 	post(http.StatusUnprocessableEntity)
+}
+
+// 阶段引用不能当成最终结果。缺少最终引用时，派发和重投均应返回同一失败记录。
+func TestDispatchWithoutFinalResultRef(t *testing.T) {
+	var h http.Handler
+	request := func(method, path, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s 返回 %d，期望 %d，内容 %s", path, rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	const stagePath = executorapi.ResultPath + "/stage/7"
+	calls := 0
+	rt := &executor.Runtime{
+		Store: executor.NewMemoryStore(),
+		Handlers: handler.Registry(handler.Operations{
+			Metadata: func(_ context.Context, _ handler.ProjectMetadataPayload, p executor.Progress) (executor.Result, error) {
+				calls++
+				if err := p.Save(executor.Result{
+					ResultRef: "stage/7", Checkpoint: json.RawMessage(`{"item":7}`), CheckpointVersion: 1,
+					ActualUsage: schedulerapi.ResourceVector{schedulerapi.HTTPRequests: 1},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				request(http.MethodGet, stagePath, "", http.StatusNotFound)
+				return executor.Result{}, nil
+			},
+		}),
+	}
+	var err error
+	h, err = NewHandler(Service{Runtime: rt, Token: testToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := mustJSON(schedulerapi.Dispatch{
+		DispatchID: "d7", TaskID: "t7", AttemptID: "a7", LeaseID: "l7",
+		TaskType: string(schedulerapi.ProjectMetadata), Payload: json.RawMessage(`{"ProjectIDs":[7]}`),
+	})
+	first := request(http.MethodPost, executorapi.DispatchPath, body, http.StatusOK)
+	var run executor.Run
+	if err := json.Unmarshal([]byte(first), &run); err != nil || run.State != executor.RunFailed ||
+		run.ErrorCode != "INVALID_RESULT" || run.Result.ResultRef != "" || run.CheckpointVersion != 1 ||
+		run.Result.ActualUsage[schedulerapi.HTTPRequests] != 1 {
+		t.Fatalf("缺失最终引用时未保留失败状态和进度: %s, %v", first, err)
+	}
+	if request(http.MethodPost, executorapi.DispatchPath, body, http.StatusOK) != first || calls != 1 {
+		t.Fatal("重复派发未重放原记录")
+	}
+	request(http.MethodGet, stagePath, "", http.StatusNotFound)
 }
