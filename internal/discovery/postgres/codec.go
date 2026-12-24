@@ -32,11 +32,18 @@ func (u usageJSON) domain() d.Usage {
 	}
 }
 
-type metadataJSON struct {
-	StartID     *d.ProjectID   `json:"start_id,omitempty"`     // 首扫起始 ID，含下界
-	EndID       *d.ProjectID   `json:"end_id,omitempty"`       // 首扫结束 ID，含上界
-	ProjectIDs  []d.ProjectID  `json:"project_ids,omitempty"`  // 显式指定的作品 ID，与首扫区间互斥
-	RecoveryRef *d.RecoveryRef `json:"recovery_ref,omitempty"` // 补存引用，重新获取时省略
+type payloadJSON struct {
+	ProjectID   d.ProjectID     `json:"project_id,omitempty"`         // 单目标作品
+	VersionKey  d.VersionKey    `json:"version_key,omitempty"`        // 版本或原始观察
+	Asset       d.AssetMD5Ext   `json:"asset_md5ext,omitempty"`       // 缺件标识
+	Stream      d.CommentStream `json:"stream,omitempty"`             // 评论流
+	Cursor      *d.Cursor       `json:"cursor,omitempty"`             // 本页起点
+	PageSize    d.Count         `json:"page_size,omitempty"`          // 页容量
+	Stop        *d.CommentID    `json:"stop_at_comment_id,omitempty"` // 增量边界
+	StartID     *d.ProjectID    `json:"start_id,omitempty"`           // 首扫起始 ID，含下界
+	EndID       *d.ProjectID    `json:"end_id,omitempty"`             // 首扫结束 ID，含上界
+	ProjectIDs  []d.ProjectID   `json:"project_ids,omitempty"`        // 显式指定的作品 ID，与首扫区间互斥
+	RecoveryRef *d.RecoveryRef  `json:"recovery_ref,omitempty"`       // 补存引用，重新获取时省略
 }
 
 type specJSON struct {
@@ -45,7 +52,7 @@ type specJSON struct {
 	DedupeKey      *d.DedupeKey    `json:"dedupe_key,omitempty"`            // 允许跨任务复用结果时使用的业务键，空表示不共享
 	TaskType       d.TaskType      `json:"task_type"`                       // 包含版本号的操作类型
 	Group          d.Group         `json:"group"`                           // 调度组，须与任务类型匹配
-	Payload        metadataJSON    `json:"payload"`                         // 与任务类型对应的不可变执行参数
+	Payload        payloadJSON     `json:"payload"`                         // 与任务类型对应的不可变执行参数
 	ExpectedValue  d.ExpectedValue `json:"expected_value"`                  // 按组内统一单位折算的预期收益
 	EstimatedUsage usageJSON       `json:"estimated_usage"`                 // 本单预计消耗，提交时四维必须齐全
 	Duration       *d.Milliseconds `json:"estimated_duration_ms,omitempty"` // 预计执行毫秒数，样本不足时为空
@@ -55,17 +62,33 @@ type specJSON struct {
 }
 
 func encodeSpec(s d.TaskSpec) ([]byte, error) {
-	p, ok := s.Payload.(d.MetadataPayload)
-	if !ok {
+	var payload payloadJSON
+	switch p := s.Payload.(type) {
+	case d.MetadataPayload:
+		payload.ProjectIDs = p.ProjectIDs
+		payload.RecoveryRef = p.RecoveryRef
+		if p.Range != nil {
+			payload.StartID = &p.Range.Low
+			payload.EndID = &p.Range.High
+		}
+	case d.ArchivePayload:
+		payload.ProjectID = p.ProjectID
+		payload.VersionKey = p.VersionKey
+		payload.RecoveryRef = p.RecoveryRef
+	case d.CommentsPayload:
+		payload.ProjectID = p.ProjectID
+		payload.Stream = p.Stream
+		payload.Cursor = p.Cursor
+		payload.PageSize = p.PageSize
+		payload.Stop = p.StopAtCommentID
+		payload.RecoveryRef = p.RecoveryRef
+	case d.RepairPayload:
+		payload.ProjectID = p.ProjectID
+		payload.Asset = p.AssetMD5Ext
+		payload.VersionKey = p.VersionKey
+		payload.RecoveryRef = p.RecoveryRef
+	default:
 		return nil, fmt.Errorf("unsupported persisted task type")
-	}
-	payload := metadataJSON{
-		ProjectIDs:  p.ProjectIDs,
-		RecoveryRef: p.RecoveryRef,
-	}
-	if p.Range != nil {
-		payload.StartID = &p.Range.Low
-		payload.EndID = &p.Range.High
 	}
 	return json.Marshal(specJSON{
 		s.Submitter,
@@ -111,21 +134,46 @@ func decodeSpec(raw []byte) (d.TaskSpec, error) {
 		DueAt:               w.DueAt,
 		ExpiresAt:           w.ExpiresAt,
 	}
+	v := w.Payload
+	switch w.TaskType {
+	case d.TaskArchive:
+		s.Payload = d.ArchivePayload{
+			ProjectID:   v.ProjectID,
+			VersionKey:  v.VersionKey,
+			RecoveryRef: v.RecoveryRef,
+		}
+	case d.TaskComments:
+		s.Payload = d.CommentsPayload{
+			ProjectID:       v.ProjectID,
+			Stream:          v.Stream,
+			Cursor:          v.Cursor,
+			PageSize:        v.PageSize,
+			StopAtCommentID: v.Stop,
+			RecoveryRef:     v.RecoveryRef,
+		}
+	case d.TaskRepair:
+		s.Payload = d.RepairPayload{
+			ProjectID:   v.ProjectID,
+			VersionKey:  v.VersionKey,
+			AssetMD5Ext: v.Asset,
+			RecoveryRef: v.RecoveryRef,
+		}
+	}
 	return s, s.Validate()
 }
 
 type estimateJSON struct {
-	Formula d.RuleVersion        `json:"formula"` // 收益计算规则版本
-	Unit    d.ValueUnit          `json:"unit"`    // 调度组内的收益计量单位
-	Scale   d.ValueScale         `json:"scale"`   // 收益转为整数时的放大倍数
-	AsOf    time.Time            `json:"as_of"`   // 估值时点，不使用此后收到的结果
-	Inputs  d.ScanEstimateInputs `json:"inputs"`  // 复算该单收益和用量所需的输入
+	Formula d.RuleVersion   `json:"formula"` // 收益计算规则版本
+	Unit    d.ValueUnit     `json:"unit"`    // 调度组内的收益计量单位
+	Scale   d.ValueScale    `json:"scale"`   // 收益转为整数时的放大倍数
+	AsOf    time.Time       `json:"as_of"`   // 估值时点，不使用此后收到的结果
+	Inputs  json.RawMessage `json:"inputs"`  // 复算该单收益和用量所需的输入
 }
 
 func encodeEstimate(e d.Estimate) ([]byte, error) {
-	inputs, ok := e.Inputs.(d.ScanEstimateInputs)
-	if !ok {
-		return nil, fmt.Errorf("unsupported estimate inputs")
+	inputs, err := json.Marshal(e.Inputs)
+	if err != nil {
+		return nil, err
 	}
 	return json.Marshal(estimateJSON{
 		e.Formula,
@@ -137,13 +185,26 @@ func encodeEstimate(e d.Estimate) ([]byte, error) {
 }
 func decodeEstimate(raw []byte) (d.Estimate, error) {
 	var w estimateJSON
-	err := json.Unmarshal(raw, &w)
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return d.Estimate{}, err
+	}
+	var inputs d.EstimateInputs
+	var err error
+	if w.Unit != d.UnitCompleteVersion && w.Unit != d.UnitVerifiedAsset && w.Unit != "root_comment" {
+		var scan d.ScanEstimateInputs
+		err = json.Unmarshal(w.Inputs, &scan)
+		inputs = scan
+	} else {
+		var collection d.CollectionInputs
+		err = json.Unmarshal(w.Inputs, &collection)
+		inputs = collection
+	}
 	return d.Estimate{
 		Formula: w.Formula,
 		Unit:    w.Unit,
 		Scale:   w.Scale,
 		AsOf:    w.AsOf,
-		Inputs:  w.Inputs,
+		Inputs:  inputs,
 	}, err
 }
 

@@ -15,10 +15,18 @@ import (
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
+// AssetReference 标识需要独立核对的作品版本。
+type AssetReference struct {
+	Project d.ProjectID
+	Version d.VersionID
+}
+
 type Store struct {
-	History    MetricsReader                    // 有授权的 Archive 历史只读客户端，模拟模式可为空
-	DB         *sql.DB                          // 发现侧数据库连接池
-	RetryDelay func(d.RetryRound) time.Duration // 按补查轮次返回等待时长，未指定时使用随机退避
+	CurrentArchive   func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error)                               // 返回同一修改时间下有凭证的当前版本
+	VerifyReferences func(context.Context, []AssetReference, d.AssetMD5Ext, d.ReceiptRef) (map[AssetReference]bool, error) // 事务外按批核对，只有明确通过的引用才可完成
+	History          MetricsReader                                                                                         // 有授权的 Archive 历史只读客户端，模拟模式可为空
+	DB               *sql.DB                                                                                               // 发现侧数据库连接池
+	RetryDelay       func(d.RetryRound) time.Duration                                                                      // 按补查轮次返回等待时长，未指定时使用随机退避
 }
 
 var _ d.Repository = (*Store)(nil)
@@ -312,12 +320,25 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 }
 
 func (s *Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, enabled bool) (bool, error) {
-	result, err := s.DB.ExecContext(ctx, `UPDATE discovery.submissions SET retry_at=NULL WHERE work_key=$1 AND task_id IS NULL AND applied_at IS NULL AND (retry_at IS NULL OR ($3 AND retry_at<=$2))`, key, now, enabled)
-	if err != nil {
-		return false, err
+	// 队列满明确表示尚未受理，重发前可撤销已过期的领取，释放组内等待位。
+	// 受理状态未知时 retry_at 为空，仍按原工作键确认。
+	var ready bool
+	err := s.DB.QueryRowContext(ctx, `WITH pending AS (
+ SELECT s.work_key,coalesce(s.retry_at IS NOT NULL AND (
+ t.generation<>s.generation OR (t.task_type='scratch.comments.page.v1' AND t.recovery_ref IS NULL
+ AND EXISTS (SELECT 1 FROM discovery.pending_ids p WHERE p.inaccessible_since IS NOT NULL AND p.members @> t.project_id))
+ ),false) AS cancel
+ FROM discovery.submissions s LEFT JOIN discovery.targets t USING(target_id)
+ WHERE s.work_key=$1 AND s.task_id IS NULL AND s.applied_at IS NULL AND (s.retry_at IS NULL OR ($3 AND s.retry_at<=$2))
+ FOR UPDATE OF s)
+ UPDATE discovery.submissions s SET retry_at=NULL,
+ rejection_reason=CASE WHEN p.cancel THEN 'discovery_target_unavailable' END,
+ outcome=CASE WHEN p.cancel THEN 'rejected' END,applied_at=CASE WHEN p.cancel THEN $2 END
+ FROM pending p WHERE s.work_key=p.work_key RETURNING NOT p.cancel`, key, now, enabled).Scan(&ready)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	n, err := result.RowsAffected()
-	return n == 1, err
+	return ready, err
 }
 
 func (s *Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, now time.Time) error {
@@ -355,7 +376,7 @@ func (s *Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback,
 		if err != nil {
 			return err
 		}
-		p := sub.Spec.Payload.(d.MetadataPayload)
+		p, _ := sub.Spec.Payload.(d.MetadataPayload)
 		if sub.Target != nil {
 			_, err = tx.ExecContext(ctx, `UPDATE discovery.targets SET next_check_at=NULL,status='blocked' WHERE target_id=$1 AND generation=$2`, sub.Target.TargetID, sub.Target.Generation)
 		} else if p.Range != nil {

@@ -76,3 +76,13 @@ func TestDiscoveryDatabaseIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoveryRejectsSchedulerSettings(t *testing.T) {
+	path := writeConfig(t, t.TempDir(), "discovery.yaml", `scheduler:
+  config_path: scheduler.example.yaml
+discovery: {enabled: true, start_id: 1, end_id: 3, batch_size: 2}
+`)
+	if _, err := LoadDiscovery(path); err == nil {
+		t.Fatal("accepted Scheduler configuration in Discovery")
+	}
+}

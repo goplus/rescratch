@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/goplus/rescratch/config"
 	d "github.com/goplus/rescratch/internal/discovery"
+	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -22,7 +22,7 @@ func TestDiscoveryCLIRequiresConfig(t *testing.T) {
 	}
 }
 
-func TestDiscoveryCLIRequiresSchedulerConfig(t *testing.T) {
+func TestDiscoveryDoesNotInitializeCore(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
 	cfg := testpostgres.DatabaseConfig(t, db)
 	path := filepath.Join(t.TempDir(), "discovery.yaml")
@@ -30,55 +30,26 @@ func TestDiscoveryCLIRequiresSchedulerConfig(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(context.Background(), []string{"-config", path, "-once"}, &bytes.Buffer{}); err == nil {
-		t.Fatal("accepted missing scheduler config")
+	if err := run(context.Background(), []string{"-config", path, "-once"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "scheduler is not configured") {
+		t.Fatalf("unconfigured: %v", err)
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM scheduler.scheduling_groups").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
 	}
 }
 
-func TestDiscoverySchedulerExample(t *testing.T) {
-	c, err := config.LoadScheduler("../../config/scheduler.example.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, g := range c.SchedulingGroups {
-		incomplete := c
-		incomplete.SchedulingGroups = slices.Delete(slices.Clone(c.SchedulingGroups), i, i+1)
-		if _, _, err := buildPolicy(incomplete); err == nil || err.Error() != "missing scheduler group "+g.ID {
-			t.Fatalf("missing %s: %v", g.ID, err)
-		}
-	}
-	p, v, err := buildPolicy(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kind := string(d.TaskMetadata)
-	if got, want := p.Types[kind].ResourcePoolIDs, c.TaskTypes[kind].ResourcePoolIDs; !slices.Equal(got, want) {
-		t.Errorf("pool bindings %v, want %v", got, want)
-	}
-	est, err := d.EstimateScan(d.ScanInput{Objects: 1000, AsOf: time.Now(), Mode: d.ExecutionFetch, ColdStart: .2}, v.Values[d.ExecutionFetch])
-	if err != nil || est.Usage.UploadBytes == nil || *est.Usage.UploadBytes != 3277000 {
-		t.Errorf("cold start upload %v: %v", est.Usage.UploadBytes, err)
-	}
-	c.TaskTypes["scratch.project.archive.v1"] = config.TaskType{DefaultUsage: map[string]int64{"worker_ms": 999}}
-	for i := 0; i < 32; i++ {
-		_, defaults, err := buildPolicy(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, mode := range []d.ExecutionMode{d.ExecutionFetch, d.ExecutionSave} {
-			x := defaults.Values[mode]
-			if x.TaskType != d.TaskMetadata || x.Usage.WorkerMS == nil || *x.Usage.WorkerMS != 240 {
-				t.Fatalf("%s defaults from %s", mode, x.TaskType)
-			}
-		}
-	}
-}
-
-func TestDiscoveryFirstSubmission(t *testing.T) {
+func TestDiscoverySixGroupSubmission(t *testing.T) {
 	db := testpostgres.New(t, "../../migrations")
 	cfg := testpostgres.DatabaseConfig(t, db)
-	scheduler, err := filepath.Abs("../../config/scheduler.example.yaml")
+	scheduler, err := config.LoadScheduler("../../config/scheduler.example.yaml")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err = schedulerpg.ApplySiteConfig(t.Context(), db, scheduler); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("UPDATE scheduler.scheduling_groups SET weight=77,max_concurrency=3 WHERE id='scratch-discovery'"); err != nil {
 		t.Fatal(err)
 	}
 	example, err := os.ReadFile("../../config/rescratch-discovery.example.yaml")
@@ -89,6 +60,7 @@ func TestDiscoveryFirstSubmission(t *testing.T) {
 	if !ok {
 		t.Fatal("missing discovery example")
 	}
+	scan = bytes.ReplaceAll(scan, []byte("    # - scratch."), []byte("    - scratch."))
 	path := filepath.Join(t.TempDir(), "discovery.yaml")
 	content := fmt.Sprintf(`database:
   host: %s
@@ -97,9 +69,7 @@ func TestDiscoveryFirstSubmission(t *testing.T) {
   user: %s
   password_env: %s
   ssl_mode: %s
-scheduler:
-  config_path: '%s'
-discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLMode, scheduler, scan)
+discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLMode, scan)
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +84,10 @@ discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLM
 	// 仅准备到期状态，任务登记和受理走真实的 Scheduler Core。
 	if _, err = db.Exec(`INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at)
  VALUES(2001,'scratch.project.metadata.v1','','ungraded',now());
+ INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at,checkpoint) VALUES
+ (2001,'scratch.project.archive.v1','check','active',now(),'{"Observation":"example"}'),
+ (2001,'scratch.comments.page.v1','roots','active',now(),NULL),
+ (2001,'scratch.asset.repair.v1',repeat('a',64)||':00000000000000000000000000000000.png','active',now(),jsonb_build_object('Asset','00000000000000000000000000000000.png','Version',repeat('a',64),'Reason','lost','Round',1));
  INSERT INTO discovery.pending_ids(origin_key,last_failure_key,reason,members,inaccessible_since,last_inaccessible_at,next_check_at)
  SELECT work_key,work_key,'inaccessible','{[2000,2001)}',now()-interval '8 days',now()-interval '8 days',now()-interval '1 day'
  FROM discovery.submissions`); err != nil {
@@ -122,10 +96,19 @@ discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLM
 	if err := run(t.Context(), []string{"-config", path, "-once"}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, group := range []string{"scratch-refresh", "scratch-rescan"} {
+	for _, group := range []d.Group{d.GroupRefresh, d.GroupRescan, d.GroupArchive, d.GroupComments, d.GroupRepair} {
+		task, _ := group.TaskType()
 		if err := db.QueryRow(`SELECT count(*) FROM discovery.submissions s JOIN scheduler.tasks t ON t.id::text=s.task_id
- WHERE t.status='queued' AND t.group_id=$1 AND t.task_type='scratch.project.metadata.v1' AND s.spec->>'group'=t.group_id`, group).Scan(&count); err != nil || count != 1 {
+ WHERE t.status='queued' AND t.group_id=$1 AND t.task_type=$2 AND s.spec->>'group'=t.group_id`, group, task).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("%s queued=%d err=%v", group, count, err)
 		}
+	}
+	var weight, limit int
+	if err := db.QueryRow("SELECT weight,max_concurrency FROM scheduler.scheduling_groups WHERE id='scratch-discovery'").Scan(&weight, &limit); err != nil || weight != 77 || limit != 3 {
+		t.Fatal(weight, limit, err)
+	}
+	var upload int64
+	if err := db.QueryRow("SELECT (estimated_usage->>'upload_bytes')::bigint FROM scheduler.tasks WHERE group_id='scratch-discovery' LIMIT 1").Scan(&upload); err != nil || upload != 3277000 {
+		t.Fatal(upload, err)
 	}
 }
