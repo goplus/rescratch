@@ -190,7 +190,7 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 		}
 		return map[pg.AssetReference]bool{refs[0]: true, refs[1]: true}, nil
 	}
-	valid := d.CollectionResult{ProjectID: 2, Receipt: ptr(d.ReceiptRef("saved")), Repair: &d.RepairResult{Asset: asset, Verified: ptr(true)}}
+	valid := d.CollectionResult{ProjectID: 2, Receipt: ptr(d.ReceiptRef("saved")), Repair: &d.RepairResult{Asset: asset, Stored: ptr(true), Verified: ptr(true), References: []d.RepairReference{{ProjectID: 1, VersionID: version, Resolved: true}, {ProjectID: 2, VersionID: version, Resolved: false}}}}
 	for _, bad := range []d.CollectionResult{
 		{ProjectID: 1, Receipt: valid.Receipt, Repair: valid.Repair},
 		{ProjectID: 2, Receipt: ptr(d.ReceiptRef("")), Repair: valid.Repair},
@@ -202,9 +202,28 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 		}
 	}
 	for i := 0; i < 2; i++ {
-		if err = store.ApplyCollection(ctx, event, &valid, now); err != nil || calls != 1 {
+		if err = store.ApplyCollection(ctx, event, &valid, now); err != nil || calls != 0 {
 			t.Fatalf("apply %d err=%v checks=%d", i, err, calls)
 		}
+	}
+	var statuses []string
+	rows, err := store.DB.QueryContext(ctx, `SELECT status FROM discovery.targets WHERE task_type=$1 AND checkpoint->>'Asset'=$2 ORDER BY project_id`, d.TaskRepair, asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		statuses = append(statuses, status)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 2 || statuses[0] != string(d.TargetDone) || statuses[1] == string(d.TargetDone) {
+		t.Fatalf("shared repair statuses=%v", statuses)
 	}
 }
 

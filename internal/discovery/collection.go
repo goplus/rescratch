@@ -104,9 +104,16 @@ type ArchiveResult struct {
 	Errors   map[AssetMD5Ext]RepairReason // 每个缺件的已知失败原因
 }
 type RepairResult struct {
-	Asset    AssetMD5Ext  // 本次核验的文件
-	Verified *bool        // 未取得校验结论时为空
-	Reason   RepairReason // 失败后下轮采用的原因
+	Asset      AssetMD5Ext       // 本次核验的文件
+	Stored     *bool             // Archive 已持久化并返回有效回执
+	Verified   *bool             // 未取得校验结论时为空
+	Reason     RepairReason      // 失败后下轮采用的原因
+	References []RepairReference // 本次已逐版本核验的引用
+}
+type RepairReference struct {
+	ProjectID ProjectID `json:"project_id"`
+	VersionID VersionID `json:"version_id"`
+	Resolved  bool      `json:"resolved"`
 }
 type CommentPage struct {
 	SampledAt time.Time  // 原始采样时间

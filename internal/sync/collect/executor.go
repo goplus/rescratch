@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -112,9 +113,10 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 		}
 		x.source = cp.Source
 	}
-	// 外部补存引用只能指向相同操作的冻结阶段输入，不能将任意引用解释为下载指令。
-	if recovery != nil {
-		return executor.Result{}, failure("UNKNOWN_RECOVERY_REF")
+	// RecoveryRef 由 Discovery 从上一轮结果生成，只作为幂等重试标记传入。
+	// 具体操作仍以当前任务参数和 Archive 的版本回执为准，不能把它解释为任意下载地址。
+	if recovery != nil && len(strings.TrimSpace(string(*recovery))) == 0 {
+		return executor.Result{}, failure("INVALID_RECOVERY_REF")
 	}
 	if x.source != x.run {
 		var valid bool

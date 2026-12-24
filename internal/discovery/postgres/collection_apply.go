@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"time"
@@ -204,6 +205,16 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 							return d.ErrConflict
 						}
 						if checked == nil {
+							if fromResult, complete := referenceChecksFromResult(ctx, tx, r); complete {
+								if err = finishRepair(ctx, tx, r.Asset, at, fromResult); err != nil {
+									return err
+								}
+								if ref := fromResult[t.id]; ref.verified && ref.generation == sub.Target.Generation {
+									status = d.TargetDone
+								}
+								outcome = d.OutcomeSaved
+								break
+							}
 							if err = tx.Rollback(); err != nil {
 								return err
 							}
@@ -347,6 +358,51 @@ func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveRes
 type referenceCheck struct {
 	generation d.Generation
 	verified   bool
+}
+
+// referenceChecksFromResult consumes Executor's逐版本核验结果 when it covers every
+// active repair target for the shared asset. Incomplete results fall back to the
+// Archive verifier below so a partial result cannot close unrelated targets.
+func referenceChecksFromResult(ctx context.Context, tx *sql.Tx, result *d.RepairResult) (map[d.TargetID]referenceCheck, bool) {
+	if len(result.References) == 0 {
+		return nil, false
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT target_id,generation,project_id,checkpoint->>'Version'
+ FROM discovery.targets WHERE task_type=$1 AND checkpoint->>'Asset'=$2 AND status<>'done'`, d.TaskRepair, result.Asset)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+	type targetRef struct {
+		id         d.TargetID
+		generation d.Generation
+		project    d.ProjectID
+		version    d.VersionID
+	}
+	var targets []targetRef
+	for rows.Next() {
+		var v targetRef
+		if rows.Scan(&v.id, &v.generation, &v.project, &v.version) != nil {
+			return nil, false
+		}
+		targets = append(targets, v)
+	}
+	if rows.Err() != nil {
+		return nil, false
+	}
+	got := make(map[string]bool, len(result.References))
+	for _, ref := range result.References {
+		got[fmt.Sprintf("%d:%s", ref.ProjectID, ref.VersionID)] = ref.Resolved
+	}
+	checked := make(map[d.TargetID]referenceCheck, len(targets))
+	for _, target := range targets {
+		resolved, ok := got[fmt.Sprintf("%d:%s", target.project, target.version)]
+		if !ok {
+			return nil, false
+		}
+		checked[target.id] = referenceCheck{generation: target.generation, verified: resolved}
+	}
+	return checked, true
 }
 
 func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receipt d.ReceiptRef) (map[d.TargetID]referenceCheck, error) {

@@ -150,6 +150,15 @@ func (x *execution) repair(ctx context.Context, p handler.AssetRepairPayload) (d
 		}
 		return out, err
 	}
+	if p.RecoveryRef != nil && ref.Object != nil {
+		stored, verified := true, true
+		out.Receipt = new(d.ReceiptRef(fmt.Sprintf("asset/%s/%s", name, ref.Object.SHA256)))
+		out.Repair = &d.RepairResult{
+			Asset: p.AssetMD5Ext, Stored: &stored, Verified: &verified,
+			References: []d.RepairReference{{ProjectID: p.ProjectID, VersionID: d.VersionID(p.VersionKey), Resolved: true}},
+		}
+		return out, nil
+	}
 	obj, missing, err := x.w.collector.asset(ctx, upstream.RequestKey{Run: x.run, Project: id}, ref.RepoID, name, ref.Object)
 	if err != nil {
 		return out, err
@@ -158,7 +167,7 @@ func (x *execution) repair(ctx context.Context, p handler.AssetRepairPayload) (d
 		if missing == "" {
 			return out, retry("ASSET_UNCONFIRMED")
 		}
-		out.Repair = &d.RepairResult{Asset: p.AssetMD5Ext, Verified: new(false), Reason: d.RepairReason(missing)}
+		out.Repair = &d.RepairResult{Asset: p.AssetMD5Ext, Stored: new(false), Verified: new(false), Reason: d.RepairReason(missing), References: []d.RepairReference{{ProjectID: p.ProjectID, VersionID: d.VersionID(p.VersionKey), Resolved: false}}}
 		return out, nil
 	}
 	r, err := catalog.RepairAsset(ctx, id, version, name, obj)
@@ -169,6 +178,8 @@ func (x *execution) repair(ctx context.Context, p handler.AssetRepairPayload) (d
 		return out, failure("INVALID_REPAIR_RECEIPT")
 	}
 	out.Receipt = new(d.ReceiptRef(fmt.Sprintf("asset/%s/%s", name, obj.SHA256)))
-	out.Repair = &d.RepairResult{Asset: p.AssetMD5Ext, Verified: new(true)}
+	stored := true
+	verified := r.Object != nil
+	out.Repair = &d.RepairResult{Asset: p.AssetMD5Ext, Stored: &stored, Verified: &verified, References: []d.RepairReference{{ProjectID: p.ProjectID, VersionID: d.VersionID(p.VersionKey), Resolved: verified}}}
 	return out, nil
 }

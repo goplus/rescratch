@@ -40,6 +40,8 @@ func TestDiscoveryDoesNotInitializeCore(t *testing.T) {
 }
 
 func TestDiscoverySixGroupSubmission(t *testing.T) {
+	t.Setenv("RESCRATCH_EXECUTOR_READ_TOKEN", "executor-test-token")
+	t.Setenv("RESCRATCH_READ_TOKEN", "archive-test-token")
 	db := testpostgres.New(t, "../../migrations")
 	cfg := testpostgres.DatabaseConfig(t, db)
 	scheduler, err := config.LoadScheduler("../../config/scheduler.example.yaml")
@@ -62,7 +64,13 @@ func TestDiscoverySixGroupSubmission(t *testing.T) {
 	}
 	scan = bytes.ReplaceAll(scan, []byte("    # - scratch."), []byte("    - scratch."))
 	path := filepath.Join(t.TempDir(), "discovery.yaml")
-	content := fmt.Sprintf(`database:
+	content := fmt.Sprintf(`executor:
+  url: http://127.0.0.1:8091
+  token_env: RESCRATCH_EXECUTOR_READ_TOKEN
+archive:
+  url: http://127.0.0.1:8092
+  token_env: RESCRATCH_READ_TOKEN
+database:
   host: %s
   port: %d
   name: %s
