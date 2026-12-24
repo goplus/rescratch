@@ -6,7 +6,7 @@ import (
 )
 
 func TestDiscoveryConfiguration(t *testing.T) {
-	const good = "discovery: {enabled: true, start_id: 1, end_id: 2001, batch_size: 1000}"
+	const good = "executor: {url: http://127.0.0.1:8091, token_env: EXECUTOR_TOKEN}\narchive: {url: http://127.0.0.1:8092, token_env: ARCHIVE_TOKEN}\ndiscovery: {enabled: true, start_id: 1, end_id: 2001, batch_size: 1000}"
 	cfg, err := LoadDiscovery(writeConfig(t, t.TempDir(), "discovery.yaml", good))
 	if err != nil {
 		t.Fatal(err)
@@ -84,5 +84,17 @@ discovery: {enabled: true, start_id: 1, end_id: 3, batch_size: 2}
 `)
 	if _, err := LoadDiscovery(path); err == nil {
 		t.Fatal("accepted Scheduler configuration in Discovery")
+	}
+}
+
+func TestDiscoveryRequiresRuntimeEndpoints(t *testing.T) {
+	for _, raw := range []string{
+		"archive: {url: 'not a URL', token_env: ARCHIVE_TOKEN}",
+		"executor: {url: http://127.0.0.1:8091, token_env: ''}",
+	} {
+		path := writeConfig(t, t.TempDir(), "discovery.yaml", raw+"\ndiscovery: {enabled: true, start_id: 1, end_id: 3, batch_size: 2}\n")
+		if _, err := LoadDiscovery(path); err == nil {
+			t.Fatalf("accepted incomplete runtime endpoints: %s", raw)
+		}
 	}
 }

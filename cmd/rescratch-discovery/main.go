@@ -6,15 +6,19 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/config"
 	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/discovery/coreclient"
+	"github.com/goplus/rescratch/internal/discovery/history"
 	store "github.com/goplus/rescratch/internal/discovery/postgres"
+	executorhttp "github.com/goplus/rescratch/internal/executor/http"
 	"github.com/goplus/rescratch/internal/postgres"
 	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
 )
@@ -52,7 +56,30 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	repo := &store.Store{DB: db}
-	client := coreclient.Client{Site: site}
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	executor := executorhttp.Client{BaseURL: cfg.Executor.URL, Token: os.Getenv(cfg.Executor.TokenEnv), HTTP: httpClient}
+	if err := executor.Validate(); err != nil {
+		return fmt.Errorf("executor result client: %w", err)
+	}
+	archive := archiveapi.Client{Repository: archiveapi.RepositoryClient{BaseURL: cfg.Archive.URL, Token: os.Getenv(cfg.Archive.TokenEnv), Client: httpClient}}
+	archiveToken := os.Getenv(cfg.Archive.TokenEnv)
+	archiveHTTP := &http.Client{Timeout: 30 * time.Second, Transport: bearerTransport{base: httpClient.Transport, token: archiveToken}}
+	historyClient := history.Client{BaseURL: cfg.Archive.URL, HTTP: archiveHTTP}
+	archiveReader := history.ArchiveReader{Client: archive}
+	repo.History = historyClient
+	repo.CurrentArchive = archiveReader.CurrentArchive
+	repo.VerifyReferences = func(ctx context.Context, refs []store.AssetReference, assetName d.AssetMD5Ext, _ d.ReceiptRef) (map[store.AssetReference]bool, error) {
+		out := make(map[store.AssetReference]bool, len(refs))
+		for _, ref := range refs {
+			asset, err := archive.AssetReference(ctx, int64(ref.Project), string(ref.Version), string(assetName))
+			if err != nil {
+				return nil, err
+			}
+			out[ref] = asset.Object != nil
+		}
+		return out, nil
+	}
+	client := coreclient.Client{Site: site, Results: executor}
 	cold := cfg.Discovery.ColdStart
 	settings := d.Settings{
 		Collection: d.CollectionDefaults{
@@ -80,7 +107,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err = engine.Start(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "scheduler core mode: real PostgreSQL Core; result adapter must be provided by the executor integration")
+	fmt.Fprintln(out, "scheduler core mode: real PostgreSQL Core; executor and archive clients enabled")
 	delay := time.Second
 	var nextReconcile time.Time
 	for {
@@ -119,4 +146,19 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		case <-timer.C:
 		}
 	}
+}
+
+type bearerTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (c bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := c.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", "Bearer "+c.token)
+	return base.RoundTrip(clone)
 }
