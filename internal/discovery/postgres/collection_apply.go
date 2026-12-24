@@ -211,6 +211,10 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 								}
 								if ref := fromResult[t.id]; ref.verified && ref.generation == sub.Target.Generation {
 									status = d.TargetDone
+								} else {
+									status = d.TargetBlocked
+									retryAt := at.Add(24 * time.Hour)
+									next = &retryAt
 								}
 								outcome = d.OutcomeSaved
 								break
@@ -229,6 +233,10 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 						}
 						if ref := checked[t.id]; ref.verified && ref.generation == sub.Target.Generation {
 							status = d.TargetDone
+						} else {
+							status = d.TargetBlocked
+							retryAt := at.Add(24 * time.Hour)
+							next = &retryAt
 						}
 						outcome = d.OutcomeSaved
 					} else {
@@ -452,7 +460,7 @@ func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receip
 func finishRepair(ctx context.Context, tx *sql.Tx, asset d.AssetMD5Ext, at time.Time, checked map[d.TargetID]referenceCheck) error {
 	for id, ref := range checked {
 		_, err := tx.ExecContext(ctx, `UPDATE discovery.targets SET status=CASE WHEN $5 THEN 'done' ELSE 'blocked' END,
- next_check_at=NULL,last_success_at=CASE WHEN $5 THEN $3 ELSE last_success_at END,recovery_ref=NULL
+ next_check_at=CASE WHEN $5 THEN NULL::timestamptz ELSE $3::timestamptz + interval '24 hours' END,last_success_at=CASE WHEN $5 THEN $3::timestamptz ELSE last_success_at END,recovery_ref=NULL
  WHERE target_id=$1 AND generation=$2 AND checkpoint->>'Asset'=$4 AND status<>'done'`, id, ref.generation, at, asset, ref.verified)
 		if err != nil {
 			return err

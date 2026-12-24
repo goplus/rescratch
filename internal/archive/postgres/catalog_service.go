@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/goplus/rescratch/internal/archive"
@@ -28,6 +29,7 @@ type Repository interface {
 type metricsCursor struct {
 	ObservedAt    time.Time `json:"observedAt"`
 	ObservationID int64     `json:"observationId"`
+	SeenProjects  []int64   `json:"seenProjects,omitempty"`
 }
 
 func encodeMetricsCursor(c metricsCursor) (string, error) {
@@ -86,6 +88,36 @@ ORDER BY o.observed_at,o.observation_id LIMIT $6`, pqInt64Array(in.ProjectIDs), 
 	}
 	defer rows.Close()
 	items := make(map[int64]*archive.MetricsBatchReadItem, len(in.ProjectIDs))
+	seenProjects := make(map[int64]bool, len(in.ProjectIDs))
+	var last metricsCursor
+	count := 0
+	hasMore := false
+	for rows.Next() {
+		var id int64
+		var sample archive.MetricsBatchReadSample
+		if err := rows.Scan(&id, &sample.ObservationID, &sample.ObservedAt, &sample.Views, &sample.Loves, &sample.Favorites); err != nil {
+			return archive.MetricsBatchReadResponse{}, err
+		}
+		if count == in.Limit {
+			hasMore = true
+			continue
+		}
+		last = metricsCursor{ObservedAt: sample.ObservedAt, ObservationID: sample.ObservationID}
+		seenProjects[id] = true
+		item := items[id]
+		if item == nil {
+			item = &archive.MetricsBatchReadItem{ProjectID: id, Status: "ok", Samples: []archive.MetricsBatchReadSample{}}
+			items[id] = item
+		}
+		item.Samples = append(item.Samples, sample)
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return archive.MetricsBatchReadResponse{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return archive.MetricsBatchReadResponse{}, err
+	}
 	projectStatus := make(map[int64]string, len(in.ProjectIDs))
 	statusRows, err := s.db.QueryContext(ctx, `SELECT project_id,status FROM mirror.projects WHERE project_id=ANY($1)`, pqInt64Array(in.ProjectIDs))
 	if err != nil {
@@ -104,30 +136,7 @@ ORDER BY o.observed_at,o.observation_id LIMIT $6`, pqInt64Array(in.ProjectIDs), 
 		statusRows.Close()
 		return archive.MetricsBatchReadResponse{}, err
 	}
-	statusRows.Close()
-	var last metricsCursor
-	count := 0
-	hasMore := false
-	for rows.Next() {
-		var id int64
-		var sample archive.MetricsBatchReadSample
-		if err := rows.Scan(&id, &sample.ObservationID, &sample.ObservedAt, &sample.Views, &sample.Loves, &sample.Favorites); err != nil {
-			return archive.MetricsBatchReadResponse{}, err
-		}
-		last = metricsCursor{ObservedAt: sample.ObservedAt, ObservationID: sample.ObservationID}
-		if count == in.Limit {
-			hasMore = true
-			continue
-		}
-		item := items[id]
-		if item == nil {
-			item = &archive.MetricsBatchReadItem{ProjectID: id, Status: "ok", Samples: []archive.MetricsBatchReadSample{}}
-			items[id] = item
-		}
-		item.Samples = append(item.Samples, sample)
-		count++
-	}
-	if err := rows.Err(); err != nil {
+	if err := statusRows.Close(); err != nil {
 		return archive.MetricsBatchReadResponse{}, err
 	}
 	out := make([]archive.MetricsBatchReadItem, 0, len(items))
@@ -138,6 +147,9 @@ ORDER BY o.observed_at,o.observation_id LIMIT $6`, pqInt64Array(in.ProjectIDs), 
 	}
 	if !hasMore {
 		for _, id := range in.ProjectIDs {
+			if cursor != nil && slices.Contains(cursor.SeenProjects, id) {
+				continue
+			}
 			if _, ok := items[id]; ok {
 				continue
 			}
@@ -150,6 +162,12 @@ ORDER BY o.observed_at,o.observation_id LIMIT $6`, pqInt64Array(in.ProjectIDs), 
 	}
 	var next *string
 	if hasMore {
+		last.SeenProjects = make([]int64, 0, len(seenProjects))
+		for _, id := range in.ProjectIDs {
+			if seenProjects[id] || (cursor != nil && slices.Contains(cursor.SeenProjects, id)) {
+				last.SeenProjects = append(last.SeenProjects, id)
+			}
+		}
 		token, err := encodeMetricsCursor(last)
 		if err != nil {
 			return archive.MetricsBatchReadResponse{}, err
