@@ -172,13 +172,14 @@ func (s *PostgresStore) Update(ctx context.Context, next Run, expectedSequence i
 	usage, _ := json.Marshal(next.Result.ActualUsage)
 	var finished *time.Time
 	var report, ref, reportStatus any
+	raw, err := json.Marshal(next.Report())
+	if err != nil {
+		return err
+	}
+	// 进度报告也需要回报，用于给长任务续租。终态报告额外冻结完成时间和结果引用。
+	report, reportStatus = string(raw), "pending"
 	if next.State.terminal() {
 		finished = &next.UpdatedAt
-		raw, err := json.Marshal(next.Report())
-		if err != nil {
-			return err
-		}
-		report, reportStatus = string(raw), "pending"
 		if strings.TrimSpace(next.Result.ResultRef) != "" {
 			ref = next.Result.ResultRef
 		}
@@ -225,7 +226,7 @@ func (s *PostgresStore) ConfirmReport(ctx context.Context, id string, sequence i
 	}
 	res, err := s.DB.ExecContext(ctx, `UPDATE sync.collection_runs SET report_status='sent',
 		reported_at=COALESCE(reported_at,clock_timestamp()) WHERE executor_id=$1 AND dispatch_id=$2
-		AND report_sequence=$3 AND report_status IS NOT NULL AND finished_at IS NOT NULL`, s.ExecutorID, id, sequence)
+		AND report_sequence=$3 AND report_status IS NOT NULL`, s.ExecutorID, id, sequence)
 	if err != nil {
 		return err
 	}

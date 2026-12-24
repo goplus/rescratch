@@ -86,7 +86,7 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 		if err != nil {
 			return err
 		}
-		if r.Status != api.CollectionResultMetadata || r.ObservationID == nil || r.ObservedModifiedAt == nil {
+		if r.Status != api.CollectionResultMetadata || r.ObservationID == nil {
 			return failure("UNVERIFIABLE_OBSERVATION")
 		}
 		original = r
@@ -96,7 +96,7 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 	if err != nil {
 		return err
 	}
-	if byObservation && !sameModified(result.Modified, original.ObservedModifiedAt) {
+	if byObservation && original.ObservedModifiedAt != nil && !sameModified(result.Modified, original.ObservedModifiedAt) {
 		return failure("OBSERVATION_CHANGED")
 	}
 	if meta != nil {
@@ -106,7 +106,7 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 	}
 	if result.Source.SHA256 == "" || (result.Status != api.CollectionResultComplete && result.Status != api.CollectionResultPartial && result.ErrorCode != "THUMBNAIL_UNAVAILABLE") {
 		if result.KeepPendingSource && result.Source.SHA256 != "" {
-			if err := x.w.Publish(ctx, x.source, id, result); err != nil {
+			if err := x.w.PublishWithAttempt(ctx, x.source, x.run, x.progress.TaskID, id, result); err != nil {
 				return err
 			}
 		}
@@ -117,7 +117,7 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 	}
 	if byObservation {
 		// 源码下载可能因旧令牌失效刷新元数据。发布前再核对一次，不能把新版本冒充旧观察。
-		if !sameModified(result.Modified, original.ObservedModifiedAt) {
+		if original.ObservedModifiedAt != nil && !sameModified(result.Modified, original.ObservedModifiedAt) {
 			return failure("OBSERVATION_CHANGED")
 		}
 		if !result.ReuseSnapshot {
@@ -125,14 +125,14 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 			if err != nil {
 				return err
 			}
-			if fresh == nil || !sameModified(fresh.Modified, original.ObservedModifiedAt) {
+			if fresh == nil || original.ObservedModifiedAt != nil && !sameModified(fresh.Modified, original.ObservedModifiedAt) {
 				return failure("OBSERVATION_CHANGED")
 			}
 		}
 	} else if result.Source.SHA256 != string(p.VersionKey) {
 		return failure("VERSION_CHANGED")
 	}
-	return x.w.Publish(ctx, x.source, id, result)
+	return x.w.PublishWithAttempt(ctx, x.source, x.run, x.progress.TaskID, id, result)
 }
 
 // 只修复已经属于指定版本的素材。处理器不会创建另一张归档任务，也不会改写作品的上游观察时间。

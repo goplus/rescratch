@@ -48,6 +48,42 @@ func TestRunRequiresDatabaseURLAfterConfig(t *testing.T) {
 	}
 }
 
+func TestApplyConfigValidatesArgumentsAndDatabase(t *testing.T) {
+	if err := run(t.Context(), []string{"config", "apply"}); err == nil || !strings.Contains(err.Error(), "-config is required") {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scheduler.yaml")
+	if err := os.WriteFile(path, []byte("scheduler:\n  fairness_window: -1s\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"config", "apply", "-config", path}); err == nil || !strings.Contains(err.Error(), "scheduler") {
+		t.Fatal(err)
+	}
+	valid := filepath.Join("..", "..", "config", "scheduler.example.yaml")
+	t.Setenv("DATABASE_URL", "")
+	if err := run(t.Context(), []string{"config", "apply", "-config", valid}); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatal(err)
+	}
+}
+
+func TestTerminalReportAndRetryCancellation(t *testing.T) {
+	for _, state := range []schedulerapi.AttemptStatus{schedulerapi.AttemptSucceeded, schedulerapi.AttemptFailed, schedulerapi.AttemptCancelled} {
+		if !terminalReport(state) {
+			t.Fatalf("终态未识别: %s", state)
+		}
+	}
+	if terminalReport(schedulerapi.AttemptRunning) {
+		t.Fatal("运行中报告被当成终态")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	backoff := time.Second
+	if err := waitRetry(ctx, &backoff, errors.New("temporary")); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
 func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 	cfgPath := filepath.Join("..", "..", "config", "scheduler.example.yaml")
 	cfg, err := config.LoadScheduler(cfgPath)

@@ -28,6 +28,8 @@ func (h *Handler) controlRequest(w http.ResponseWriter, r *http.Request, authori
 		writeError(w, 404, "ROUTE_NOT_FOUND", "route not found")
 		return
 	}
+	// 心跳、报告、确认和封存会改变 Core 看到的执行状态，只允许调度令牌。
+	// 只读令牌仅用于查询派发状态和最终结果，不能借此确认或封存派发。
 	if !authorized {
 		writeError(w, 403, "PERMISSION_DENIED", "scheduler permission required")
 		return

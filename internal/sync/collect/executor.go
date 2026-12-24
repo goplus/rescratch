@@ -129,6 +129,11 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 		}
 	}
 	ctx = context.WithValue(ctx, meterKey{}, &x.meter)
+	if w.ProjectBudget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, w.ProjectBudget)
+		defer cancel()
+	}
 	err = fn(ctx, x)
 	result, usageErr := x.result(ctx)
 	if usageErr != nil {

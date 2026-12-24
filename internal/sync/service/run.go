@@ -80,9 +80,8 @@ func Run(ctx context.Context, name string, cfg config.SyncConfig, listen func(st
 		MaxObjectBytes: maxBytes,
 	}
 	worker := collect.NewWorker(db, scratch, archive, archiveapi.Client{Repository: archive}, 5*time.Minute)
-	worker.ProjectBudget = cfg.Collection.ProjectTimeBudget
 	worker.Checkers = cfg.Collection.MetadataWorkers
-	worker.AssetWorkers = cfg.Collection.AssetWorkers
+	worker.ApplyExecutorLimits(cfg.Collection.ProjectTimeBudget, cfg.Collection.AssetWorkers)
 	if cfg.Executor != nil {
 		return runExecutor(ctx, cfg, service, worker, h, listen, scheduleToken, readToken)
 	}

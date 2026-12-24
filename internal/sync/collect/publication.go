@@ -46,10 +46,21 @@ func (s *Worker) State(ctx context.Context, id int64) (ProjectState, error) {
 }
 
 func (s *Worker) Publish(ctx context.Context, run uuid.UUID, id int64, result Result) error {
+	return s.PublishWithTask(ctx, run, strconv.FormatInt(id, 10), id, result)
+}
+
+// PublishWithTask 同时保存执行尝试编号和调度任务编号，避免重试时把作品编号误当成任务编号。
+func (s *Worker) PublishWithTask(ctx context.Context, run uuid.UUID, taskID string, id int64, result Result) error {
+	return s.PublishWithAttempt(ctx, run, run, taskID, id, result)
+}
+
+// PublishWithAttempt 将发布计划所属派发与本次请求统计所属派发分开。
+// 断点续跑时计划仍属于首个派发，但请求统计必须计入当前重试派发。
+func (s *Worker) PublishWithAttempt(ctx context.Context, planRun, attemptRun uuid.UUID, taskID string, id int64, result Result) error {
 	ctx, endPublish := measure(ctx, "publishing")
 	defer endPublish()
 	p := archiveapi.Publication{RepoID: result.RepoID, ObservedAt: result.ObservedAt, Status: result.Status, Result: "error", ErrorCode: result.ErrorCode,
-		Provenance: &archiveapi.Provenance{RunID: &run, TaskID: strconv.FormatInt(id, 10)}}
+		Provenance: &archiveapi.Provenance{RunID: &planRun, TaskID: taskID}}
 	if result.Status == "inaccessible" {
 		p.Result = "gone"
 	}
@@ -109,7 +120,7 @@ func (s *Worker) Publish(ctx context.Context, run uuid.UUID, id int64, result Re
 		}
 	}
 	var summary archiveapi.RequestSummary
-	err := s.pg.DB.QueryRowContext(ctx, `SELECT count(*),sum(response_bytes),sum(duration_ms) FROM sync.request_attempts WHERE run_id=$1 AND project_id=$2`, run, id).Scan(&summary.RequestCount, &summary.ResponseBytes, &summary.DurationMS)
+	err := s.pg.DB.QueryRowContext(ctx, `SELECT count(*),sum(response_bytes),sum(duration_ms) FROM sync.request_attempts WHERE run_id=$1 AND project_id=$2`, attemptRun, id).Scan(&summary.RequestCount, &summary.ResponseBytes, &summary.DurationMS)
 	if err != nil {
 		return err
 	}
@@ -131,16 +142,16 @@ func (s *Worker) Publish(ctx context.Context, run uuid.UUID, id int64, result Re
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO sync.sync_commit_plans(run_id,project_id,repo_id,operation_id,request,publication,publication_id,request_sha256,phase)
- VALUES($1,$2,$3,$4,$5,$6,$4,$7,'publishing') ON CONFLICT(run_id,project_id) DO NOTHING`, run, id, p.RepoID, key, string(body), string(settle), digest)
+ VALUES($1,$2,$3,$4,$5,$6,$4,$7,'publishing') ON CONFLICT(run_id,project_id) DO NOTHING`, planRun, id, p.RepoID, key, string(body), string(settle), digest)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE sync.collection_run_results SET phase='publishing',phase_updated_at=now(),plan_reason=nullif($3,'') WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, run, id, result.Reason)
+	_, err = tx.ExecContext(ctx, `UPDATE sync.collection_run_results SET phase='publishing',phase_updated_at=now(),plan_reason=nullif($3,'') WHERE run_id=$1 AND project_id=$2 AND status='collecting'`, planRun, id, result.Reason)
 	if err != nil {
 		return err
 	}
-	if err = commitStats(ctx, tx, run, id, nil); err != nil {
+	if err = commitStats(ctx, tx, planRun, id, nil); err != nil {
 		return err
 	}
-	return s.replayPublication(ctx, run, id, endPublish)
+	return s.replayPublication(ctx, planRun, id, endPublish)
 }

@@ -1,4 +1,6 @@
 -- 在采集库原有的 sync 表上增加执行器字段，保留旧 Sync 的单轮限制。
+-- 本迁移要求 006_service_boundaries.sql 已将采集表移入 sync schema，
+-- 必须在 001 至 025 的采集表迁移完成后执行。
 -- 任务和尝试编号只用于对账，不跨服务建立外键。
 
 ALTER TABLE sync.collection_runs

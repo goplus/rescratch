@@ -217,7 +217,11 @@ func testRepository(t *testing.T) string {
 		t.Fatal(err)
 	}
 	for _, name := range services {
-		path := filepath.Join(root, "config", name+".example.yaml")
+		filename := name + ".example.yaml"
+		if name == "rescratch-scheduler" {
+			filename = "scheduler.example.yaml"
+		}
+		path := filepath.Join(root, "config", filename)
 		if err := os.WriteFile(path, []byte("template: "+name+"\n"), 0644); err != nil {
 			t.Fatal(err)
 		}

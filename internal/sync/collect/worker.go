@@ -32,6 +32,14 @@ type Worker struct {
 	AssetWorkers int
 }
 
+// ApplyExecutorLimits 将常驻执行器配置同步到采集器。
+func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers int) {
+	w.ProjectBudget = projectBudget
+	w.AssetWorkers = assetWorkers
+	w.collector.ProjectBudget = projectBudget
+	w.collector.AssetWorkers = assetWorkers
+}
+
 func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
 	w := &Worker{pg: Postgres{DB: db, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
 	w.discussionArchive, _ = archive.(discussionArchive)

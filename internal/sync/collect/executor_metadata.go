@@ -10,6 +10,7 @@ import (
 
 	api "github.com/goplus/rescratch/api/archive"
 	d "github.com/goplus/rescratch/internal/discovery"
+	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
 	"github.com/goplus/rescratch/internal/sync/upstream"
 )
@@ -46,7 +47,7 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 		if !saved {
 			item, err := x.observe(ctx, id, raw)
 			if err != nil {
-				return err
+				item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown, ErrorCode: metadataErrorCode(err)}
 			}
 			if err = d.ValidateResults([]d.ProjectID{id}, []d.MetadataResult{item}); err != nil {
 				return err
@@ -63,14 +64,28 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 			}
 		}
 		x.done++
-		// 逐项事务已提交。分段更新运行快照，避免每个作品都扫描整轮审计表。
-		if x.done%100 == 0 || x.done == count {
-			if err = x.save(ctx); err != nil {
-				return err
-			}
+		// 每个作品完成后保存一次断点，既避免批量失败重做，也让 Core 能通过进度报告续租。
+		if err = x.save(ctx); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// metadataErrorCode 将单个作品的采集错误转换为发现侧可保存的稳定错误码。
+// 单个作品失败只写入该作品并继续当前批次，结果表写入错误仍会终止任务。
+func metadataErrorCode(err error) *d.ErrorCode {
+	var failure *executor.Failure
+	if errors.As(err, &failure) && failure.Code != "" {
+		code := d.ErrorCode(failure.Code)
+		return &code
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		code := d.ErrorCode("CANCELLED")
+		return &code
+	}
+	code := d.ErrorCode("COLLECTION_UNAVAILABLE")
+	return &code
 }
 
 func (x *execution) observe(ctx context.Context, id d.ProjectID, raw []byte) (d.MetadataResult, error) {
