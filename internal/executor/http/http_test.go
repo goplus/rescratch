@@ -13,7 +13,9 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/executor"
+	executorapi "github.com/goplus/rescratch/api/executor"
 	schedulerapi "github.com/goplus/rescratch/api/scheduler"
+	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
 )
@@ -292,4 +294,78 @@ func TestDispatchWithoutFinalResultRef(t *testing.T) {
 		t.Fatal("重复派发未重放原记录")
 	}
 	request(t, h, "GET", api.ResultPath+"/stage/7", readToken, "", 404)
+}
+
+type controlReports struct {
+	fenced     schedulerapi.Disposition
+	pending    []schedulerapi.ExecutionReport
+	confirmID  string
+	confirmSeq int64
+	err        error
+}
+
+func (r *controlReports) Fence(context.Context, string, string) (schedulerapi.Disposition, error) {
+	if r.err != nil {
+		return schedulerapi.Unknown, r.err
+	}
+	return r.fenced, nil
+}
+func (r *controlReports) PendingReports(context.Context) ([]schedulerapi.ExecutionReport, error) {
+	return r.pending, r.err
+}
+func (r *controlReports) ConfirmReport(_ context.Context, id string, seq int64) error {
+	r.confirmID, r.confirmSeq = id, seq
+	return r.err
+}
+
+func TestControlRoutesAndResultPaging(t *testing.T) {
+	reports := &controlReports{fenced: schedulerapi.Rejected, pending: []schedulerapi.ExecutionReport{{DispatchID: "report", Sequence: 4, State: schedulerapi.AttemptSucceeded}}}
+	var heartbeatCalls int
+	rt := &executor.Runtime{Store: executor.NewMemoryStore(), Handlers: handler.Registry(handler.Operations{
+		Metadata: func(context.Context, handler.ProjectMetadataPayload, executor.Progress) (executor.Result, error) {
+			return executor.Result{ResultRef: "page/ref", Facts: json.RawMessage(`{"ok":true}`)}, nil
+		},
+	})}
+	h, err := NewHandler(t.Context(), Service{Runtime: rt, ScheduleToken: testToken, ReaderToken: readToken, Workers: 1, Control: &Control{
+		Heartbeat: func(context.Context, int) schedulerapi.ExecutorSnapshot {
+			heartbeatCalls++
+			return schedulerapi.ExecutorSnapshot{ExecutorID: "node", SessionID: "s", State: schedulerapi.ExecutorReady}
+		},
+		Reports: reports, ResultPage: func(context.Context, executor.Run, int64, int) (d.ResultPage, error) {
+			return d.ResultPage{TaskID: "task", Version: 1}, nil
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Shutdown(context.Background())
+	request(t, h, http.MethodGet, executorapi.HeartbeatPath, testToken, "", 200)
+	request(t, h, http.MethodGet, executorapi.ReportsPath, testToken, "", 200)
+	request(t, h, http.MethodPost, executorapi.ConfirmPath, testToken, `{"dispatch_id":"report","sequence":4}`, 200)
+	if reports.confirmID != "report" || reports.confirmSeq != 4 || heartbeatCalls != 1 {
+		t.Fatal(reports, heartbeatCalls)
+	}
+	request(t, h, http.MethodPost, executorapi.FencePath, testToken, `{"dispatch_id":"x","session_id":"s"}`, 200)
+	request(t, h, http.MethodGet, executorapi.FencePath, testToken, "", 405)
+	// 先产生一个终态记录，随后走真实结果查找和分页入口。
+	d := dispatch()
+	d.DispatchID = "page-dispatch"
+	d.TaskID = "page-task"
+	d.AttemptID = "page-attempt"
+	d.LeaseID = "page-lease"
+	d.SessionID = "s"
+	request(t, h, http.MethodPost, executorapi.DispatchPath, testToken, mustJSON(d), 202)
+	waitFor := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitFor) {
+		rec := request(t, h, http.MethodGet, executorapi.DispatchPath+"/page-dispatch", readToken, "", 200)
+		var run executor.Run
+		_ = json.Unmarshal(rec.Body.Bytes(), &run)
+		if run.State == executor.RunSucceeded {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	request(t, h, http.MethodGet, executorapi.ResultPath+"/page/ref?limit=1", readToken, "", 200)
+	request(t, h, http.MethodGet, executorapi.ResultPath+"/page/ref?limit=1&cursor=0", readToken, "", 400)
+	request(t, h, http.MethodGet, executorapi.ResultPath+"/page/ref?limit=0", readToken, "", 400)
 }

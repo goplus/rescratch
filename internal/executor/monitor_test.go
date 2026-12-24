@@ -43,3 +43,19 @@ func TestMonitor(t *testing.T) {
 		t.Fatal("重新采集两次后才可调度")
 	}
 }
+
+func TestMonitorInvalidWindows(t *testing.T) {
+	m := &Monitor{id: "node", process: "process", slots: 1, rx: 10, tx: 10, last: counters{at: time.Unix(10, 0), total: 3, busy: 1, memory: 100, used: 10, received: 20, sent: 20, valid: true}}
+	cases := []counters{
+		{at: time.Unix(10, 0), total: 4, busy: 2, memory: 100, used: 10, received: 21, sent: 21, valid: true},
+		{at: time.Unix(11, 0), total: 2, busy: 2, memory: 100, used: 10, received: 22, sent: 22, valid: true},
+		{at: time.Unix(12, 0), total: 4, busy: 2, memory: 100, used: 101, received: 23, sent: 23, valid: true},
+		{at: time.Unix(13, 0), total: 4, busy: 2, memory: 100, used: 10, received: 24, sent: 24, valid: false},
+	}
+	for _, v := range cases {
+		h := m.sample(v, 0)
+		if h.State != api.ExecutorUnhealthy || h.Used.Complete() {
+			t.Fatalf("invalid window accepted: %+v", h)
+		}
+	}
+}
