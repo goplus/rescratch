@@ -4,13 +4,21 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
 type DiscoveryConfig struct {
-	Database  Database  `yaml:"database"`  // 发现侧和 Scheduler Core 共用的数据库连接配置
-	Discovery Discovery `yaml:"discovery"` // 首扫范围、跟踪类型和冷启动参数
+	Database  Database          `yaml:"database"`  // 发现侧和 Scheduler Core 共用的数据库连接配置
+	Executor  DiscoveryEndpoint `yaml:"executor"`  // 读取执行器逐项结果的私有地址
+	Archive   DiscoveryEndpoint `yaml:"archive"`   // 查询归档状态、历史和素材引用的私有地址
+	Discovery Discovery         `yaml:"discovery"` // 首扫范围、跟踪类型和冷启动参数
+}
+
+type DiscoveryEndpoint struct {
+	URL      string `yaml:"url"`
+	TokenEnv string `yaml:"token_env"`
 }
 
 type Discovery struct {
@@ -45,6 +53,8 @@ func LoadDiscovery(path string) (DiscoveryConfig, error) {
 	var cfg DiscoveryConfig
 	cfg.Database = defaultDatabase("rescratch_discovery", "RESCRATCH_DISCOVERY_DATABASE_PASSWORD")
 	cfg.Database.Name = "rescratch_discovery_test"
+	cfg.Executor = DiscoveryEndpoint{URL: "http://127.0.0.1:8091", TokenEnv: "RESCRATCH_EXECUTOR_READ_TOKEN"}
+	cfg.Archive = DiscoveryEndpoint{URL: "http://127.0.0.1:8092", TokenEnv: "RESCRATCH_READ_TOKEN"}
 	c := &cfg.Discovery.ColdStart
 	c.InitialHitRate = .2
 	c.Refresh = .2
@@ -68,6 +78,16 @@ func LoadDiscovery(path string) (DiscoveryConfig, error) {
 func (c DiscoveryConfig) Validate() error {
 	if err := c.Database.Validate(); err != nil {
 		return err
+	}
+	for name, endpoint := range map[string]DiscoveryEndpoint{"executor": c.Executor, "archive": c.Archive} {
+		u, err := url.Parse(endpoint.URL)
+		localHTTP := err == nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+		if err != nil || (u.Scheme != "https" && !localHTTP) || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("%s.url requires an absolute HTTP or HTTPS URL", name)
+		}
+		if endpoint.TokenEnv == "" {
+			return fmt.Errorf("%s.token_env must not be empty", name)
+		}
 	}
 	p := c.Discovery
 	if p.Enabled == nil {

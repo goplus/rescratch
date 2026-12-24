@@ -175,6 +175,21 @@ rescratch import 382035329 --publication publication.json --publication-id local
 | `ErrUnavailable` / `ErrObjectUnverified` | 503 | `STORAGE_UNAVAILABLE` | — |
 | 其他错误 | 500 | `INTERNAL_ERROR` | — |
 
+## 历史指标批量读取
+
+`POST /internal/v1/catalog/metrics/batch-read` 使用 Archive 只读令牌读取最多 100 个作品在指定时间窗口内的历史指标。请求必须提供 `from`、`to`、`fields`、`limit` 和 `projectIds`，`fields` 当前固定为 `views`、`loves`、`favorites`，`limit` 范围为 1 至 500，时间窗口最长 90 天。响应按观察时间和观察 ID升序返回，每页最多 500 条。
+
+```json
+{
+  "projectIds": [100, 101],
+  "from": "2026-01-01T00:00:00Z",
+  "to": "2026-01-31T00:00:00Z",
+  "fields": ["views", "loves", "favorites"],
+  "limit": 500
+}
+```
+
+响应中的 `ok` 项带有 `samples`，`no_samples` 表示作品存在但窗口内没有指标，`unavailable` 表示作品不存在或已下架。返回 `nextCursor` 时，将它原样放入下一次请求的 `cursor`。只读令牌允许访问这一条 POST 读取接口，其他写接口仍被拒绝。
 ## 作者和评论
 
 作品发布后，Sync 可独立调用下列接口。以下接口只接受 Sync 发布令牌，使用 JSON 请求体。读取令牌和导入令牌返回 403。非法作品或关联返回 400 `INVALID_ARGUMENT`。头像和评论不会生成作品版本。

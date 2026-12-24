@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,7 +59,7 @@ func TestExecutorInvalidInputs(t *testing.T) {
 	}
 	p.DispatchID = uuid.NewString()
 	p.Save = func(executor.Result) error { return nil }
-	if _, err := w.execute(ctx, p, api.ProjectMetadata, new(d.RecoveryRef), nil); err == nil || err.Error() != "UNKNOWN_RECOVERY_REF" {
+	if _, err := w.execute(ctx, p, api.ProjectMetadata, new(d.RecoveryRef), nil); err == nil || err.Error() != "INVALID_RECOVERY_REF" {
 		t.Fatal(err)
 	}
 	p.Previous.Checkpoint = []byte("{}")
@@ -148,13 +149,14 @@ func TestExecutorRejectsInconsistentResults(t *testing.T) {
 type executorCatalog struct {
 	*workerCatalog
 	lookupErr, repairErr error
+	assetObject          *archive.Object
 }
 
 func (c executorCatalog) Receipt(context.Context, int64, string) (archive.Receipt, error) {
 	return archive.Receipt{}, c.lookupErr
 }
 func (c executorCatalog) AssetReference(context.Context, int64, string, string) (archive.AssetReceipt, error) {
-	return archive.AssetReceipt{RepoID: "repo"}, c.lookupErr
+	return archive.AssetReceipt{RepoID: "repo", Object: c.assetObject}, c.lookupErr
 }
 func (c executorCatalog) RepairAsset(context.Context, int64, string, string, archive.Object) (archive.AssetReceipt, error) {
 	return archive.AssetReceipt{}, c.repairErr
@@ -193,6 +195,19 @@ func TestExecutorArchiveRejectsUnverifiedEvidence(t *testing.T) {
 	x.w.collector.Archive = &unavailableArchive{}
 	if _, err := x.repair(ctx, p); !errors.Is(err, errArchiveUnavailable) {
 		t.Fatal(err)
+	}
+}
+
+func TestExecutorRepairRecoveryReusesStoredObject(t *testing.T) {
+	ctx := t.Context()
+	name := "00000000000000000000000000000000.svg"
+	obj := objectOf([]byte("saved"))
+	catalog := executorCatalog{workerCatalog: &workerCatalog{}, assetObject: &obj}
+	x := execution{w: &Worker{catalog: catalog, collector: Collector{Archive: &archiveFixture{md5: map[string]Object{name[:32]: obj}}}}}
+	ref := d.RecoveryRef("asset/previous")
+	out, err := x.repair(ctx, handler.AssetRepairPayload{ProjectID: 1, VersionKey: d.VersionKey(strings.Repeat("a", 64)), AssetMD5Ext: d.AssetMD5Ext(name), RecoveryRef: &ref})
+	if err != nil || out.Repair == nil || out.Repair.Stored == nil || !*out.Repair.Stored {
+		t.Fatal(out, err)
 	}
 }
 

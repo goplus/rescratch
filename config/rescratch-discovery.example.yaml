@@ -13,14 +13,22 @@ database:
   conn_max_lifetime: 30m # 连接最长使用时间
   conn_max_idle_time: 5m # 连接最长空闲时间
 
+executor:
+  url: http://127.0.0.1:8091 # Executor 私有 HTTP 地址
+  token_env: RESCRATCH_EXECUTOR_READ_TOKEN # 仅用于读取逐项结果
+
+archive:
+  url: http://127.0.0.1:8092 # Archive 私有 HTTP 地址
+  token_env: RESCRATCH_READ_TOKEN # 归档只读令牌
+
 discovery:
   enabled: true # 必填；关闭后停止新领取和重提已确认未受理的原单，仍处理在途结果
-  start_id: 1 # 必填；首扫下界，包含该 ID
-  end_id: 2001 # 必填；首扫上界，包含该 ID，重启后只可扩大上界
+  start_id: 1453069437 # 从最新作品向前 100 万的下界，包含该 ID
+  end_id: 1454069436 # 当前最新作品 ID，上界包含该 ID，重启后只可扩大上界
   batch_size: 1000 # 必填；每批最多领取的作品数，范围 1 到 1000000
   track_task_types: # 可选；省略时不新增跟踪目标
     - scratch.project.metadata.v1 # 元数据复访
-    # - scratch.project.archive.v1 # 作品归档，缺件触发素材修复
-    # - scratch.comments.page.v1 # 主评论分页
+    - scratch.project.archive.v1 # 作品归档，缺件触发素材修复
+    - scratch.comments.page.v1 # 主评论分页
   cold_start: # 可选；没有确认样本时使用的初值
     discovery: 0.20 # 可选；首扫可访问概率，默认 0.20，范围 0 到 1

@@ -118,6 +118,11 @@ func testCollection(t *testing.T, allVerified bool) {
 }
 
 func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
+	t.Run("complete result", func(t *testing.T) { testRepairOwner(t, true) })
+	t.Run("partial result requires archive", func(t *testing.T) { testRepairOwner(t, false) })
+}
+
+func testRepairOwner(t *testing.T, complete bool) {
 	store, _, _ := setup(t, 2)
 	ctx := t.Context()
 	client := collectionClient{Store: store}
@@ -188,9 +193,18 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 		if len(refs) != 2 {
 			t.Fatalf("want both references in one batch: %v", refs)
 		}
-		return map[pg.AssetReference]bool{refs[0]: true, refs[1]: true}, nil
+		result := map[pg.AssetReference]bool{refs[0]: true, refs[1]: false}
+		return result, nil
 	}
-	valid := d.CollectionResult{ProjectID: 2, Receipt: ptr(d.ReceiptRef("saved")), Repair: &d.RepairResult{Asset: asset, Verified: ptr(true)}}
+	refs := []d.RepairReference{{ProjectID: 1, VersionID: version, Resolved: true}}
+	wantCalls := 1
+	if complete {
+		refs = append(refs, d.RepairReference{ProjectID: 2, VersionID: version, Resolved: false})
+		wantCalls = 0
+	}
+	valid := d.CollectionResult{ProjectID: 2, Receipt: ptr(d.ReceiptRef("saved")), Repair: &d.RepairResult{
+		Asset: asset, Stored: ptr(true), Verified: ptr(true), References: refs,
+	}}
 	for _, bad := range []d.CollectionResult{
 		{ProjectID: 1, Receipt: valid.Receipt, Repair: valid.Repair},
 		{ProjectID: 2, Receipt: ptr(d.ReceiptRef("")), Repair: valid.Repair},
@@ -202,8 +216,34 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 		}
 	}
 	for i := 0; i < 2; i++ {
-		if err = store.ApplyCollection(ctx, event, &valid, now); err != nil || calls != 1 {
+		if err = store.ApplyCollection(ctx, event, &valid, now); err != nil || calls != wantCalls {
 			t.Fatalf("apply %d err=%v checks=%d", i, err, calls)
+		}
+	}
+	var statuses []string
+	rows, err := store.DB.QueryContext(ctx, `SELECT status FROM discovery.targets WHERE task_type=$1 AND checkpoint->>'Asset'=$2 ORDER BY project_id`, d.TaskRepair, asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		statuses = append(statuses, status)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	wantSecond := d.TargetBlocked
+	if len(statuses) != 2 || statuses[0] != string(d.TargetDone) || statuses[1] != string(wantSecond) {
+		t.Fatalf("shared repair statuses=%v", statuses)
+	}
+	if !complete {
+		var next *time.Time
+		if err := store.DB.QueryRow(`SELECT next_check_at FROM discovery.targets WHERE task_type=$1 AND checkpoint->>'Asset'=$2 AND status='blocked'`, d.TaskRepair, asset).Scan(&next); err != nil || next == nil || !next.After(now.Add(23*time.Hour)) {
+			t.Fatalf("unresolved shared repair next_check_at=%v err=%v", next, err)
 		}
 	}
 }

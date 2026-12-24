@@ -43,10 +43,10 @@ func TestExampleConfigs(t *testing.T) {
 	}
 	wantDiscovery, err := LoadDiscovery(writeConfig(t, t.TempDir(), "required.yaml", `discovery:
   enabled: true
-  start_id: 1
-  end_id: 2001
+  start_id: 1453069437
+  end_id: 1454069436
   batch_size: 1000
-  track_task_types: [scratch.project.metadata.v1]
+  track_task_types: [scratch.project.metadata.v1, scratch.project.archive.v1, scratch.comments.page.v1]
 `))
 	if err != nil {
 		t.Fatal(err)

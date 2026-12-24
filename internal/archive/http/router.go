@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 )
 
@@ -44,7 +45,8 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 		credentials["reader"] = readToken
 	}
 	access := NewAccess(credentials, repos, func(r *http.Request, caller string) string {
-		if caller == "reader" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		metricsRead := r.Method == http.MethodPost && r.URL.Path == "/internal/v1/catalog/metrics/batch-read"
+		if caller == "reader" && r.Method != http.MethodGet && r.Method != http.MethodHead && !metricsRead {
 			return "reader credentials only permit reads"
 		}
 		if caller == importer && r.PathValue("operationId") != "" {
@@ -57,6 +59,30 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 	mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
 	const catalogTimeout = 10 * time.Second
 	const project = CatalogPrefix + "{projectId}"
+	const metrics = "/internal/v1/catalog/metrics/batch-read"
+	mux.HandleFunc("POST "+metrics, func(w http.ResponseWriter, r *http.Request) {
+		caller := access.Authenticate(w, r)
+		if caller == "" {
+			return
+		}
+		if caller != "reader" && caller != "sync" {
+			Error(w, http.StatusForbidden, "PERMISSION_DENIED", "reader credentials required", nil)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		var in archiveapi.MetricsBatchReadRequest
+		if !ReadJSON(w, r, &in) {
+			writeErr(w, archive.ErrInvalidArgument)
+			return
+		}
+		result, err := service.ReadMetrics(ctx, archive.MetricsBatchReadRequest{ProjectIDs: in.ProjectIDs, From: in.From, To: in.To, Fields: in.Fields, Limit: in.Limit, Cursor: in.Cursor})
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, result)
+	})
 	// 作者请求可能包含头像上传，给服务端 30 秒写入期限留出响应时间。
 	mux.HandleFunc("PUT "+project+"/author", h.handle(25*time.Second, h.author))
 	mux.HandleFunc("POST "+project+"/comments", h.handle(catalogTimeout, h.comments))

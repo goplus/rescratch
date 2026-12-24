@@ -58,7 +58,11 @@ func (c Client) ReadMetrics(ctx context.Context, ids []d.ProjectID, from, to tim
 		return nil, errors.New("invalid metrics request")
 	}
 	base, err := url.Parse(c.BaseURL)
-	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+	if err != nil || base == nil {
+		return nil, errors.New("archive metrics requires an absolute HTTPS URL")
+	}
+	localHTTP := base.Scheme == "http" && (base.Hostname() == "localhost" || base.Hostname() == "127.0.0.1" || base.Hostname() == "::1")
+	if (base.Scheme != "https" && !localHTTP) || base.Hostname() == "" || base.User != nil || base.Path != "" || base.RawQuery != "" || base.Fragment != "" {
 		return nil, errors.New("archive metrics requires an absolute HTTPS URL")
 	}
 	q := request{
