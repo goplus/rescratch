@@ -737,7 +737,11 @@ func (c Collector) inlineAssets(ctx context.Context, key upstream.RequestKey, re
 					outcomes[i] = assetOutcome{name: names[i], err: err}
 					continue
 				}
+				started := time.Now()
 				object, missing, err := c.asset(ctx, key, repo, names[i], nil)
+				if m, _ := ctx.Value(meterKey{}).(*meter); m != nil {
+					m.workers.Add(int64(time.Since(started)))
+				}
 				outcomes[i] = assetOutcome{name: names[i], object: object, missing: missing, err: err}
 			}
 		})

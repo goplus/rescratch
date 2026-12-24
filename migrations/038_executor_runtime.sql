@@ -70,6 +70,7 @@ ALTER TABLE sync.collection_run_results
     ADD COLUMN IF NOT EXISTS item_key text,
     ADD COLUMN IF NOT EXISTS result_version bigint NOT NULL DEFAULT 1,
     ADD COLUMN IF NOT EXISTS result_detail jsonb,
+    ADD COLUMN IF NOT EXISTS stage_input json,
     ADD COLUMN IF NOT EXISTS outcome text,
     ADD COLUMN IF NOT EXISTS result_ref text,
     ADD COLUMN IF NOT EXISTS receipt_ref text;
@@ -78,7 +79,8 @@ ALTER TABLE sync.collection_run_results
     DROP CONSTRAINT IF EXISTS collection_run_results_result_version_check,
     ADD CONSTRAINT collection_run_results_result_version_check CHECK (result_version > 0);
 
-CREATE INDEX IF NOT EXISTS collection_run_results_result_ref_idx
-    ON sync.collection_run_results (result_ref) WHERE result_ref IS NOT NULL;
+DROP INDEX IF EXISTS sync.collection_run_results_result_ref_idx;
+CREATE INDEX collection_run_results_result_ref_idx
+    ON sync.collection_run_results (result_ref, project_id) WHERE result_ref IS NOT NULL;
 CREATE INDEX IF NOT EXISTS collection_run_results_item_idx
     ON sync.collection_run_results (run_id, task_type, item_key) WHERE item_key IS NOT NULL;

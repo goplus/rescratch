@@ -86,15 +86,23 @@ type publicComment struct {
 const CommentPageSize = 40
 
 func (s Scratch) Comments(ctx context.Context, key RequestKey, username string, offset int) ([]archiveapi.Comment, error) {
+	if offset != 0 && offset != CommentPageSize {
+		return nil, errors.New("invalid comment offset")
+	}
+	return s.CommentPage(ctx, key, username, offset)
+}
+
+// CommentPage 由执行器按游标单页调用。旧轮次入口仍只允许前两页。
+func (s Scratch) CommentPage(ctx context.Context, key RequestKey, username string, offset int) ([]archiveapi.Comment, error) {
+	if offset < 0 || offset%CommentPageSize != 0 {
+		return nil, errors.New("invalid comment offset")
+	}
 	base, err := s.userURL(username)
 	if err != nil {
 		return nil, err
 	}
-	if offset != 0 && offset != CommentPageSize {
-		return nil, errors.New("invalid comment offset")
-	}
 	address := fmt.Sprintf("%s/projects/%d/comments?limit=%d&offset=%d", base, key.Project, CommentPageSize, offset)
-	// 每轮最多两次评论列表请求，失败留给下轮，不走通用重试。
+	// 每次只读取当前页，失败留给调用方决定是否重试。
 	s.Attempts = 1
 	var page []archiveapi.Comment
 	out, err := s.Get(ctx, key, archiveapi.EndpointComments, "project:"+strconv.FormatInt(key.Project, 10), address, func(raw []byte) Verdict {
