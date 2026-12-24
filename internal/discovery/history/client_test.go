@@ -122,3 +122,14 @@ func TestMetricsLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestMetricsRejectsMalformedAndPathfulBaseURL(t *testing.T) {
+	for _, base := range []string{"http://[::1", "https://archive.example/base"} {
+		t.Run(base, func(t *testing.T) {
+			c := Client{BaseURL: base, HTTP: http.DefaultClient}
+			if _, err := c.ReadMetrics(t.Context(), []d.ProjectID{1}, time.Now().Add(-time.Hour), time.Now()); err == nil {
+				t.Fatal("accepted invalid metrics base URL")
+			}
+		})
+	}
+}

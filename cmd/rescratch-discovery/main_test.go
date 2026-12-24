@@ -136,7 +136,7 @@ func TestBearerTransportPreservesOriginalRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer original")
-	client := &http.Client{Transport: bearerTransport{token: "archive-token"}}
+	client := &http.Client{Transport: bearerTransport{token: "archive-token", host: req.URL.Host}}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -144,5 +144,20 @@ func TestBearerTransportPreservesOriginalRequest(t *testing.T) {
 	defer resp.Body.Close()
 	if got := req.Header.Get("Authorization"); got != "Bearer original" {
 		t.Fatalf("original authorization changed to %q", got)
+	}
+}
+
+func TestBearerTransportRejectsOtherHost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("unexpected request")
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: bearerTransport{token: "archive-token", host: "archive.example:443"}}
+	if _, err := client.Do(req); err == nil || !strings.Contains(err.Error(), "target mismatch") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

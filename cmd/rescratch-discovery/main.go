@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -63,7 +65,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	archive := archiveapi.Client{Repository: archiveapi.RepositoryClient{BaseURL: cfg.Archive.URL, Token: os.Getenv(cfg.Archive.TokenEnv), Client: httpClient}}
 	archiveToken := os.Getenv(cfg.Archive.TokenEnv)
-	archiveHTTP := &http.Client{Timeout: 30 * time.Second, Transport: bearerTransport{base: httpClient.Transport, token: archiveToken}}
+	if archiveToken == "" || strings.ContainsAny(archiveToken, " \r\n\t") {
+		return fmt.Errorf("archive read token %s must be set and contain no whitespace", cfg.Archive.TokenEnv)
+	}
+	archiveURL, err := url.Parse(cfg.Archive.URL)
+	if err != nil {
+		return fmt.Errorf("archive URL: %w", err)
+	}
+	archiveHTTP := &http.Client{Timeout: 30 * time.Second, Transport: bearerTransport{base: httpClient.Transport, token: archiveToken, host: archiveURL.Host}}
 	historyClient := history.Client{BaseURL: cfg.Archive.URL, HTTP: archiveHTTP}
 	archiveReader := history.ArchiveReader{Client: archive}
 	repo.History = historyClient
@@ -73,6 +82,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		for _, ref := range refs {
 			asset, err := archive.AssetReference(ctx, int64(ref.Project), string(ref.Version), string(assetName))
 			if err != nil {
+				var status interface{ HTTPStatus() int }
+				if errors.As(err, &status) && status.HTTPStatus() == http.StatusNotFound {
+					out[ref] = false
+					continue
+				}
 				return nil, err
 			}
 			out[ref] = asset.Object != nil
@@ -151,6 +165,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 type bearerTransport struct {
 	base  http.RoundTripper
 	token string
+	host  string
 }
 
 func (c bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -159,6 +174,9 @@ func (c bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		base = http.DefaultTransport
 	}
 	clone := req.Clone(req.Context())
+	if clone.URL.Host != c.host {
+		return nil, fmt.Errorf("archive authorization target mismatch")
+	}
 	clone.Header.Set("Authorization", "Bearer "+c.token)
 	return base.RoundTrip(clone)
 }

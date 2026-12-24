@@ -93,6 +93,8 @@ discovery: {enabled: true, start_id: 1, end_id: 3, batch_size: 2}
 func TestDiscoveryRequiresRuntimeEndpoints(t *testing.T) {
 	for _, raw := range []string{
 		"archive: {url: 'not a URL', token_env: ARCHIVE_TOKEN}",
+		"archive: {url: 'http://archive.internal:8092', token_env: ARCHIVE_TOKEN}",
+		"archive: {url: 'https://archive.example/base', token_env: ARCHIVE_TOKEN}",
 		"executor: {url: http://127.0.0.1:8091, token_env: ''}",
 	} {
 		path := writeConfig(t, t.TempDir(), "discovery.yaml", raw+"\ndiscovery: {enabled: true, start_id: 1, end_id: 3, batch_size: 2}\n")

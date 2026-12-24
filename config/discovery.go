@@ -81,7 +81,8 @@ func (c DiscoveryConfig) Validate() error {
 	}
 	for name, endpoint := range map[string]DiscoveryEndpoint{"executor": c.Executor, "archive": c.Archive} {
 		u, err := url.Parse(endpoint.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		localHTTP := err == nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+		if err != nil || (u.Scheme != "https" && !localHTTP) || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf("%s.url requires an absolute HTTP or HTTPS URL", name)
 		}
 		if endpoint.TokenEnv == "" {
