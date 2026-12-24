@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,5 +120,29 @@ discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLM
 	var upload int64
 	if err := db.QueryRow("SELECT (estimated_usage->>'upload_bytes')::bigint FROM scheduler.tasks WHERE group_id='scratch-discovery' LIMIT 1").Scan(&upload); err != nil || upload != 3277000 {
 		t.Fatal(upload, err)
+	}
+}
+
+func TestBearerTransportPreservesOriginalRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Values("Authorization"); len(got) != 1 || got[0] != "Bearer archive-token" {
+			t.Errorf("archive authorization = %v", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer original")
+	client := &http.Client{Transport: bearerTransport{token: "archive-token"}}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := req.Header.Get("Authorization"); got != "Bearer original" {
+		t.Fatalf("original authorization changed to %q", got)
 	}
 }

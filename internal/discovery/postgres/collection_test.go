@@ -118,6 +118,11 @@ func testCollection(t *testing.T, allVerified bool) {
 }
 
 func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
+	t.Run("complete result", func(t *testing.T) { testRepairOwner(t, true) })
+	t.Run("partial result requires archive", func(t *testing.T) { testRepairOwner(t, false) })
+}
+
+func testRepairOwner(t *testing.T, complete bool) {
 	store, _, _ := setup(t, 2)
 	ctx := t.Context()
 	client := collectionClient{Store: store}
@@ -190,7 +195,15 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 		}
 		return map[pg.AssetReference]bool{refs[0]: true, refs[1]: true}, nil
 	}
-	valid := d.CollectionResult{ProjectID: 2, Receipt: ptr(d.ReceiptRef("saved")), Repair: &d.RepairResult{Asset: asset, Stored: ptr(true), Verified: ptr(true), References: []d.RepairReference{{ProjectID: 1, VersionID: version, Resolved: true}, {ProjectID: 2, VersionID: version, Resolved: false}}}}
+	refs := []d.RepairReference{{ProjectID: 1, VersionID: version, Resolved: true}}
+	wantCalls := 1
+	if complete {
+		refs = append(refs, d.RepairReference{ProjectID: 2, VersionID: version, Resolved: false})
+		wantCalls = 0
+	}
+	valid := d.CollectionResult{ProjectID: 2, Receipt: ptr(d.ReceiptRef("saved")), Repair: &d.RepairResult{
+		Asset: asset, Stored: ptr(true), Verified: ptr(true), References: refs,
+	}}
 	for _, bad := range []d.CollectionResult{
 		{ProjectID: 1, Receipt: valid.Receipt, Repair: valid.Repair},
 		{ProjectID: 2, Receipt: ptr(d.ReceiptRef("")), Repair: valid.Repair},
@@ -202,7 +215,7 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 		}
 	}
 	for i := 0; i < 2; i++ {
-		if err = store.ApplyCollection(ctx, event, &valid, now); err != nil || calls != 0 {
+		if err = store.ApplyCollection(ctx, event, &valid, now); err != nil || calls != wantCalls {
 			t.Fatalf("apply %d err=%v checks=%d", i, err, calls)
 		}
 	}
@@ -222,7 +235,11 @@ func TestArchiveReusesSourceAndRepairOwner(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(statuses) != 2 || statuses[0] != string(d.TargetDone) || statuses[1] == string(d.TargetDone) {
+	wantSecond := d.TargetDone
+	if complete {
+		wantSecond = d.TargetBlocked
+	}
+	if len(statuses) != 2 || statuses[0] != string(d.TargetDone) || statuses[1] != string(wantSecond) {
 		t.Fatalf("shared repair statuses=%v", statuses)
 	}
 }

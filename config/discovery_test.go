@@ -15,6 +15,9 @@ func TestDiscoveryConfiguration(t *testing.T) {
 		t.Fatalf("defaults: %+v", cfg.Discovery)
 	}
 	for _, tc := range []struct{ old, new string }{
+		{"http://127.0.0.1:8091", "http://user@localhost:8091"},
+		{"http://127.0.0.1:8092", "/relative"},
+		{"ARCHIVE_TOKEN", "''"},
 		{
 			"enabled: true, ",
 			"",
