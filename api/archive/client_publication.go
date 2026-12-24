@@ -95,3 +95,16 @@ func (c Client) Publish(ctx context.Context, project int64, key string, request 
 	err := c.call(ctx, http.MethodPut, project, "/publications/"+url.PathEscape(key), request, &receipt)
 	return receipt, err
 }
+
+// Receipt 读取原发布的冻结凭证，不重新发布。只读身份也可核对采集侧保存的观察。
+func (c Client) Receipt(ctx context.Context, project int64, key string) (Receipt, error) {
+	var r Receipt
+	if !repositoryID.MatchString(key) || len(key) > 128 {
+		return r, errors.New("invalid publication ID")
+	}
+	err := c.call(ctx, http.MethodGet, project, "/publications/"+key, nil, &r)
+	if err == nil && (r.ProjectID != project || r.PublicationID != key) {
+		return Receipt{}, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected publication identity")}
+	}
+	return r, err
+}

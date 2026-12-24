@@ -84,4 +84,30 @@ func TestExampleArchivePublication(t *testing.T) {
 	if replay := request("PUT", publication, "publisher", jsonType, body, 200); !bytes.Equal(replay, created) {
 		t.Fatalf("replay: %s", replay)
 	}
+
+	// 元数据复访不改变已发布的源码头，也不伪造新版本。
+	const metadata = project + "/publications/metadata-2"
+	raw := []byte(`{"observedAt":"2026-01-02T00:00:00Z","repoId":"scratch-84001","result":"metadata","collectionStatus":"metadata","metadata":{"id":84001,"public":true,"history":{"modified":"2026-01-01T01:00:00Z"}},"metrics":{"views":31}}`)
+	observed := request("PUT", metadata, "publisher", jsonType, raw, 201)
+	if replay := request("PUT", metadata, "publisher", jsonType, raw, 200); !bytes.Equal(replay, observed) {
+		t.Fatal("观察回执重放结果改变")
+	}
+	client := archiveapi.Client{Repository: archiveapi.RepositoryClient{BaseURL: archive.URL, Client: archive.Client(), Token: "reader"}}
+	saved, err := client.Receipt(t.Context(), 84001, "metadata-2")
+	if err != nil || saved.IndexedNew == nil || *saved.IndexedNew || saved.ObservationID == nil || saved.ObservedModifiedAt == nil || saved.VersionID != nil || saved.CommitID != nil || saved.FilesComplete != nil {
+		t.Fatal(saved, err)
+	}
+	after, err := client.State(t.Context(), 84001)
+	if err != nil || after.Current == nil || after.Current.VersionID != digest || *after.Head != *receipt.CommitID {
+		t.Fatal("元数据观察改变了当前版本", after, err)
+	}
+	if ok, err := client.Repository.HasObject(t.Context(), state.RepoID, digest, int64(len(source))); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := client.Repository.HasObject(t.Context(), state.RepoID, digest, 99); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	request("POST", repo+"/objects/check", "reader", jsonType, check, 403)
+	request("PUT", metadata, "reader", jsonType, raw, 403)
+	request("PUT", metadata, "publisher", jsonType, bytes.Replace(raw, []byte(`"collectionStatus":"metadata"`), []byte(`"collectionStatus":"complete"`), 1), 400)
 }

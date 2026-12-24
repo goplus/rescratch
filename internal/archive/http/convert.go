@@ -95,7 +95,8 @@ func publicationInput(p api.Publication) archive.ProjectPublication {
 }
 func receiptDTO(r archive.PublicationReceipt) api.Receipt {
 	return api.Receipt{
-		PublishedAt:   r.PublishedAt,
+		PublishedAt: r.PublishedAt,
+		IndexedNew:  r.IndexedNew, ObservedModifiedAt: r.ObservedModifiedAt,
 		FilesComplete: r.FilesComplete,
 		MissingAssets: mapValues(r.MissingAssets, func(v archive.MissingAsset) api.MissingAsset {
 			return api.MissingAsset{

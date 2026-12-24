@@ -109,6 +109,10 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 	if err != nil && !errors.Is(err, archive.ErrProjectAbsent) {
 		return publicationResult{}, false, err
 	}
+	if p.Result == archivebase.ObservationResultMetadata {
+		receipt.IndexedNew = new(errors.Is(err, archive.ErrProjectAbsent))
+		receipt.ObservedModifiedAt = p.Metadata.History.Modified
+	}
 	if project.RepoID != nil && *project.RepoID != p.RepoID {
 		return publicationResult{}, false, archive.ErrInvalidArgument
 	}

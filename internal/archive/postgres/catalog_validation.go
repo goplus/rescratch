@@ -39,6 +39,14 @@ func validatePublication(id int64, p *archive.ProjectPublication) error {
 	if q := p.RequestSummary; q != nil && ((q.RequestCount != nil && *q.RequestCount < 0) || (q.DurationMS != nil && *q.DurationMS < 0) || (q.ResponseBytes != nil && *q.ResponseBytes < 0)) {
 		return ErrInvalidArgument
 	}
+	// 元数据观察与源码发布分别建模，不能把未下载源码的检查登记成完整归档。
+	if p.Result == archivebase.ObservationResultMetadata {
+		if p.Status != "metadata" || p.Metadata == nil || p.Metrics == nil || p.ErrorCode != "" ||
+			p.Source != nil || p.Snapshot != nil || len(p.Assets) != 0 || p.Thumbnail != nil {
+			return ErrInvalidArgument
+		}
+		return nil
+	}
 	if p.Result != "ok" {
 		if (p.Status != "failed" || p.Result != "error") && (p.Status != "inaccessible" || p.Result != "gone") {
 			return ErrInvalidArgument

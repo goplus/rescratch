@@ -112,3 +112,16 @@ python3 -c 'import json; r=json.load(open("receipt.json")); print(r["publication
 每页在同一事务内批量写入用户和一级评论。重复提交不覆盖已有评论，任一写入失败时整页回滚。评论只关联用户身份，不触发头像下载。Web 仅展示已归档且校验有效的头像，否则显示占位符。
 
 配置测试库后执行 `go test -run TestExampleAuthorAndCommentPages ./internal/archive/http`，可验证[写入、重放和头像读取](../../internal/archive/http/community_test.go)。
+
+## 仅检查元数据、分页评论和修复素材
+
+执行下列示例前，归档库需应用 `041_archive_metadata.sql` 并按 [服务授权](../../config/service-grants.sql) 给归档账号授予分页回执表的查询和插入权限。沿用前文的测试作品与函数。仅检查元数据时同时传 `result=metadata` 和 `collectionStatus=metadata`，不带源码、素材、快照和封面。观察编号与本次修改时间供后续归档核对。重复请求使用原操作号和原请求体。
+
+```bash
+publisher -X PUT --json "{\"observedAt\":\"2026-01-02T00:00:00Z\",\"repoId\":\"$repo\",\"result\":\"metadata\",\"collectionStatus\":\"metadata\",\"metadata\":{\"id\":$id,\"public\":true,\"history\":{\"modified\":\"2026-01-01T01:00:00Z\"}},\"metrics\":{\"views\":31}}" "$project/publications/metadata-2"
+reader "$project/publications/metadata-2"
+reader --head "$objects/objects/$sha"
+publisher --json '{"operationId":"92b9401b-26c5-46a8-bb2e-1c2c77ab8f16","items":[]}' "$project/comments"
+```
+
+修复时先读指定版本已登记的素材，再上传或复用完整性校验通过的对象，向同一路径 PUT 对象的 `sha256` 和 `size`。历史版本修复不会回滚作品的当前版本。可执行示例 [TestExampleRepairHistoricalAsset](../../internal/archive/http/repair_test.go) 覆盖缺件、权限、重投、版本变更和只读核对。设置一次性测试集群的 `TEST_DATABASE_URL` 后执行 `go test -count=1 -run Example ./internal/archive/http/`。

@@ -45,15 +45,17 @@ const (
 type ObservationResult string
 
 const (
-	ObservationResultOK    ObservationResult = "ok"    // 确认到有效源码版本，素材可以部分缺失。
-	ObservationResultGone  ObservationResult = "gone"  // 已收录项目本轮上游元数据返回 404 或已确认作品非公开。
-	ObservationResultError ObservationResult = "error" // 本次观察失败。
+	ObservationResultMetadata ObservationResult = "metadata" // 仅保存公开元数据和指标，不声明源码版本。
+	ObservationResultOK       ObservationResult = "ok"       // 确认到有效源码版本，素材可以部分缺失。
+	ObservationResultGone     ObservationResult = "gone"     // 已收录项目本轮上游元数据返回 404 或已确认作品非公开。
+	ObservationResultError    ObservationResult = "error"    // 本次观察失败。
 )
 
 // ObservationCollectionStatus 表示本次观察记录的采集终态。
 type ObservationCollectionStatus string
 
 const (
+	ObservationCollectionMetadata     ObservationCollectionStatus = "metadata"
 	ObservationCollectionComplete     ObservationCollectionStatus = "complete"
 	ObservationCollectionPartial      ObservationCollectionStatus = "partial"
 	ObservationCollectionInaccessible ObservationCollectionStatus = "inaccessible"

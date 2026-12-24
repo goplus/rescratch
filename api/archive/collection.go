@@ -6,6 +6,7 @@ type CollectionResultStatus string
 const (
 	CollectionResultPending      CollectionResultStatus = "pending"      // 等待领取。
 	CollectionResultCollecting   CollectionResultStatus = "collecting"   // 正在采集。
+	CollectionResultMetadata     CollectionResultStatus = "metadata"     // 仅确认元数据观察已保存。
 	CollectionResultComplete     CollectionResultStatus = "complete"     // 源码和引用素材完整。
 	CollectionResultPartial      CollectionResultStatus = "partial"      // 源码取得，存在已确认缺件或损坏素材。
 	CollectionResultInaccessible CollectionResultStatus = "inaccessible" // 本轮元数据返回 404 或确认非公开。

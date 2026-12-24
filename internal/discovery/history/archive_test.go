@@ -37,20 +37,13 @@ func TestCurrentArchiveRequiresMatchingSource(t *testing.T) {
 			})
 			return
 		}
-		if !strings.HasSuffix(r.URL.Path, "/objects/check") {
+		if r.Method != "HEAD" || !strings.HasSuffix(r.URL.Path, "/objects/"+hash) {
 			http.NotFound(w, r)
 			return
 		}
 		checks.Add(1)
-		json.NewEncoder(w).Encode(archive.ObjectCheckResponse{
-			Available: []archive.AvailableObject{{
-				ObjectQuery: archive.ObjectQuery{
-					Algorithm: "sha256",
-					Digest:    hash,
-				},
-				Object: archive.Object{SHA256: hash},
-			}},
-		})
+		w.Header().Set("Content-Length", "0")
+		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
 	reader := ArchiveReader{Client: archive.Client{Repository: archive.RepositoryClient{

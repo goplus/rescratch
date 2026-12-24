@@ -249,3 +249,22 @@ func (a RepositoryClient) Upload(ctx context.Context, repo string, object Object
 	}
 	return storageStatus("object upload", resp)
 }
+
+// HasObject 按仓库和摘要只读核对对象，不触发跨仓库复用或写入。适用于只读身份。
+func (a RepositoryClient) HasObject(ctx context.Context, repo, digest string, size int64) (bool, error) {
+	if !objectDigest.MatchString(digest) || size < 0 {
+		return false, errors.New("invalid object reference")
+	}
+	resp, err := a.request(ctx, http.MethodHead, repo, "/objects/"+digest, "", "", nil)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, storageStatus("object probe", resp)
+	}
+	return resp.ContentLength == size, nil
+}

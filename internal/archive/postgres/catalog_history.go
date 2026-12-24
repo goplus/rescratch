@@ -54,11 +54,11 @@ func updateCatalogHistory(ctx context.Context, tx *sql.Tx, id int64, p archive.P
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `WITH old AS (SELECT * FROM jsonb_populate_recordset(NULL::mirror.project_attribute_history,$2::jsonb)), facts AS (
- SELECT observed_at,observation_id,attributes,thumbnail_blob_id,error_code FROM mirror.observations WHERE project_id=$1 AND attributes IS NOT NULL
- UNION ALL SELECT h.valid_from,h.source_observation_id,jsonb_build_object('title',h.title,'description',h.description,'instructions',h.instructions),h.thumbnail_blob_id,NULL
+ SELECT observed_at,observation_id,attributes,thumbnail_blob_id,error_code,result FROM mirror.observations WHERE project_id=$1 AND attributes IS NOT NULL
+ UNION ALL SELECT h.valid_from,h.source_observation_id,jsonb_build_object('title',h.title,'description',h.description,'instructions',h.instructions),h.thumbnail_blob_id,NULL,NULL
  FROM old h
 ), groups AS (
- SELECT *,count(*) FILTER (WHERE thumbnail_blob_id IS NOT NULL OR error_code IS DISTINCT FROM 'THUMBNAIL_UNAVAILABLE')
+ SELECT *,count(*) FILTER (WHERE thumbnail_blob_id IS NOT NULL OR (result IS DISTINCT FROM 'metadata' AND error_code IS DISTINCT FROM 'THUMBNAIL_UNAVAILABLE'))
  OVER (ORDER BY observed_at,observation_id) AS cover_group FROM facts
 ), covers AS (
  SELECT observed_at,observation_id,attributes,first_value(thumbnail_blob_id)
