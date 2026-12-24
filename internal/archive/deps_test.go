@@ -93,6 +93,7 @@ func TestPackageLayout(t *testing.T) {
 	cmd/rescratch-executor
 	api/archive api/archivebase api/scheduler api/sync api/web config migrations
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/coreclient internal/discovery/history internal/discovery/postgres
+	internal/executor
 	internal/scheduler internal/scheduler/postgres
 	internal/integration/syncarchive internal/integration/webarchive internal/postgres internal/server
 	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http internal/sync/service
