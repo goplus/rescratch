@@ -19,6 +19,9 @@ type fakeSite struct {
 	snapshot schedulerapi.TaskSnapshot
 }
 
+func (f *fakeSite) GetUsageDefaults(context.Context, string) (schedulerapi.UsageDefaults, error) {
+	return schedulerapi.UsageDefaults{}, f.err
+}
 func (f *fakeSite) SubmitTask(_ context.Context, s schedulerapi.TaskSpec) (schedulerapi.TaskRef, error) {
 	f.last = s
 	return f.ref, f.err

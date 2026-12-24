@@ -122,8 +122,8 @@ func TestTaskItemIdentity(t *testing.T) {
 		{
 			discovery.TaskRepair,
 			"version-and-file",
-			true,
-		},
+			false,
+		}, {discovery.TaskRepair, discovery.RepairItem(discovery.VersionID(strings.Repeat("a", 64)), "file.svg"), true},
 		{
 			"invalid",
 			"",

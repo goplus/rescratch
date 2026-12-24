@@ -87,187 +87,19 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 	if in.Mode == ExecutionSave || in.Follow != nil && in.Follow.Recovered {
 		out.Value = 0
 	}
-	start := in.AsOf.Add(-30 * 24 * time.Hour)
-	usage := UsageEstimate{
-		Formula:        "usage.v1",
-		Group:          group,
-		Scenario:       ScenarioInitial,
-		ExecutionMode:  in.Mode,
-		Objects:        in.Objects,
-		WindowStart:    start,
-		WindowEnd:      in.AsOf,
-		MinimumSamples: 20,
-	}
-	switch group {
-	case GroupRefresh:
-		usage.Scenario = "refresh"
+	if group == GroupRefresh {
 		unit = "changed_project"
-	case GroupRescan:
-		usage.Scenario = "rescan"
+	}
+	if group == GroupRescan {
 		unit = "reopened_project"
 	}
-	requests := RequestCount(in.Objects)
-	perID := RequestCount(1)
-	if in.Mode == ExecutionSave {
-		requests, perID = 0, 0
+	usage, duration, err := estimateResources(in, group, defaults)
+	if err != nil {
+		return out, err
 	}
-	out.Usage.HTTPRequests = &requests
-	usage.RequestsPerID = &perID
-	basis := BasisPlanCount
-	usage.HTTPRequests = &UsageBasis{Basis: &basis}
-	if in.History != nil && len(in.Samples) > 0 {
-		return out, fmt.Errorf("ambiguous usage history")
-	}
-	seen := make(map[TaskID]bool)
-	var samples []UsageSample
-	for _, s := range in.Samples {
-		if s.TaskID == "" || seen[s.TaskID] || s.Objects <= 0 || s.Mode != in.Mode || s.OccurredAt.Before(start) || !s.OccurredAt.Before(in.AsOf) || s.AppliedAt.IsZero() || s.AppliedAt.After(in.AsOf) {
-			continue
-		}
-		if err := s.Usage.Validate(); err != nil {
-			return out, err
-		}
-		seen[s.TaskID] = true
-		samples = append(samples, s)
-	}
-	usedDefault := false
-	for _, dimension := range []struct {
-		name    string
-		value   func(Usage) *int64
-		mean    bool
-		history func(*UsageHistory) UsageStatistic
-	}{
-		{
-			"download_bytes",
-			func(u Usage) *int64 { return (*int64)(u.DownloadBytes) },
-			false, func(h *UsageHistory) UsageStatistic { return h.Download },
-		},
-		{
-			"upload_bytes",
-			func(u Usage) *int64 { return (*int64)(u.UploadBytes) },
-			true, func(h *UsageHistory) UsageStatistic { return h.Upload },
-		},
-		{
-			"worker_ms",
-			func(u Usage) *int64 { return (*int64)(u.WorkerMS) },
-			false, func(h *UsageHistory) UsageStatistic { return h.Worker },
-		},
-	} {
-		if dimension.name == "download_bytes" && in.Mode == ExecutionSave {
-			zero := ByteCount(0)
-			out.Usage.DownloadBytes = &zero
-			usage.DownloadBytes = &UsageBasis{Basis: &basis}
-			continue
-		}
-		var values []*big.Rat
-		for _, s := range samples {
-			if in.Follow != nil && dimension.name != "upload_bytes" && (s.Band == nil || *s.Band != in.Follow.Band) {
-				continue
-			}
-			if n := dimension.value(s.Usage); n != nil {
-				values = append(values, big.NewRat(*n, int64(s.Objects)))
-			}
-		}
-		src := SourceHistory
-		var rate *big.Rat
-		count := Count(len(values))
-		if in.History != nil {
-			stat := dimension.history(in.History)
-			count, rate = stat.Count, stat.Rate
-		} else if count >= usage.MinimumSamples {
-			rate = statistic(values, dimension.mean)
-		}
-		if count >= usage.MinimumSamples {
-			if rate == nil || rate.Sign() < 0 {
-				return out, fmt.Errorf("invalid %s history", dimension.name)
-			}
-		} else {
-			src = SourceDefault
-			n := dimension.value(defaults.Usage)
-			if n == nil || defaults.Version == "" || defaults.TaskType != TaskMetadata || defaults.BaseObjects != 1 {
-				return out, &MissingUsageError{dimension.name}
-			}
-			rate = big.NewRat(*n, int64(defaults.BaseObjects))
-			usedDefault = true
-		}
-		amount, err := ceilCount(new(big.Rat).Mul(rate, big.NewRat(int64(in.Objects), 1)))
-		if err != nil {
-			return out, err
-		}
-		b := &UsageBasis{
-			Source:      &src,
-			SampleCount: count,
-		}
-		switch dimension.name {
-		case "download_bytes":
-			out.Usage.DownloadBytes = (*ByteCount)(&amount)
-			usage.DownloadBytes = b
-		case "upload_bytes":
-			out.Usage.UploadBytes = (*ByteCount)(&amount)
-			usage.UploadBytes = b
-		case "worker_ms":
-			out.Usage.WorkerMS = (*Milliseconds)(&amount)
-			usage.WorkerMS = b
-		}
-	}
-	duration := DurationBasis{
-		WindowStart: start,
-		WindowEnd:   in.AsOf,
-		TaskType:    TaskMetadata,
-		Group:       group,
-		Mode:        in.Mode,
-		Objects:     in.Objects,
-	}
-	if group != GroupRefresh {
-		bucket := durationBucket(in.Objects)
-		duration.Bucket = &bucket
-		if in.Concurrency > 0 {
-			duration.Concurrency = &in.Concurrency
-		} else {
-			duration.Omitted = "unknown_concurrency"
-		}
-	}
-	var durations []*big.Rat
-	for _, s := range samples {
-		if !s.Succeeded || s.DurationMS == nil || *s.DurationMS <= 0 {
-			continue
-		}
-		if duration.Bucket != nil && (duration.Concurrency == nil || s.Concurrency != in.Concurrency || durationBucket(s.Objects) != *duration.Bucket) {
-			continue
-		}
-		durations = append(durations, big.NewRat(int64(*s.DurationMS), 1))
-	}
-	duration.Samples = Count(len(durations))
-	var median *big.Rat
-	if in.History != nil {
-		workers := in.Concurrency
-		if group == GroupRefresh {
-			workers = 0
-		}
-		stat := in.History.Durations[workers]
-		duration.Samples, median = stat.Count, stat.Rate
-	} else if duration.Samples >= usage.MinimumSamples {
-		median = statistic(durations, false)
-	}
-	if duration.Samples >= usage.MinimumSamples {
-		if median == nil || median.Sign() <= 0 {
-			return out, fmt.Errorf("invalid duration history")
-		}
-		n, err := ceilCount(median)
-		if err != nil {
-			return out, err
-		}
-		out.DurationMS = (*Milliseconds)(&n)
-		duration.MedianMS = out.DurationMS
-	} else if duration.Omitted == "" {
-		duration.Omitted = "insufficient_samples"
-	}
-	if usedDefault {
-		snapshot := defaults
-		snapshot.Multiplier = in.Objects
-		usage.DefaultConfig = &snapshot
-	}
-	usage.Values = out.Usage
+	out.Usage = usage.Values
+	out.DurationMS = duration.MedianMS
+	start := usage.WindowStart
 	window := start
 	formula := RuleVersion("discovery.v1")
 	if group == GroupRescan {
@@ -342,4 +174,198 @@ func ceilCount(value *big.Rat) (int64, error) {
 		return 0, fmt.Errorf("estimated usage exceeds int64")
 	}
 	return q.Int64(), nil
+}
+
+func estimateResources(in ScanInput, group Group, defaults UsageDefault) (UsageEstimate, DurationBasis, error) {
+	var out ScanEstimate
+	task, _ := group.TaskType()
+	start := in.AsOf.Add(-30 * 24 * time.Hour)
+	usage := UsageEstimate{
+		Formula:        "usage.v1",
+		Group:          group,
+		Scenario:       ScenarioInitial,
+		ExecutionMode:  in.Mode,
+		Objects:        in.Objects,
+		WindowStart:    start,
+		WindowEnd:      in.AsOf,
+		MinimumSamples: 20,
+	}
+	switch group {
+	case GroupRefresh:
+		usage.Scenario = "refresh"
+	case GroupRescan:
+		usage.Scenario = "rescan"
+	}
+	requests := RequestCount(in.Objects)
+	perID := RequestCount(1)
+	if in.Mode == ExecutionSave {
+		requests, perID = 0, 0
+	}
+	out.Usage.HTTPRequests = &requests
+	usage.RequestsPerID = &perID
+	basis := BasisPlanCount
+	usage.HTTPRequests = &UsageBasis{Basis: &basis}
+	if group == GroupArchive && in.Mode == ExecutionFetch {
+		if defaults.Usage.HTTPRequests == nil {
+			return usage, DurationBasis{}, &MissingUsageError{"http_requests"}
+		}
+		src := SourceDefault
+		usage.HTTPRequests = &UsageBasis{Source: &src}
+		usage.RequestsPerID = nil
+		out.Usage.HTTPRequests = defaults.Usage.HTTPRequests
+	}
+	if in.History != nil && len(in.Samples) > 0 {
+		return usage, DurationBasis{}, fmt.Errorf("ambiguous usage history")
+	}
+	seen := make(map[TaskID]bool)
+	var samples []UsageSample
+	for _, s := range in.Samples {
+		if s.TaskID == "" || seen[s.TaskID] || s.Objects <= 0 || s.Mode != in.Mode || s.OccurredAt.Before(start) || !s.OccurredAt.Before(in.AsOf) || s.AppliedAt.IsZero() || s.AppliedAt.After(in.AsOf) {
+			continue
+		}
+		if err := s.Usage.Validate(); err != nil {
+			return usage, DurationBasis{}, err
+		}
+		seen[s.TaskID] = true
+		samples = append(samples, s)
+	}
+	usedDefault := group == GroupArchive && in.Mode == ExecutionFetch
+	for _, dimension := range []struct {
+		name    string
+		value   func(Usage) *int64
+		mean    bool
+		history func(*UsageHistory) UsageStatistic
+	}{
+		{
+			"download_bytes",
+			func(u Usage) *int64 { return (*int64)(u.DownloadBytes) },
+			group == GroupArchive || group == GroupRepair, func(h *UsageHistory) UsageStatistic { return h.Download },
+		},
+		{
+			"upload_bytes",
+			func(u Usage) *int64 { return (*int64)(u.UploadBytes) },
+			true, func(h *UsageHistory) UsageStatistic { return h.Upload },
+		},
+		{
+			"worker_ms",
+			func(u Usage) *int64 { return (*int64)(u.WorkerMS) },
+			false, func(h *UsageHistory) UsageStatistic { return h.Worker },
+		},
+	} {
+		if dimension.name == "download_bytes" && in.Mode == ExecutionSave {
+			zero := ByteCount(0)
+			out.Usage.DownloadBytes = &zero
+			usage.DownloadBytes = &UsageBasis{Basis: &basis}
+			continue
+		}
+		var values []*big.Rat
+		for _, s := range samples {
+			if in.Follow != nil && dimension.name != "upload_bytes" && (s.Band == nil || *s.Band != in.Follow.Band) {
+				continue
+			}
+			if n := dimension.value(s.Usage); n != nil {
+				values = append(values, big.NewRat(*n, int64(s.Objects)))
+			}
+		}
+		src := SourceHistory
+		var rate *big.Rat
+		count := Count(len(values))
+		if in.History != nil {
+			stat := dimension.history(in.History)
+			count, rate = stat.Count, stat.Rate
+		} else if count >= usage.MinimumSamples {
+			rate = statistic(values, dimension.mean)
+		}
+		if count >= usage.MinimumSamples {
+			if rate == nil || rate.Sign() < 0 {
+				return usage, DurationBasis{}, fmt.Errorf("invalid %s history", dimension.name)
+			}
+		} else {
+			src = SourceDefault
+			n := dimension.value(defaults.Usage)
+			if n == nil || defaults.Version == "" || defaults.TaskType != task || defaults.BaseObjects != 1 {
+				return usage, DurationBasis{}, &MissingUsageError{dimension.name}
+			}
+			rate = big.NewRat(*n, int64(defaults.BaseObjects))
+			usedDefault = true
+		}
+		amount, err := ceilCount(new(big.Rat).Mul(rate, big.NewRat(int64(in.Objects), 1)))
+		if err != nil {
+			return usage, DurationBasis{}, err
+		}
+		b := &UsageBasis{
+			Source:      &src,
+			SampleCount: count,
+		}
+		switch dimension.name {
+		case "download_bytes":
+			out.Usage.DownloadBytes = (*ByteCount)(&amount)
+			usage.DownloadBytes = b
+		case "upload_bytes":
+			out.Usage.UploadBytes = (*ByteCount)(&amount)
+			usage.UploadBytes = b
+		case "worker_ms":
+			out.Usage.WorkerMS = (*Milliseconds)(&amount)
+			usage.WorkerMS = b
+		}
+	}
+	duration := DurationBasis{
+		WindowStart: start,
+		WindowEnd:   in.AsOf,
+		TaskType:    task,
+		Group:       group,
+		Mode:        in.Mode,
+		Objects:     in.Objects,
+	}
+	if group == GroupDiscovery || group == GroupRescan {
+		bucket := durationBucket(in.Objects)
+		duration.Bucket = &bucket
+		if in.Concurrency > 0 {
+			duration.Concurrency = &in.Concurrency
+		} else {
+			duration.Omitted = "unknown_concurrency"
+		}
+	}
+	var durations []*big.Rat
+	for _, s := range samples {
+		if !s.Succeeded || s.DurationMS == nil || *s.DurationMS <= 0 {
+			continue
+		}
+		if duration.Bucket != nil && (duration.Concurrency == nil || s.Concurrency != in.Concurrency || durationBucket(s.Objects) != *duration.Bucket) {
+			continue
+		}
+		durations = append(durations, big.NewRat(int64(*s.DurationMS), 1))
+	}
+	duration.Samples = Count(len(durations))
+	var median *big.Rat
+	if in.History != nil {
+		workers := in.Concurrency
+		if group == GroupRefresh {
+			workers = 0
+		}
+		stat := in.History.Durations[workers]
+		duration.Samples, median = stat.Count, stat.Rate
+	} else if duration.Samples >= usage.MinimumSamples {
+		median = statistic(durations, false)
+	}
+	if duration.Samples >= usage.MinimumSamples {
+		if median == nil || median.Sign() <= 0 {
+			return usage, DurationBasis{}, fmt.Errorf("invalid duration history")
+		}
+		n, err := ceilCount(median)
+		if err != nil {
+			return usage, DurationBasis{}, err
+		}
+		out.DurationMS = (*Milliseconds)(&n)
+		duration.MedianMS = out.DurationMS
+	} else if duration.Omitted == "" {
+		duration.Omitted = "insufficient_samples"
+	}
+	if usedDefault {
+		snapshot := defaults
+		snapshot.Multiplier = in.Objects
+		usage.DefaultConfig = &snapshot
+	}
+	usage.Values = out.Usage
+	return usage, duration, nil
 }

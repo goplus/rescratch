@@ -23,17 +23,25 @@ func validateID(id string) error {
 }
 
 type site struct {
-	core         *Core  // 共享调度范围
-	submitter    string // 由可信接入层绑定
-	subscription string // 本提交方的独立订阅
+	db           *sql.DB
+	policy       *scheduler.Policy // 进程内 Core 的固定策略，独立站点按任务读取数据库配置
+	submitter    string            // 由可信接入层绑定
+	subscription string            // 本提交方的独立订阅
 }
 
 // Site 由完成身份校验的接入层构造，不能从请求正文推断授权范围。
 func (c *Core) Site(submitter, subscription string) (api.Site, error) {
+	return newSite(c.db, &c.policy, submitter, subscription)
+}
+
+func newSite(db *sql.DB, policy *scheduler.Policy, submitter, subscription string) (*site, error) {
+	if db == nil {
+		return nil, errors.New("missing scheduler database")
+	}
 	if strings.TrimSpace(submitter) == "" || strings.TrimSpace(subscription) == "" {
 		return nil, errors.New("missing site identity")
 	}
-	return &site{core: c, submitter: submitter, subscription: subscription}, nil
+	return &site{db: db, policy: policy, submitter: submitter, subscription: subscription}, nil
 }
 
 func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, error) {
@@ -41,7 +49,7 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 	if spec.Submitter != s.submitter {
 		return zero, &api.PermanentRejectError{Code: "PERMISSION_DENIED", Cause: errors.New("submitter mismatch")}
 	}
-	tx, err := s.core.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return zero, err
 	}
@@ -71,7 +79,14 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 	if ref.Reused {
 		return ref, nil
 	}
-	if err = s.core.policy.ValidateSpec(spec); err != nil {
+	policy := s.policy
+	if policy == nil {
+		policy, err = readSubmissionPolicy(ctx, tx, spec)
+		if err != nil {
+			return zero, err
+		}
+	}
+	if err = policy.ValidateSpec(spec); err != nil {
 		return zero, &api.PermanentRejectError{Code: "INVALID_TASK", Cause: err}
 	}
 	if limit != nil {
@@ -146,7 +161,7 @@ func (s *site) GetTask(ctx context.Context, id string) (api.TaskSnapshot, error)
 		return v, err
 	}
 	var payload []byte
-	err := s.core.db.QueryRowContext(ctx, `SELECT t.id,t.status,e.created_at,e.payload
+	err := s.db.QueryRowContext(ctx, `SELECT t.id,t.status,e.created_at,e.payload
  FROM scheduler.tasks t LEFT JOIN LATERAL (
    SELECT created_at,payload FROM scheduler.events WHERE task_id=t.id AND payload->>'task_status'=t.status
    ORDER BY sequence DESC LIMIT 1
@@ -171,13 +186,13 @@ func (s *site) WatchEvents(ctx context.Context, c api.EventCursor) (api.EventPag
 		if err := validateID(c.Cursor); err != nil {
 			return page, err
 		}
-		err := s.core.db.QueryRowContext(ctx, `SELECT e.sequence FROM scheduler.events e JOIN scheduler.tasks t ON e.task_id=t.id
+		err := s.db.QueryRowContext(ctx, `SELECT e.sequence FROM scheduler.events e JOIN scheduler.tasks t ON e.task_id=t.id
    WHERE e.id=$1 AND t.submitter=$2`, c.Cursor, s.submitter).Scan(&after)
 		if err != nil {
 			return page, err
 		}
 	}
-	rows, err := s.core.db.QueryContext(ctx, `SELECT e.id,e.task_id,e.event_type,e.created_at,e.payload
+	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.task_id,e.event_type,e.created_at,e.payload
   FROM scheduler.events e JOIN scheduler.tasks t ON e.task_id=t.id
   WHERE e.submitter=$1 AND t.submitter=$1 AND e.sequence>$2 ORDER BY e.sequence LIMIT $3`, s.submitter, after, c.Limit)
 	if err != nil {
