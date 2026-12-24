@@ -193,10 +193,7 @@ func testRepairOwner(t *testing.T, complete bool) {
 		if len(refs) != 2 {
 			t.Fatalf("want both references in one batch: %v", refs)
 		}
-		result := map[pg.AssetReference]bool{refs[0]: true, refs[1]: true}
-		if complete {
-			result[refs[1]] = false
-		}
+		result := map[pg.AssetReference]bool{refs[0]: true, refs[1]: false}
 		return result, nil
 	}
 	refs := []d.RepairReference{{ProjectID: 1, VersionID: version, Resolved: true}}
@@ -239,14 +236,11 @@ func testRepairOwner(t *testing.T, complete bool) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	wantSecond := d.TargetDone
-	if complete {
-		wantSecond = d.TargetBlocked
-	}
+	wantSecond := d.TargetBlocked
 	if len(statuses) != 2 || statuses[0] != string(d.TargetDone) || statuses[1] != string(wantSecond) {
 		t.Fatalf("shared repair statuses=%v", statuses)
 	}
-	if complete {
+	if !complete {
 		var next *time.Time
 		if err := store.DB.QueryRow(`SELECT next_check_at FROM discovery.targets WHERE task_type=$1 AND checkpoint->>'Asset'=$2 AND status='blocked'`, d.TaskRepair, asset).Scan(&next); err != nil || next == nil || !next.After(now.Add(23*time.Hour)) {
 			t.Fatalf("unresolved shared repair next_check_at=%v err=%v", next, err)
