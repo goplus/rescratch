@@ -16,7 +16,7 @@
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Sync | [私有任务接口](sync.md) | 接收调度端提交的作品 ID，查询任务进度、发布回执、请求统计和[采集阶段耗时](sync.md#采集阶段耗时) |
 | Executor 兼容入口 | [复用 Sync 私有任务接口](sync.md#executor-兼容入口) | 替换原采集进程，继续处理轮次提交、查询和报告，沿用 `/internal/v1/sync/*` |
-| Archive | [私有归档接口](archive.md) | 对象上传、快照提交与读取、作品状态、成果发布、作者与评论写入和回执 |
+| Archive | [私有归档接口](archive.md) | 对象上传、快照提交与读取、作品状态、元数据观察、成果发布、版本素材修复、作者与评论写入和回执 |
 
 调度端通过 [Sync](sync.md) 提交作品 ID。Sync 向 [archive](archive.md) 上传对象并发布作品。Web 用只读账号查询作品，向 archive 请求文件，向 Sync 查询采集报告。第三方可按[接入指南](archive-integration.md)从建仓一直执行到读回执。独立内容域见[开发说明](../开发说明.md#11-web-server-第三阶段)。
 
@@ -74,3 +74,5 @@ HTTP 状态和错误码见各专题。客户端不要依赖 message 的固定文
 新增或修改路由时，同步实际 DTO、对应专题和本入口。每个参数、字段及错误码都要有 handler/DTO 依据，并提供可调用示例。未实现能力保留在设计文档，不混入实现清单。
 
 归档客户端、请求、回执和传输错误由 `api/archive` 提供。归档内核与接口通过 `api/archivebase` 共用枚举值，HTTP 适配层转换请求和领域记录。[归档接口与授权](archive.md)
+
+- [Executor 私有接口](executor.md) · [进度领取、重试和报告隔离](executor.md#对账控制)

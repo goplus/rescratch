@@ -185,3 +185,11 @@ rescratch import 382035329 --publication publication.json --publication-id local
 | `POST /internal/v1/catalog/projects/{projectId}/comments` | `items` 每页最多 40 条一级评论。返回 `added`、`duplicate`、`skipped`。不检查或写入评论者头像。缺身份、时间或正文的记录跳过，数据库错误回滚当页。 |
 
 见[写入示例](archive-integration.md#补充作者身份和讨论)。
+
+## Executor 的观察与修复
+
+- 归档库应用 `041_archive_metadata.sql` 后，发布端允许 `result` 和 `collectionStatus` 同为 `metadata`。必须提供公开的 `metadata` 及 `metrics`，可选脱敏的 `rawMetadata`，不能提供错误码、源码、快照、素材或封面。回执的 `indexedNew` 表示本次是否创建索引，`observedModifiedAt` 取本次观察的修改时间。不会改动源码版本或清空已有封面。
+- `POST /internal/v1/catalog/projects/{projectId}/comments` 的可选 `operationId` 是小写规范 UUID。相同编号和相同页重放首次的 `added/duplicate/skipped`，不同作品或内容返回 409 `OPERATION_MISMATCH`。省略时沿用旧的逐评论去重。
+- `GET /internal/v1/catalog/projects/{projectId}/versions/{versionId}/assets/{md5ext}` 查询指定版本的文件。200 返回 `projectId, versionId, md5ext, repoId, commitId`，已登记且校验通过时带 `object: {sha256, size}`。引用不存在返回 404 `FILE_NOT_FOUND`。
+- 同一路径的 PUT 只允许采集发布身份，正文如 `{"sha256":"<64 位小写摘要>","size":5}`。服务同时校验仓库对象、文件长度和文件名中的 MD5，成功返回上述凭证。未登记对象返回 409 `OBJECT_REQUIRED`，与现有文件冲突返回 400 `OBJECT_HASH_MISMATCH`。重复修复不会新增观察或快照。
+- 只读身份可用 `HEAD /internal/v1/repos/{repoId}/objects/{sha256}` 核对对象和 `Content-Length`。只读身份不能调用可能产生复用记录的 `POST .../objects/check`。见[可执行示例](archive-integration.md#仅检查元数据分页评论和修复素材)。

@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
@@ -84,6 +86,35 @@ func (s *Service) SaveCommentPage(ctx context.Context, id int64, page archiveapi
 		return result, err
 	}
 	defer tx.Rollback()
+	// 旧客户端不传操作号时仍按评论编号去重。新客户端在同一事务内冻结页计数。
+	var digest string
+	if page.OperationID != "" {
+		key, err := uuid.Parse(page.OperationID)
+		if err != nil || key == uuid.Nil || key.String() != page.OperationID {
+			return result, ErrInvalidArgument
+		}
+		raw, err := json.Marshal(page.Items)
+		if err != nil {
+			return result, err
+		}
+		digest = fmt.Sprintf("%x", sha256.Sum256(raw))
+		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,12))`, page.OperationID); err != nil {
+			return result, err
+		}
+		var same bool
+		err = tx.QueryRowContext(ctx, `SELECT project_id=$2 AND request_sha256=$3,added,duplicate,skipped
+			FROM mirror.comment_page_receipts WHERE operation_id=$1`, page.OperationID, id, digest).
+			Scan(&same, &result.Added, &result.Duplicate, &result.Skipped)
+		if err == nil {
+			if !same {
+				return archiveapi.PageResult{}, archive.ErrOperationMismatch
+			}
+			return result, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return result, err
+		}
+	}
 	var valid bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1 AND status='active')`, id).Scan(&valid)
 	if err != nil {
@@ -127,6 +158,13 @@ func (s *Service) SaveCommentPage(ctx context.Context, id int64, page archiveapi
 		}
 		result.Added = int(added)
 		result.Duplicate = len(comments) - result.Added
+	}
+	if page.OperationID != "" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO mirror.comment_page_receipts(operation_id,project_id,request_sha256,added,duplicate,skipped)
+			VALUES($1,$2,$3,$4,$5,$6)`, page.OperationID, id, digest, result.Added, result.Duplicate, result.Skipped)
+		if err != nil {
+			return archiveapi.PageResult{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return archiveapi.PageResult{}, err

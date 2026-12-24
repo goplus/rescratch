@@ -212,7 +212,7 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 			return nil, nil, err
 		}
 	}
-	if err = insertAttempt(ctx, tx, ch, &d, ref, c.policy.HeartbeatTTL); err != nil {
+	if err = insertAttempt(ctx, tx, ch, &d, ref, c.policy.LeaseTTL); err != nil {
 		return nil, nil, err
 	}
 	audit := event{

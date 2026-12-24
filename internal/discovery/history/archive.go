@@ -27,7 +27,7 @@ func (c ArchiveReader) CurrentArchive(ctx context.Context, id d.ProjectID, modif
 	if !d.VersionID(v.VersionID).Valid() || v.Source.SHA256 != v.VersionID {
 		return nil, d.ErrConflict
 	}
-	_, ok, err := client.Repository.Check(ctx, state.RepoID, "sha256", v.Source.SHA256)
+	ok, err := client.Repository.HasObject(ctx, state.RepoID, v.Source.SHA256, v.Source.Size)
 	if err != nil || !ok {
 		return nil, err
 	}

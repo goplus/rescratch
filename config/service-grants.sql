@@ -13,7 +13,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     mirror.blob_digests TO rescratch_git;
 GRANT SELECT, INSERT, UPDATE ON mirror.users TO rescratch_git;
 REVOKE SELECT ON mirror.root_comments FROM rescratch_git;
-GRANT SELECT, INSERT ON mirror.comments TO rescratch_git;
+GRANT SELECT, INSERT ON mirror.comments, mirror.comment_page_receipts TO rescratch_git;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA mirror TO rescratch_git;
 
 -- Web 通过 archive HTTP 下载字节，通过 Sync HTTP 查询轮次。

@@ -60,6 +60,9 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 	// 作者请求可能包含头像上传，给服务端 30 秒写入期限留出响应时间。
 	mux.HandleFunc("PUT "+project+"/author", h.handle(25*time.Second, h.author))
 	mux.HandleFunc("POST "+project+"/comments", h.handle(catalogTimeout, h.comments))
+	const asset = project + "/versions/{versionId}/assets/{assetName}"
+	mux.HandleFunc("GET "+asset, h.handle(catalogTimeout, h.asset))
+	mux.HandleFunc("PUT "+asset, h.handle(catalogTimeout, h.asset))
 	mux.HandleFunc("GET "+project+"/sync-state", h.handle(catalogTimeout, h.state))
 	mux.HandleFunc("PUT "+project+"/publications/{publicationId}", h.handle(catalogTimeout, h.publication))
 	mux.HandleFunc("GET "+project+"/publications/{publicationId}", h.handle(catalogTimeout, h.publication))

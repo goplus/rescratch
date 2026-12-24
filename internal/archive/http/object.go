@@ -114,6 +114,9 @@ func (h *storageHTTP) streamObject(w http.ResponseWriter, r *http.Request, open 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return nil
+	}
 	writer := &downloadWriter{w: w, controller: controller, timer: timer, timeout: h.idleTimeout}
 	if _, err := io.CopyN(writer, body, size); err != nil {
 		// 响应头已发出，终止流，让客户端能识别不完整的响应。

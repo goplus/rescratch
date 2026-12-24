@@ -67,6 +67,24 @@ func TestExampleAuthorAndCommentPages(t *testing.T) {
 	reader.Token = "reader"
 	now := time.Now().UTC()
 	roots := api.CommentPage{Items: []api.Comment{{CommentID: 501, UserID: 21, Username: "reader", Content: "第三关怎么过？", CreatedAt: now}, {}}}
+	// 同一操作重试必须保留首次计数，换作品或改内容不能覆盖原回执。
+	keyed := api.CommentPage{OperationID: "92b9401b-26c5-46a8-bb2e-1c2c77ab8f16", Items: []api.Comment{roots.Items[0]}}
+	for range 2 {
+		if saved, err := client.SaveCommentPage(ctx, 101, keyed); err != nil || saved.Added != 1 || saved.Duplicate != 0 {
+			t.Fatal(saved, err)
+		}
+	}
+	if _, err := client.SaveCommentPage(ctx, 100, keyed); err == nil {
+		t.Fatal("分页操作号被用于另一作品")
+	}
+	keyed.Items[0].Content = "changed"
+	if _, err := client.SaveCommentPage(ctx, 101, keyed); err == nil {
+		t.Fatal("同一分页操作被修改")
+	}
+	keyed.OperationID = "not-valid"
+	if _, err := client.SaveCommentPage(ctx, 101, keyed); err == nil {
+		t.Fatal("接受了非法分页编号")
+	}
 	var count int
 	for i := 0; i < 2; i++ {
 		result, err := client.SaveCommentPage(ctx, 100, roots)

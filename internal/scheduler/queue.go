@@ -15,6 +15,7 @@ import (
 type Policy struct {
 	Capacities   map[string]Estimate   // 按组指定同一窗口的评分容量，与当前余额分开
 	Types        map[string]TypePolicy // 完整任务版本及资源池绑定
+	LeaseTTL     time.Duration         // 单次派发租约，省略时沿用心跳时限
 	HeartbeatTTL time.Duration         // 心跳和监控样本允许的最大年龄
 	MaxAttempts  int                   // 允许的执行尝试次数，零使用默认值 3
 	MaxPressure  float64               // 可选的物理资源占用率上限。零表示依赖节点主动拒单

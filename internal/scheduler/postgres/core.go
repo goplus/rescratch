@@ -31,6 +31,12 @@ func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
 	if db == nil {
 		return nil, errors.New("missing scheduler database")
 	}
+	if p.LeaseTTL == 0 {
+		p.LeaseTTL = p.HeartbeatTTL
+	}
+	if p.LeaseTTL < time.Microsecond {
+		return nil, errors.New("invalid scheduler lease duration")
+	}
 	if p.MaxAttempts < 0 {
 		return nil, errors.New("negative scheduler attempt limit")
 	}

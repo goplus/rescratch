@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync", "rescratch-executor"}
+var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync", "rescratch-executor", "rescratch-scheduler"}
 
 func main() {
 	flags := flag.NewFlagSet("package", flag.ExitOnError)
@@ -63,7 +63,7 @@ func packageServices(root, output string, clean bool, build func(string, string,
 		if err := build(root, name, binary); err != nil {
 			return err
 		}
-		template := filepath.Join(root, "config", name+".example.yaml")
+		template := filepath.Join(root, "config", configTemplate(name))
 		configuration := filepath.Join(dir, name+".yaml")
 		var err error
 		if clean {
@@ -76,6 +76,15 @@ func packageServices(root, output string, clean bool, build func(string, string,
 		}
 	}
 	return nil
+}
+
+// configTemplate 返回服务对应的配置模板名称。Scheduler 的可执行文件带
+// rescratch- 前缀，配置文件沿用 scheduler.example.yaml 的历史名称。
+func configTemplate(name string) string {
+	if name == "rescratch-scheduler" {
+		return "scheduler.example.yaml"
+	}
+	return name + ".example.yaml"
 }
 
 func validateOutput(root, output string) error {

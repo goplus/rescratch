@@ -35,6 +35,7 @@ func validateReport(r api.ExecutionReport) error {
 		r.ActualUsage.Validate() != nil || (r.RetryAt != nil && (r.State != api.AttemptFailed || r.RetryAt.IsZero())) ||
 		(r.ErrorCode == "RATE_LIMITED" && (r.ScopeID == "" || r.RetryAt == nil)) ||
 		(r.Result != nil && (!terminal(r.State) || !json.Valid(r.Result))) ||
+		(r.ResultRef != "" && !terminal(r.State)) ||
 		r.CheckpointVersion < 0 || (r.Checkpoint == nil) != (r.CheckpointVersion == 0) ||
 		(r.Checkpoint != nil && (!json.Valid(r.Checkpoint) || bytes.Equal(bytes.TrimSpace(r.Checkpoint), []byte("null")))) {
 		return ErrInvalidReport
@@ -42,7 +43,19 @@ func validateReport(r api.ExecutionReport) error {
 	return nil
 }
 
+// AcceptFinal 仅供受信的拉取端使用。绑定派发时记录的节点与地址，允许原节点重启后重送旧会话终态。
+func (c *Core) AcceptFinal(ctx context.Context, executorID, endpoint string, r api.ExecutionReport) error {
+	if executorID == "" || endpoint == "" || !terminal(r.State) {
+		return ErrInvalidReport
+	}
+	return c.commitReport(ctx, r, true, &api.Target{ExecutorID: executorID, Endpoint: endpoint, SessionID: r.SessionID})
+}
+
 func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, reconciled bool) error {
+	return c.commitReport(ctx, r, reconciled, nil)
+}
+
+func (c *Core) commitReport(ctx context.Context, r api.ExecutionReport, reconciled bool, source *api.Target) error {
 	if err := validateReport(r); err != nil {
 		return err
 	}
@@ -60,14 +73,23 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, reconcile
 		return err
 	}
 	d := v.Dispatch
-	if v.settled {
-		if reconciled {
-			return nil
-		}
+	if source != nil && v.Target != *source || r.SessionID != v.Target.SessionID || r.LeaseID != d.LeaseID || (reconciled && !terminal(r.State)) {
 		return ErrStaleReport
 	}
-	if r.SessionID != v.Target.SessionID || r.LeaseID != d.LeaseID || (reconciled && !terminal(r.State)) {
-		return ErrStaleReport
+	if v.settled {
+		// 可能上轮已提交，但确认响应丢失。只允许相同终态和序号再次确认，不重复释放预留或计费。
+		if !reconciled {
+			return ErrStaleReport
+		}
+		var same bool
+		if err = tx.QueryRowContext(ctx, `SELECT last_report_seq=$2 AND status=$3
+          FROM scheduler.task_attempts WHERE id=$1`, d.AttemptID, r.Sequence, r.State).Scan(&same); err != nil {
+			return err
+		}
+		if !same {
+			return ErrStaleReport
+		}
+		return nil
 	}
 	if err = lockResources(ctx, tx, v.group, v.Target.ExecutorID, d.ResourcePoolIDs); err != nil {
 		return err
@@ -91,7 +113,7 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, reconcile
 	if err = chargePools(ctx, tx, v, previous, r); err != nil {
 		return err
 	}
-	if err = saveReport(ctx, tx, d, r, c.policy.HeartbeatTTL); err != nil {
+	if err = saveReport(ctx, tx, d, r, c.policy.LeaseTTL); err != nil {
 		return err
 	}
 
@@ -209,7 +231,7 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.Scheduler
 	if err != nil {
 		return err
 	}
-	e.result = api.TaskResult{ActualUsage: usage, Facts: r.Result, ErrorCode: r.ErrorCode}
+	e.result = api.TaskResult{ActualUsage: usage, Facts: r.Result, ResultRef: r.ResultRef, ErrorCode: r.ErrorCode}
 	if r.State == api.AttemptSucceeded {
 		e.result.ActualDurationMS = r.DurationMS
 		if v.resumed {

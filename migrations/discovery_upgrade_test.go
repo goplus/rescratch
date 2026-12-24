@@ -61,17 +61,22 @@ func TestDiscoveryUpgradeFromScheduler028(t *testing.T) {
 		execSQL(t, ctx, tx, migrationSQL(t, name))
 	}
 	execSQL(t, ctx, tx, `INSERT INTO scheduler.scheduling_groups(id,name,weight,max_concurrency) VALUES ('old','old',1,1)`)
+	// 独立发现库还需升级 Scheduler，但不安装依赖采集库 sync 表的执行器迁移。
 	paths, err := filepath.Glob("*.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range paths {
-		if name > "028_scheduler_retry.sql" {
+		if name > "028_scheduler_retry.sql" && (strings.Contains(name, "_discovery") || strings.Contains(name, "_scheduler")) {
 			execSQL(t, ctx, tx, migrationSQL(t, name))
 		}
 	}
 	var ok bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM scheduler.scheduling_groups WHERE id='old') AND to_regclass('discovery.inbox') IS NOT NULL AND to_regclass('discovery.inbox_pending_order_idx') IS NOT NULL`).Scan(&ok)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM scheduler.scheduling_groups WHERE id='old')
+		AND to_regclass('discovery.inbox') IS NOT NULL
+		AND to_regclass('discovery.inbox_pending_order_idx') IS NOT NULL
+		AND to_regclass('scheduler.task_types') IS NOT NULL
+		AND to_regclass('discovery.inbox_collection_result_idx') IS NOT NULL`).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}

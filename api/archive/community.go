@@ -22,7 +22,8 @@ type Comment struct {
 }
 
 type CommentPage struct {
-	Items []Comment `json:"items"`
+	OperationID string    `json:"operationId,omitempty"` // 同一个分页任务重投时取回首次保存计数
+	Items       []Comment `json:"items"`
 }
 
 type AuthorResult struct {

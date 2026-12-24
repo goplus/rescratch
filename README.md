@@ -4,9 +4,9 @@ rescratch 是 Scratch 社区公开作品的镜像，为 XBuilder 的回归测试
 
 本地浏览归档作品，见[作品查询页的启动和联调步骤](docs/开发说明.md#启动作品查询页)。终端支持用 `rescratch log` 查看历史、用 `rescratch cat` 读取源码、用 `rescratch export` 导出指定版本的 ZIP。[CLI 安装与使用](docs/开发说明.md#在终端查看作品历史)
 
-调度端把作品 ID 交给 Sync。Sync 采集后向 archive 发布，Web 用只读账号查询作品，并从 archive 下载文件。[启动与提交任务](docs/api/sync.md) · [archive 对外接入指南和示例](docs/api/archive-integration.md) · [普通仓库命令](docs/api/archive.md#在终端操作普通仓库)
+发现侧把观察目标转换为任务交给 Scheduler Core。Core 将任务派发给 Executor，Executor 采集后向 Archive 发布并回报结果，Web 用只读账号查询作品并从 Archive 下载文件。[启动与提交任务](docs/api/sync.md) · [Archive 对外接入指南和示例](docs/api/archive-integration.md) · [普通仓库命令](docs/api/archive.md#在终端操作普通仓库)
 
-发现侧首扫、元数据复访、不可访问复扫、归档、主评论、素材修复与故障恢复提供独立的[本地联调入口](docs/开发说明.md#发现侧本地验证)，使用 PostgreSQL 保存进度并向真实 Scheduler Core 提交任务，执行器结果读取尚未接入。
+发现侧首扫、元数据复访、不可访问复扫、归档、主评论、素材修复与故障恢复提供独立的[本地联调入口](docs/开发说明.md#发现侧本地验证)，使用 PostgreSQL 保存进度并向真实 Scheduler Core 提交任务。Scheduler Core 已有常驻派发入口，Executor 已接入四类任务、Archive 保存、心跳、报告和恢复。Discovery 进程的结果客户端正式配置以及真实 Scratch/Archive 联调仍待完成。
 
 **底线：不能影响 Scratch 官方网站的正常服务。** 采集前先测出上游的响应时间基线，采集时响应明显变慢就降速。
 

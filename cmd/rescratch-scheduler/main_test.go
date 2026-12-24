@@ -1,0 +1,202 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync/atomic"
+	"time"
+
+	executorapi "github.com/goplus/rescratch/api/executor"
+	schedulerapi "github.com/goplus/rescratch/api/scheduler"
+	"github.com/goplus/rescratch/config"
+	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
+	"github.com/goplus/rescratch/internal/testpostgres"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRunRequiresConfiguration(t *testing.T) {
+	if err := run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "-config is required") {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), []string{"unexpected"}); err == nil {
+		t.Fatal("accepted positional argument")
+	}
+}
+
+func TestRunValidatesConfigurationBeforeDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scheduler.yaml")
+	if err := os.WriteFile(path, []byte("scheduler:\n  fairness_window: -1s\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "scheduler") {
+		t.Fatal(err)
+	}
+}
+
+func TestRunRequiresDatabaseURLAfterConfig(t *testing.T) {
+	path := filepath.Join("..", "..", "config", "scheduler.example.yaml")
+	t.Setenv("DATABASE_URL", "")
+	if err := run(context.Background(), []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyConfigValidatesArgumentsAndDatabase(t *testing.T) {
+	if err := run(t.Context(), []string{"config", "apply"}); err == nil || !strings.Contains(err.Error(), "-config is required") {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scheduler.yaml")
+	if err := os.WriteFile(path, []byte("scheduler:\n  fairness_window: -1s\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"config", "apply", "-config", path}); err == nil || !strings.Contains(err.Error(), "scheduler") {
+		t.Fatal(err)
+	}
+	valid := filepath.Join("..", "..", "config", "scheduler.example.yaml")
+	t.Setenv("DATABASE_URL", "")
+	if err := run(t.Context(), []string{"config", "apply", "-config", valid}); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatal(err)
+	}
+}
+
+func TestTerminalReportAndRetryCancellation(t *testing.T) {
+	for _, state := range []schedulerapi.AttemptStatus{schedulerapi.AttemptSucceeded, schedulerapi.AttemptFailed, schedulerapi.AttemptCancelled} {
+		if !terminalReport(state) {
+			t.Fatalf("终态未识别: %s", state)
+		}
+	}
+	if terminalReport(schedulerapi.AttemptRunning) {
+		t.Fatal("运行中报告被当成终态")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	backoff := time.Second
+	if err := waitRetry(ctx, &backoff, errors.New("temporary")); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
+	cfgPath := filepath.Join("..", "..", "config", "scheduler.example.yaml")
+	cfg, err := config.LoadScheduler(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := testpostgres.New(t, "../../migrations")
+	if err := schedulerpg.Bootstrap(t.Context(), db, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := db.QueryRowContext(t.Context(), `SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	t.Setenv("DATABASE_URL", u.String())
+	if err = run(t.Context(), []string{"config", "apply", "-config", cfgPath}); err != nil {
+		t.Fatal(err)
+	}
+	// 让新进程的首次注册失败，下一次心跳必须重新注册，才能接受从 1 开始的序号。
+	if _, err = db.Exec(`CREATE SEQUENCE registration_count;
+ CREATE FUNCTION fail_second_registration() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF nextval('registration_count')=2 THEN RAISE EXCEPTION 'temporary registration failure'; END IF;
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER fail_second BEFORE INSERT ON scheduler.executors
+ FOR EACH ROW EXECUTE FUNCTION fail_second_registration()`); err != nil {
+		t.Fatal(err)
+	}
+	var calls, quarantined atomic.Int32
+	var cancel context.CancelFunc
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case executorapi.HeartbeatPath:
+			n := calls.Add(1)
+			if n == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			process := "process"
+			if n > 2 {
+				process = "restarted"
+			}
+			cpu, memory, rx, tx, slots := int64(1000), int64(1024), int64(1000), int64(1000), int64(1)
+			_ = json.NewEncoder(w).Encode(schedulerapi.ExecutorSnapshot{ExecutorID: "node", SessionID: process, Sequence: 1, State: schedulerapi.ExecutorReady,
+				Capacity:  schedulerapi.ExecutorResources{CPUMillis: &cpu, MemoryBytes: &memory, RxBytesPerSec: &rx, TxBytesPerSec: &tx, Slots: &slots},
+				SampledAt: time.Now().UTC(), SampleWindowMS: 1000})
+		case executorapi.ConfirmPath:
+			var ack executorapi.Confirmation
+			if err := json.NewDecoder(r.Body).Decode(&ack); err != nil || !ack.Quarantine {
+				t.Error("错误报告不应确认为成功", ack, err)
+			}
+			quarantined.Add(1)
+			_ = json.NewEncoder(w).Encode(ack)
+		case executorapi.ReportsPath:
+			if calls.Load() == 2 {
+				// 五条无效报告不能在调度循环内逐条等待退避。
+				reports := make([]schedulerapi.ExecutionReport, 5)
+				for i := range reports {
+					reports[i].State = schedulerapi.AttemptRunning
+					reports[i].Sequence = int64(i + 1)
+				}
+				reports[4].State = schedulerapi.AttemptSucceeded
+				_ = json.NewEncoder(w).Encode(reports)
+				return
+			}
+			_, _ = w.Write([]byte("[]"))
+			go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	err = run(ctx, []string{"-config", cfgPath, "-executor-url", server.URL, "-executor-token", "scheduler-token-123456"})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	var attempts int
+	if err := db.QueryRow("SELECT last_value FROM registration_count").Scan(&attempts); err != nil || attempts != 3 || quarantined.Load() != 5 {
+		t.Fatal(attempts, quarantined.Load(), err)
+	}
+	var n int
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM scheduler.executors WHERE id='node'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("executor registration count=%d err=%v", n, err)
+	}
+}
+
+func TestRetryStopsOnLostLeadershipAndShutdown(t *testing.T) {
+	var delay time.Duration
+	if err := waitRetry(t.Context(), &delay, schedulerpg.ErrFenced); !errors.Is(err, schedulerpg.ErrFenced) {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := waitRetry(ctx, &delay, errors.New("暂时不可用")); !errors.Is(err, context.DeadlineExceeded) || delay != time.Second {
+		t.Fatal(err, delay)
+	}
+	if err := run(t.Context(), []string{"-bad"}); err == nil {
+		t.Fatal("接受未知选项")
+	}
+	t.Setenv("DATABASE_URL", "postgres://invalid.invalid:bad/db")
+	if err := run(t.Context(), []string{"-config", "../../config/scheduler.example.yaml"}); err == nil || !strings.Contains(err.Error(), "database") {
+		t.Fatal(err)
+	}
+}

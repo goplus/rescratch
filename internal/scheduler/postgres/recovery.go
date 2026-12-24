@@ -19,13 +19,15 @@ func (c *Core) Recover(ctx context.Context, adapter api.RecoveryAdapter) error {
 	if adapter == nil {
 		return errors.New("missing scheduler recovery adapter")
 	}
-	if err := c.takeover(ctx); err != nil {
+	if err := c.Takeover(ctx); err != nil {
 		return err
 	}
 	return c.ReconcilePending(ctx, adapter)
 }
 
-func (c *Core) takeover(ctx context.Context) error {
+// Takeover 在新主实例启动时接管持久化的调度进度。随后每轮必须执行 ReconcilePending。
+// 与 Recover 拆开调用时，上游暂时不可达也不会使进程反复接管、重置节点会话。
+func (c *Core) Takeover(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.epoch.Load() != 0 {

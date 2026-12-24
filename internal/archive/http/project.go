@@ -86,3 +86,28 @@ func (h catalogHTTP) comments(w http.ResponseWriter, r *http.Request, id int64, 
 	WriteJSON(w, http.StatusOK, result)
 	return nil
 }
+
+// 既有版本的素材修复独立于作品观察，不能凭文件名新增源码中不存在的引用。
+func (h catalogHTTP) asset(w http.ResponseWriter, r *http.Request, id int64, caller string) error {
+	service, ok := h.service.(interface {
+		VersionAsset(context.Context, int64, string, string, *archiveapi.Object) (archiveapi.AssetReceipt, error)
+	})
+	if !ok {
+		return archive.ErrUnavailable
+	}
+	var obj *archiveapi.Object
+	if r.Method == http.MethodPut {
+		if caller != "sync" {
+			Error(w, 403, "PERMISSION_DENIED", "publisher required", nil)
+			return nil
+		}
+		if !ReadJSON(w, r, &obj) || obj == nil {
+			return archive.ErrInvalidArgument
+		}
+	}
+	out, err := service.VersionAsset(r.Context(), id, r.PathValue("versionId"), r.PathValue("assetName"), obj)
+	if err == nil {
+		WriteJSON(w, http.StatusOK, out)
+	}
+	return err
+}
