@@ -147,3 +147,58 @@ func TestClientRejectsInvalidResultPage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClientReconciliationBoundaries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case executorapi.DispatchPath + "/running":
+			json.NewEncoder(w).Encode(executor.Run{DispatchID: "running", SessionID: "session", State: executor.RunRunning})
+		case executorapi.DispatchPath + "/missing":
+			w.WriteHeader(404)
+			json.NewEncoder(w).Encode(executorapi.ErrorResponse{Code: "DISPATCH_NOT_FOUND"})
+		case executorapi.DispatchPath + "/bad":
+			json.NewEncoder(w).Encode(executor.Run{DispatchID: "other"})
+		case executorapi.FencePath, executorapi.ConfirmPath:
+			json.NewEncoder(w).Encode(struct{}{})
+		case executorapi.ResultPath + "/ref":
+			if r.URL.Query().Get("cursor") != "17" {
+				t.Error("缺少结果游标")
+			}
+			json.NewEncoder(w).Encode(d.ResultPage{TaskID: "task", Version: 1})
+		default:
+			w.WriteHeader(503)
+		}
+	}))
+	defer server.Close()
+	c := Client{BaseURL: server.URL, HTTP: server.Client(), Token: testToken}
+	ctx := t.Context()
+	target := clientTarget(server.URL)
+	if got, err := c.Inspect(ctx, target, "running"); err != nil || got != schedulerapi.Accepted {
+		t.Fatal(got, err)
+	}
+	if r, err := c.FinalReport(ctx, target, "running"); err != nil || r != nil {
+		t.Fatal(r, err)
+	}
+	for _, id := range []string{"missing", "bad"} {
+		if got, err := c.Inspect(ctx, target, id); err == nil || got != schedulerapi.Unknown {
+			t.Fatal(got, err)
+		}
+	}
+	if err := c.Confirm(ctx, schedulerapi.ExecutionReport{DispatchID: "a", Sequence: 1}); err == nil {
+		t.Fatal("接受错配的确认")
+	}
+	if _, err := c.ReadResult(ctx, "ref", new(d.Cursor("17")), 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.Dispatch(ctx, target, clientDispatch()); got != schedulerapi.Unknown || err == nil {
+		t.Fatal(got, err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := c.Confirm(ctx, schedulerapi.ExecutionReport{}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := (Client{}).Heartbeat(ctx); err == nil {
+		t.Fatal("接受未配置的客户端")
+	}
+}

@@ -38,6 +38,7 @@ func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers i
 	w.AssetWorkers = assetWorkers
 	w.collector.ProjectBudget = projectBudget
 	w.collector.AssetWorkers = assetWorkers
+	w.collector.assetSlots = make(chan struct{}, w.collector.assetWorkerCount())
 }
 
 func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {

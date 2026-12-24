@@ -32,16 +32,17 @@ import (
 const executorAsset = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
 
 type executionFixture struct {
-	db          *sql.DB
-	runtime     *executor.Runtime
-	worker      *collect.Worker
-	reader      archiveapi.Client
-	available   atomic.Bool
-	modified    atomic.Bool
-	dropPublish atomic.Bool
-	dropPage    atomic.Bool
-	downloads   atomic.Int32
-	requests    atomic.Int32
+	db                                         *sql.DB
+	runtime                                    *executor.Runtime
+	worker                                     *collect.Worker
+	reader                                     archiveapi.Client
+	noModified, hidden, failMiddle, failSource atomic.Bool
+	available                                  atomic.Bool
+	modified                                   atomic.Bool
+	dropPublish                                atomic.Bool
+	dropPage                                   atomic.Bool
+	downloads                                  atomic.Int32
+	requests                                   atomic.Int32
 }
 
 func newExecutionFixture(t *testing.T) *executionFixture {
@@ -58,6 +59,10 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 		t.Fatal(err)
 	}
 	archive := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.failMiddle.Load() && r.Method == "PUT" && strings.Contains(r.URL.Path, "/publications/") && strings.HasSuffix(r.URL.Path, "-102") {
+			http.Error(w, "unavailable", 503)
+			return
+		}
 		// 确认远端已经提交，再丢弃响应，覆盖未知提交结果的恢复路径。
 		if r.Method == "PUT" && strings.Contains(r.URL.Path, "/publications/") && f.dropPublish.Swap(false) ||
 			r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/comments") && f.dropPage.Swap(false) {
@@ -87,6 +92,10 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 		f.requests.Add(1)
 		switch r.URL.Path {
 		case "/meta/101":
+			if f.noModified.Load() {
+				fmt.Fprint(w, `{"id":101,"public":true,"project_token":"test","author":{"id":22,"username":"creator"},"stats":{"views":33}}`)
+				return
+			}
 			day := 2
 			if f.modified.Load() {
 				day++
@@ -95,9 +104,17 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 		case "/meta/102":
 			http.NotFound(w, r)
 		case "/meta/103":
+			if f.failMiddle.Load() {
+				fmt.Fprint(w, `{"id":103,"public":true,"stats":{"views":12}}`)
+				return
+			}
 			w.WriteHeader(503)
 		case "/source/101":
 			f.downloads.Add(1)
+			if f.failSource.Swap(false) {
+				w.WriteHeader(503)
+				return
+			}
 			_, _ = w.Write(source)
 		case "/thumb/101_480x360.png":
 			_, _ = w.Write(thumb.Bytes())
@@ -110,6 +127,10 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 		case "/users/creator/projects/101/comments":
 			if r.URL.Query().Get("limit") != "40" {
 				t.Error("分页大小错误")
+			}
+			if f.hidden.Load() {
+				fmt.Fprint(w, `[{"id":42,"visibility":"hidden"}]`)
+				return
 			}
 			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 			items := make([]any, 0)
@@ -278,5 +299,45 @@ func TestExecutorOperations(t *testing.T) {
 	var count int
 	if err = f.db.QueryRow(`SELECT count(*) FROM mirror.comments`).Scan(&count); err != nil || count != 83 {
 		t.Fatal(count, err)
+	}
+}
+
+func TestExecutorPartialSaveAndHiddenPage(t *testing.T) {
+	f := newExecutionFixture(t)
+	f.failMiddle.Store(true)
+	r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{101, 102, 103}}), executor.RunSucceeded)
+	items := f.result(t, r, 0, 3).Items
+	if len(items) != 3 || items[0].Outcome != d.OutcomeSaved || items[1].Outcome != d.OutcomeSaveFailed || items[1].ErrorCode == nil || items[2].Outcome != d.OutcomeSaved {
+		t.Fatal(items)
+	}
+	f.hidden.Store(true)
+	r = f.execute(t, operationDispatch(api.CommentsPage, d.CommentsPayload{ProjectID: 101, Stream: d.RootComments, PageSize: 40}), executor.RunSucceeded)
+	page := f.result(t, r, 0, 1).Collection.Comments
+	if page.Head != nil || page.Skipped != 1 || page.Read != 1 {
+		t.Fatal(page)
+	}
+	cp, err := (d.CommentsCheckpoint{}).Advance(*page)
+	if err != nil || !cp.Finished || cp.CoveredAt == nil {
+		t.Fatal(cp, err)
+	}
+}
+
+func TestExecutorArchiveWithoutModifiedAndRetry(t *testing.T) {
+	f := newExecutionFixture(t)
+	f.noModified.Store(true)
+	meta := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{101}}), executor.RunSucceeded)
+	item := f.result(t, meta, 0, 1).Items[0]
+	if item.ModifiedAt != nil || item.ObservationRef == nil {
+		t.Fatal(item)
+	}
+	req := operationDispatch(api.ProjectArchive, d.ArchivePayload{ProjectID: 101, VersionKey: d.VersionKey("obs:" + *item.ObservationRef)})
+	f.failSource.Store(true)
+	failed := f.execute(t, req, executor.RunFailed)
+	r := f.execute(t, attempt(req, failed), executor.RunSucceeded)
+	var task, source string
+	var n int64
+	err := f.db.QueryRow(`SELECT op.source_run_id,op.source_task_id,o.request_count FROM mirror.catalog_publication_operations op JOIN mirror.observations o USING(observation_id) WHERE op.publication_id=$1`, string(*f.result(t, r, 0, 1).Collection.Receipt)).Scan(&source, &task, &n)
+	if err != nil || source != req.DispatchID || task != req.TaskID || n != r.Result.ActualUsage[api.HTTPRequests] || f.downloads.Load() != 2 {
+		t.Fatal(source, task, n, err, r.Result)
 	}
 }

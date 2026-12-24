@@ -129,13 +129,17 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 		}
 	}
 	ctx = context.WithValue(ctx, meterKey{}, &x.meter)
-	if w.ProjectBudget > 0 {
+	parent := ctx
+	if w.ProjectBudget > 0 && kind != api.ProjectMetadata {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, w.ProjectBudget)
+		ctx, cancel = withBudget(ctx, w.collector.projectDeadline())
 		defer cancel()
 	}
 	err = fn(ctx, x)
-	result, usageErr := x.result(ctx)
+	if errors.Is(context.Cause(ctx), errProjectBudgetExceeded) {
+		err = failure("COLLECTION_BUDGET_EXCEEDED")
+	}
+	result, usageErr := x.result(parent)
 	if usageErr != nil {
 		return executor.Result{}, usageErr
 	}

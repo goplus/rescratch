@@ -129,7 +129,7 @@ func (s *PostgresStore) FindResult(ctx context.Context, ref string) (Run, bool, 
 	return r, found, err
 }
 
-// Report 从冻结的终态生成可重复发送的报告。业务收益留给发现侧计算。
+// Report 从进度或冻结的终态生成可重复发送的报告。业务收益留给发现侧计算。
 func (r Run) Report() api.ExecutionReport {
 	report := api.ExecutionReport{DispatchID: r.DispatchID, LeaseID: r.LeaseID, SessionID: r.SessionID,
 		Sequence: r.Sequence, State: api.AttemptStatus(r.State), ActualUsage: r.Result.ActualUsage, DurationMS: r.Result.ActualDurationMS,
@@ -171,13 +171,13 @@ func (s *PostgresStore) Update(ctx context.Context, next Run, expectedSequence i
 	}
 	usage, _ := json.Marshal(next.Result.ActualUsage)
 	var finished *time.Time
-	var report, ref, reportStatus any
+	var ref any
 	raw, err := json.Marshal(next.Report())
 	if err != nil {
 		return err
 	}
 	// 进度报告也需要回报，用于给长任务续租。终态报告额外冻结完成时间和结果引用。
-	report, reportStatus = string(raw), "pending"
+
 	if next.State.terminal() {
 		finished = &next.UpdatedAt
 		if strings.TrimSpace(next.Result.ResultRef) != "" {
@@ -186,17 +186,20 @@ func (s *PostgresStore) Update(ctx context.Context, next Run, expectedSequence i
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE sync.collection_runs SET status=$2,finished_at=$3,run_snapshot=$4,
 		checkpoint=$5,checkpoint_version=$6,actual_usage=COALESCE(NULLIF($7::jsonb,'null'::jsonb),'{}'),
-		actual_duration_ms=$8,report_sequence=$9,report_payload=$10,report_status=$11,result_ref=$12
+		actual_duration_ms=$8,report_sequence=$9,report_payload=$10,report_status=$11,result_ref=$12,reported_at=NULL
 		WHERE dispatch_id=$1`, next.DispatchID, status, finished, string(snapshot), jsonParam(next.Checkpoint), next.CheckpointVersion,
-		string(usage), next.Result.ActualDurationMS, next.Sequence, report, reportStatus, ref)
+		string(usage), next.Result.ActualDurationMS, next.Sequence, string(raw), "pending", ref)
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// PendingReports 每次返回有限数量的已冻结终态，直到收到匹配的确认。断线无需重做采集。
+// PendingReports 每次返回有限数量的最新进度或终态，直到收到匹配的确认。断线无需重做采集。
 func (s *PostgresStore) PendingReports(ctx context.Context) ([]api.ExecutionReport, error) {
+	if !s.available() {
+		return nil, ErrStoreUnavailable
+	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT report_payload FROM sync.collection_runs
 		WHERE executor_id=$1 AND dispatch_id IS NOT NULL AND report_status IN ('pending','failed')
 		ORDER BY started_at,run_id LIMIT 128`, s.ExecutorID)
@@ -219,8 +222,11 @@ func (s *PostgresStore) PendingReports(ctx context.Context) ([]api.ExecutionRepo
 	return out, rows.Err()
 }
 
-// ConfirmReport 只确认 Core 已结算的同一条终态，重复确认不改变首次时间。
+// ConfirmReport 只确认 Core 已结算的同一序号报告，重复确认不改变首次时间。
 func (s *PostgresStore) ConfirmReport(ctx context.Context, id string, sequence int64) error {
+	if !s.available() {
+		return ErrStoreUnavailable
+	}
 	if !canonicalID(id) || sequence <= 0 {
 		return ErrStaleRun
 	}

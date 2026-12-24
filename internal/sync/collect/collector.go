@@ -103,7 +103,8 @@ type Collector struct {
 	Checkers     int
 	AssetWorkers int
 	// assetJobs 由 RunRound 在单轮内建立，直接调用 Process 时为空并退回作品内并发。
-	assetJobs chan assetJob
+	assetJobs  chan assetJob
+	assetSlots chan struct{} // 常驻执行器的所有作品和补件任务共用
 }
 
 // assetConcurrency 是单个作品内部同时处理的素材数，仅在直接调用 Process 时使用。
@@ -730,7 +731,7 @@ func (c Collector) inlineAssets(ctx context.Context, key upstream.RequestKey, re
 	outcomes := make([]assetOutcome, len(names))
 	next := make(chan int)
 	var group sync.WaitGroup
-	for range min(assetConcurrency, len(names)) {
+	for range min(c.assetWorkerCount(), len(names)) {
 		group.Go(func() {
 			for i := range next {
 				if err := ctx.Err(); err != nil {
@@ -756,6 +757,14 @@ func (c Collector) inlineAssets(ctx context.Context, key upstream.RequestKey, re
 
 func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, name string, expected *Object) (Object, archiveapi.MissingAssetReason, error) {
 	// 按已保存摘要补传时，此次检查与获取属于发布重放；实际写入仍单独计时。
+	if c.assetSlots != nil {
+		select {
+		case c.assetSlots <- struct{}{}:
+			defer func() { <-c.assetSlots }()
+		case <-ctx.Done():
+			return Object{}, "", ctx.Err()
+		}
+	}
 	if expected == nil {
 		var end func()
 		ctx, end = measure(ctx, "assets")

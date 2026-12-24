@@ -369,3 +369,42 @@ func TestControlRoutesAndResultPaging(t *testing.T) {
 	request(t, h, http.MethodGet, executorapi.ResultPath+"/page/ref?limit=1&cursor=0", readToken, "", 400)
 	request(t, h, http.MethodGet, executorapi.ResultPath+"/page/ref?limit=0", readToken, "", 400)
 }
+
+func TestControlFailures(t *testing.T) {
+	h := testHandler(t, executor.NewMemoryStore(), handler.Operations{})
+	request(t, h, "GET", api.ReportsPath, testToken, "", 404)
+	reports := &controlReports{}
+	h.control = &Control{Reports: reports}
+	for _, path := range []string{api.FencePath, api.ConfirmPath, api.ReportsPath, api.HeartbeatPath} {
+		request(t, h, "GET", path, readToken, "", 403)
+		request(t, h, "DELETE", path, testToken, "", 405)
+	}
+	for _, path := range []string{api.FencePath, api.ConfirmPath} {
+		request(t, h, "POST", path, testToken, "{", 400)
+		reports.err = io.ErrUnexpectedEOF
+		request(t, h, "POST", path, testToken, "{}", 503)
+	}
+	request(t, h, "GET", api.ReportsPath, testToken, "", 503)
+	reports.err = executor.ErrStaleRun
+	checkError(t, request(t, h, "POST", api.ConfirmPath, testToken, "{}", 409), "REPORT_MISMATCH")
+	reports.err = executor.ErrInvalidDispatch
+	request(t, h, "POST", api.FencePath, testToken, "{}", 422)
+	reports.err = executor.ErrDispatchConflict
+	request(t, h, "POST", api.FencePath, testToken, "{}", 409)
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{{executor.ErrInvalidResult, 422}, {io.ErrUnexpectedEOF, 503}} {
+		h.control.ResultPage = func(_ context.Context, _ executor.Run, after int64, limit int) (d.ResultPage, error) {
+			if after != 2 || limit != 1 {
+				t.Fatal(after, limit)
+			}
+			return d.ResultPage{}, tc.err
+		}
+		rec := httptest.NewRecorder()
+		h.page(rec, httptest.NewRequest("GET", "/?cursor=2&limit=1", nil), executor.Run{})
+		if rec.Code != tc.status {
+			t.Fatal(rec.Code)
+		}
+	}
+}

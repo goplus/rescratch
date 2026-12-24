@@ -98,10 +98,11 @@ type Handler interface {
 
 // Runtime 的处理器表在执行期间只读。
 type Runtime struct {
-	Store           Store                    // 执行记录存储
-	PauseOnShutdown bool                     // 常驻服务停止时保留断点，由持有节点锁的新进程恢复
-	Handlers        map[api.TaskType]Handler // 任务类型与处理器的对应关系
-	Now             func() time.Time         // 测试时可注入时钟
+	Store            Store                    // 执行记录存储
+	ProgressInterval time.Duration            // 持有节点锁时周期回报，零值沿用固定租约
+	PauseOnShutdown  bool                     // 常驻服务停止时保留断点，由持有节点锁的新进程恢复
+	Handlers         map[api.TaskType]Handler // 任务类型与处理器的对应关系
+	Now              func() time.Time         // 测试时可注入时钟
 }
 
 func (r *Runtime) now() time.Time {
@@ -230,6 +231,11 @@ func (r *Runtime) invoke(ctx context.Context, d api.Dispatch, handler Handler, r
 	start := r.now()
 	previousDuration := run.Result.ActualDurationMS
 	limit := run.LeaseExpiresAt
+	// 常驻模式下，初始租约限制受理和重启恢复。运行中由节点锁保证单实例，
+	// Core 按累计报告续租，失联时先对账，不能仅凭租约到期重复派发。
+	if r.ProgressInterval > 0 {
+		limit, d.LeaseExpiresAt = nil, nil
+	}
 	if run.Deadline != nil && (limit == nil || run.Deadline.Before(*limit)) {
 		limit = run.Deadline
 	}
@@ -275,6 +281,27 @@ func (r *Runtime) invoke(ctx context.Context, d api.Dispatch, handler Handler, r
 		return nil
 	}
 
+	if r.ProgressInterval > 0 {
+		// 下载大文件期间可能没有业务断点，定期提交原累计读数并递增报告序号。
+		pulse, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			tick := time.NewTicker(r.ProgressInterval)
+			defer tick.Stop()
+			for {
+				select {
+				case <-pulse.Done():
+					return
+				case <-tick.C:
+					if progress.Save(Result{}) != nil {
+						return
+					}
+				}
+			}
+		}()
+		defer func() { stop(); <-done }()
+	}
 	var result Result
 	var handlerErr error
 	func() {

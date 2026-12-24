@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	executorapi "github.com/goplus/rescratch/api/executor"
@@ -94,9 +95,7 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 	if err := schedulerpg.Bootstrap(t.Context(), db, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := schedulerpg.ApplySiteConfig(t.Context(), db, cfg); err != nil {
-		t.Fatal(err)
-	}
+
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -108,13 +107,21 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 	}
 	u.Path = "/" + name
 	t.Setenv("DATABASE_URL", u.String())
+	if err = run(t.Context(), []string{"config", "apply", "-config", cfgPath}); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
 	var cancel context.CancelFunc
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case executorapi.HeartbeatPath:
+			if calls.Add(1) == 1 {
+				w.WriteHeader(503)
+				return
+			}
 			cpu, memory, rx, tx, slots := int64(1000), int64(1024), int64(1000), int64(1000), int64(1)
 			_ = json.NewEncoder(w).Encode(schedulerapi.ExecutorSnapshot{ExecutorID: "node", SessionID: "process", Sequence: 1, State: schedulerapi.ExecutorReady,
 				Capacity:  schedulerapi.ExecutorResources{CPUMillis: &cpu, MemoryBytes: &memory, RxBytesPerSec: &rx, TxBytesPerSec: &tx, Slots: &slots},
@@ -129,10 +136,29 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 	defer server.Close()
 	err = run(ctx, []string{"-config", cfgPath, "-executor-url", server.URL, "-executor-token", "scheduler-token-123456"})
 	if err != nil && !errors.Is(err, context.Canceled) {
-		t.Logf("scheduler run error: %v", err)
+		t.Fatal(err)
 	}
 	var n int
 	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM scheduler.executors WHERE id='node'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("executor registration count=%d err=%v", n, err)
+	}
+}
+
+func TestRetryStopsOnLostLeadershipAndShutdown(t *testing.T) {
+	var delay time.Duration
+	if err := waitRetry(t.Context(), &delay, schedulerpg.ErrFenced); !errors.Is(err, schedulerpg.ErrFenced) {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := waitRetry(ctx, &delay, errors.New("暂时不可用")); !errors.Is(err, context.DeadlineExceeded) || delay != time.Second {
+		t.Fatal(err, delay)
+	}
+	if err := run(t.Context(), []string{"-bad"}); err == nil {
+		t.Fatal("接受未知选项")
+	}
+	t.Setenv("DATABASE_URL", "postgres://invalid.invalid:bad/db")
+	if err := run(t.Context(), []string{"-config", "../../config/scheduler.example.yaml"}); err == nil || !strings.Contains(err.Error(), "database") {
+		t.Fatal(err)
 	}
 }

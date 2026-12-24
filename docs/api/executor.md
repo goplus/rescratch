@@ -15,7 +15,7 @@
 ## 对账控制
 
 - `GET /internal/v1/executor/heartbeat` 返回节点容量、实时用量、执行位和采样窗口。
-- `GET /internal/v1/executor/reports` 返回已持久化但尚未确认的终态报告。
+- `GET /internal/v1/executor/reports` 返回已持久化但尚未确认的最新进度或终态报告。常驻节点每分钟更新运行中报告，Core 收到有效进度后续租。初始租约限制受理和重启恢复，运行中仍受节点锁、任务截止时间和单作品预算约束。失联后 Core 必须先对账才能重新派发。
 - `POST /internal/v1/executor/reports/confirm` 确认一条报告，重复确认不会重复结算。
 - `POST /internal/v1/executor/fence` 封存确认未受理的派发编号。该操作只用于 Core 对账，执行器只能在同一 `dispatch_id` 尚未建立运行记录时写入拒单占位。
 

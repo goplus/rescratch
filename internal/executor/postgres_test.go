@@ -71,6 +71,15 @@ func TestPostgresDispatchIdentityAndOutbox(t *testing.T) {
 	if err := s.Update(ctx, r, 1); err != nil {
 		t.Fatal(err)
 	}
+	batch, err := s.PendingReports(ctx)
+	if err != nil || len(batch) != 1 || batch[0].State != api.AttemptRunning || batch[0].ResultRef != "" {
+		t.Fatal(batch, err)
+	}
+	for range 2 {
+		if err = s.ConfirmReport(ctx, d.DispatchID, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, found, err := s.FindResult(ctx, "stage"); err != nil || found {
 		t.Fatal("不应暴露阶段引用", err)
 	}
@@ -284,5 +293,114 @@ func TestFenceOrdersLateDispatch(t *testing.T) {
 	}
 	if _, err := s.Fence(ctx, "bad", ""); !errors.Is(err, ErrInvalidDispatch) {
 		t.Fatal(err)
+	}
+}
+
+func TestProgressRenewsWithoutCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	s := &PostgresStore{DB: testpostgres.New(t, "../../migrations"), ExecutorID: "node"}
+	d := persistentDispatch()
+	now := time.Now()
+	rt := newRuntime(s, func(ctx context.Context, in api.Dispatch, p Progress) (Result, error) {
+		if in.LeaseExpiresAt != nil || in.Deadline == nil {
+			t.Fatal("处理器没有沿用任务截止时间")
+		}
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case <-deadline:
+				t.Fatal("未收到周期进度")
+			case <-time.After(time.Millisecond):
+			}
+			batch, err := s.PendingReports(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(batch) == 1 && batch[0].Sequence > 2 {
+				if batch[0].State != api.AttemptRunning || batch[0].CheckpointVersion != d.CheckpointVersion {
+					t.Fatal(batch)
+				}
+				return Result{ResultRef: "done"}, nil
+			}
+		}
+	})
+	d.LeaseExpiresAt = new(now.Add(time.Second))
+	d.Deadline = new(now.Add(time.Hour))
+	rt.ProgressInterval = 20 * time.Millisecond
+	rt.Now = func() time.Time { return now }
+	r, err := rt.Execute(ctx, d)
+	if err != nil || r.State != RunSucceeded {
+		t.Fatal(r, err)
+	}
+	batch, err := s.PendingReports(ctx)
+	if err != nil || len(batch) != 1 || batch[0].State != api.AttemptSucceeded {
+		t.Fatal(batch, err)
+	}
+}
+
+func TestUnavailableExecutorStore(t *testing.T) {
+	var s *PostgresStore
+	ctx := t.Context()
+	_, _, a := s.Begin(ctx, api.Dispatch{}, time.Now())
+	_, _, b := s.Get(ctx, "")
+	_, _, c := s.FindResult(ctx, "")
+	_, d := s.PendingReports(ctx)
+	_, e := s.Fence(ctx, "", "")
+	_, _, f := s.LockNode(ctx)
+	for _, err := range []error{a, b, c, d, e, f, s.ConfirmReport(ctx, "", 1), s.Update(ctx, Run{}, 0)} {
+		if !errors.Is(err, ErrStoreUnavailable) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestExecutorRejectsCorruptSnapshotsAndCancelledWrites(t *testing.T) {
+	s := &PostgresStore{DB: testpostgres.New(t, "../../migrations"), ExecutorID: "a"}
+	ctx := t.Context()
+	d := persistentDispatch()
+	if _, found, err := s.Get(ctx, "bad"); err != nil || found {
+		t.Fatal(err)
+	}
+	if _, found, err := s.FindResult(ctx, " "); err != nil || found {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmReport(ctx, "", 0); !errors.Is(err, ErrStaleRun) {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, Run{DispatchID: d.DispatchID}, 1); !errors.Is(err, ErrStaleRun) {
+		t.Fatal(err)
+	}
+	r, _, err := s.Begin(ctx, d, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &PostgresStore{DB: s.DB, ExecutorID: "other"}
+	if _, err = other.Fence(ctx, d.DispatchID, d.SessionID); !errors.Is(err, ErrDispatchConflict) {
+		t.Fatal(err)
+	}
+	w := NewWorkers(ctx, 1)
+	defer w.Shutdown(ctx)
+	for _, raw := range []string{`{}`, `{"sequence":"invalid"}`} {
+		if _, err = s.DB.Exec(`UPDATE sync.collection_runs SET run_snapshot=$1 WHERE dispatch_id=$2`, raw, d.DispatchID); err != nil {
+			t.Fatal(err)
+		}
+		if err = w.Recover(ctx, &Runtime{}, s); !errors.Is(err, ErrStoreUnavailable) {
+			t.Fatal(err)
+		}
+		if err = s.Update(ctx, r, 1); !errors.Is(err, ErrStoreUnavailable) {
+			t.Fatal(err)
+		}
+	}
+	stop, cancel := context.WithCancel(ctx)
+	cancel()
+	_, _, a := s.Begin(stop, d, time.Now())
+	_, _, b := s.Get(stop, d.DispatchID)
+	_, _, c := s.LockNode(stop)
+	_, e := s.PendingReports(stop)
+	_, f := s.Fence(stop, d.DispatchID, d.SessionID)
+	for _, err := range []error{a, b, c, e, f, s.Update(stop, r, 1), s.ConfirmReport(stop, d.DispatchID, 1), w.Recover(stop, &Runtime{}, s)} {
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
 	}
 }

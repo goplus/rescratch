@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -30,8 +31,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	if len(args) >= 2 && args[0] == "config" && args[1] == "apply" {
-		return applyConfig(ctx, args[2:])
+	apply := len(args) >= 2 && args[0] == "config" && args[1] == "apply"
+	if apply {
+		args = args[2:]
 	}
 	fs := flag.NewFlagSet("rescratch-scheduler", flag.ContinueOnError)
 	path := fs.String("config", "", "Scheduler Core YAML configuration")
@@ -43,7 +45,7 @@ func run(ctx context.Context, args []string) error {
 	if fs.NArg() != 0 || *path == "" {
 		return errors.New("-config is required")
 	}
-	_, err := config.LoadScheduler(*path)
+	cfg, err := config.LoadScheduler(*path)
 	if err != nil {
 		return err
 	}
@@ -58,6 +60,9 @@ func run(ctx context.Context, args []string) error {
 	defer db.Close()
 	if err := db.PingContext(ctx); err != nil {
 		return errors.New("cannot connect to scheduler database")
+	}
+	if apply {
+		return schedulerpg.ApplySiteConfig(ctx, db, cfg)
 	}
 	p, err := schedulerpg.PublishedPolicy(ctx, db, 15*time.Second, 30*time.Minute)
 	if err != nil {
@@ -89,7 +94,7 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("executor heartbeat has no usable execution slots")
 		}
 		if session == "" || snapshot.SessionID != processSession {
-			processSession = snapshot.SessionID
+
 			kinds := make([]string, 0, len(p.Types))
 			pools := map[string]bool{}
 			for kind, profile := range p.Types {
@@ -114,7 +119,7 @@ func run(ctx context.Context, args []string) error {
 				}
 				continue
 			}
-			session = registered
+			session, processSession = registered, snapshot.SessionID
 		}
 		// HTTP 心跳返回的是执行器进程代次，Core 心跳必须使用注册后返回的会话。
 		snapshot.SessionID = session
@@ -132,23 +137,20 @@ func run(ctx context.Context, args []string) error {
 			continue
 		}
 		for _, report := range reports {
-			var reportErr error
 			if terminalReport(report.State) {
-				reportErr = core.AcceptFinal(ctx, snapshot.ExecutorID, *endpoint, report)
+				err = core.AcceptFinal(ctx, snapshot.ExecutorID, *endpoint, report)
 			} else {
-				reportErr = core.Report(ctx, report)
+				err = core.Report(ctx, report)
 			}
-			if reportErr != nil {
-				if err = waitRetry(ctx, &backoff, reportErr); err != nil {
-					return err
-				}
-				continue
+			// 新进度可能已经覆盖旧序号。单条确认失败不能拖住其他任务的续租和对账。
+			if err == nil {
+				err = adapter.Confirm(ctx, report)
 			}
-			if err := adapter.Confirm(ctx, report); err != nil {
-				if err = waitRetry(ctx, &backoff, err); err != nil {
-					return err
-				}
-				continue
+			if errors.Is(err, schedulerpg.ErrFenced) {
+				return err
+			}
+			if err != nil {
+				slog.Warn("任务报告待对账", "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
 			}
 		}
 		if err := core.ReconcilePending(ctx, adapter); err != nil {
@@ -175,47 +177,21 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
-// applyConfig 将调度策略写入 Core 数据库。该命令只更新配置声明的组和任务类型，
-// 不启动常驻调度循环，也不重置已有的公平进度和资源占用。
-func applyConfig(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("rescratch-scheduler config apply", flag.ContinueOnError)
-	path := fs.String("config", "", "Scheduler Core YAML configuration")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 || *path == "" {
-		return errors.New("-config is required")
-	}
-	c, err := config.LoadScheduler(*path)
-	if err != nil {
-		return err
-	}
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		return errors.New("DATABASE_URL is required")
-	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		return errors.New("invalid scheduler database configuration")
-	}
-	defer db.Close()
-	if err = db.PingContext(ctx); err != nil {
-		return errors.New("cannot connect to scheduler database")
-	}
-	return schedulerpg.ApplySiteConfig(ctx, db, c)
-}
-
 func terminalReport(state schedulerapi.AttemptStatus) bool {
 	return state == schedulerapi.AttemptSucceeded || state == schedulerapi.AttemptFailed || state == schedulerapi.AttemptCancelled
 }
 
 func waitRetry(ctx context.Context, backoff *time.Duration, cause error) error {
+	if errors.Is(cause, schedulerpg.ErrFenced) {
+		return cause
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if *backoff <= 0 {
 		*backoff = time.Second
 	}
+	slog.Warn("调度暂时失败，稍后重试", "delay", *backoff, "error", cause)
 	timer := time.NewTimer(*backoff)
 	select {
 	case <-ctx.Done():

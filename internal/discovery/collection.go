@@ -129,7 +129,7 @@ func (c CommentsCheckpoint) Advance(p CommentPage) (CommentsCheckpoint, error) {
 		return c, ErrConflict
 	}
 	if c.NextCursor == nil {
-		if p.Head != nil && *p.Head <= 0 || c.CoveredAt != nil && !p.SampledAt.After(*c.CoveredAt) {
+		if p.Head == nil && p.Read != p.Skipped || p.Head != nil && (p.Read == 0 || *p.Head <= 0) || c.CoveredAt != nil && !p.SampledAt.After(*c.CoveredAt) {
 			return c, ErrConflict
 		}
 		c.StartedAt = &p.SampledAt

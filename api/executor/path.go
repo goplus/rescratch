@@ -18,13 +18,13 @@ type ErrorResponse struct {
 const (
 	FencePath     = "/internal/v1/executor/fence"           // 封存未受理编号，阻止迟到派发
 	HeartbeatPath = "/internal/v1/executor/heartbeat"       // 调度器拉取节点状态，按进程代次注册
-	ReportsPath   = "/internal/v1/executor/reports"         // 批量读取待确认的终态报告
+	ReportsPath   = "/internal/v1/executor/reports"         // 批量读取待确认的进度或终态报告
 	ConfirmPath   = "/internal/v1/executor/reports/confirm" // 调度器结算后按序号确认
 )
 
 type Confirmation struct {
 	DispatchID string `json:"dispatch_id"` // 原派发编号
-	Sequence   int64  `json:"sequence"`    // 已结算的终态序号
+	Sequence   int64  `json:"sequence"`    // 已结算的报告序号
 }
 
 // FenceRequest 仅用于对账。受理和封存共用同一个不可重复的派发编号。

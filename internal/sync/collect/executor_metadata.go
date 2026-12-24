@@ -45,9 +45,22 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 			return err
 		}
 		if !saved {
-			item, err := x.observe(ctx, id, raw)
+			itemCtx, cancel := withBudget(ctx, x.w.collector.projectDeadline())
+			item, err := x.observe(itemCtx, id, raw)
+			if errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
+				err = failure("COLLECTION_BUDGET_EXCEEDED")
+			}
+			cancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
-				item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown, ErrorCode: metadataErrorCode(err)}
+				item.ErrorCode = metadataErrorCode(err)
+				if item.ObservationRef != nil {
+					item.Outcome = d.OutcomeSaveFailed
+				} else {
+					item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown, ErrorCode: item.ErrorCode}
+				}
 			}
 			if err = d.ValidateResults([]d.ProjectID{id}, []d.MetadataResult{item}); err != nil {
 				return err
@@ -64,9 +77,11 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 			}
 		}
 		x.done++
-		// 每个作品完成后保存一次断点，既避免批量失败重做，也让 Core 能通过进度报告续租。
-		if err = x.save(ctx); err != nil {
-			return err
+		// 逐项结果已持久化，分段汇总审计用量，避免每个作品都重扫整批。
+		if x.done%100 == 0 || x.done == count {
+			if err = x.save(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -122,11 +137,13 @@ func (x *execution) observe(ctx context.Context, id d.ProjectID, raw []byte) (d.
 			return out, err
 		}
 	}
+	operation := fmt.Sprintf("meta-%s-%d", x.source, id)
+	out.ObservationRef = new(d.ObservationRef(operation))
+	out.ObservedAt = &observation.Sampled
 	state, err := x.w.catalog.State(ctx, int64(id))
 	if err != nil {
 		return out, err
 	}
-	operation := fmt.Sprintf("meta-%s-%d", x.source, id)
 	pub := api.Publication{ObservedAt: observation.Sampled, RepoID: state.RepoID, Result: "gone", Status: observation.Status,
 		Provenance: &api.Provenance{RunID: &x.source, TaskID: x.progress.TaskID}}
 	if m := observation.Metadata; m != nil {
@@ -165,8 +182,8 @@ func (x *execution) observe(ctx context.Context, id d.ProjectID, raw []byte) (d.
 		return out, failure("INVALID_METADATA_RECEIPT")
 	}
 	out.ReceiptRef = new(d.ReceiptRef(operation))
-	out.ObservedAt = &observation.Sampled
 	if observation.Status == api.CollectionResultInaccessible {
+		out.ObservationRef = nil
 		out.Outcome = d.OutcomeInaccessible
 		return out, nil
 	}
@@ -178,7 +195,6 @@ func (x *execution) observe(ctx context.Context, id d.ProjectID, raw []byte) (d.
 	out.Snapshot = &d.Observation{ObservationID: *r.ObservationID, ObservedAt: observation.Sampled, Metrics: d.Metrics{
 		Views: (*d.Count)(m.Stats.Views), Loves: (*d.Count)(m.Stats.Loves), Favorites: (*d.Count)(m.Stats.Favorites)}}
 	out.IndexedNew = r.IndexedNew
-	out.ObservationRef = new(d.ObservationRef(operation))
 	out.ModifiedAt = m.History.Modified
 	out.SharedAt = m.History.Shared
 	out.Outcome = d.OutcomeSaved

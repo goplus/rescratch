@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	api "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/config"
-	executorapi "github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/sync/collect"
 	synchttp "github.com/goplus/rescratch/internal/sync/http"
 	"github.com/goplus/rescratch/internal/sync/upstream"
@@ -45,22 +45,66 @@ func TestRunExecutorStartsAndStopsWithoutPendingRuns(t *testing.T) {
 	cfg, service, worker := executorServiceFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	started := make(chan struct{})
+	cfg.Server.Listen = "127.0.0.1:0"
+	started := make(chan string, 1)
 	listen := func(network, address string) (net.Listener, error) {
 		l, err := net.Listen(network, address)
 		if err == nil {
-			close(started)
-			go func() { <-started; time.Sleep(20 * time.Millisecond); cancel() }()
+			started <- "http://" + l.Addr().String()
 		}
 		return l, err
 	}
-	err := runExecutor(ctx, cfg, service, worker, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), listen, "schedule-token-123456", "reader-token-123456")
-	if err != nil && !errors.Is(err, context.Canceled) {
+	done := make(chan error, 1)
+	go func() {
+		done <- runExecutor(ctx, cfg, service, worker, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), listen, "schedule-token-123456", "reader-token-123456")
+	}()
+	var base string
+	select {
+	case base = <-started:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("未启动监听")
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{{"GET", "/internal/v1/sync/runs", 204}, {"POST", "/internal/v1/sync/runs", 405}, {"GET", api.ReportsPath, 200}} {
+		req, err := http.NewRequestWithContext(ctx, tc.method, base+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer schedule-token-123456")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want || tc.want != 200 && resp.Header.Get("Deprecation") == "" {
+			t.Fatal(tc, resp.StatusCode)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	var n int
-	if err := service.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM sync.collection_runs WHERE executor_id='test-node'`).Scan(&n); err != nil {
+}
+
+func TestExecutorStartupErrors(t *testing.T) {
+	cfg, service, worker := executorServiceFixture(t)
+	fail := errors.New("监听失败")
+	listen := func(string, string) (net.Listener, error) { return nil, fail }
+	for _, token := range []string{"bad", "schedule-token-123456"} {
+		err := runExecutor(t.Context(), cfg, service, worker, nil, listen, token, "reader-token-123456")
+		if err == nil || errors.Is(err, fail) != (token != "bad") {
+			t.Fatal(err)
+		}
+	}
+	if err := service.DB.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_ = executorapi.ErrBusy
+	if err := runExecutor(t.Context(), cfg, service, worker, nil, listen, "schedule-token-123456", "reader-token-123456"); err == nil || !strings.Contains(err.Error(), "schema") {
+		t.Fatal(err)
+	}
 }

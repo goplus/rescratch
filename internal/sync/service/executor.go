@@ -44,7 +44,7 @@ func runExecutor(parent context.Context, cfg config.ExecutorConfig, service sync
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	monitor := executor.NewMonitor(ctx, node.ID, service.Workers, node.RxBytesPerSec, node.TxBytesPerSec)
-	engine := &executor.Runtime{Store: store, Handlers: handler.Registry(worker.Operations()), PauseOnShutdown: true}
+	engine := &executor.Runtime{Store: store, Handlers: handler.Registry(worker.Operations()), PauseOnShutdown: true, ProgressInterval: time.Minute}
 	h, err := executorhttp.NewHandler(ctx, executorhttp.Service{Runtime: engine, ScheduleToken: scheduleToken, ReaderToken: readToken, Workers: service.Workers,
 		Control: &executorhttp.Control{Heartbeat: monitor.Snapshot, Reports: store, ResultPage: worker.ResultPage}})
 	if err != nil {

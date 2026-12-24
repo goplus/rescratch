@@ -81,8 +81,9 @@ func Run(ctx context.Context, name string, cfg config.SyncConfig, listen func(st
 	}
 	worker := collect.NewWorker(db, scratch, archive, archiveapi.Client{Repository: archive}, 5*time.Minute)
 	worker.Checkers = cfg.Collection.MetadataWorkers
-	worker.ApplyExecutorLimits(cfg.Collection.ProjectTimeBudget, cfg.Collection.AssetWorkers)
+	worker.ProjectBudget, worker.AssetWorkers = cfg.Collection.ProjectTimeBudget, cfg.Collection.AssetWorkers
 	if cfg.Executor != nil {
+		worker.ApplyExecutorLimits(worker.ProjectBudget, worker.AssetWorkers)
 		return runExecutor(ctx, cfg, service, worker, h, listen, scheduleToken, readToken)
 	}
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
