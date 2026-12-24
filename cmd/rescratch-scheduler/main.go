@@ -145,6 +145,9 @@ func run(ctx context.Context, args []string) error {
 			// 新进度可能已经覆盖旧序号。单条确认失败不能拖住其他任务的续租和对账。
 			if err == nil {
 				err = adapter.Confirm(ctx, report)
+			} else if errors.Is(err, schedulerpg.ErrInvalidReport) || errors.Is(err, schedulerpg.ErrStaleReport) {
+				slog.Error("Core 拒绝报告，申请隔离", "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
+				err = adapter.Quarantine(ctx, report)
 			}
 			if errors.Is(err, schedulerpg.ErrFenced) {
 				return err

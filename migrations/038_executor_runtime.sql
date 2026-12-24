@@ -24,6 +24,8 @@ ALTER TABLE sync.collection_runs
     ADD COLUMN IF NOT EXISTS report_sequence bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS report_payload jsonb,
     ADD COLUMN IF NOT EXISTS report_status text,
+    ADD COLUMN IF NOT EXISTS report_retry_at timestamptz,
+    ADD COLUMN IF NOT EXISTS report_failures integer NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS reported_at timestamptz;
 
 -- 早期预览版把旧轮次标记为待回报。兼容升级和重复执行，只清除无派发身份的错误标记。
@@ -52,7 +54,7 @@ ALTER TABLE sync.collection_runs
     ADD CONSTRAINT collection_runs_report_sequence_check CHECK (report_sequence >= 0),
     DROP CONSTRAINT IF EXISTS collection_runs_report_status_check,
     ADD CONSTRAINT collection_runs_report_status_check CHECK (report_status IS NULL OR
-        (dispatch_id IS NOT NULL AND report_status IN ('pending', 'sent', 'failed')));
+        (dispatch_id IS NOT NULL AND report_status IN ('pending', 'sent', 'failed', 'quarantined')));
 
 CREATE UNIQUE INDEX IF NOT EXISTS collection_runs_dispatch_id_idx
     ON sync.collection_runs (dispatch_id) WHERE dispatch_id IS NOT NULL;
@@ -60,7 +62,7 @@ CREATE INDEX IF NOT EXISTS collection_runs_task_attempt_idx
     ON sync.collection_runs (task_id, attempt_id) WHERE task_id IS NOT NULL;
 DROP INDEX IF EXISTS sync.collection_runs_report_pending_idx;
 CREATE INDEX collection_runs_report_pending_idx
-    ON sync.collection_runs (executor_id, started_at, run_id)
+    ON sync.collection_runs (executor_id, (COALESCE(report_retry_at, started_at)), run_id)
     WHERE dispatch_id IS NOT NULL AND report_status IN ('pending', 'failed');
 CREATE INDEX IF NOT EXISTS collection_runs_recovery_idx
     ON sync.collection_runs (executor_id, started_at, run_id)

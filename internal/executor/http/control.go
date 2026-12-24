@@ -19,6 +19,7 @@ type Control struct {
 		Fence(context.Context, string, string) (scheduler.Disposition, error)
 		PendingReports(context.Context) ([]scheduler.ExecutionReport, error)
 		ConfirmReport(context.Context, string, int64) error
+		QuarantineReport(context.Context, string, int64) error
 	}
 	ResultPage func(context.Context, executor.Run, int64, int) (d.ResultPage, error) // 由站点解释逐项结果
 }
@@ -63,7 +64,11 @@ func (h *Handler) controlRequest(w http.ResponseWriter, r *http.Request, authori
 		if !decodeBody(w, r, &c) {
 			return
 		}
-		err := h.control.Reports.ConfirmReport(r.Context(), c.DispatchID, c.Sequence)
+		update := h.control.Reports.ConfirmReport
+		if c.Quarantine {
+			update = h.control.Reports.QuarantineReport
+		}
+		err := update(r.Context(), c.DispatchID, c.Sequence)
 		if errors.Is(err, executor.ErrStaleRun) {
 			writeError(w, 409, "REPORT_MISMATCH", "unknown report or sequence")
 			return

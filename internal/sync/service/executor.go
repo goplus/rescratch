@@ -27,7 +27,7 @@ func runExecutor(parent context.Context, cfg config.ExecutorConfig, service sync
 	defer done()
 	var running bool
 	err = service.DB.QueryRowContext(check, `SELECT EXISTS(SELECT 1 FROM sync.collection_runs WHERE status='running'),
-         (SELECT count(*) FROM (SELECT r.dispatch_json,r.run_snapshot,r.report_status,r.report_payload,
+         (SELECT count(*) FROM (SELECT r.dispatch_json,r.run_snapshot,r.report_status,r.report_payload,r.report_retry_at,r.report_failures,
               i.result_detail,i.stage_input FROM sync.collection_runs r JOIN sync.collection_run_results i USING(run_id) LIMIT 0) q)`).Scan(&running, new(int))
 	if err != nil {
 		return errors.New("executor database schema or permissions unavailable")

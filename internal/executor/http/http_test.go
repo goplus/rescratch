@@ -297,11 +297,12 @@ func TestDispatchWithoutFinalResultRef(t *testing.T) {
 }
 
 type controlReports struct {
-	fenced     schedulerapi.Disposition
-	pending    []schedulerapi.ExecutionReport
-	confirmID  string
-	confirmSeq int64
-	err        error
+	quarantined bool
+	fenced      schedulerapi.Disposition
+	pending     []schedulerapi.ExecutionReport
+	confirmID   string
+	confirmSeq  int64
+	err         error
 }
 
 func (r *controlReports) Fence(context.Context, string, string) (schedulerapi.Disposition, error) {
@@ -312,6 +313,11 @@ func (r *controlReports) Fence(context.Context, string, string) (schedulerapi.Di
 }
 func (r *controlReports) PendingReports(context.Context) ([]schedulerapi.ExecutionReport, error) {
 	return r.pending, r.err
+}
+func (r *controlReports) QuarantineReport(_ context.Context, id string, seq int64) error {
+	r.quarantined = true
+	r.confirmID, r.confirmSeq = id, seq
+	return r.err
 }
 func (r *controlReports) ConfirmReport(_ context.Context, id string, seq int64) error {
 	r.confirmID, r.confirmSeq = id, seq
@@ -345,6 +351,13 @@ func TestControlRoutesAndResultPaging(t *testing.T) {
 	if reports.confirmID != "report" || reports.confirmSeq != 4 || heartbeatCalls != 1 {
 		t.Fatal(reports, heartbeatCalls)
 	}
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := Client{BaseURL: server.URL, HTTP: server.Client(), Token: testToken}
+	if err := client.Quarantine(t.Context(), reports.pending[0]); err != nil || !reports.quarantined || reports.confirmSeq != 4 {
+		t.Fatal(err, reports)
+	}
+	request(t, h, "POST", api.ConfirmPath, readToken, `{"dispatch_id":"report","sequence":4,"quarantine":true}`, 403)
 	request(t, h, http.MethodPost, executorapi.FencePath, testToken, `{"dispatch_id":"x","session_id":"s"}`, 200)
 	request(t, h, http.MethodGet, executorapi.FencePath, testToken, "", 405)
 	// 先产生一个终态记录，随后走真实结果查找和分页入口。

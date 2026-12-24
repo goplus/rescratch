@@ -92,6 +92,12 @@ func TestPostgresDispatchIdentityAndOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.State = RunSucceeded
+	if _, err = s.DB.Exec("UPDATE sync.collection_runs SET report_status='pending' WHERE dispatch_id=$1", d.DispatchID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.QuarantineReport(ctx, d.DispatchID, 2); err != nil {
+		t.Fatal(err)
+	}
 	if err = s.Update(ctx, next, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +107,12 @@ func TestPostgresDispatchIdentityAndOutbox(t *testing.T) {
 	if r, found, err := s.FindResult(ctx, "result/1"); err != nil || !found || r.State != RunSucceeded || r.Result.ActualUsage[api.HTTPRequests] != 2 {
 		t.Fatal(r, found, err)
 	}
-	for range 2 {
+	for i := range 2 {
+		if i == 1 {
+			if _, err = s.DB.Exec("UPDATE sync.collection_runs SET report_retry_at=now() WHERE dispatch_id=$1", d.DispatchID); err != nil {
+				t.Fatal(err)
+			}
+		}
 		batch, err := s.PendingReports(ctx)
 		if err != nil || len(batch) != 1 || batch[0].Sequence != 3 || batch[0].SessionID != d.SessionID || batch[0].ResultRef != "result/1" || batch[0].CheckpointVersion != 5 {
 			t.Fatal(batch, err)
@@ -347,7 +358,7 @@ func TestUnavailableExecutorStore(t *testing.T) {
 	_, d := s.PendingReports(ctx)
 	_, e := s.Fence(ctx, "", "")
 	_, _, f := s.LockNode(ctx)
-	for _, err := range []error{a, b, c, d, e, f, s.ConfirmReport(ctx, "", 1), s.Update(ctx, Run{}, 0)} {
+	for _, err := range []error{a, b, c, d, e, f, s.QuarantineReport(ctx, "", 1), s.ConfirmReport(ctx, "", 1), s.Update(ctx, Run{}, 0)} {
 		if !errors.Is(err, ErrStoreUnavailable) {
 			t.Fatal(err)
 		}
@@ -398,9 +409,80 @@ func TestExecutorRejectsCorruptSnapshotsAndCancelledWrites(t *testing.T) {
 	_, _, c := s.LockNode(stop)
 	_, e := s.PendingReports(stop)
 	_, f := s.Fence(stop, d.DispatchID, d.SessionID)
-	for _, err := range []error{a, b, c, e, f, s.Update(stop, r, 1), s.ConfirmReport(stop, d.DispatchID, 1), w.Recover(stop, &Runtime{}, s)} {
+	for _, err := range []error{a, b, c, e, f, s.Update(stop, r, 1), s.QuarantineReport(stop, d.DispatchID, 1), s.ConfirmReport(stop, d.DispatchID, 1), w.Recover(stop, &Runtime{}, s)} {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestReportBackoffAndIsolation(t *testing.T) {
+	ctx := t.Context()
+	s := &PostgresStore{DB: testpostgres.New(t, "../../migrations"), ExecutorID: "node"}
+	// 最早 128 条均未确认。最后一条即使在首批重试到期之后也必须排在它们之前。
+	_, err := s.DB.Exec(`INSERT INTO sync.collection_runs
+ (run_id,dispatch_id,executor_id,config_path,configured_project_count,status,started_at,requested_rps,worker_count,report_status,report_sequence,report_payload)
+ SELECT id,id,'node','executor',1,'executing',now()-i*interval '1 minute',1,1,'pending',2,
+ jsonb_build_object('dispatch_id',id,'sequence',2,'state','running')
+ FROM (SELECT gen_random_uuid() AS id,i FROM generate_series(1,129) i) q`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.PendingReports(ctx)
+	if err != nil || len(first) != 128 {
+		t.Fatal(len(first), err)
+	}
+	second, err := s.PendingReports(ctx)
+	if err != nil || len(second) != 1 {
+		t.Fatal(len(second), err)
+	}
+	for _, r := range first {
+		if r.DispatchID == second[0].DispatchID {
+			t.Fatal("重试阻塞后续报告")
+		}
+	}
+	if err = s.ConfirmReport(ctx, second[0].DispatchID, 2); err != nil {
+		t.Fatal(err)
+	}
+	id := first[0].DispatchID
+	if _, err = s.DB.Exec(`UPDATE sync.collection_runs SET report_retry_at=now()+interval '1 hour' WHERE report_status='pending'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, seconds := range []int{2, 4, 8, 16, 30, 30} {
+		if _, err = s.DB.Exec(`UPDATE sync.collection_runs SET report_retry_at=now() WHERE dispatch_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.PendingReports(ctx)
+		if err != nil || len(rows) != 1 || rows[0].DispatchID != id {
+			t.Fatal(rows, err)
+		}
+		var delay float64
+		if err = s.DB.QueryRow("SELECT extract(epoch FROM report_retry_at-now()) FROM sync.collection_runs WHERE dispatch_id=$1", id).Scan(&delay); err != nil || delay > float64(seconds) || delay < float64(seconds-1) {
+			t.Fatal(delay, err)
+		}
+	}
+	other := PostgresStore{DB: s.DB, ExecutorID: "other"}
+	for _, err := range []error{other.QuarantineReport(ctx, id, 2), s.QuarantineReport(ctx, id, 1), s.QuarantineReport(ctx, "", 2), s.QuarantineReport(ctx, second[0].DispatchID, 2)} {
+		if !errors.Is(err, ErrStaleRun) {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err = s.QuarantineReport(ctx, id, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.ConfirmReport(ctx, id, 2); !errors.Is(err, ErrStaleRun) {
+		t.Fatal(err)
+	}
+	if _, err = s.DB.Exec(`UPDATE sync.collection_runs SET report_payload='{}',report_retry_at=NULL WHERE dispatch_id=$1`, first[1].DispatchID); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.PendingReports(ctx); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	var count int
+	if err = s.DB.QueryRow("SELECT count(*) FROM sync.collection_runs WHERE report_status='quarantined' AND report_payload IS NOT NULL").Scan(&count); err != nil || count != 2 {
+		t.Fatal(count, err)
 	}
 }

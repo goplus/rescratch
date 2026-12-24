@@ -110,7 +110,18 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 	if err = run(t.Context(), []string{"config", "apply", "-config", cfgPath}); err != nil {
 		t.Fatal(err)
 	}
-	var calls atomic.Int32
+	// 让新进程的首次注册失败，下一次心跳必须重新注册，才能接受从 1 开始的序号。
+	if _, err = db.Exec(`CREATE SEQUENCE registration_count;
+ CREATE FUNCTION fail_second_registration() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF nextval('registration_count')=2 THEN RAISE EXCEPTION 'temporary registration failure'; END IF;
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER fail_second BEFORE INSERT ON scheduler.executors
+ FOR EACH ROW EXECUTE FUNCTION fail_second_registration()`); err != nil {
+		t.Fatal(err)
+	}
+	var calls, quarantined atomic.Int32
 	var cancel context.CancelFunc
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -118,15 +129,38 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case executorapi.HeartbeatPath:
-			if calls.Add(1) == 1 {
+			n := calls.Add(1)
+			if n == 1 {
 				w.WriteHeader(503)
 				return
 			}
+			process := "process"
+			if n > 2 {
+				process = "restarted"
+			}
 			cpu, memory, rx, tx, slots := int64(1000), int64(1024), int64(1000), int64(1000), int64(1)
-			_ = json.NewEncoder(w).Encode(schedulerapi.ExecutorSnapshot{ExecutorID: "node", SessionID: "process", Sequence: 1, State: schedulerapi.ExecutorReady,
+			_ = json.NewEncoder(w).Encode(schedulerapi.ExecutorSnapshot{ExecutorID: "node", SessionID: process, Sequence: 1, State: schedulerapi.ExecutorReady,
 				Capacity:  schedulerapi.ExecutorResources{CPUMillis: &cpu, MemoryBytes: &memory, RxBytesPerSec: &rx, TxBytesPerSec: &tx, Slots: &slots},
 				SampledAt: time.Now().UTC(), SampleWindowMS: 1000})
+		case executorapi.ConfirmPath:
+			var ack executorapi.Confirmation
+			if err := json.NewDecoder(r.Body).Decode(&ack); err != nil || !ack.Quarantine {
+				t.Error("错误报告不应确认为成功", ack, err)
+			}
+			quarantined.Add(1)
+			_ = json.NewEncoder(w).Encode(ack)
 		case executorapi.ReportsPath:
+			if calls.Load() == 2 {
+				// 五条无效报告不能在调度循环内逐条等待退避。
+				reports := make([]schedulerapi.ExecutionReport, 5)
+				for i := range reports {
+					reports[i].State = schedulerapi.AttemptRunning
+					reports[i].Sequence = int64(i + 1)
+				}
+				reports[4].State = schedulerapi.AttemptSucceeded
+				_ = json.NewEncoder(w).Encode(reports)
+				return
+			}
 			_, _ = w.Write([]byte("[]"))
 			go func() { time.Sleep(100 * time.Millisecond); cancel() }()
 		default:
@@ -137,6 +171,10 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 	err = run(ctx, []string{"-config", cfgPath, "-executor-url", server.URL, "-executor-token", "scheduler-token-123456"})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+	var attempts int
+	if err := db.QueryRow("SELECT last_value FROM registration_count").Scan(&attempts); err != nil || attempts != 3 || quarantined.Load() != 5 {
+		t.Fatal(attempts, quarantined.Load(), err)
 	}
 	var n int
 	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM scheduler.executors WHERE id='node'`).Scan(&n); err != nil || n != 1 {

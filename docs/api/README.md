@@ -75,4 +75,4 @@ HTTP 状态和错误码见各专题。客户端不要依赖 message 的固定文
 
 归档客户端、请求、回执和传输错误由 `api/archive` 提供。归档内核与接口通过 `api/archivebase` 共用枚举值，HTTP 适配层转换请求和领域记录。[归档接口与授权](archive.md)
 
-- [Executor 私有接口](executor.md)
+- [Executor 私有接口](executor.md) · [进度领取、重试和报告隔离](executor.md#对账控制)

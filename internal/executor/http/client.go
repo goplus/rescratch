@@ -156,7 +156,15 @@ func (c Client) Reports(ctx context.Context) ([]scheduler.ExecutionReport, error
 }
 
 func (c Client) Confirm(ctx context.Context, r scheduler.ExecutionReport) error {
-	want := api.Confirmation{DispatchID: r.DispatchID, Sequence: r.Sequence}
+	return c.confirm(ctx, api.Confirmation{DispatchID: r.DispatchID, Sequence: r.Sequence})
+}
+
+// Quarantine 将永久拒绝的报告从自动轮询中隔离。
+func (c Client) Quarantine(ctx context.Context, r scheduler.ExecutionReport) error {
+	return c.confirm(ctx, api.Confirmation{DispatchID: r.DispatchID, Sequence: r.Sequence, Quarantine: true})
+}
+
+func (c Client) confirm(ctx context.Context, want api.Confirmation) error {
 	var got api.Confirmation
 	if err := c.call(ctx, api.ConfirmPath, want, &got); err != nil {
 		return err

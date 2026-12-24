@@ -23,8 +23,9 @@ const (
 )
 
 type Confirmation struct {
-	DispatchID string `json:"dispatch_id"` // 原派发编号
-	Sequence   int64  `json:"sequence"`    // 已结算的报告序号
+	Quarantine bool   `json:"quarantine,omitempty"` // 永久拒绝时隔离本序号，不标记为已结算
+	DispatchID string `json:"dispatch_id"`          // 原派发编号
+	Sequence   int64  `json:"sequence"`             // 已结算的报告序号
 }
 
 // FenceRequest 仅用于对账。受理和封存共用同一个不可重复的派发编号。

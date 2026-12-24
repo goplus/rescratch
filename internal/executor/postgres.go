@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -186,7 +187,7 @@ func (s *PostgresStore) Update(ctx context.Context, next Run, expectedSequence i
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE sync.collection_runs SET status=$2,finished_at=$3,run_snapshot=$4,
 		checkpoint=$5,checkpoint_version=$6,actual_usage=COALESCE(NULLIF($7::jsonb,'null'::jsonb),'{}'),
-		actual_duration_ms=$8,report_sequence=$9,report_payload=$10,report_status=$11,result_ref=$12,reported_at=NULL
+		actual_duration_ms=$8,report_sequence=$9,report_payload=$10,report_status=$11,result_ref=$12,reported_at=NULL,report_retry_at=NULL,report_failures=0
 		WHERE dispatch_id=$1`, next.DispatchID, status, finished, string(snapshot), jsonParam(next.Checkpoint), next.CheckpointVersion,
 		string(usage), next.Result.ActualDurationMS, next.Sequence, string(raw), "pending", ref)
 	if err != nil {
@@ -195,31 +196,72 @@ func (s *PostgresStore) Update(ctx context.Context, next Run, expectedSequence i
 	return tx.Commit()
 }
 
-// PendingReports 每次返回有限数量的最新进度或终态，直到收到匹配的确认。断线无需重做采集。
+// PendingReports 领取时就安排下一次重试，响应丢失或 Core 断线也不会反复占住首批。
+// 按上次应投递时间排序，让已等待的报告排在刚重试过的报告之前。
 func (s *PostgresStore) PendingReports(ctx context.Context) ([]api.ExecutionReport, error) {
 	if !s.available() {
 		return nil, ErrStoreUnavailable
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT report_payload FROM sync.collection_runs
-		WHERE executor_id=$1 AND dispatch_id IS NOT NULL AND report_status IN ('pending','failed')
-		ORDER BY started_at,run_id LIMIT 128`, s.ExecutorID)
+	rows, err := s.DB.QueryContext(ctx, `WITH batch AS (
+ SELECT run_id FROM sync.collection_runs
+ WHERE executor_id=$1 AND dispatch_id IS NOT NULL AND report_status IN ('pending','failed')
+ AND (report_retry_at IS NULL OR report_retry_at<=statement_timestamp())
+ ORDER BY coalesce(report_retry_at,started_at),run_id LIMIT 128 FOR UPDATE SKIP LOCKED
+ )
+ UPDATE sync.collection_runs r SET report_retry_at=statement_timestamp()+
+ least(30,1 << least(5,report_failures))*interval '1 second',
+ report_failures=least(5,report_failures+1)
+ FROM batch WHERE r.run_id=batch.run_id RETURNING r.dispatch_id,r.report_sequence,r.report_payload`, s.ExecutorID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]api.ExecutionReport, 0)
+	var invalid []api.ExecutionReport
 	for rows.Next() {
+		var id string
+		var seq int64
 		var raw []byte
 		var report api.ExecutionReport
-		if err := rows.Scan(&raw); err != nil {
+		if err := rows.Scan(&id, &seq, &raw); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(raw, &report); err != nil {
-			return nil, err
+		if json.Unmarshal(raw, &report) != nil || report.DispatchID != id || report.Sequence != seq || seq <= 0 {
+			invalid = append(invalid, api.ExecutionReport{DispatchID: id, Sequence: seq})
+			continue
 		}
 		out = append(out, report)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 先释放读取连接，避免小连接池在隔离损坏记录时等待自己。
+	for _, bad := range invalid {
+		err := s.QuarantineReport(ctx, bad.DispatchID, bad.Sequence)
+		slog.Error("报告内容损坏，尝试隔离", "dispatch_id", bad.DispatchID, "sequence", bad.Sequence, "error", err)
+	}
+	return out, nil
+}
+
+// QuarantineReport 只隔离当前节点的同序号报告，保留原始内容供人工核查。
+func (s *PostgresStore) QuarantineReport(ctx context.Context, id string, sequence int64) error {
+	if !s.available() {
+		return ErrStoreUnavailable
+	}
+	if !canonicalID(id) || sequence < 0 {
+		return ErrStaleRun
+	}
+	res, err := s.DB.ExecContext(ctx, `UPDATE sync.collection_runs SET report_status='quarantined',report_retry_at=NULL
+ WHERE executor_id=$1 AND dispatch_id=$2 AND report_sequence=$3 AND report_status IN ('pending','failed','quarantined')`, s.ExecutorID, id, sequence)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrStaleRun
+	}
+	return nil
 }
 
 // ConfirmReport 只确认 Core 已结算的同一序号报告，重复确认不改变首次时间。
@@ -230,9 +272,9 @@ func (s *PostgresStore) ConfirmReport(ctx context.Context, id string, sequence i
 	if !canonicalID(id) || sequence <= 0 {
 		return ErrStaleRun
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE sync.collection_runs SET report_status='sent',
+	res, err := s.DB.ExecContext(ctx, `UPDATE sync.collection_runs SET report_status='sent',report_retry_at=NULL,report_failures=0,
 		reported_at=COALESCE(reported_at,clock_timestamp()) WHERE executor_id=$1 AND dispatch_id=$2
-		AND report_sequence=$3 AND report_status IS NOT NULL`, s.ExecutorID, id, sequence)
+		AND report_sequence=$3 AND report_status IN ('sent','pending','failed')`, s.ExecutorID, id, sequence)
 	if err != nil {
 		return err
 	}
