@@ -115,9 +115,7 @@ ORDER BY o.observed_at,o.observation_id LIMIT $6`, pqInt64Array(in.ProjectIDs), 
 	if err := rows.Err(); err != nil {
 		return archive.MetricsBatchReadResponse{}, err
 	}
-	if err := rows.Close(); err != nil {
-		return archive.MetricsBatchReadResponse{}, err
-	}
+	rows.Close()
 	projectStatus := make(map[int64]string, len(in.ProjectIDs))
 	statusRows, err := s.db.QueryContext(ctx, `SELECT project_id,status FROM mirror.projects WHERE project_id=ANY($1)`, pqInt64Array(in.ProjectIDs))
 	if err != nil {
@@ -136,9 +134,7 @@ ORDER BY o.observed_at,o.observation_id LIMIT $6`, pqInt64Array(in.ProjectIDs), 
 		statusRows.Close()
 		return archive.MetricsBatchReadResponse{}, err
 	}
-	if err := statusRows.Close(); err != nil {
-		return archive.MetricsBatchReadResponse{}, err
-	}
+	statusRows.Close()
 	out := make([]archive.MetricsBatchReadItem, 0, len(items))
 	for _, id := range in.ProjectIDs {
 		if item, ok := items[id]; ok {
