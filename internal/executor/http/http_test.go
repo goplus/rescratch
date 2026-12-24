@@ -37,7 +37,7 @@ func TestDispatchInspectAndResult(t *testing.T) {
 	h := testHandler(t)
 	dispatch := schedulerapi.Dispatch{
 		DispatchID: "dispatch-1", TaskID: "task-1", AttemptID: "attempt-1", LeaseID: "lease-1",
-		TaskType: string(schedulerapi.ProjectMetadata), Payload: json.RawMessage(`{"project_id":1}`),
+		TaskType: string(schedulerapi.ProjectMetadata), Payload: json.RawMessage(`{"ProjectIDs":[1]}`),
 	}
 	server := httptest.NewServer(h)
 	defer server.Close()
@@ -139,7 +139,7 @@ func TestRuntimeDispatchResponses(t *testing.T) {
 	}
 	d := schedulerapi.Dispatch{
 		DispatchID: "dispatch", TaskID: "t", AttemptID: "a", LeaseID: "l",
-		TaskType: string(schedulerapi.ProjectMetadata), Payload: json.RawMessage(`{"project_id":1}`),
+		TaskType: string(schedulerapi.ProjectMetadata), Payload: json.RawMessage(`{"ProjectIDs":[1]}`),
 	}
 	post := func(want int) string {
 		t.Helper()

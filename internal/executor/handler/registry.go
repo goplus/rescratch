@@ -1,4 +1,4 @@
-// Package handler 校验站点任务的参数，将采集操作接入执行器并透传阶段进度。
+// Package handler 将 Scratch 任务的派发参数校验后交给对应的采集操作。
 package handler
 
 import (
@@ -6,45 +6,33 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
 )
 
-var ErrOperationUnavailable = errors.New("executor operation is unavailable")
+var (
+	// ErrOperationUnavailable 表示已识别任务类型，但站点尚未提供对应的采集操作。
+	ErrOperationUnavailable = errors.New("executor operation is unavailable")
+	// ErrInvalidPayload 表示参数解码或字段校验失败。调用方可继续检查原始错误。
+	ErrInvalidPayload = errors.New("invalid executor task payload")
+	// ErrMissingResultRef 表示操作声称成功，却没有提供可供发现侧读取的逐项结果引用。
+	ErrMissingResultRef = fmt.Errorf("%w: missing result_ref", executor.ErrInvalidResult)
+)
 
-type ProjectMetadataPayload struct {
-	ProjectID int64 `json:"project_id"`
-}
-
-type ProjectArchivePayload struct {
-	ProjectID      int64  `json:"project_id"`
-	ObservationRef string `json:"observation_ref,omitempty"`
-	VersionID      string `json:"version_id,omitempty"`
-}
-
-type CommentsPagePayload struct {
-	ProjectID int64  `json:"project_id"`
-	Username  string `json:"username"`
-	Cursor    string `json:"cursor,omitempty"`
-	Offset    int    `json:"offset,omitempty"`
-	PageSize  int    `json:"page_size,omitempty"`
-}
-
-type AssetRepairPayload struct {
-	ProjectID int64  `json:"project_id"`
-	AssetKey  string `json:"asset_key"`
-	Digest    string `json:"digest,omitempty"`
-}
-
-// Operations 由站点适配器提供。每项操作返回执行事实和引用，收益由提交方计算。
+// Operations 由站点适配器注入。每次只执行当前操作，后续任务和实际收益由发现侧决定。
+// 操作应响应上下文取消，按阶段保存进度，成功时返回已保存结果的稳定引用。
 type Operations struct {
-	Metadata func(context.Context, ProjectMetadataPayload, executor.Progress) (executor.Result, error)
-	Archive  func(context.Context, ProjectArchivePayload, executor.Progress) (executor.Result, error)
-	Comments func(context.Context, CommentsPagePayload, executor.Progress) (executor.Result, error)
-	Repair   func(context.Context, AssetRepairPayload, executor.Progress) (executor.Result, error)
+	Metadata func(context.Context, ProjectMetadataPayload, executor.Progress) (executor.Result, error) // 按区间或编号列表检查元数据
+	Archive  func(context.Context, ProjectArchivePayload, executor.Progress) (executor.Result, error)  // 归档指定观察或版本对应的内容
+	Comments func(context.Context, CommentsPagePayload, executor.Progress) (executor.Result, error)    // 读取一页主评论
+	Repair   func(context.Context, AssetRepairPayload, executor.Progress) (executor.Result, error)     // 修复指定版本的一份素材
 }
 
+// Registry 按带版本的任务类型注册处理器。缺少操作时保留路由，执行时明确报错。
 func Registry(operations Operations) map[api.TaskType]executor.Handler {
 	return map[api.TaskType]executor.Handler{
 		api.ProjectMetadata: operationHandler[ProjectMetadataPayload]{taskType: api.ProjectMetadata, operation: operations.Metadata},
@@ -54,7 +42,10 @@ func Registry(operations Operations) map[api.TaskType]executor.Handler {
 	}
 }
 
-type operationHandler[P any] struct {
+// 在注册时约束每种参数都必须有校验规则，避免新增任务时漏掉校验。
+type taskPayload interface{ Validate() error }
+
+type operationHandler[P taskPayload] struct {
 	taskType  api.TaskType
 	operation func(context.Context, P, executor.Progress) (executor.Result, error)
 }
@@ -65,38 +56,59 @@ func (h operationHandler[P]) Execute(ctx context.Context, dispatch api.Dispatch,
 	if h.operation == nil {
 		return executor.Result{}, ErrOperationUnavailable
 	}
-	var payload P
-	decoder := json.NewDecoder(bytes.NewReader(dispatch.Payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&payload); err != nil || decoder.Decode(new(any)) == nil {
-		return executor.Result{}, errors.New("invalid executor task payload")
+	// 单独调用处理器时也要遵守任务和租约的时限。父上下文更早取消时同样生效。
+	limit := dispatch.LeaseExpiresAt
+	if dispatch.Deadline != nil && (limit == nil || dispatch.Deadline.Before(*limit)) {
+		limit = dispatch.Deadline
 	}
-	if err := validatePayload(payload); err != nil {
+	if limit != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, *limit)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
 		return executor.Result{}, err
 	}
-	return h.operation(ctx, payload, progress)
+	var payload P
+	if err := decodePayload(dispatch.Payload, &payload); err != nil {
+		return executor.Result{}, fmt.Errorf("%w for %s: %w", ErrInvalidPayload, h.taskType, err)
+	}
+	// 运行时已填入最近一次保存的进度。直接执行新尝试时，从派发补齐断点，
+	// 保留已有的阶段事实、累计用量和保存回调。
+	if progress.Previous.Checkpoint == nil && dispatch.Checkpoint != nil {
+		progress.Previous.Checkpoint = bytes.Clone(dispatch.Checkpoint)
+		progress.Previous.CheckpointVersion = dispatch.CheckpointVersion
+	}
+	if err := ctx.Err(); err != nil {
+		return executor.Result{}, err
+	}
+	result, err := h.operation(ctx, payload, progress)
+	if err != nil {
+		return result, err
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	// 失败时也返回有效用量和断点，避免结算漏记或恢复时重复采集。
+	if strings.TrimSpace(result.ResultRef) == "" {
+		result.ResultRef = ""
+		return result, ErrMissingResultRef
+	}
+	return result, nil
 }
 
-func validatePayload(payload any) error {
-	switch p := payload.(type) {
-	case ProjectMetadataPayload:
-		if p.ProjectID <= 0 {
-			return errors.New("project_id must be positive")
-		}
-	case ProjectArchivePayload:
-		if p.ProjectID <= 0 {
-			return errors.New("project_id must be positive")
-		}
-	case CommentsPagePayload:
-		if p.ProjectID <= 0 || p.Username == "" || p.Offset < 0 || p.PageSize < 0 {
-			return errors.New("invalid comments page payload")
-		}
-	case AssetRepairPayload:
-		if p.ProjectID <= 0 || p.AssetKey == "" {
-			return errors.New("invalid asset repair payload")
-		}
-	default:
-		return errors.New("unsupported executor payload")
+// 一个派发只能包含一个完整的参数对象。尾部允许空白，其他内容须区分多值与语法错误。
+func decodePayload[P taskPayload](data []byte, payload *P) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(payload); err != nil {
+		return err
 	}
-	return nil
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		if err == nil {
+			return errors.New("multiple JSON values")
+		}
+		return fmt.Errorf("trailing data: %w", err)
+	}
+	return (*payload).Validate()
 }
