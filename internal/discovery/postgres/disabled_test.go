@@ -11,7 +11,7 @@ import (
 
 type missingDefaults struct{}
 
-func (missingDefaults) Defaults(context.Context, d.ExecutionMode) (d.UsageDefault, error) {
+func (missingDefaults) Defaults(context.Context, d.TaskType, d.ExecutionMode) (d.UsageDefault, error) {
 	return d.UsageDefault{
 		Version:     "missing.v1",
 		TaskType:    d.TaskMetadata,
