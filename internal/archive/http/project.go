@@ -14,9 +14,27 @@ type projectService interface {
 	SaveAuthor(context.Context, int64, archiveapi.Author) (archiveapi.AuthorResult, error)
 	SaveCommentPage(context.Context, int64, archiveapi.CommentPage) (archiveapi.PageResult, error)
 	ProjectState(context.Context, int64) (archive.State, error)
+	ReadMetrics(context.Context, archive.MetricsBatchReadRequest) (archive.MetricsBatchReadResponse, error)
 	Receipt(context.Context, string, string, int64) (archive.PublicationReceipt, error)
 	Publish(context.Context, string, string, int64, archive.ProjectPublication) (archive.PublicationReceipt, bool, error)
 }
+
+func (h catalogHTTP) metrics(w http.ResponseWriter, r *http.Request, _ int64, caller string) error {
+	if caller != "reader" && caller != "sync" {
+		Error(w, http.StatusForbidden, "PERMISSION_DENIED", "reader credentials required", nil)
+		return nil
+	}
+	var in archiveapi.MetricsBatchReadRequest
+	if !ReadJSON(w, r, &in) {
+		return archive.ErrInvalidArgument
+	}
+	result, err := h.service.ReadMetrics(r.Context(), archive.MetricsBatchReadRequest{ProjectIDs: in.ProjectIDs, From: in.From, To: in.To, Fields: in.Fields, Limit: in.Limit, Cursor: in.Cursor})
+	if err == nil {
+		WriteJSON(w, http.StatusOK, result)
+	}
+	return err
+}
+
 type catalogHTTP struct {
 	service projectService
 	access  *Access
