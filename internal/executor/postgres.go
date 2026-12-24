@@ -81,7 +81,7 @@ func (s *PostgresStore) Begin(ctx context.Context, d api.Dispatch, now time.Time
 	return prev, true, nil
 }
 
-const readRun = `SELECT dispatch_json,run_snapshot FROM sync.collection_runs WHERE executor_id=$1 AND dispatch_id=$2`
+const readRun = `SELECT dispatch_json,run_snapshot FROM sync.collection_runs WHERE executor_id=$1 AND dispatch_id=$2 AND status<>'rejected'`
 
 func loadRun(row interface{ Scan(...any) error }) (Run, api.Dispatch, bool, error) {
 	var raw, snapshot []byte
@@ -235,4 +235,37 @@ func (s *PostgresStore) ConfirmReport(ctx context.Context, id string, sequence i
 		return ErrStaleRun
 	}
 	return nil
+}
+
+// Fence 与 Begin 使用同一个唯一键，插入失败时必须再读已提交的赢家。
+// 若先收到对账请求，之后任何迟到的原始请求都不会启动第二次采集。
+func (s *PostgresStore) Fence(ctx context.Context, id, session string) (api.Disposition, error) {
+	if !s.available() {
+		return api.Unknown, ErrStoreUnavailable
+	}
+	if !canonicalID(id) || strings.TrimSpace(session) == "" {
+		return api.Unknown, ErrInvalidDispatch
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO sync.collection_runs
+        (run_id,config_path,configured_project_count,status,started_at,finished_at,requested_rps,worker_count,dispatch_id,executor_id)
+        VALUES ($1,'executor',1,'rejected',now(),now(),0,1,$1,$2) ON CONFLICT DO NOTHING`, id, s.ExecutorID)
+	if err != nil {
+		return api.Unknown, err
+	}
+	var status, original string
+	err = s.DB.QueryRowContext(ctx, `SELECT status,COALESCE(dispatch_json->>'session_id','')
+        FROM sync.collection_runs WHERE dispatch_id=$1 AND executor_id=$2`, id, s.ExecutorID).Scan(&status, &original)
+	if errors.Is(err, sql.ErrNoRows) {
+		return api.Unknown, ErrDispatchConflict
+	}
+	if err != nil {
+		return api.Unknown, err
+	}
+	if status == "rejected" {
+		return api.Rejected, nil
+	}
+	if original != session {
+		return api.Unknown, ErrDispatchConflict
+	}
+	return api.Accepted, nil
 }

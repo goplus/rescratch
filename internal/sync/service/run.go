@@ -69,8 +69,12 @@ func Run(ctx context.Context, name string, cfg config.SyncConfig, listen func(st
 	if err != nil {
 		return err
 	}
+	archiveClient := *client
+	if cfg.Executor != nil {
+		archiveClient.Transport = collect.ArchiveTransport{Base: http.DefaultTransport}
+	}
 	archive := archiveapi.RepositoryClient{
-		Client:         client,
+		Client:         &archiveClient,
 		BaseURL:        cfg.Archive.URL,
 		Token:          archiveToken,
 		MaxObjectBytes: maxBytes,
@@ -79,6 +83,9 @@ func Run(ctx context.Context, name string, cfg config.SyncConfig, listen func(st
 	worker.ProjectBudget = cfg.Collection.ProjectTimeBudget
 	worker.Checkers = cfg.Collection.MetadataWorkers
 	worker.AssetWorkers = cfg.Collection.AssetWorkers
+	if cfg.Executor != nil {
+		return runExecutor(ctx, cfg, service, worker, h, listen, scheduleToken, readToken)
+	}
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	_, err = db.ExecContext(check, `SELECT r.run_id, r.worker_count, r.worker_count_previous,
  t.receipt_json, t.retry_after, t.phase_updated_at, t.last_failure_reason,t.stage_stats,t.retry_since,t.related_collection

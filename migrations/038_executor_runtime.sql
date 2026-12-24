@@ -37,7 +37,9 @@ ALTER TABLE sync.collection_runs
     ADD CONSTRAINT collection_runs_status_check CHECK (
         status IN ('succeeded', 'failed', 'cancelled')
         OR (dispatch_id IS NULL AND status = 'running')
-        OR (dispatch_id IS NOT NULL AND status IN ('accepted', 'executing'))),
+        OR (dispatch_id IS NOT NULL AND status IN ('accepted', 'executing'))
+        -- 与受理共用唯一键，保证对账时封存的编号不会因迟到请求而执行。
+        OR (dispatch_id IS NOT NULL AND status = 'rejected' AND dispatch_json IS NULL AND run_snapshot IS NULL)),
     DROP CONSTRAINT IF EXISTS collection_runs_input_digest_check,
     ADD CONSTRAINT collection_runs_input_digest_check CHECK (input_digest IS NULL OR input_digest ~ '^[0-9a-f]{64}$'),
     DROP CONSTRAINT IF EXISTS collection_runs_checkpoint_version_check,

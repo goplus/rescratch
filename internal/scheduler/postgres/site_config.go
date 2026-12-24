@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/config"
@@ -134,7 +133,6 @@ func readSubmissionPolicy(ctx context.Context, tx *sql.Tx, spec api.TaskSpec) (*
 		return nil, err
 	}
 	// 站点只校验受理成本，零用量不能作为评分分母。
-	capacity := scheduler.Estimate{DurationMS: max(1, profile.Defaults.DurationMS), Usage: maps.Clone(profile.Defaults.Usage)}
-	maps.DeleteFunc(capacity.Usage, func(_ string, n int64) bool { return n == 0 })
+	capacity := scoringCapacity(profile.Defaults)
 	return &scheduler.Policy{Types: map[string]scheduler.TypePolicy{spec.TaskType: profile}, Capacities: map[string]scheduler.Estimate{spec.Group: capacity}}, nil
 }

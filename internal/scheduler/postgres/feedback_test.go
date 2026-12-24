@@ -323,3 +323,47 @@ func TestPendingDispatchPagination(t *testing.T) {
 		t.Fatal(len(seen), err)
 	}
 }
+
+func TestAcceptFinalRequiresOriginalExecutorAndSequence(t *testing.T) {
+	c, s := fixture(t)
+	ctx := t.Context()
+	c.policy.LeaseTTL = time.Hour
+	ready(t, c)
+	submit(t, s, "confirmed")
+	v := reserveOne(t, c)
+	if v.Dispatch.LeaseExpiresAt == nil || v.Dispatch.LeaseExpiresAt.Sub(dbNow(t, c)) < 59*time.Minute {
+		t.Fatal(v)
+	}
+	r := reportFor(v, "succeeded", 3, 1, 70)
+	accept := func(r api.ExecutionReport) error {
+		return c.AcceptFinal(ctx, v.Target.ExecutorID, v.Target.Endpoint, r)
+	}
+	if err := c.AcceptFinal(ctx, "wrong", v.Target.Endpoint, r); !errors.Is(err, ErrStaleReport) {
+		t.Fatal(err)
+	}
+	if err := c.AcceptFinal(ctx, v.Target.ExecutorID, "unexpected", r); !errors.Is(err, ErrStaleReport) {
+		t.Fatal(err)
+	}
+	original := r
+	r.State = api.AttemptRunning
+	if !errors.Is(accept(r), ErrInvalidReport) {
+		t.Fatal("接收了进度报告")
+	}
+	ready(t, c)
+	for range 2 {
+		if err := accept(original); err != nil {
+			t.Fatal(err)
+		}
+		expectBalance(t, c, 0, 1, 0, 70)
+	}
+	r = original
+	r.Sequence++
+	if err := accept(r); !errors.Is(err, ErrStaleReport) {
+		t.Fatal(err)
+	}
+	r = original
+	r.State = api.AttemptFailed
+	if err := accept(r); !errors.Is(err, ErrStaleReport) {
+		t.Fatal(err)
+	}
+}

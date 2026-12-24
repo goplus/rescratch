@@ -127,13 +127,21 @@ type Collection struct {
 	ProjectTimeBudget time.Duration `yaml:"project_time_budget"`
 }
 
+// ExecutorNode 仅在停止旧整轮采集后配置。带宽为本机可用上限，使用量由系统计数器采样。
+type ExecutorNode struct {
+	ID            string `yaml:"id"`               // 持久节点编号，进程重启后保持不变
+	RxBytesPerSec int64  `yaml:"rx_bytes_per_sec"` // 入站字节/秒
+	TxBytesPerSec int64  `yaml:"tx_bytes_per_sec"` // 出站字节/秒
+}
+
 type SyncConfig struct {
-	Server     Server      `yaml:"server"`
-	Database   Database    `yaml:"database"`
-	Archive    SyncArchive `yaml:"archive"`
-	Auth       SyncAuth    `yaml:"auth"`
-	Scratch    Scratch     `yaml:"scratch"`
-	Collection Collection  `yaml:"collection"`
+	Executor   *ExecutorNode `yaml:"executor,omitempty"` // 未配置时仅运行旧兼容入口
+	Server     Server        `yaml:"server"`
+	Database   Database      `yaml:"database"`
+	Archive    SyncArchive   `yaml:"archive"`
+	Auth       SyncAuth      `yaml:"auth"`
+	Scratch    Scratch       `yaml:"scratch"`
+	Collection Collection    `yaml:"collection"`
 }
 
 // ExecutorConfig 沿用 Sync 的配置结构，便于迁移时复用已有的 YAML 文件。
@@ -244,7 +252,11 @@ func LoadWeb(path string) (WebConfig, error) {
 }
 
 func LoadSync(path string) (SyncConfig, error) {
-	return loadCollection(path, DefaultSync())
+	cfg, err := loadCollection(path, DefaultSync())
+	if err == nil && cfg.Executor != nil {
+		return SyncConfig{}, errors.New("executor settings require rescratch-executor")
+	}
+	return cfg, err
 }
 
 // LoadExecutor 以执行器默认值加载配置。旧配置中显式指定的账号和环境变量名仍然生效。
@@ -357,6 +369,7 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 	integer := map[string]bool{
 		"database.port": true, "database.max_open_conns": true, "database.max_idle_conns": true,
 		"collection.workers": true, "collection.metadata_workers": true,
+		"executor.rx_bytes_per_sec": true, "executor.tx_bytes_per_sec": true,
 		"collection.asset_workers": true, "collection.max_projects_per_run": true,
 		"discovery.start_id": true, "discovery.end_id": true, "discovery.batch_size": true,
 	}
@@ -572,6 +585,11 @@ func (cfg WebConfig) Validate() error {
 }
 
 func (cfg SyncConfig) Validate() error {
+	if node := cfg.Executor; node != nil {
+		if strings.TrimSpace(node.ID) == "" || strings.ContainsAny(node.ID, " \t\n\r/") || len(node.ID) > 128 || node.RxBytesPerSec <= 0 || node.TxBytesPerSec <= 0 {
+			return errors.New("executor requires a stable id and positive rx_bytes_per_sec and tx_bytes_per_sec")
+		}
+	}
 	if err := cfg.Database.Validate(); err != nil {
 		return err
 	}

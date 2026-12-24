@@ -289,3 +289,20 @@ func writeConfig(t *testing.T, dir, name, data string) string {
 func loadArchiveError(path string) error { _, err := LoadArchive(path); return err }
 func loadWebError(path string) error     { _, err := LoadWeb(path); return err }
 func loadSyncError(path string) error    { _, err := LoadSync(path); return err }
+
+func TestExecutorNodeConfig(t *testing.T) {
+	const valid = "executor: {id: node-01, rx_bytes_per_sec: 100, tx_bytes_per_sec: 200}\n"
+	path := writeConfig(t, t.TempDir(), "node.yaml", valid)
+	cfg, err := LoadExecutor(path)
+	if err != nil || cfg.Executor == nil || cfg.Executor.ID != "node-01" || cfg.Executor.TxBytesPerSec != 200 {
+		t.Fatal(cfg.Executor, err)
+	}
+	if _, err := LoadSync(path); err == nil {
+		t.Fatal("兼容命令启动了执行器")
+	}
+	for _, bad := range []string{"executor: {}", strings.Replace(valid, "100", "1.5", 1), strings.Replace(valid, "200", "0", 1), strings.Replace(valid, "node-01", "bad id", 1)} {
+		if _, err := LoadExecutor(writeConfig(t, t.TempDir(), "bad.yaml", bad)); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}

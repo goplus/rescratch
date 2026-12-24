@@ -248,3 +248,41 @@ func TestMemoryResultsAndWorkerShutdown(t *testing.T) {
 		t.Fatal(r, err)
 	}
 }
+
+func TestFenceOrdersLateDispatch(t *testing.T) {
+	ctx := t.Context()
+	s := &PostgresStore{DB: testpostgres.New(t, "../../migrations"), ExecutorID: "test"}
+	for i := 0; i < 16; i++ {
+		d := persistentDispatch()
+		started := make(chan error, 1)
+		go func() { _, _, err := s.Begin(ctx, d, time.Now()); started <- err }()
+		disposition, err := s.Fence(ctx, d.DispatchID, d.SessionID)
+		first := <-started
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, later := s.Begin(ctx, d, time.Now())
+		switch disposition {
+		case api.Rejected:
+			if !errors.Is(first, ErrDispatchConflict) || !errors.Is(later, ErrDispatchConflict) {
+				t.Fatal("封存后仍能受理", first, later)
+			}
+		case api.Accepted:
+			if first != nil || later != nil {
+				t.Fatal("受理后不能封存", first, later)
+			}
+		default:
+			t.Fatal(disposition)
+		}
+	}
+	d := persistentDispatch()
+	if _, _, err := s.Begin(ctx, d, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Fence(ctx, d.DispatchID, "another"); !errors.Is(err, ErrDispatchConflict) {
+		t.Fatal(err)
+	}
+	if _, err := s.Fence(ctx, "bad", ""); !errors.Is(err, ErrInvalidDispatch) {
+		t.Fatal(err)
+	}
+}

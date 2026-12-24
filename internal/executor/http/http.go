@@ -20,6 +20,7 @@ import (
 
 // Service 由采集入口装配。调度令牌可提交和查询，只读令牌只能查询。
 type Service struct {
+	Control       *Control          // 常驻模式的心跳、结果分页与报告确认
 	Runtime       *executor.Runtime // 执行记录和任务处理器
 	ScheduleToken string            // 必填的调度令牌
 	ReaderToken   string            // 可选的只读令牌，留空时关闭只读身份
@@ -28,6 +29,7 @@ type Service struct {
 
 // Handler 持有服务生命周期内的后台任务，退出前调用 Shutdown。
 type Handler struct {
+	control          *Control
 	runtime          *executor.Runtime
 	schedule, reader [32]byte
 	hasReader        bool
@@ -36,12 +38,12 @@ type Handler struct {
 
 // NewHandler 启动前校验依赖，避免首次查询时才发现缺少存储或权限配置有误。
 func NewHandler(ctx context.Context, s Service) (*Handler, error) {
-	if s.Runtime == nil || s.Runtime.Store == nil || s.Workers < 1 || !validToken(s.ScheduleToken) ||
+	if (s.Control != nil && (s.Control.Heartbeat == nil || s.Control.Reports == nil || s.Control.ResultPage == nil)) || s.Runtime == nil || s.Runtime.Store == nil || s.Workers < 1 || !validToken(s.ScheduleToken) ||
 		(s.ReaderToken != "" && (!validToken(s.ReaderToken) || s.ReaderToken == s.ScheduleToken)) {
 		return nil, errors.New("invalid Executor HTTP settings")
 	}
 	return &Handler{
-		runtime: s.Runtime, workers: executor.NewWorkers(ctx, s.Workers),
+		control: s.Control, runtime: s.Runtime, workers: executor.NewWorkers(ctx, s.Workers),
 		schedule: sha256.Sum256([]byte(s.ScheduleToken)), reader: sha256.Sum256([]byte(s.ReaderToken)),
 		hasReader: s.ReaderToken != "",
 	}, nil
@@ -62,6 +64,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	switch {
+	case path == executorapi.FencePath || path == executorapi.HeartbeatPath || path == executorapi.ReportsPath || path == executorapi.ConfirmPath:
+		h.controlRequest(w, r, scheduler)
 	case path == executorapi.DispatchPath:
 		if !allow(w, r, http.MethodPost) {
 			return
@@ -99,6 +103,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			storeError(w)
 		} else if !found {
 			writeError(w, http.StatusNotFound, "RESULT_NOT_FOUND", "result not found")
+		} else if r.URL.Query().Has("limit") || r.URL.Query().Has("cursor") {
+			h.page(w, r, run)
 		} else {
 			writeJSON(w, http.StatusOK, run.Result)
 		}
@@ -116,17 +122,24 @@ func allow(w http.ResponseWriter, r *http.Request, method string) bool {
 	return false
 }
 
-func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request) {
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "application/json required")
-		return
+		return false
 	}
-	var d schedulerapi.Dispatch
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&d) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid dispatch JSON")
+	if decoder.Decode(v) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid request JSON")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request) {
+	var d schedulerapi.Dispatch
+	if !decodeBody(w, r, &d) {
 		return
 	}
 	run, err := h.workers.Dispatch(r.Context(), h.runtime, d)
