@@ -1,6 +1,4 @@
-// Package handler adapts site-specific operations to the common Executor
-// Handler contract. It keeps task payload validation at the Executor boundary
-// while leaving business value evaluation to the submitting application.
+// Package handler 校验站点任务的参数，将采集操作接入执行器并透传阶段进度。
 package handler
 
 import (
@@ -39,13 +37,12 @@ type AssetRepairPayload struct {
 	Digest    string `json:"digest,omitempty"`
 }
 
-// Operations are supplied by the site adapter. Each operation returns facts
-// and a result reference, never an application-specific actual value.
+// Operations 由站点适配器提供。每项操作返回执行事实和引用，收益由提交方计算。
 type Operations struct {
-	Metadata func(context.Context, ProjectMetadataPayload) (executor.Result, error)
-	Archive  func(context.Context, ProjectArchivePayload) (executor.Result, error)
-	Comments func(context.Context, CommentsPagePayload) (executor.Result, error)
-	Repair   func(context.Context, AssetRepairPayload) (executor.Result, error)
+	Metadata func(context.Context, ProjectMetadataPayload, executor.Progress) (executor.Result, error)
+	Archive  func(context.Context, ProjectArchivePayload, executor.Progress) (executor.Result, error)
+	Comments func(context.Context, CommentsPagePayload, executor.Progress) (executor.Result, error)
+	Repair   func(context.Context, AssetRepairPayload, executor.Progress) (executor.Result, error)
 }
 
 func Registry(operations Operations) map[api.TaskType]executor.Handler {
@@ -59,12 +56,12 @@ func Registry(operations Operations) map[api.TaskType]executor.Handler {
 
 type operationHandler[P any] struct {
 	taskType  api.TaskType
-	operation func(context.Context, P) (executor.Result, error)
+	operation func(context.Context, P, executor.Progress) (executor.Result, error)
 }
 
 func (h operationHandler[P]) Type() api.TaskType { return h.taskType }
 
-func (h operationHandler[P]) Execute(ctx context.Context, dispatch api.Dispatch) (executor.Result, error) {
+func (h operationHandler[P]) Execute(ctx context.Context, dispatch api.Dispatch, progress executor.Progress) (executor.Result, error) {
 	if h.operation == nil {
 		return executor.Result{}, ErrOperationUnavailable
 	}
@@ -77,7 +74,7 @@ func (h operationHandler[P]) Execute(ctx context.Context, dispatch api.Dispatch)
 	if err := validatePayload(payload); err != nil {
 		return executor.Result{}, err
 	}
-	return h.operation(ctx, payload)
+	return h.operation(ctx, payload, progress)
 }
 
 func validatePayload(payload any) error {
