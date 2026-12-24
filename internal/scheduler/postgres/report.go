@@ -35,6 +35,7 @@ func validateReport(r api.ExecutionReport) error {
 		r.ActualUsage.Validate() != nil || (r.RetryAt != nil && (r.State != api.AttemptFailed || r.RetryAt.IsZero())) ||
 		(r.ErrorCode == "RATE_LIMITED" && (r.ScopeID == "" || r.RetryAt == nil)) ||
 		(r.Result != nil && (!terminal(r.State) || !json.Valid(r.Result))) ||
+		(r.ResultRef != "" && !terminal(r.State)) ||
 		r.CheckpointVersion < 0 || (r.Checkpoint == nil) != (r.CheckpointVersion == 0) ||
 		(r.Checkpoint != nil && (!json.Valid(r.Checkpoint) || bytes.Equal(bytes.TrimSpace(r.Checkpoint), []byte("null")))) {
 		return ErrInvalidReport
@@ -209,7 +210,7 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.Scheduler
 	if err != nil {
 		return err
 	}
-	e.result = api.TaskResult{ActualUsage: usage, Facts: r.Result, ErrorCode: r.ErrorCode}
+	e.result = api.TaskResult{ActualUsage: usage, Facts: r.Result, ResultRef: r.ResultRef, ErrorCode: r.ErrorCode}
 	if r.State == api.AttemptSucceeded {
 		e.result.ActualDurationMS = r.DurationMS
 		if v.resumed {

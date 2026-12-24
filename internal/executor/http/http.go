@@ -2,11 +2,13 @@
 package executorhttp
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -16,99 +18,154 @@ import (
 	"github.com/goplus/rescratch/internal/executor"
 )
 
+// Service 由采集入口装配。调度令牌可提交和查询，只读令牌只能查询。
 type Service struct {
-	Runtime *executor.Runtime
-	Token   string
+	Runtime       *executor.Runtime // 执行记录和任务处理器
+	ScheduleToken string            // 必填的调度令牌
+	ReaderToken   string            // 可选的只读令牌，留空时关闭只读身份
+	Workers       int               // 并行执行上限，必须为正
 }
 
-func NewHandler(service Service) (http.Handler, error) {
-	if service.Runtime == nil || service.Runtime.Store == nil || !validToken(service.Token) {
+// Handler 持有服务生命周期内的后台任务，退出前调用 Shutdown。
+type Handler struct {
+	runtime          *executor.Runtime
+	schedule, reader [32]byte
+	hasReader        bool
+	workers          *executor.Workers
+}
+
+// NewHandler 启动前校验依赖，避免首次查询时才发现缺少存储或权限配置有误。
+func NewHandler(ctx context.Context, s Service) (*Handler, error) {
+	if s.Runtime == nil || s.Runtime.Store == nil || s.Workers < 1 || !validToken(s.ScheduleToken) ||
+		(s.ReaderToken != "" && (!validToken(s.ReaderToken) || s.ReaderToken == s.ScheduleToken)) {
 		return nil, errors.New("invalid Executor HTTP settings")
 	}
-	tokenHash := sha256.Sum256([]byte(service.Token))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Request-ID", uuid.NewString())
-		if !authorized(r, tokenHash) {
-			writeError(w, http.StatusUnauthorized, "UNAUTHENTICATED")
+	return &Handler{
+		runtime: s.Runtime, workers: executor.NewWorkers(ctx, s.Workers),
+		schedule: sha256.Sum256([]byte(s.ScheduleToken)), reader: sha256.Sum256([]byte(s.ReaderToken)),
+		hasReader: s.ReaderToken != "",
+	}, nil
+}
+
+// Shutdown 停止接收新派发，取消后台采集并在调用方给定的期限内等待写入结束。
+func (h *Handler) Shutdown(ctx context.Context) error { return h.workers.Shutdown(ctx) }
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Request-ID", uuid.NewString())
+	scheduler, ok := h.authorize(r)
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "valid service token required")
+		return
+	}
+	path := r.URL.Path
+	switch {
+	case path == executorapi.DispatchPath:
+		if !allow(w, r, http.MethodPost) {
 			return
 		}
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == executorapi.DispatchPath:
-			var dispatch schedulerapi.Dispatch
-			if !decodeJSON(w, r, &dispatch) {
-				return
-			}
-			run, err := service.Runtime.Execute(r.Context(), dispatch)
-			switch {
-			case err == nil:
-				writeJSON(w, http.StatusOK, run)
-			case errors.Is(err, executor.ErrReconcile):
-				writeJSON(w, http.StatusAccepted, run)
-			case errors.Is(err, executor.ErrDispatchConflict):
-				writeError(w, http.StatusConflict, "DISPATCH_CONFLICT")
-			case errors.Is(err, executor.ErrDispatchExpired):
-				writeError(w, http.StatusUnprocessableEntity, "DISPATCH_EXPIRED")
-			case errors.Is(err, executor.ErrInvalidDispatch), errors.Is(err, executor.ErrHandlerMissing):
-				writeError(w, http.StatusUnprocessableEntity, "INVALID_DISPATCH")
-			default:
-				// 写入失败时构造出的结果尚未确认，不能向调用方展示为成功。
-				writeError(w, http.StatusServiceUnavailable, "EXECUTOR_UNAVAILABLE")
-			}
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, executorapi.DispatchPath+"/"):
-			id := strings.TrimPrefix(r.URL.Path, executorapi.DispatchPath+"/")
-			run, ok, err := service.Runtime.Store.Get(r.Context(), id)
-			if err != nil {
-				writeError(w, http.StatusServiceUnavailable, "EXECUTOR_STORE_UNAVAILABLE")
-			} else if !ok {
-				writeError(w, http.StatusNotFound, "DISPATCH_NOT_FOUND")
-			} else {
-				writeJSON(w, http.StatusOK, run)
-			}
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, executorapi.ResultPath+"/"):
-			ref := strings.TrimPrefix(r.URL.Path, executorapi.ResultPath+"/")
-			run, ok, err := service.Runtime.Store.FindResult(r.Context(), ref)
-			if err != nil {
-				writeError(w, http.StatusServiceUnavailable, "EXECUTOR_STORE_UNAVAILABLE")
-			} else if !ok {
-				writeError(w, http.StatusNotFound, "RESULT_NOT_FOUND")
-			} else {
-				writeJSON(w, http.StatusOK, run.Result)
-			}
-		default:
-			writeError(w, http.StatusNotFound, "ROUTE_NOT_FOUND")
+		if !scheduler {
+			writeError(w, http.StatusForbidden, "PERMISSION_DENIED", "scheduler permission required")
+			return
 		}
-	}), nil
+		h.dispatch(w, r)
+	case strings.HasPrefix(path, executorapi.DispatchPath+"/"):
+		if !allow(w, r, http.MethodGet) {
+			return
+		}
+		id := strings.TrimPrefix(path, executorapi.DispatchPath+"/")
+		run, found, err := h.runtime.Store.Get(r.Context(), id)
+		if err != nil {
+			storeError(w)
+		} else if !found {
+			writeError(w, http.StatusNotFound, "DISPATCH_NOT_FOUND", "dispatch not found")
+		} else {
+			writeJSON(w, http.StatusOK, run)
+		}
+	case path == executorapi.ResultPath || strings.HasPrefix(path, executorapi.ResultPath+"/"):
+		if !allow(w, r, http.MethodGet) {
+			return
+		}
+		// 引用本身允许包含斜杠，保留整个后缀。
+		ref, _ := strings.CutPrefix(path, executorapi.ResultPath+"/")
+		if strings.TrimSpace(ref) == "" {
+			writeError(w, http.StatusNotFound, "RESULT_NOT_FOUND", "result not found")
+			return
+		}
+		run, found, err := h.runtime.Store.FindResult(r.Context(), ref)
+		if err != nil {
+			storeError(w)
+		} else if !found {
+			writeError(w, http.StatusNotFound, "RESULT_NOT_FOUND", "result not found")
+		} else {
+			writeJSON(w, http.StatusOK, run.Result)
+		}
+	default:
+		writeError(w, http.StatusNotFound, "ROUTE_NOT_FOUND", "route not found")
+	}
+}
+
+func allow(w http.ResponseWriter, r *http.Request, method string) bool {
+	if r.Method == method {
+		return true
+	}
+	w.Header().Set("Allow", method)
+	writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+	return false
+}
+
+func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request) {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "application/json required")
+		return
+	}
+	var d schedulerapi.Dispatch
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&d) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid dispatch JSON")
+		return
+	}
+	run, err := h.workers.Dispatch(r.Context(), h.runtime, d)
+	switch {
+	case err == nil:
+		status := http.StatusOK
+		if run.State == executor.RunAccepted || run.State == executor.RunRunning {
+			status = http.StatusAccepted
+		}
+		writeJSON(w, status, run)
+	case errors.Is(err, executor.ErrDispatchConflict):
+		writeError(w, http.StatusConflict, "DISPATCH_CONFLICT", "dispatch identity conflict")
+	case errors.Is(err, executor.ErrDispatchExpired):
+		writeError(w, http.StatusUnprocessableEntity, "DISPATCH_EXPIRED", "dispatch deadline or lease expired")
+	case errors.Is(err, executor.ErrInvalidDispatch), errors.Is(err, executor.ErrHandlerMissing):
+		writeError(w, http.StatusUnprocessableEntity, "INVALID_DISPATCH", "invalid dispatch or unsupported task type")
+	case errors.Is(err, executor.ErrBusy):
+		writeError(w, http.StatusServiceUnavailable, "EXECUTOR_BUSY", "executor is busy or shutting down")
+	default:
+		storeError(w)
+	}
 }
 
 func validToken(token string) bool {
-	return len(token) >= 16 && !strings.ContainsAny(token, " \t\r\n")
+	return len(token) >= 16 && len(token) <= 4096 && !strings.ContainsAny(token, " \t\r\n")
 }
 
-func authorized(r *http.Request, expected [32]byte) bool {
+func (h *Handler) authorize(r *http.Request) (scheduler, authorized bool) {
 	if len(r.Header.Values("Authorization")) != 1 {
-		return false
+		return false, false
 	}
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") || !validToken(token) {
-		return false
+		return false, false
 	}
 	digest := sha256.Sum256([]byte(token))
-	return subtle.ConstantTimeCompare(digest[:], expected[:]) == 1
-}
-
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(dst); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT")
-		return false
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT")
-		return false
-	}
-	return true
+	scheduler = subtle.ConstantTimeCompare(digest[:], h.schedule[:]) == 1
+	reader := h.hasReader && subtle.ConstantTimeCompare(digest[:], h.reader[:]) == 1
+	return scheduler, scheduler || reader
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -117,6 +174,10 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func writeError(w http.ResponseWriter, status int, code string) {
-	writeJSON(w, status, map[string]string{"code": code})
+func storeError(w http.ResponseWriter) {
+	writeError(w, http.StatusServiceUnavailable, "EXECUTOR_STORE_UNAVAILABLE", "executor store unavailable")
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, executorapi.ErrorResponse{Code: code, Message: message, RequestID: w.Header().Get("X-Request-ID")})
 }

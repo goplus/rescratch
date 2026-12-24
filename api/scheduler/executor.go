@@ -6,6 +6,7 @@ import (
 )
 
 type Dispatch struct {
+	SessionID         string          `json:"session_id,omitempty"`         // 适配器投递时补入原执行器会话
 	DispatchID        string          `json:"dispatch_id"`                  // 传输重试沿用，同一任务的新尝试须换号
 	AttemptID         string          `json:"attempt_id"`                   // 关联执行尝试
 	TaskID            string          `json:"task_id"`                      // 原任务
@@ -31,7 +32,8 @@ type ExecutionReport struct {
 	DurationMS        *int64          `json:"duration_ms,omitempty"`   // 本次执行墙钟毫秒，不含本地排队
 	Checkpoint        json.RawMessage `json:"checkpoint,omitempty"`    // 不透明恢复引用
 	CheckpointVersion int64           `json:"checkpoint_version"`      // 断点版本
-	Result            json.RawMessage `json:"result,omitempty"`        // 结果引用或摘要
+	Result            json.RawMessage `json:"result,omitempty"`        // 脱敏的终态摘要
+	ResultRef         string          `json:"result_ref,omitempty"`    // 逐项明细的不可变引用
 	ErrorCode         string          `json:"error_code,omitempty"`    // 标准错误码
 	ErrorMessage      string          `json:"error_message,omitempty"` // 脱敏后的错误
 	ScopeID           string          `json:"scope_id,omitempty"`      // 受限流影响的范围

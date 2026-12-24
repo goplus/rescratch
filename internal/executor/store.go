@@ -22,7 +22,7 @@ type Store interface {
 	Update(ctx context.Context, next Run, expectedSequence int64) error
 	// Get 按派发编号查询，未找到返回 false，不创建记录。
 	Get(context.Context, string) (Run, bool, error)
-	// FindResult 只查询已经结束的派发，避免将阶段结果误当作最终回执。
+	// FindResult 只返回终态引用。引用重复时按完成时间、派发编号降序取首条。
 	FindResult(context.Context, string) (Run, bool, error)
 }
 
@@ -64,7 +64,7 @@ func sameTime(a, b *time.Time) bool {
 }
 
 func (r Run) matches(d api.Dispatch) bool {
-	return r.DispatchID == d.DispatchID && r.TaskID == d.TaskID && r.AttemptID == d.AttemptID &&
+	return r.SessionID == d.SessionID && r.DispatchID == d.DispatchID && r.TaskID == d.TaskID && r.AttemptID == d.AttemptID &&
 		r.TaskType == api.TaskType(d.TaskType) && r.LeaseID == d.LeaseID &&
 		sameTime(r.Deadline, d.Deadline) && sameTime(r.LeaseExpiresAt, d.LeaseExpiresAt) &&
 		r.PayloadDigest == payloadDigest(d.Payload)
@@ -91,7 +91,14 @@ func (s *MemoryStore) Begin(ctx context.Context, d api.Dispatch, now time.Time) 
 	if expired(now, d.Deadline, d.LeaseExpiresAt) {
 		return Run{}, false, ErrDispatchExpired
 	}
-	run := Run{
+	run := accepted(d, now)
+	s.runs[run.DispatchID] = run.clone()
+	return run, false, nil
+}
+
+func accepted(d api.Dispatch, now time.Time) Run {
+	return Run{
+		SessionID:         d.SessionID,
 		DispatchID:        d.DispatchID,
 		TaskID:            d.TaskID,
 		AttemptID:         d.AttemptID,
@@ -107,8 +114,6 @@ func (s *MemoryStore) Begin(ctx context.Context, d api.Dispatch, now time.Time) 
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	s.runs[run.DispatchID] = run.clone()
-	return run, false, nil
 }
 
 func (s *MemoryStore) Update(ctx context.Context, next Run, expectedSequence int64) error {
@@ -121,11 +126,22 @@ func (s *MemoryStore) Update(ctx context.Context, next Run, expectedSequence int
 		return err
 	}
 	old, ok := s.runs[next.DispatchID]
-	if !ok || old.State.terminal() || old.Sequence != expectedSequence || next.Sequence != old.Sequence+1 ||
+	if !ok {
+		return ErrStaleRun
+	}
+	if err := checkUpdate(old, next, expectedSequence); err != nil {
+		return err
+	}
+	s.runs[next.DispatchID] = next.clone()
+	return nil
+}
+
+func checkUpdate(old, next Run, expectedSequence int64) error {
+	if old.State.terminal() || old.Sequence != expectedSequence || next.Sequence != old.Sequence+1 ||
 		next.Sequence <= 0 || (next.State != RunRunning && !(old.State == RunRunning && next.State.terminal())) {
 		return ErrStaleRun
 	}
-	if old.TaskID != next.TaskID || old.AttemptID != next.AttemptID || old.TaskType != next.TaskType ||
+	if old.SessionID != next.SessionID || old.DispatchID != next.DispatchID || old.TaskID != next.TaskID || old.AttemptID != next.AttemptID || old.TaskType != next.TaskType ||
 		old.LeaseID != next.LeaseID || old.PayloadDigest != next.PayloadDigest || !old.CreatedAt.Equal(next.CreatedAt) ||
 		!sameTime(old.Deadline, next.Deadline) || !sameTime(old.LeaseExpiresAt, next.LeaseExpiresAt) {
 		return ErrDispatchConflict
@@ -133,7 +149,6 @@ func (s *MemoryStore) Update(ctx context.Context, next Run, expectedSequence int
 	if !validProgress(old, next) {
 		return ErrInvalidResult
 	}
-	s.runs[next.DispatchID] = next.clone()
 	return nil
 }
 
@@ -159,12 +174,20 @@ func (s *MemoryStore) FindResult(ctx context.Context, ref string) (Run, bool, er
 	if err := ctx.Err(); err != nil {
 		return Run{}, false, err
 	}
+	if strings.TrimSpace(ref) == "" {
+		return Run{}, false, nil
+	}
+	var latest Run
 	for _, run := range s.runs {
-		if ref != "" && run.State.terminal() && run.Result.ResultRef == ref {
-			return run.clone(), true, nil
+		if !run.State.terminal() || run.Result.ResultRef != ref {
+			continue
+		}
+		if latest.DispatchID == "" || run.UpdatedAt.After(latest.UpdatedAt) ||
+			(run.UpdatedAt.Equal(latest.UpdatedAt) && run.DispatchID > latest.DispatchID) {
+			latest = run
 		}
 	}
-	return Run{}, false, nil
+	return latest.clone(), latest.DispatchID != "", nil
 }
 
 func copyPtr[T any](v *T) *T {
@@ -178,6 +201,7 @@ func (r Run) clone() Run {
 	r.Checkpoint = bytes.Clone(r.Checkpoint)
 	r.Result = r.Result.clone()
 	r.Deadline = copyPtr(r.Deadline)
+	r.RetryAt = copyPtr(r.RetryAt)
 	r.LeaseExpiresAt = copyPtr(r.LeaseExpiresAt)
 	return r
 }

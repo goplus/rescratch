@@ -26,6 +26,14 @@ var (
 	ErrStoreUnavailable = errors.New("executor store unavailable")
 )
 
+// Failure 只携带允许对外公开的分类，底层异常不进入持久化报告。
+type Failure struct {
+	Code    string     // 处理器确定的稳定错误码
+	RetryAt *time.Time // 空值表示不应自动重试
+}
+
+func (e *Failure) Error() string { return e.Code }
+
 // RunState 只描述本次派发，任务是否重试由调度器决定。
 type RunState string
 
@@ -43,6 +51,7 @@ func (s RunState) terminal() bool {
 
 // Run 保存不可变的派发身份和最近一次成功写入的进度。内部校验信息不对外返回。
 type Run struct {
+	SessionID         string          `json:"session_id,omitempty"` // 最初派发时的执行器会话
 	DispatchID        string          `json:"dispatch_id"`          // 同一次网络重投沿用
 	TaskID            string          `json:"task_id"`              // 调度任务编号
 	AttemptID         string          `json:"attempt_id"`           // 执行尝试编号
@@ -56,6 +65,7 @@ type Run struct {
 	Checkpoint        json.RawMessage `json:"checkpoint,omitempty"` // 可用于恢复的最近断点
 	CheckpointVersion int64           `json:"checkpoint_version"`   // 无断点时为零
 	Result            Result          `json:"result"`               // 最近阶段或终态的执行事实
+	RetryAt           *time.Time      `json:"retry_at,omitempty"`   // 可重试错误的最早重试时间
 	ErrorCode         string          `json:"error_code,omitempty"` // 稳定的失败或取消原因
 	Error             string          `json:"error,omitempty"`      // 固定的脱敏说明
 	CreatedAt         time.Time       `json:"created_at"`           // 首次受理时间
@@ -74,8 +84,10 @@ type Result struct {
 
 // Progress 仅在本次执行期间有效。每完成一个可恢复阶段，处理器应检查 Save 的返回值。
 type Progress struct {
-	Previous Result             // 恢复时已保存的阶段事实和累计读数
-	Save     func(Result) error // 同步提交进度，成功后才可依赖该断点
+	DispatchID string             // 当前派发编号，用于关联本次采集记录与逐项结果
+	TaskID     string             // 调度任务编号，读取结果时由发现侧核对
+	Previous   Result             // 恢复时已保存的阶段事实和累计读数
+	Save       func(Result) error // 同步提交进度，成功后才可依赖该断点
 }
 
 // Handler 按任务类型执行一次操作。派发参数中的断点来自已保存的执行记录。
@@ -86,9 +98,10 @@ type Handler interface {
 
 // Runtime 的处理器表在执行期间只读。
 type Runtime struct {
-	Store    Store                    // 执行记录存储
-	Handlers map[api.TaskType]Handler // 任务类型与处理器的对应关系
-	Now      func() time.Time         // 测试时可注入时钟
+	Store           Store                    // 执行记录存储
+	PauseOnShutdown bool                     // 常驻服务停止时保留断点，由持有节点锁的新进程恢复
+	Handlers        map[api.TaskType]Handler // 任务类型与处理器的对应关系
+	Now             func() time.Time         // 测试时可注入时钟
 }
 
 func (r *Runtime) now() time.Time {
@@ -108,61 +121,76 @@ func (r *Runtime) Resume(ctx context.Context, d api.Dispatch, expectedSequence i
 	return r.execute(ctx, d, &expectedSequence)
 }
 
+// Start 在调用方管理的执行上下文中领取已受理的任务。领取时仍须核对序号。
+type Start func(context.Context) (Run, error)
+
+// Accept 只负责受理。首次成功写入后返回启动函数，重投只返回已有记录。
+// 网络请求可以在此时结束，任务执行、租约和进程退出各自有独立的生命周期。
+func (r *Runtime) Accept(ctx context.Context, d api.Dispatch) (Run, Start, error) {
+	run, start, err := r.prepare(ctx, d, nil)
+	if errors.Is(err, ErrReconcile) {
+		return run, nil, nil
+	}
+	return run, start, err
+}
+
 func (r *Runtime) execute(ctx context.Context, d api.Dispatch, resume *int64) (Run, error) {
+	run, start, err := r.prepare(ctx, d, resume)
+	if err != nil || start == nil {
+		return run, err
+	}
+	return start(ctx)
+}
+
+func (r *Runtime) prepare(ctx context.Context, d api.Dispatch, resume *int64) (Run, Start, error) {
 	if r == nil || r.Store == nil {
-		return Run{}, ErrStoreUnavailable
+		return Run{}, nil, ErrStoreUnavailable
 	}
 	if err := validateDispatch(d); err != nil {
-		return Run{}, err
+		return Run{}, nil, err
 	}
 	run, found, err := r.Store.Get(ctx, d.DispatchID)
 	if err != nil {
-		return Run{}, err
+		return Run{}, nil, err
 	}
 	if found {
 		if !run.matches(d) {
-			return Run{}, ErrDispatchConflict
+			return Run{}, nil, ErrDispatchConflict
 		}
 		if run.State.terminal() {
-			return run, nil
+			return run, nil, nil
 		}
 		if resume == nil {
-			return run, ErrReconcile
+			return run, nil, ErrReconcile
 		}
 	}
 	if resume != nil && (!found || run.Sequence != *resume) {
-		return run, ErrStaleRun
+		return run, nil, ErrStaleRun
 	}
 	kind := api.TaskType(d.TaskType)
 	handler := r.Handlers[kind]
 	if handler == nil || handler.Type() != kind {
-		return run, ErrHandlerMissing
+		return run, nil, ErrHandlerMissing
 	}
 	if err := ctx.Err(); err != nil {
-		return run, err
+		return run, nil, err
 	}
 	now := r.now()
 	if expired(now, d.Deadline, d.LeaseExpiresAt) {
-		return run, ErrDispatchExpired
+		return run, nil, ErrDispatchExpired
 	}
 	if !found {
 		run, found, err = r.Store.Begin(ctx, d, now)
 		if err != nil {
-			return run, err
+			return run, nil, err
 		}
 		// Get 和 Begin 之间可能已有另一个请求受理了同一派发。
 		if found {
 			if !run.State.terminal() {
-				return run, ErrReconcile
+				return run, nil, ErrReconcile
 			}
-			return run, nil
+			return run, nil, nil
 		}
-	}
-	run.State = RunRunning
-	run.UpdatedAt = now
-	run.Sequence++
-	if err := r.Store.Update(ctx, run, run.Sequence-1); err != nil {
-		return run, err
 	}
 	// 处理器可以修改自己的输入，调用方仍可使用原派发重投。
 	d.Payload = bytes.Clone(d.Payload)
@@ -173,7 +201,18 @@ func (r *Runtime) execute(ctx context.Context, d api.Dispatch, resume *int64) (R
 	d.LeaseExpiresAt = copyPtr(run.LeaseExpiresAt)
 	d.Checkpoint = bytes.Clone(run.Checkpoint)
 	d.CheckpointVersion = run.CheckpointVersion
-	return r.invoke(ctx, d, handler, run)
+	// 派发应答与后台执行各持一份快照。即使启动函数重复调用，也只有一次能领取成功。
+	snapshot := run.clone()
+	return run, func(ctx context.Context) (Run, error) {
+		run := snapshot
+		run.State = RunRunning
+		run.UpdatedAt = r.now()
+		run.Sequence++
+		if err := r.Store.Update(ctx, run, run.Sequence-1); err != nil {
+			return run, err
+		}
+		return r.invoke(ctx, d, handler, run)
+	}, nil
 }
 
 func expired(now time.Time, limits ...*time.Time) bool {
@@ -187,6 +226,7 @@ func expired(now time.Time, limits ...*time.Time) bool {
 
 // invoke 将进度提交和终态写入串行化，防止迟到的回调覆盖终态。
 func (r *Runtime) invoke(ctx context.Context, d api.Dispatch, handler Handler, run Run) (Run, error) {
+	parent := ctx
 	start := r.now()
 	previousDuration := run.Result.ActualDurationMS
 	limit := run.LeaseExpiresAt
@@ -201,7 +241,7 @@ func (r *Runtime) invoke(ctx context.Context, d api.Dispatch, handler Handler, r
 	var mu sync.Mutex
 	var saveErr error
 	closed := false
-	progress := Progress{Previous: run.Result.clone()}
+	progress := Progress{DispatchID: run.DispatchID, TaskID: run.TaskID, Previous: run.Result.clone()}
 	progress.Previous.Checkpoint = bytes.Clone(run.Checkpoint)
 	progress.Previous.CheckpointVersion = run.CheckpointVersion
 	progress.Save = func(result Result) error {
@@ -252,6 +292,9 @@ func (r *Runtime) invoke(ctx context.Context, d api.Dispatch, handler Handler, r
 		// 写入结果可能未知，先对账，不能用之后的终态覆盖它。
 		return run, saveErr
 	}
+	if r.PauseOnShutdown && parent.Err() != nil {
+		return run, ErrReconcile
+	}
 	now := r.now()
 	next, invalid := run.advance(result, now)
 	if invalid != nil {
@@ -277,6 +320,10 @@ func (r *Runtime) invoke(ctx context.Context, d api.Dispatch, handler Handler, r
 		next.State, next.ErrorCode, next.Error = RunFailed, "INVALID_RESULT", "invalid execution result"
 	case handlerErr != nil:
 		next.State, next.ErrorCode, next.Error = RunFailed, "HANDLER_FAILED", "task execution failed"
+		var failure *Failure
+		if errors.As(handlerErr, &failure) && failure.Code != "" {
+			next.ErrorCode, next.RetryAt = failure.Code, copyPtr(failure.RetryAt)
+		}
 	default:
 		next.State = RunSucceeded
 	}

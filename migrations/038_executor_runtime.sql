@@ -8,6 +8,10 @@ ALTER TABLE sync.collection_runs
     ADD COLUMN IF NOT EXISTS executor_id text,
     ADD COLUMN IF NOT EXISTS task_type text,
     ADD COLUMN IF NOT EXISTS payload jsonb,
+    -- 保留派发时的数字字面量和纳秒时限，避免从 jsonb 和 timestamptz 反推身份。
+    ADD COLUMN IF NOT EXISTS dispatch_json json,
+    ADD COLUMN IF NOT EXISTS run_snapshot json,
+    ADD COLUMN IF NOT EXISTS result_ref text,
     ADD COLUMN IF NOT EXISTS input_digest char(64),
     ADD COLUMN IF NOT EXISTS lease_id uuid,
     ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz,
@@ -17,10 +21,23 @@ ALTER TABLE sync.collection_runs
     ADD COLUMN IF NOT EXISTS actual_duration_ms bigint,
     ADD COLUMN IF NOT EXISTS report_sequence bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS report_payload jsonb,
-    ADD COLUMN IF NOT EXISTS report_status text NOT NULL DEFAULT 'pending',
+    ADD COLUMN IF NOT EXISTS report_status text,
     ADD COLUMN IF NOT EXISTS reported_at timestamptz;
 
+-- 早期预览版把旧轮次标记为待回报。兼容升级和重复执行，只清除无派发身份的错误标记。
 ALTER TABLE sync.collection_runs
+    ALTER COLUMN report_status DROP DEFAULT,
+    ALTER COLUMN report_status DROP NOT NULL;
+UPDATE sync.collection_runs SET report_status = NULL
+    WHERE dispatch_id IS NULL AND report_status IS NOT NULL;
+
+-- 旧入口只领取 running。新执行器使用独立状态，兼容期不删除旧的单轮唯一索引。
+ALTER TABLE sync.collection_runs
+    DROP CONSTRAINT IF EXISTS collection_runs_status_check,
+    ADD CONSTRAINT collection_runs_status_check CHECK (
+        status IN ('succeeded', 'failed', 'cancelled')
+        OR (dispatch_id IS NULL AND status = 'running')
+        OR (dispatch_id IS NOT NULL AND status IN ('accepted', 'executing'))),
     DROP CONSTRAINT IF EXISTS collection_runs_input_digest_check,
     ADD CONSTRAINT collection_runs_input_digest_check CHECK (input_digest IS NULL OR input_digest ~ '^[0-9a-f]{64}$'),
     DROP CONSTRAINT IF EXISTS collection_runs_checkpoint_version_check,
@@ -30,14 +47,23 @@ ALTER TABLE sync.collection_runs
     DROP CONSTRAINT IF EXISTS collection_runs_report_sequence_check,
     ADD CONSTRAINT collection_runs_report_sequence_check CHECK (report_sequence >= 0),
     DROP CONSTRAINT IF EXISTS collection_runs_report_status_check,
-    ADD CONSTRAINT collection_runs_report_status_check CHECK (report_status IN ('pending', 'sent', 'failed'));
+    ADD CONSTRAINT collection_runs_report_status_check CHECK (report_status IS NULL OR
+        (dispatch_id IS NOT NULL AND report_status IN ('pending', 'sent', 'failed')));
 
 CREATE UNIQUE INDEX IF NOT EXISTS collection_runs_dispatch_id_idx
     ON sync.collection_runs (dispatch_id) WHERE dispatch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS collection_runs_task_attempt_idx
     ON sync.collection_runs (task_id, attempt_id) WHERE task_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS collection_runs_report_pending_idx
-    ON sync.collection_runs (started_at, run_id) WHERE report_status <> 'sent';
+DROP INDEX IF EXISTS sync.collection_runs_report_pending_idx;
+CREATE INDEX collection_runs_report_pending_idx
+    ON sync.collection_runs (executor_id, started_at, run_id)
+    WHERE dispatch_id IS NOT NULL AND report_status IN ('pending', 'failed');
+CREATE INDEX IF NOT EXISTS collection_runs_recovery_idx
+    ON sync.collection_runs (executor_id, started_at, run_id)
+    WHERE dispatch_id IS NOT NULL AND status IN ('accepted', 'executing');
+CREATE INDEX IF NOT EXISTS collection_runs_result_idx
+    ON sync.collection_runs (result_ref, finished_at DESC, dispatch_id DESC)
+    WHERE dispatch_id IS NOT NULL AND result_ref IS NOT NULL AND finished_at IS NOT NULL;
 
 ALTER TABLE sync.collection_run_results
     ADD COLUMN IF NOT EXISTS task_type text,

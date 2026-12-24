@@ -108,6 +108,7 @@ func TestConcurrentSettlementAndRetry(t *testing.T) {
 	}
 	done := reportFor(next, "succeeded", 1, 14, 700)
 	done.ActualUsage[api.WorkerMS] = 2200
+	done.ResultRef = "executor/results/1"
 	done.Result = json.RawMessage(`{"item":1}`)
 	var wg sync.WaitGroup
 	var results [8]error
@@ -137,7 +138,7 @@ func TestConcurrentSettlementAndRetry(t *testing.T) {
 	}
 	task, err := site.GetTask(ctx, ref.TaskID)
 	if err != nil || task.Status != api.TaskSucceeded || task.ActualDurationMS == nil || *task.ActualDurationMS != 700 ||
-		task.ActualUsage[api.HTTPRequests] != 19 || task.ActualUsage[api.WorkerMS] != 2200 || len(task.Facts) == 0 {
+		task.ActualUsage[api.HTTPRequests] != 19 || task.ActualUsage[api.WorkerMS] != 2200 || len(task.Facts) == 0 || task.ResultRef != done.ResultRef {
 		t.Fatal(task, err)
 	}
 	verifyEvents(t, site, "task_submitted", "attempt_dispatched", "attempt_running", "attempt_failed", "attempt_dispatched", "task_succeeded")
@@ -260,6 +261,7 @@ func TestMissingSamplesAndInvalidReport(t *testing.T) {
 	d := reserveOne(t, c)
 	for _, mutate := range []func(*api.ExecutionReport){
 		func(r *api.ExecutionReport) { r.State = "unknown" },
+		func(r *api.ExecutionReport) { r.State = "running"; r.ResultRef = "premature" },
 		func(r *api.ExecutionReport) { r.ActualUsage[api.HTTPRequests] = -1 },
 		func(r *api.ExecutionReport) { r.ErrorCode = "RATE_LIMITED" },
 		func(r *api.ExecutionReport) { r.Checkpoint = json.RawMessage(" null "); r.CheckpointVersion = 3 },
