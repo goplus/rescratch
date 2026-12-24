@@ -136,6 +136,9 @@ type SyncConfig struct {
 	Collection Collection  `yaml:"collection"`
 }
 
+// ExecutorConfig 沿用 Sync 的配置结构，便于迁移时复用已有的 YAML 文件。
+type ExecutorConfig = SyncConfig
+
 func defaultDatabase(user, passwordEnv string) Database {
 	return Database{
 		Host:            "localhost",
@@ -201,6 +204,15 @@ func DefaultSync() SyncConfig {
 	}
 }
 
+// DefaultExecutor 沿用 Sync 的运行账号和端口，仅切换凭据的环境变量名。
+func DefaultExecutor() ExecutorConfig {
+	cfg := DefaultSync()
+	cfg.Database.PasswordEnv = "RESCRATCH_EXECUTOR_DATABASE_PASSWORD"
+	cfg.Auth.ScheduleTokenEnv = "RESCRATCH_EXECUTOR_CORE_TOKEN"
+	cfg.Auth.ReaderTokenEnv = "RESCRATCH_EXECUTOR_READ_TOKEN"
+	return cfg
+}
+
 func LoadArchive(path string) (ArchiveConfig, error) {
 	cfg := DefaultArchive()
 	if err := decode(path, &cfg); err != nil {
@@ -232,7 +244,15 @@ func LoadWeb(path string) (WebConfig, error) {
 }
 
 func LoadSync(path string) (SyncConfig, error) {
-	cfg := DefaultSync()
+	return loadCollection(path, DefaultSync())
+}
+
+// LoadExecutor 以执行器默认值加载配置。旧配置中显式指定的账号和环境变量名仍然生效。
+func LoadExecutor(path string) (ExecutorConfig, error) {
+	return loadCollection(path, DefaultExecutor())
+}
+
+func loadCollection(path string, cfg SyncConfig) (SyncConfig, error) {
 	if err := decode(path, &cfg); err != nil {
 		return SyncConfig{}, err
 	}

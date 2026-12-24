@@ -44,6 +44,19 @@ func testSpec() d.TaskSpec {
 
 func ptr[T any](v T) *T { return &v }
 
+func TestExecutorTaskTypeCompatibility(t *testing.T) {
+	for submitted, expected := range map[d.TaskType]schedulerapi.TaskType{
+		d.TaskMetadata: schedulerapi.ProjectMetadata,
+		d.TaskArchive:  schedulerapi.ProjectArchive,
+		d.TaskComments: schedulerapi.CommentsPage,
+		d.TaskRepair:   schedulerapi.AssetRepair,
+	} {
+		if schedulerapi.TaskType(submitted) != expected || !expected.Valid() {
+			t.Errorf("发现侧提交 %q，执行器约定为 %q", submitted, expected)
+		}
+	}
+}
+
 func TestSubmitTaskMapsContract(t *testing.T) {
 	f := &fakeSite{ref: schedulerapi.TaskRef{TaskID: "task-1"}}
 	c := Client{Site: f}

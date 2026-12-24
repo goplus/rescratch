@@ -57,6 +57,44 @@ func TestExampleConfigs(t *testing.T) {
 	}
 }
 
+func TestExecutorExampleConfig(t *testing.T) {
+	cfg, err := LoadExecutor("rescratch-executor.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := DefaultExecutor()
+	if cfg.Database.User != "rescratch_sync" || cfg.Server.Listen != "127.0.0.1:8091" ||
+		cfg.Database.PasswordEnv != "RESCRATCH_EXECUTOR_DATABASE_PASSWORD" ||
+		cfg.Auth.ScheduleTokenEnv != "RESCRATCH_EXECUTOR_CORE_TOKEN" ||
+		cfg.Auth.ReaderTokenEnv != "RESCRATCH_EXECUTOR_READ_TOKEN" {
+		t.Fatalf("执行器默认账号、端口或凭据变量名与部署约定不符: %+v", cfg)
+	}
+	if !reflect.DeepEqual(cfg, want) {
+		t.Fatalf("执行器示例与默认配置不同\n实际: %#v\n预期: %#v", cfg, want)
+	}
+}
+
+func TestExecutorConfigCompatibility(t *testing.T) {
+	legacy, err := LoadExecutor("rescratch-sync.example.yaml")
+	if err != nil || !reflect.DeepEqual(legacy, DefaultSync()) {
+		t.Fatalf("加载旧 Sync 配置时未保留原设置: %#v, %v", legacy, err)
+	}
+	dir := t.TempDir()
+	path := writeConfig(t, dir, "executor.yaml", "database:\n  ssl_mode: verify-full\n  ssl_root_cert: certs/ca.pem\n")
+	got, err := LoadExecutor(path)
+	want := DefaultExecutor()
+	want.Database.SSLMode = "verify-full"
+	want.Database.SSLRootCert = filepath.Join(dir, "certs", "ca.pem")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("加载部分配置后证书路径或默认值有误: %#v, %v", got, err)
+	}
+	for _, data := range []string{"unknown_key: true\n", "server:\n  listen: 0.0.0.0:8091\n"} {
+		if _, err := LoadExecutor(writeConfig(t, dir, "invalid.yaml", data)); err == nil {
+			t.Errorf("错误接受了无效的执行器配置 %q", data)
+		}
+	}
+}
+
 func TestServiceOverridesAndRelativePaths(t *testing.T) {
 	dir := t.TempDir()
 	archivePath := writeConfig(t, dir, "archive.yaml", `database:

@@ -49,7 +49,8 @@ func TestPackagePreservesConfigurationUnlessClean(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertFile(t, configuration, "template: rescratch-web\n")
-	for _, name := range services {
+	// 独立列出需要交付的服务，避免打包清单漏项时测试也跟着跳过。
+	for _, name := range []string{"rescratch-archive", "rescratch-web", "rescratch-sync", "rescratch-executor"} {
 		assertFile(t, filepath.Join(output, name, name), "binary:"+name)
 		assertFile(t, filepath.Join(output, name, name+".yaml"), "template: "+name+"\n")
 	}

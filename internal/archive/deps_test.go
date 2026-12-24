@@ -90,11 +90,12 @@ func TestArchiveImports(t *testing.T) {
 func TestPackageLayout(t *testing.T) {
 	allowed := strings.Fields(`
 	cmd/rescratch cmd/rescratch-archive cmd/rescratch-schedule cmd/rescratch-scheduler-config cmd/rescratch-sync cmd/rescratch-web cmd/rescratch-discovery
+	cmd/rescratch-executor
 	api/archive api/archivebase api/scheduler api/sync api/web config migrations
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/coreclient internal/discovery/history internal/discovery/postgres
 	internal/scheduler internal/scheduler/postgres
 	internal/integration/syncarchive internal/integration/webarchive internal/postgres internal/server
-	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http
+	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http internal/sync/service
 	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream tools/package`)
 	for _, pkg := range strings.Fields(goList(t, "./...")) {
 		if !slices.Contains(allowed, strings.TrimPrefix(pkg, module)) {

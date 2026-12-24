@@ -1,4 +1,4 @@
-// Command package builds the three long-running services into self-contained directories.
+// 打包命令为每个常驻服务生成独立目录，包含可执行文件和同名配置文件。
 package main
 
 import (
@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync"}
+var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync", "rescratch-executor"}
 
 func main() {
 	flags := flag.NewFlagSet("package", flag.ExitOnError)

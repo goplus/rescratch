@@ -4,6 +4,7 @@ package schedulerapi
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -16,6 +17,26 @@ const (
 	UploadBytes   = "upload_bytes"   // 累计上传字节数
 	WorkerMS      = "worker_ms"      // Worker 累计工作毫秒数
 )
+
+// TaskType 标识采集操作。Core 按类型路由，执行器负责解释和校验任务参数。
+type TaskType string
+
+const (
+	ProjectMetadata TaskType = "scratch.project.metadata.v1" // 检查作品元数据和指标
+	ProjectArchive  TaskType = "scratch.project.archive.v1"  // 归档指定版本的源码和素材
+	CommentsPage    TaskType = "scratch.comments.page.v1"    // 拉取一页主评论
+	AssetRepair     TaskType = "scratch.asset.repair.v1"     // 补齐并校验指定素材
+)
+
+// Valid 只检查当前采集执行器支持的类型，Core 仍允许提交方定义其他任务类型。
+func (t TaskType) Valid() bool {
+	switch t {
+	case ProjectMetadata, ProjectArchive, CommentsPage, AssetRepair:
+		return true
+	default:
+		return false
+	}
+}
 
 // Validate 检查外部可上报的累计量。执行位毫秒由 Core 内部计算。
 func (v ResourceVector) Validate() error {
@@ -96,6 +117,99 @@ type TaskResult struct {
 	ResultRef        string          `json:"result_ref,omitempty"`         // 逐项结果的不可变引用
 	ErrorCode        string          `json:"error_code,omitempty"`         // 失败原因
 	Facts            json.RawMessage `json:"facts,omitempty"`              // 由提交方解释的结果摘要
+}
+
+// MaxValueComponentsBytes 限制单份收益明细经 json.Marshal 编码后的字节数。
+const MaxValueComponentsBytes = 64 << 10
+
+// ValueFeedback 约定提交方根据执行结果计算的收益。当前仅定义数据格式，
+// Core 尚未接入反馈存储，任务完成和资源结算无需等待业务评分。
+type ValueFeedback struct {
+	TaskID       string          `json:"task_id"`              // 关联的任务编号
+	AttemptID    string          `json:"attempt_id"`           // 产出该结果的执行尝试编号
+	ActualValue  int64           `json:"actual_value"`         // 本次执行带来的实际收益
+	ValueUnit    string          `json:"value_unit"`           // 收益单位，例如新增评论条数
+	ModelVersion string          `json:"model_version"`        // 计算收益时使用的模型版本
+	Components   json.RawMessage `json:"components,omitempty"` // 可选的收益明细，由提交方解释
+}
+
+// Validate 同时用于校验直接构造的反馈和从 JSON 解码的反馈。
+func (f ValueFeedback) Validate() error {
+	if strings.TrimSpace(f.TaskID) == "" || strings.TrimSpace(f.AttemptID) == "" {
+		return errors.New("value feedback requires task_id and attempt_id")
+	}
+	if f.ActualValue < 0 {
+		return errors.New("actual_value must be non-negative")
+	}
+	if strings.TrimSpace(f.ValueUnit) == "" || strings.TrimSpace(f.ModelVersion) == "" {
+		return errors.New("value feedback requires value_unit and model_version")
+	}
+	if len(f.Components) > 0 {
+		// RawMessage 在传输时会压缩空白，并转义 <、>、& 等字符。
+		encoded, err := json.Marshal(f.Components)
+		if err != nil {
+			return errors.New("invalid value feedback components")
+		}
+		if len(encoded) > MaxValueComponentsBytes {
+			return errors.New("value feedback components exceed 64 KiB")
+		}
+	}
+	return nil
+}
+
+// MarshalJSON 避免调用方跳过 Validate 后发送接收方无法解码的反馈。
+func (f ValueFeedback) MarshalJSON() ([]byte, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	type plain ValueFeedback
+	return json.Marshal(plain(f))
+}
+
+// feedbackField 让解码器按结构体标签匹配字段，拒绝同一字段的第二次赋值。
+// 只检查反馈契约的顶层字段，明细内部的格式仍由提交方定义。
+type feedbackField[T any] struct {
+	value T
+	seen  bool
+}
+
+func (field *feedbackField[T]) UnmarshalJSON(data []byte) error {
+	if field.seen {
+		return errors.New("duplicate value feedback field")
+	}
+	field.seen = true
+	return json.Unmarshal(data, &field.value)
+}
+
+// UnmarshalJSON 区分明确上报的零收益与缺失或为 null 的收益。
+func (f *ValueFeedback) UnmarshalJSON(data []byte) error {
+	var input struct {
+		TaskID       feedbackField[string]          `json:"task_id"`
+		AttemptID    feedbackField[string]          `json:"attempt_id"`
+		ActualValue  feedbackField[*int64]          `json:"actual_value"`
+		ValueUnit    feedbackField[string]          `json:"value_unit"`
+		ModelVersion feedbackField[string]          `json:"model_version"`
+		Components   feedbackField[json.RawMessage] `json:"components"`
+	}
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	if input.ActualValue.value == nil {
+		return errors.New("value feedback requires actual_value")
+	}
+	next := ValueFeedback{
+		TaskID:       input.TaskID.value,
+		AttemptID:    input.AttemptID.value,
+		ActualValue:  *input.ActualValue.value,
+		ValueUnit:    input.ValueUnit.value,
+		ModelVersion: input.ModelVersion.value,
+		Components:   input.Components.value,
+	}
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	*f = next
+	return nil
 }
 
 type TaskSnapshot struct {
