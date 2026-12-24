@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"time"
+
+	executorapi "github.com/goplus/rescratch/api/executor"
+	schedulerapi "github.com/goplus/rescratch/api/scheduler"
+	"github.com/goplus/rescratch/config"
+	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
+	"github.com/goplus/rescratch/internal/testpostgres"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRunRequiresConfiguration(t *testing.T) {
+	if err := run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "-config is required") {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), []string{"unexpected"}); err == nil {
+		t.Fatal("accepted positional argument")
+	}
+}
+
+func TestRunValidatesConfigurationBeforeDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scheduler.yaml")
+	if err := os.WriteFile(path, []byte("scheduler:\n  fairness_window: -1s\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "scheduler") {
+		t.Fatal(err)
+	}
+}
+
+func TestRunRequiresDatabaseURLAfterConfig(t *testing.T) {
+	path := filepath.Join("..", "..", "config", "scheduler.example.yaml")
+	t.Setenv("DATABASE_URL", "")
+	if err := run(context.Background(), []string{"-config", path}); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatal(err)
+	}
+}
+
+func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
+	cfgPath := filepath.Join("..", "..", "config", "scheduler.example.yaml")
+	cfg, err := config.LoadScheduler(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := testpostgres.New(t, "../../migrations")
+	if err := schedulerpg.Bootstrap(t.Context(), db, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := schedulerpg.ApplySiteConfig(t.Context(), db, cfg); err != nil {
+		t.Fatal(err)
+	}
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := db.QueryRowContext(t.Context(), `SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	t.Setenv("DATABASE_URL", u.String())
+	var cancel context.CancelFunc
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case executorapi.HeartbeatPath:
+			cpu, memory, rx, tx, slots := int64(1000), int64(1024), int64(1000), int64(1000), int64(1)
+			_ = json.NewEncoder(w).Encode(schedulerapi.ExecutorSnapshot{ExecutorID: "node", SessionID: "process", Sequence: 1, State: schedulerapi.ExecutorReady,
+				Capacity:  schedulerapi.ExecutorResources{CPUMillis: &cpu, MemoryBytes: &memory, RxBytesPerSec: &rx, TxBytesPerSec: &tx, Slots: &slots},
+				SampledAt: time.Now().UTC(), SampleWindowMS: 1000})
+		case executorapi.ReportsPath:
+			_, _ = w.Write([]byte("[]"))
+			go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	err = run(ctx, []string{"-config", cfgPath, "-executor-url", server.URL, "-executor-token", "scheduler-token-123456"})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Logf("scheduler run error: %v", err)
+	}
+	var n int
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM scheduler.executors WHERE id='node'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("executor registration count=%d err=%v", n, err)
+	}
+}
