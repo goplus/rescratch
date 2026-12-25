@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	executorapi "github.com/goplus/rescratch/api/executor"
-	"github.com/goplus/rescratch/internal/executor/history"
 )
 
 func NewHandler(s Service, scheduleToken string, readerTokens ...string) (http.Handler, error) {
@@ -77,9 +76,9 @@ func NewHandler(s Service, scheduleToken string, readerTokens ...string) (http.H
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				writeError(w, http.StatusNotFound, "COLLECTION_RUN_NOT_FOUND", "collection run not found")
-			case errors.Is(err, history.ErrInvalidMarker):
+			case errors.Is(err, errMarker):
 				writeError(w, http.StatusBadRequest, "INVALID_MARKER", "invalid marker")
-			case errors.Is(err, history.ErrInvalidQuery):
+			case errors.Is(err, errInvalid):
 				writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid history query")
 			default:
 				writeError(w, http.StatusServiceUnavailable, "EXECUTOR_STORE_UNAVAILABLE", "executor store unavailable")
