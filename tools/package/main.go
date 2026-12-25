@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync", "rescratch-executor", "rescratch-scheduler", "rescratch-discovery"}
+var services = []string{"rescratch-archive", "rescratch-web", "rescratch-sync", "rescratch-executor", "rescratch-scheduler", "rescratch-monitor"}
 
 func main() {
 	flags := flag.NewFlagSet("package", flag.ExitOnError)
