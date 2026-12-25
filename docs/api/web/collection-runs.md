@@ -1,6 +1,6 @@
 # 管理端采集运行 API
 
-用于运行列表、采集报告、失败/缺件排查、最近收录和请求成本统计。Web 通过只读令牌向 Sync 查询轮次和采集结果，通过只读数据库账号查询 Catalog 发布回执。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/web/http/admin.go)、[Web 代理](../../../internal/web/http/sync_admin.go)、[Sync 查询](../../../internal/sync/http/reports.go)、[最近收录查询](../../../internal/web/query/archive_events.go)。
+用于运行列表、采集报告、失败/缺件排查、最近收录和请求成本统计。Web 通过 Executor 只读接口查询轮次和采集结果，通过只读数据库账号查询 Catalog 发布回执。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/web/http/admin.go)、[Web 代理](../../../internal/web/http/executor_admin.go)、[Executor 查询](../../../internal/executor/history/reports.go)、[最近收录查询](../../../internal/web/query/archive_events.go)。
 
 ## 管理认证
 
@@ -63,7 +63,7 @@ GET /api/v1/admin/collection-runs/{runId}/results
 
 按 projectId 升序，返回 items、limit 及有下一页才出现的 nextMarker。项目可以尚未出现在公开项目列表，例如首次返回 404 的样本仍可在本轮结果中找到。
 
-每项带上最近执行阶段 phase（未开始为 null），取得发布回执时附 `receipt`，保留保存时的字段和值。尚未取得回执时省略该字段。其余字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）、relatedCollection（可省略，含作者身份及头像状态和一级评论采集统计，见 [Sync 说明](../sync.md)）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
+每项带上最近执行阶段 phase（未开始为 null），取得发布回执时附 `receipt`，保留保存时的字段和值。尚未取得回执时省略该字段。其余字段为 projectId、status、versionId（可省略）、missingAssetCount、missingAssets、attemptCount、errorCode（可省略）、startedAt/finishedAt（可省略）、relatedCollection（可省略，含作者身份及头像状态和一级评论采集统计）。missingAssets 每项含 md5ext 和 reason；无缺件为 []，数量与 missingAssetCount 一致。attemptCount 记已开始的项目处理次数，首次开始为 1，未领取为 0；不等同 HTTP 重试次数。
 
 结果取当轮事实，后续补件不改写历史 missingAssets，不用当前版本完整性覆盖旧轮次。
 
@@ -115,7 +115,7 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 
 ## 采集状态页
 
-「采集状态」与作品页共享访问权限，打开后直接加载最新轮次、最近失败和调度提交。页面在前台时默认每 5 分钟更新最近失败，返回页面或恢复网络连接时也会刷新。每次刷新以服务端当前时间重新查询过去 24 小时的首屏。再次加载更多时沿用该次查询的时间窗。页面用浏览器所在时区展示窗口。点击失败记录的轮次编号可查看该轮的失败列表。收到 `404 COLLECTION_RUN_NOT_FOUND` 时显示「采集轮次不存在。」并隐藏重试按钮。其他 404 或 503 显示「采集状态加载失败。」并提供重试按钮。
+「采集状态」与作品页共享访问权限，打开后直接加载最新轮次和最近失败。页面在前台时默认每 5 分钟更新最近失败，返回页面或恢复网络连接时也会刷新。每次刷新以服务端当前时间重新查询过去 24 小时的首屏。再次加载更多时沿用该次查询的时间窗。页面用浏览器所在时区展示窗口。点击失败记录的轮次编号可查看该轮的失败列表。收到 `404 COLLECTION_RUN_NOT_FOUND` 时显示「采集轮次不存在。」并隐藏重试按钮。其他 404 或 503 显示「采集状态加载失败。」并提供重试按钮。
 
 | GET 路径 | 返回内容 |
 | --- | --- |
@@ -124,56 +124,8 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 | `/api/v1/collection-runs/{runId}/results` | 单轮失败列表，含作品 ID、阶段、尝试次数、完成时间和错误码 |
 | `/api/v1/collection-results` | 最近 24 小时的终态计数和失败列表，分页沿用首屏时间窗口 |
 | `/api/v1/archive-events` | 首次收录和新版本，按归档发布时间分页，默认查最近 24 小时 |
-| `/api/v1/schedule/submissions` | 最新调度提交及可筛选的历史，含状态、时间、尝试次数、错误码和采集轮次链接 |
 
 列表支持 `limit` 和 `marker`。两个结果列表的 `status` 默认为 `failed`，且只接受该值。请求审计、控制事件和发布回执通过管理接口查询。
-
-## 调度提交状态
-
-`GET /api/v1/admin/schedule/submissions` 使用现有管理端 Bearer 认证。按 `startedAt` 从新到旧排序，同一时刻按内部提交 ID 倒序。每条记录按调用方和 `clientRequestId` 去重。重试更新 `attemptCount`、`updatedAt` 和未确认的结果，保留首次的 `startedAt` 和已确认的轮次。
-
-`GET /api/v1/schedule/submissions` 与其他公开采集状态查询共用访问权限，接受与 Web 管理接口相同的查询参数。两个 Web 接口中，只有管理接口返回内部请求标识 `clientRequestId`。
-
-公开接口直接返回 `INVALID_PROJECT_LIST`、`RUN_ACTIVE`、`SCHEDULE_INTERRUPTED` 和 `SYNC_OUTCOME_UNCONFIRMED`，其他非空错误码统一返回 `SUBMISSION_ERROR`。管理接口返回原始诊断码。
-
-| 参数 | 含义 |
-| --- | --- |
-| `status` | `submitting`、`accepted`、`failed` 或 `unknown`。省略时返回所有状态。 |
-| `from`、`to` | RFC 3339，按 `startedAt` 匹配 `[from, to)`。首页默认无下界，`to` 默认取当前 UTC。 |
-| `limit` | 默认 50，范围 1～200。 |
-| `marker` | 翻页原样传入 `nextMarker`。可以省略首屏筛选，显式传入时须一致。筛选以每页查询时的当前状态为准。 |
-
-响应返回实际使用的 `from`、`to`、`items` 和 `limit`。没有下界时 `from` 为 `null`。没有匹配记录时 `items` 为 `[]`，末页省略 `nextMarker`。只有 `accepted` 项带轮次编号，其余项的 `runId` 为 `null`。无错误时 `errorCode` 为 `null`。Sync 不可用时返回 `503 SERVICE_UNAVAILABLE`。
-
-使用运行在默认端口的本地 Sync 和 Web。运行示例前，在当前终端设置与 Sync 一致的 `RESCRATCH_SCHEDULE_TOKEN`，以及 Web 查询使用的 `RESCRATCH_ADMIN_TOKEN`。从仓库根目录提交一份含重复 ID 的清单，使用此前未用过的请求 ID。Schedule 登记提交后会因清单校验失败返回非零状态。
-
-```sh
-printf '42\n42\n' > /tmp/rescratch-invalid-ids.txt
-go run ./cmd/rescratch-schedule -ids /tmp/rescratch-invalid-ids.txt -request-id bad-list-demo
-curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
-  'http://127.0.0.1:8080/api/v1/admin/schedule/submissions?status=failed&limit=1'
-```
-
-新建样例库的响应如下。时间以实际运行结果为准。
-
-```json
-{
-  "items": [
-    {
-      "clientRequestId": "bad-list-demo",
-      "status": "failed",
-      "runId": null,
-      "attemptCount": 1,
-      "startedAt": "2026-12-08T06:00:00Z",
-      "updatedAt": "2026-12-08T06:00:01Z",
-      "errorCode": "INVALID_PROJECT_LIST"
-    }
-  ],
-  "limit": 1,
-  "from": null,
-  "to": "2026-12-08T06:00:02Z"
-}
-```
 
 ## 最近收录与新版本
 
@@ -254,7 +206,7 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 
 分位数使用 PostgreSQL percentile_disc，排除 NULL/无效负值；四个分位数字段始终返回，无样本为 null，实测 0 毫秒为 0。首字节与总耗时分别计算，不用一个字段推断另一个。响应不返回审计目标、上游 URL、token 或原始错误文本。
 
-管理代理每次向 Sync 获取最新统计。查询失败短暂缓存一秒，客户端取消不缓存。
+管理代理每次向 Executor 获取最新统计。查询失败短暂缓存一秒，客户端取消不缓存。
 
 ## 错误与对接
 
@@ -269,4 +221,4 @@ GET /api/v1/admin/collection-runs/{runId}/request-stats
 | 500 | `INTERNAL_ERROR` | 授权器或运行查询返回未归类错误，响应不含原始错误信息 |
 | 503 | SERVICE_UNAVAILABLE | 查询读取器未装配、已确认的查询或认证依赖故障、请求超时 |
 
-Web 通过 `sync.url` 配置 Sync 地址，以 `sync.reader_token_env` 指定的环境变量查询轮次和跨轮次结果。管理 API 客户端使用 `admin.token_env` 指定的环境变量。Sync 停机时，依赖 Sync 的轮次、结果和统计查询返回 503。最近收录仍从 Web 的只读数据库查询。
+Web 通过 `executor.url` 配置 Executor 地址，以 `executor.reader_token_env` 指定的环境变量查询轮次和跨轮次结果。管理 API 客户端使用 `admin.token_env` 指定的环境变量。Executor 停机时，依赖 Executor 的轮次、结果和统计查询返回 503。最近收录仍从 Web 的只读数据库查询。

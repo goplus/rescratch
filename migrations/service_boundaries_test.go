@@ -107,7 +107,7 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		}
 	}
 	t.Run("legacy_after_upgrade", func(t *testing.T) {
-		for _, table := range []string{"collection_runs", "collection_run_results", "request_attempts", "sync_commit_plans", "pending_source_retries", "schedule_submissions"} {
+		for _, table := range []string{"collection_runs", "collection_run_results", "request_attempts", "sync_commit_plans", "pending_source_retries"} {
 			_, err := legacy.ExecContext(t.Context(), "SELECT 1 FROM sync."+table+" LIMIT 0")
 			var denied *pq.Error
 			if !errors.As(err, &denied) || denied.Code != "42501" {
@@ -210,7 +210,7 @@ WHERE k.contype='f' AND a.relnamespace IN ('mirror'::regnamespace,'sync'::regnam
 		role, password, schema string
 		own, foreign           int
 	}{
-		{syncRole, syncPassword, "sync", 6, 19}, {gitRole, gitPassword, "mirror", 19, 6},
+		{syncRole, syncPassword, "sync", 5, 19}, {gitRole, gitPassword, "mirror", 19, 5},
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			loginURL := dbURL

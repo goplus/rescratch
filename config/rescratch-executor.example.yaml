@@ -1,6 +1,7 @@
 # rescratch-executor 的完整配置。打包时复制为 rescratch-executor.yaml。
-# 默认兼容旧整轮采集。停领并对账后，取消下列配置的注释以只受理 Core 派发。
+# executor 段为必填项：必须配置稳定的节点编号和正数带宽上限，否则 Executor 拒绝启动。
 # 节点名在重启后保持不变。入站、出站上限按部署环境填写，单位为字节/秒。
+# 以下取值仅为示例，部署时取消注释并替换为实际节点编号和带宽。
 # executor:
 #   id: scratch-01
 #   rx_bytes_per_sec: 125000000
@@ -8,7 +9,7 @@
 
 # HTTP 服务配置。
 server:
-  # 兼容入口替换 Sync，启动前先停止原进程。网关仍将 /internal/v1/sync/ 转发到此回环地址。
+  # Executor 唯一采集入口，负责 Core 派发和执行历史读取。
   listen: 127.0.0.1:8091
 
 # PostgreSQL 连接和连接池配置。
@@ -59,7 +60,7 @@ scratch:
 
 # 单轮采集的并发、限速和容量配置。
 collection:
-  # 新模式为任务执行位数，兼容模式为同时处理的作品数，范围为 1 到 64。
+  # 任务执行位数，范围为 1 到 64。
   workers: 2
   # 同时检查的作品元数据数量，范围为 1 到 64。
   metadata_workers: 2
@@ -67,7 +68,5 @@ collection:
   asset_workers: 8
   # 发往 Scratch 的合计每秒请求上限，必须大于 0。
   requests_per_second: 1
-  # 单次提交允许包含的最大作品数量。
-  max_projects_per_run: 1000
   # 0s 表示不限制单个作品的采集时间。
   project_time_budget: 0s

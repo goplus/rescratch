@@ -13,9 +13,9 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/executor"
+	d "github.com/goplus/rescratch/api/executor"
 	executorapi "github.com/goplus/rescratch/api/executor"
 	schedulerapi "github.com/goplus/rescratch/api/scheduler"
-	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
 )

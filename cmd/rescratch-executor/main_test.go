@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	syncapi "github.com/goplus/rescratch/api/sync"
+	executorapi "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"gopkg.in/yaml.v3"
@@ -27,6 +28,7 @@ func executorConfig(t *testing.T) config.ExecutorConfig {
 	t.Helper()
 	cfg := config.DefaultExecutor()
 	cfg.Server.Listen = "127.0.0.1:0"
+	cfg.Executor = &config.ExecutorNode{ID: "test-node", RxBytesPerSec: 1000, TxBytesPerSec: 1000}
 	t.Setenv(cfg.Auth.ScheduleTokenEnv, coreToken)
 	t.Setenv(cfg.Auth.ReaderTokenEnv, readerToken)
 	t.Setenv(cfg.Archive.PublisherTokenEnv, "executor-test-publisher")
@@ -58,6 +60,11 @@ func rejectStartup(t *testing.T, cfg config.ExecutorConfig, want string) {
 }
 
 func TestStartupValidation(t *testing.T) {
+	t.Run("执行器节点配置缺失", func(t *testing.T) {
+		cfg := executorConfig(t)
+		cfg.Executor = nil
+		rejectStartup(t, cfg, "executor configuration is required")
+	})
 	t.Run("默认查找可执行文件同目录的配置", func(t *testing.T) {
 		exe, err := os.Executable()
 		if err != nil {
@@ -171,9 +178,19 @@ func TestExecutorLifecycle(t *testing.T) {
 	}()
 
 	// 旧客户端应能通过新入口读取同一条轮次记录。
-	runInfo, err := syncapi.GetRun(ctx, http.DefaultClient, baseURL, readerToken, id)
-	if err != nil || runInfo.Status != "succeeded" || runInfo.ConfiguredProjectCount != 1 {
-		t.Fatalf("读取历史轮次失败: %+v, %v", runInfo, err)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+executorapi.HistoryRunsPath+"/"+id.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+readerToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var runInfo executorapi.CollectionRunSummaryResponse
+	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&runInfo) != nil || runInfo.Status != "succeeded" || runInfo.ConfiguredProjectCount != 1 {
+		t.Fatalf("读取历史轮次失败: %s, %+v", response.Status, runInfo)
 	}
 	for _, tc := range []struct {
 		method, token string
@@ -184,7 +201,7 @@ func TestExecutorLifecycle(t *testing.T) {
 		{http.MethodGet, readerToken, http.StatusOK},
 		{http.MethodPost, readerToken, http.StatusForbidden},
 	} {
-		req, err := http.NewRequestWithContext(ctx, tc.method, baseURL+syncapi.RunsPath, nil)
+		req, err := http.NewRequestWithContext(ctx, tc.method, baseURL+executorapi.HistoryRunsPath, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -197,7 +214,7 @@ func TestExecutorLifecycle(t *testing.T) {
 		}
 		resp.Body.Close()
 		if resp.StatusCode != tc.want {
-			t.Errorf("%s %s 返回 %d，预期 %d", tc.method, syncapi.RunsPath, resp.StatusCode, tc.want)
+			t.Errorf("%s %s 返回 %d，预期 %d", tc.method, executorapi.HistoryRunsPath, resp.StatusCode, tc.want)
 		}
 	}
 }

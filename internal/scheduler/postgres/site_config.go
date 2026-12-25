@@ -8,13 +8,12 @@ import (
 	"fmt"
 
 	api "github.com/goplus/rescratch/api/scheduler"
-	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/scheduler"
 	"github.com/lib/pq"
 )
 
 // ApplySiteConfig 由 Core 管理入口显式执行。更新列出的组和类型，不重置窗口、占用或额度。
-func ApplySiteConfig(ctx context.Context, db *sql.DB, c config.SchedulerConfig) error {
+func ApplySiteConfig(ctx context.Context, db *sql.DB, c scheduler.SiteConfig) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}

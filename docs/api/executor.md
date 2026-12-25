@@ -12,6 +12,20 @@
 - `GET /internal/v1/executor/results/{result_ref}` 查询终态摘要。
 - `GET /internal/v1/executor/results/{result_ref}?limit=100&cursor=...` 分页读取发现侧逐项结果。
 
+## 执行历史
+
+执行历史由 Executor 直接从 `sync.collection_runs`、`sync.collection_run_results` 和
+`sync.request_attempts` 读取。调度令牌和只读令牌都可以执行 GET，只有调度令牌可以访问调度控制接口。
+
+- `GET /internal/v1/executor/history/runs` 返回采集轮次列表。支持 `limit` 和不透明 `marker`。
+- `GET /internal/v1/executor/history/runs/{run_id}` 返回轮次摘要。
+- `GET /internal/v1/executor/history/runs/{run_id}/results` 返回该轮逐项结果。支持 `status`、`limit` 和 `marker`。
+- `GET /internal/v1/executor/history/runs/{run_id}/request-stats` 返回按接口类型聚合的请求次数、状态码、耗时分位数、响应字节和重试次数。
+- `GET /internal/v1/executor/history/runs/{run_id}/stage-stats` 返回阶段样本数、总耗时和最大耗时。
+- `GET /internal/v1/executor/history/collection-results` 返回指定时间窗口内的终态作品结果。支持 `from`、`to`、`status`、`limit` 和 `marker`。
+
+`run_id` 必须是规范的小写 UUID。`limit` 范围为 1 到 200，默认 50。marker 是服务端生成的不透明值，必须原样回传并与原查询条件一致。非法参数和非法 marker 返回 `400`，不存在的轮次返回 `404 COLLECTION_RUN_NOT_FOUND`，存储不可用返回 `503 EXECUTOR_STORE_UNAVAILABLE`。所有错误响应都包含 `code`、`message` 和 `requestId`。
+
 ## 对账控制
 
 - `GET /internal/v1/executor/heartbeat` 返回节点容量、实时用量、执行位和采样窗口。

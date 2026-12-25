@@ -67,7 +67,7 @@ else
 fi
 
 # 未设置 TEST_DATABASE_URL 时数据库用例会静默跳过，此时护栏不覆盖 SQL 路径。
-if go test ./internal/integration/syncarchive/ -v 2>&1 | grep -q '^--- SKIP'; then
+if go test ./internal/integration/executorarchive/ -v 2>&1 | grep -q '^--- SKIP'; then
   echo "⚠️  集成测试被跳过（未设置 TEST_DATABASE_URL），本次护栏未覆盖数据库路径"
 fi
 

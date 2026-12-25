@@ -5,11 +5,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	schedulerhttp "github.com/goplus/rescratch/internal/scheduler/http"
+	"github.com/goplus/rescratch/internal/server"
+	"golang.org/x/sync/errgroup"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"slices"
+	"syscall"
 	"time"
 
 	"database/sql"
@@ -18,11 +23,12 @@ import (
 	executorhttp "github.com/goplus/rescratch/internal/executor/http"
 	"github.com/goplus/rescratch/internal/scheduler"
 	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
+	"github.com/goplus/rescratch/internal/scheduler/siteconfig"
 	_ "github.com/lib/pq"
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
@@ -37,6 +43,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	fs := flag.NewFlagSet("rescratch-scheduler", flag.ContinueOnError)
 	path := fs.String("config", "", "Scheduler Core YAML configuration")
+	listen := fs.String("listen", "127.0.0.1:8093", "loopback address for Discovery submissions")
 	endpoint := fs.String("executor-url", "", "Executor private URL")
 	token := fs.String("executor-token", "", "Executor scheduler token")
 	if err := fs.Parse(args); err != nil {
@@ -62,7 +69,7 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("cannot connect to scheduler database")
 	}
 	if apply {
-		return schedulerpg.ApplySiteConfig(ctx, db, cfg)
+		return schedulerpg.ApplySiteConfig(ctx, db, siteconfig.FromConfig(cfg))
 	}
 	p, err := schedulerpg.PublishedPolicy(ctx, db, 15*time.Second, 30*time.Minute)
 	if err != nil {
@@ -76,9 +83,40 @@ func run(ctx context.Context, args []string) error {
 	if err := adapter.Validate(); err != nil {
 		return err
 	}
+	host, _, err := net.SplitHostPort(*listen)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return errors.New("-listen requires a loopback IP address")
+	}
+	siteToken := os.Getenv("RESCRATCH_SCHEDULER_SITE_TOKEN")
+	if siteToken == *token || !schedulerapi.ValidSiteToken(siteToken) {
+		return errors.New("a distinct RESCRATCH_SCHEDULER_SITE_TOKEN is required")
+	}
+	site, err := schedulerpg.OpenSite(ctx, db, "scratch", "scratch-discovery")
+	if err != nil {
+		return err
+	}
+	handler, err := schedulerhttp.NewHandler(site, siteToken)
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	if err := core.Takeover(ctx); err != nil {
 		return err
 	}
+	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		return server.ServeListener(ctx, "scheduler", listener, server.WithHealth(handler, db.PingContext))
+	})
+	group.Go(func() error { return dispatch(ctx, core, p, adapter) })
+	return group.Wait()
+}
+
+func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, adapter executorhttp.Client) error {
+	endpoint := adapter.BaseURL
 	dispatcher := scheduler.Dispatcher{Outbox: core, Adapter: adapter}
 	var session, processSession string
 	backoff := time.Second
@@ -110,7 +148,7 @@ func run(ctx context.Context, args []string) error {
 			}
 			slices.Sort(poolIDs)
 			registered, err := core.RegisterExecutor(ctx, schedulerapi.ExecutorRegistration{
-				ExecutorID: snapshot.ExecutorID, Endpoint: *endpoint, TaskTypes: kinds,
+				ExecutorID: snapshot.ExecutorID, Endpoint: endpoint, TaskTypes: kinds,
 				ResourcePoolIDs: poolIDs, MaxConcurrency: int32(*snapshot.Capacity.Slots),
 			})
 			if err != nil {
@@ -138,7 +176,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		for _, report := range reports {
 			if terminalReport(report.State) {
-				err = core.AcceptFinal(ctx, snapshot.ExecutorID, *endpoint, report)
+				err = core.AcceptFinal(ctx, snapshot.ExecutorID, endpoint, report)
 			} else {
 				err = core.Report(ctx, report)
 			}

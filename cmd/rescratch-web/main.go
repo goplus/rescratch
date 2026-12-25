@@ -58,15 +58,15 @@ func run(ctx context.Context, args []string) error {
 		defer transport.CloseIdleConnections()
 		objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Archive.URL, Token: token}
 		reader.Objects = objects
-		slog.Info("Web upstreams", "archive_url", cfg.Archive.URL, "sync_url", cfg.Sync.URL)
+		slog.Info("Web upstreams", "archive_url", cfg.Archive.URL, "executor_url", cfg.Executor.URL)
 		server.WarnInsecureHTTP("archive", cfg.Archive.URL)
-		if cfg.Sync.URL != "" {
-			server.WarnInsecureHTTP("sync", cfg.Sync.URL)
-			reports, err := web.NewSyncReports(cfg.Sync.URL, os.Getenv(cfg.Sync.ReaderTokenEnv), cfg.Sync.ReaderTokenEnv)
+		if cfg.Executor.URL != "" {
+			server.WarnInsecureHTTP("executor", cfg.Executor.URL)
+			reports, err := web.NewExecutorReports(cfg.Executor.URL, os.Getenv(cfg.Executor.ReaderTokenEnv), cfg.Executor.ReaderTokenEnv)
 			if err != nil {
 				return err
 			}
-			opts = append(opts, web.WithSyncReports(reports))
+			opts = append(opts, web.WithExecutorReports(reports))
 		}
 	}
 	handler, err := web.NewHandler(reader, cfg.Fixture.Path != "", opts...)

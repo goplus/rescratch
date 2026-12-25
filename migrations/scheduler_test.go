@@ -57,11 +57,6 @@ func TestSchedulerStandalone(t *testing.T) {
 func TestSchedulerUpgrade(t *testing.T) {
 	db := testpostgres.NewThrough(t, ".", "025_root_comments.sql")
 	ctx := t.Context()
-	if _, err := db.ExecContext(ctx, `INSERT INTO sync.schedule_submissions
-        (requested_by,client_request_id,status,attempt_count,started_at,updated_at,error_code)
-        VALUES ('scheduler','legacy','failed',1,now(),now(),'INVALID_PROJECT_LIST')`); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.ExecContext(ctx, migrationSQL(t, "026_scheduler_core.sql")); err != nil {
 		t.Fatal(err)
 	}
@@ -71,10 +66,31 @@ func TestSchedulerUpgrade(t *testing.T) {
 	if _, err := db.ExecContext(ctx, migrationSQL(t, "028_scheduler_retry.sql")); err != nil {
 		t.Fatal(err)
 	}
-	var existing, queued int
-	if err := db.QueryRowContext(ctx, `SELECT
-        (SELECT count(*) FROM sync.schedule_submissions WHERE client_request_id='legacy' AND status='failed'),
-        (SELECT count(*) FROM scheduler.tasks)`).Scan(&existing, &queued); err != nil || existing != 1 || queued != 0 {
-		t.Fatal(existing, queued, err)
+	var queued int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler.tasks`).Scan(&queued); err != nil || queued != 0 {
+		t.Fatal(queued, err)
+	}
+}
+
+func TestDropScheduleSubmissionsRequiresReconciliation(t *testing.T) {
+	db := testpostgres.NewThrough(t, ".", "020_schedule_submissions.sql")
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `INSERT INTO sync.schedule_submissions
+        (requested_by,client_request_id,status,attempt_count,started_at,updated_at,error_code)
+        VALUES ('scheduler','legacy','unknown',1,now(),now(),'SYNC_OUTCOME_UNCONFIRMED')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "042_drop_schedule_submissions.sql")); err == nil {
+		t.Fatal("dropped table with unresolved submission")
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE sync.schedule_submissions SET status='failed'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "042_drop_schedule_submissions.sql")); err != nil {
+		t.Fatal(err)
+	}
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('sync.schedule_submissions') IS NOT NULL`).Scan(&exists); err != nil || exists {
+		t.Fatal(exists, err)
 	}
 }

@@ -30,12 +30,12 @@ func TestExampleConfigs(t *testing.T) {
 	if !reflect.DeepEqual(web, DefaultWeb()) {
 		t.Fatal("web example and defaults differ")
 	}
-	sync, err := LoadSync("rescratch-sync.example.yaml")
+	executor, err := LoadExecutor("rescratch-executor.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(sync, DefaultSync()) {
-		t.Fatal("sync example and defaults differ")
+	if !reflect.DeepEqual(executor, DefaultExecutor()) {
+		t.Fatal("executor example and defaults differ")
 	}
 	discovery, err := LoadDiscovery("rescratch-discovery.example.yaml")
 	if err != nil {
@@ -74,11 +74,7 @@ func TestExecutorExampleConfig(t *testing.T) {
 	}
 }
 
-func TestExecutorConfigCompatibility(t *testing.T) {
-	legacy, err := LoadExecutor("rescratch-sync.example.yaml")
-	if err != nil || !reflect.DeepEqual(legacy, DefaultSync()) {
-		t.Fatalf("加载旧 Sync 配置时未保留原设置: %#v, %v", legacy, err)
-	}
+func TestExecutorConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := writeConfig(t, dir, "executor.yaml", "database:\n  ssl_mode: verify-full\n  ssl_root_cert: certs/ca.pem\n")
 	got, err := LoadExecutor(path)
@@ -138,26 +134,25 @@ fixture:
 		t.Fatalf("web paths = fixture %q, certificate %q", web.Fixture.Path, web.Database.SSLRootCert)
 	}
 
-	syncPath := writeConfig(t, dir, "sync.yaml", `collection:
+	executorPath := writeConfig(t, dir, "executor.yaml", `collection:
   workers: 4
   metadata_workers: 3
   asset_workers: 12
   requests_per_second: 1.5
-  max_projects_per_run: 2000
   project_time_budget: 30m
 database:
   ssl_mode: verify-full
-  ssl_root_cert: certs/sync-ca.pem
+  ssl_root_cert: certs/executor-ca.pem
   max_open_conns: 27
 `)
-	sync, err := LoadSync(syncPath)
+	executor, err := LoadExecutor(executorPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sync.Collection.Workers != 4 || sync.Collection.RequestsPerSecond != 1.5 ||
-		sync.Collection.MaxProjectsPerRun != 2000 || sync.Collection.ProjectTimeBudget != 30*time.Minute ||
-		sync.Database.SSLRootCert != filepath.Join(dir, "certs", "sync-ca.pem") {
-		t.Fatal("sync collection overrides were not preserved")
+	if executor.Collection.Workers != 4 || executor.Collection.RequestsPerSecond != 1.5 ||
+		executor.Collection.ProjectTimeBudget != 30*time.Minute ||
+		executor.Database.SSLRootCert != filepath.Join(dir, "certs", "executor-ca.pem") {
+		t.Fatal("executor collection overrides were not preserved")
 	}
 }
 
@@ -168,7 +163,7 @@ func TestServiceSchemasAreStrict(t *testing.T) {
 	}{
 		{"archive rejects Web", "web: {}", "line 1: unknown field web", loadArchiveError},
 		{"web rejects storage", "storage: {driver: local}", "line 1: unknown field storage", loadWebError},
-		{"sync rejects archive auth", "auth: {publisher_token_env: SECRET}", "unknown field publisher_token_env", loadSyncError},
+		{"executor rejects archive auth", "auth: {publisher_token_env: SECRET}", "unknown field publisher_token_env", loadExecutorError},
 		{"empty", "", "must not be empty", loadWebError},
 		{"null document", "null", "must be a mapping", loadWebError},
 		{"unknown field", "database: {porrt: 5432}", "line 1: unknown field porrt", loadWebError},
@@ -177,13 +172,14 @@ func TestServiceSchemasAreStrict(t *testing.T) {
 		{"null section", "database: null", "database must not be null", loadWebError},
 		{"inline password", "database: {password: secret-inline}", "unknown field password", loadWebError},
 		{"fractional port", "database: {port: 5432.5}", "must be an integer", loadWebError},
-		{"fractional workers", "collection: {workers: 1.5}", "must be an integer", loadSyncError},
+		{"fractional workers", "collection: {workers: 1.5}", "must be an integer", loadExecutorError},
+		{"removed project limit", "collection: {max_projects_per_run: 1000}", "unknown field max_projects_per_run", loadExecutorError},
 		{"public archive bind", "server: {listen: '0.0.0.0:8092'}", "loopback", loadArchiveError},
-		{"unsupported Sync archive protocol", "archive: {url: 'ftp://127.0.0.1:8092'}", "HTTP or HTTPS", loadSyncError},
-		{"bad rate", "collection: {requests_per_second: 0}", "finite and positive", loadSyncError},
-		{"NaN rate", "collection: {requests_per_second: .nan}", "finite and positive", loadSyncError},
-		{"undersized Sync pool", "database: {max_open_conns: 19}", "at least 20", loadSyncError},
-		{"cross-service token", "auth: {reader_token_env: ''}", "must not be empty", loadSyncError},
+		{"unsupported Executor archive protocol", "archive: {url: 'ftp://127.0.0.1:8092'}", "HTTP or HTTPS", loadExecutorError},
+		{"bad rate", "collection: {requests_per_second: 0}", "finite and positive", loadExecutorError},
+		{"NaN rate", "collection: {requests_per_second: .nan}", "finite and positive", loadExecutorError},
+		{"undersized Executor pool", "database: {max_open_conns: 19}", "at least 20", loadExecutorError},
+		{"cross-service token", "auth: {reader_token_env: ''}", "must not be empty", loadExecutorError},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,10 +254,10 @@ func TestListenPortZero(t *testing.T) {
 		t.Fatalf("archive dynamic listen port: %v", err)
 	}
 
-	sync := DefaultSync()
-	sync.Server.Listen = "127.0.0.1:0"
-	if err := sync.Validate(); err != nil {
-		t.Fatalf("sync dynamic listen port: %v", err)
+	executor := DefaultExecutor()
+	executor.Server.Listen = "127.0.0.1:0"
+	if err := executor.Validate(); err != nil {
+		t.Fatalf("executor dynamic listen port: %v", err)
 	}
 
 	web := DefaultWeb()
@@ -286,9 +282,9 @@ func writeConfig(t *testing.T, dir, name, data string) string {
 	return path
 }
 
-func loadArchiveError(path string) error { _, err := LoadArchive(path); return err }
-func loadWebError(path string) error     { _, err := LoadWeb(path); return err }
-func loadSyncError(path string) error    { _, err := LoadSync(path); return err }
+func loadArchiveError(path string) error  { _, err := LoadArchive(path); return err }
+func loadWebError(path string) error      { _, err := LoadWeb(path); return err }
+func loadExecutorError(path string) error { _, err := LoadExecutor(path); return err }
 
 func TestExecutorNodeConfig(t *testing.T) {
 	const valid = "executor: {id: node-01, rx_bytes_per_sec: 100, tx_bytes_per_sec: 200}\n"
@@ -296,9 +292,6 @@ func TestExecutorNodeConfig(t *testing.T) {
 	cfg, err := LoadExecutor(path)
 	if err != nil || cfg.Executor == nil || cfg.Executor.ID != "node-01" || cfg.Executor.TxBytesPerSec != 200 {
 		t.Fatal(cfg.Executor, err)
-	}
-	if _, err := LoadSync(path); err == nil {
-		t.Fatal("兼容命令启动了执行器")
 	}
 	for _, bad := range []string{"executor: {}", strings.Replace(valid, "100", "1.5", 1), strings.Replace(valid, "200", "0", 1), strings.Replace(valid, "node-01", "bad id", 1)} {
 		if _, err := LoadExecutor(writeConfig(t, t.TempDir(), "bad.yaml", bad)); err == nil {

@@ -14,8 +14,6 @@ import (
 
 	api "github.com/goplus/rescratch/api/executor"
 	scheduler "github.com/goplus/rescratch/api/scheduler"
-	syncapi "github.com/goplus/rescratch/api/sync"
-	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/executor"
 )
 
@@ -31,7 +29,7 @@ var _ scheduler.RecoveryAdapter = Client{}
 var errNotAccepted = errors.New("executor dispatch not found")
 
 func (c Client) Validate() error {
-	if _, err := syncapi.ServiceURL(c.BaseURL); err != nil || !validToken(c.Token) || c.HTTP == nil {
+	if _, err := api.ServiceURL(c.BaseURL); err != nil || !validToken(c.Token) || c.HTTP == nil {
 		return errors.New("invalid executor client configuration")
 	}
 	return nil
@@ -175,8 +173,8 @@ func (c Client) confirm(ctx context.Context, want api.Confirmation) error {
 	return nil
 }
 
-func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Cursor, limit int) (d.ResultPage, error) {
-	var page d.ResultPage
+func (c Client) ReadResult(ctx context.Context, ref api.ResultRef, cursor *api.Cursor, limit int) (api.ResultPage, error) {
+	var page api.ResultPage
 	if ref == "" || limit < 1 || limit > 1000 {
 		return page, errors.New("invalid executor result request")
 	}
@@ -186,7 +184,7 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 	}
 	err := c.call(ctx, api.ResultPath+"/"+url.PathEscape(string(ref))+"?"+q.Encode(), nil, &page)
 	if err == nil && (page.TaskID == "" || page.Version != 1 || len(page.Items) > limit || page.Collection != nil && (len(page.Items) > 0 || page.NextCursor != nil)) {
-		return d.ResultPage{}, executor.ErrInvalidResult
+		return api.ResultPage{}, executor.ErrInvalidResult
 	}
 	return page, err
 }

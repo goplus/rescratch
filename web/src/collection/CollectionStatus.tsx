@@ -6,7 +6,6 @@ import { SidebarTrigger } from "../components/ui/sidebar";
 import { ApiError } from "../projects/api";
 import { collectionApi, type CollectionRun, type FailedResult } from "./api";
 import { ArchiveEvents } from "./ArchiveEvents";
-import { ScheduleSubmissions } from "./ScheduleSubmissions";
 import { LocalTime, StatusError, StatusLink, Time } from "./reportPresentation";
 import "./collection.css";
 
@@ -42,7 +41,6 @@ export function CollectionStatus({ runId, search, navigate }: { runId?: string; 
         <QueryClientProvider client={queries}>
           <Reports runId={runId} navigate={navigate} />
           {!runId && <ArchiveEvents search={search} navigate={navigate} />}
-          {!runId && <ScheduleSubmissions navigate={navigate} />}
         </QueryClientProvider>
       </main>
     </>

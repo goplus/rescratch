@@ -39,7 +39,7 @@ jobs:
       - name: Assert integration tests actually ran
         shell: bash
         run: |
-          go test ./internal/integration/syncarchive/ -v 2>&1 | tee /tmp/it.log
+          go test ./internal/integration/executorarchive/ -v 2>&1 | tee /tmp/it.log
           ! grep -q '^--- SKIP' /tmp/it.log
       - name: Check out the PR commit for coverage
         if: github.event_name == 'pull_request'

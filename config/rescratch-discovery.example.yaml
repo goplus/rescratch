@@ -1,4 +1,4 @@
-# 发现侧运行配置，连接真实 Scheduler Core PostgreSQL。
+# 发现侧运行配置，通过私有 HTTP 访问 Scheduler。
 # 数据库字段均可省略，以下为默认值。仅使用独立测试库。
 database:
   host: localhost # PostgreSQL 主机
@@ -12,6 +12,10 @@ database:
   max_idle_conns: 5 # 最大空闲连接数
   conn_max_lifetime: 30m # 连接最长使用时间
   conn_max_idle_time: 5m # 连接最长空闲时间
+
+scheduler:
+  url: http://127.0.0.1:8093
+  token_env: RESCRATCH_SCHEDULER_SITE_TOKEN # 独立于派发令牌和结果只读令牌
 
 executor:
   url: http://127.0.0.1:8091 # Executor 私有 HTTP 地址

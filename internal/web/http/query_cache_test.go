@@ -135,7 +135,7 @@ func TestServerQueryTimeoutsAreBrieflyCached(t *testing.T) {
 		t.Fatal(err)
 	}
 	var s *server
-	handler, err := testHandler(reader, false, WithAdminAuthorizer(authorizer), WithSyncReports(reader), func(value *server) {
+	handler, err := testHandler(reader, false, WithAdminAuthorizer(authorizer), WithExecutorReports(reader), func(value *server) {
 		s = value
 		s.queryTimeout = 10 * time.Millisecond
 	})

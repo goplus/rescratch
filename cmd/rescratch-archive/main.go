@@ -63,5 +63,5 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return server.Serve(ctx, "archive", cfg.Server.Listen, handler)
+	return server.Serve(ctx, "archive", cfg.Server.Listen, server.WithHealth(handler, db.PingContext))
 }

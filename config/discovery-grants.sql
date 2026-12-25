@@ -1,21 +1,43 @@
--- 仅在独立的 discovery 测试库执行。先创建普通 LOGIN 角色 rescratch_discovery。
+-- 在 Discovery 库由迁移账号执行。先创建普通 LOGIN 角色 rescratch_discovery。
 GRANT USAGE ON SCHEMA discovery TO rescratch_discovery;
 GRANT SELECT, INSERT, UPDATE ON discovery.scan_ranges, discovery.targets,
     discovery.submissions, discovery.event_cursors, discovery.inbox TO rescratch_discovery;
 GRANT SELECT, INSERT, UPDATE, DELETE ON discovery.pending_ids TO rescratch_discovery;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA discovery TO rescratch_discovery;
 
--- Core 管理账号单独发布配置。撤销旧版 Discovery 初始化时所用的权限。
-GRANT USAGE ON SCHEMA scheduler TO rescratch_discovery;
-REVOKE INSERT ON scheduler.scheduler_state, scheduler.scheduling_groups,
-    scheduler.resource_pools FROM rescratch_discovery;
-REVOKE UPDATE (scope_id) ON scheduler.scheduler_state FROM rescratch_discovery;
-REVOKE SELECT ON scheduler.scheduler_state, scheduler.resource_pools FROM rescratch_discovery;
-REVOKE SELECT ON scheduler.scheduling_groups FROM rescratch_discovery;
-REVOKE UPDATE (queue_capacity) ON scheduler.scheduling_groups FROM rescratch_discovery;
-GRANT SELECT (id, task_type, queue_capacity, enabled) ON scheduler.scheduling_groups TO rescratch_discovery;
-GRANT SELECT (id, revision, default_usage, default_duration_ms, allow_zero_cost)
-    ON scheduler.task_types TO rescratch_discovery;
-GRANT SELECT, INSERT ON scheduler.tasks, scheduler.events TO rescratch_discovery;
--- PostgreSQL 对带队列上限的组执行 FOR NO KEY UPDATE 需要一列的 UPDATE 权限。
-GRANT UPDATE (updated_at) ON scheduler.scheduling_groups TO rescratch_discovery;
+-- 升级共库部署时撤销原授权。独立 Discovery 库无需安装 Scheduler 表。
+DO $$
+BEGIN
+    IF to_regnamespace('scheduler') IS NULL THEN
+        RETURN;
+    END IF;
+    REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA scheduler FROM rescratch_discovery;
+    -- REVOKE TABLE does not remove column grants left by older deployments.
+    REVOKE SELECT (id, name, weight, billing_resource, fairness_window_ms,
+        max_concurrency, queue_capacity, aging_after_ms, fairness_settled_usage,
+        fairness_reserved_usage, fairness_window_started_at, enabled, created_at,
+        updated_at), INSERT (id, name, weight, billing_resource, fairness_window_ms,
+        max_concurrency, queue_capacity, aging_after_ms, fairness_settled_usage,
+        fairness_reserved_usage, fairness_window_started_at, enabled, created_at,
+        updated_at), UPDATE (id, name, weight, billing_resource, fairness_window_ms,
+        max_concurrency, queue_capacity, aging_after_ms, fairness_settled_usage,
+        fairness_reserved_usage, fairness_window_started_at, enabled, created_at,
+        updated_at), REFERENCES (id, name, weight, billing_resource, fairness_window_ms,
+        max_concurrency, queue_capacity, aging_after_ms, fairness_settled_usage,
+        fairness_reserved_usage, fairness_window_started_at, enabled, created_at,
+        updated_at) ON scheduler.scheduling_groups FROM rescratch_discovery;
+    REVOKE SELECT (id, revision, default_duration_ms, default_usage, resource_pool_ids,
+        allow_zero_cost), INSERT (id, revision, default_duration_ms, default_usage,
+        resource_pool_ids, allow_zero_cost), UPDATE (id, revision, default_duration_ms,
+        default_usage, resource_pool_ids, allow_zero_cost), REFERENCES (id, revision,
+        default_duration_ms, default_usage, resource_pool_ids, allow_zero_cost)
+        ON scheduler.task_types FROM rescratch_discovery;
+    REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA scheduler FROM rescratch_discovery;
+    REVOKE ALL PRIVILEGES ON SCHEMA scheduler FROM rescratch_discovery;
+    IF has_schema_privilege('rescratch_discovery','scheduler','USAGE, CREATE')
+        OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='scheduler' AND c.relkind IN ('r','p','v','m','f')
+            AND has_any_column_privilege('rescratch_discovery',c.oid,'SELECT, INSERT, UPDATE, REFERENCES')) THEN
+        RAISE EXCEPTION 'rescratch_discovery still has scheduler access, check inherited grants';
+    END IF;
+END $$;

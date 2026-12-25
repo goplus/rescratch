@@ -16,6 +16,7 @@ import (
 	executorapi "github.com/goplus/rescratch/api/executor"
 	schedulerapi "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
+	"github.com/goplus/rescratch/internal/executor/history"
 )
 
 // Service 由采集入口装配。调度令牌可提交和查询，只读令牌只能查询。
@@ -25,6 +26,7 @@ type Service struct {
 	ScheduleToken string            // 必填的调度令牌
 	ReaderToken   string            // 可选的只读令牌，留空时关闭只读身份
 	Workers       int               // 并行执行上限，必须为正
+	History       *history.Service  // 执行历史只读接口
 }
 
 // Handler 持有服务生命周期内的后台任务，退出前调用 Shutdown。
@@ -34,16 +36,20 @@ type Handler struct {
 	schedule, reader [32]byte
 	hasReader        bool
 	workers          *executor.Workers
+	history          *history.Service
 }
 
 // NewHandler 启动前校验依赖，避免首次查询时才发现缺少存储或权限配置有误。
 func NewHandler(ctx context.Context, s Service) (*Handler, error) {
 	if (s.Control != nil && (s.Control.Heartbeat == nil || s.Control.Reports == nil || s.Control.ResultPage == nil)) || s.Runtime == nil || s.Runtime.Store == nil || s.Workers < 1 || !validToken(s.ScheduleToken) ||
 		(s.ReaderToken != "" && (!validToken(s.ReaderToken) || s.ReaderToken == s.ScheduleToken)) {
+		if s.ReaderToken != "" && s.ReaderToken == s.ScheduleToken {
+			return nil, errors.New("invalid Executor service tokens")
+		}
 		return nil, errors.New("invalid Executor HTTP settings")
 	}
 	return &Handler{
-		control: s.Control, runtime: s.Runtime, workers: executor.NewWorkers(ctx, s.Workers),
+		control: s.Control, runtime: s.Runtime, workers: executor.NewWorkers(ctx, s.Workers), history: s.History,
 		schedule: sha256.Sum256([]byte(s.ScheduleToken)), reader: sha256.Sum256([]byte(s.ReaderToken)),
 		hasReader: s.ReaderToken != "",
 	}, nil
@@ -63,6 +69,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
+	if strings.HasPrefix(path, executorapi.HistoryRunsPath) || path == executorapi.HistoryCollectionResultsPath {
+		if !scheduler && (!h.hasReader || !h.readerAuthorized(r)) {
+			writeError(w, http.StatusForbidden, "PERMISSION_DENIED", "executor reader permission required")
+			return
+		}
+		if !scheduler && r.Method != http.MethodGet {
+			writeError(w, http.StatusForbidden, "PERMISSION_DENIED", "executor reader permission required")
+			return
+		}
+		h.historyRequest(w, r)
+		return
+	}
 	switch {
 	case path == executorapi.FencePath || path == executorapi.HeartbeatPath || path == executorapi.ReportsPath || path == executorapi.ConfirmPath:
 		h.controlRequest(w, r, scheduler)

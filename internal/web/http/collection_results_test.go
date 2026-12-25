@@ -11,13 +11,12 @@ import (
 	"testing"
 	"time"
 
-	syncapi "github.com/goplus/rescratch/api/sync"
+	executorapi "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/sync/http"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
-func TestCollectionResultsThroughSync(t *testing.T) {
+func TestCollectionResultsThroughExecutor(t *testing.T) {
 	const adminToken = "collection-admin-test-token"
 	const readToken = "collection-read-test-token"
 	const oldRun = "00000000-0000-0000-0000-000000000011"
@@ -53,20 +52,17 @@ func TestCollectionResultsThroughSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sync, err := synchttp.NewHandler(synchttp.Service{DB: db, MaxProjects: 10, Workers: 1, RPS: 1}, "collection-scheduler-test-token", readToken)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sync := newExecutorHistoryHandler(t, db, "collection-scheduler-test-token", readToken)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+readToken {
-			t.Error("missing Sync read credential")
+			t.Error("missing Executor read credential")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		sync.ServeHTTP(w, r)
 	}))
 	t.Cleanup(upstream.Close)
-	reports, err := NewSyncReports(upstream.URL, readToken, "SYNC_READ_TOKEN")
+	reports, err := NewExecutorReports(upstream.URL, readToken, "EXECUTOR_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +77,7 @@ func TestCollectionResultsThroughSync(t *testing.T) {
 			return false, ErrUnauthenticated
 		}
 	})
-	handler, err := testHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports))
+	handler, err := testHandler(reader, false, WithAdminAuthorizer(auth), WithExecutorReports(reports))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +115,7 @@ func TestCollectionResultsThroughSync(t *testing.T) {
 	checkError("GET", path+"?status=pending", adminToken, 400, "INVALID_ARGUMENT")
 	checkError("GET", path+"?from=&from=", adminToken, 400, "INVALID_ARGUMENT")
 
-	counts := syncapi.CollectionResultCounts{Complete: 1, Partial: 1, Inaccessible: 1, Failed: 3}
+	counts := executorapi.CollectionResultCounts{Complete: 1, Partial: 1, Inaccessible: 1, Failed: 3}
 	q := url.Values{"from": {from}, "to": {to}, "status": {"failed"}, "limit": {"01"}}
 	var got []string
 	for i := range 3 {
@@ -161,7 +157,7 @@ func TestCollectionResultsThroughSync(t *testing.T) {
 		}
 	}
 	empty := list(url.Values{"from": {"2026-12-06T08:00:00.000000001Z"}, "to": {"2026-12-06T08:00:00.000001Z"}})
-	if empty.Counts != (syncapi.CollectionResultCounts{}) || empty.Items == nil || len(empty.Items) != 0 || empty.NextMarker != "" {
+	if empty.Counts != (executorapi.CollectionResultCounts{}) || empty.Items == nil || len(empty.Items) != 0 || empty.NextMarker != "" {
 		t.Fatalf("empty window: %+v", empty)
 	}
 

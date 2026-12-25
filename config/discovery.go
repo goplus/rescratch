@@ -5,12 +5,17 @@ import (
 	"fmt"
 	"math"
 	"net/url"
-
-	d "github.com/goplus/rescratch/internal/discovery"
 )
 
+const discoveryMaxBatchSize int64 = 1_000_000
+
+func validDiscoveryIDRange(low, high int64) bool {
+	return low > 0 && high >= low && high != math.MaxInt64
+}
+
 type DiscoveryConfig struct {
-	Database  Database          `yaml:"database"`  // 发现侧和 Scheduler Core 共用的数据库连接配置
+	Database  Database          `yaml:"database"`  // 仅访问 discovery 的数据库连接配置
+	Scheduler DiscoveryEndpoint `yaml:"scheduler"` // Scheduler 站点接口地址和访问令牌来源
 	Executor  DiscoveryEndpoint `yaml:"executor"`  // 读取执行器逐项结果的私有地址
 	Archive   DiscoveryEndpoint `yaml:"archive"`   // 查询归档状态、历史和素材引用的私有地址
 	Discovery Discovery         `yaml:"discovery"` // 首扫范围、跟踪类型和冷启动参数
@@ -53,6 +58,7 @@ func LoadDiscovery(path string) (DiscoveryConfig, error) {
 	var cfg DiscoveryConfig
 	cfg.Database = defaultDatabase("rescratch_discovery", "RESCRATCH_DISCOVERY_DATABASE_PASSWORD")
 	cfg.Database.Name = "rescratch_discovery_test"
+	cfg.Scheduler = DiscoveryEndpoint{URL: "http://127.0.0.1:8093", TokenEnv: "RESCRATCH_SCHEDULER_SITE_TOKEN"}
 	cfg.Executor = DiscoveryEndpoint{URL: "http://127.0.0.1:8091", TokenEnv: "RESCRATCH_EXECUTOR_READ_TOKEN"}
 	cfg.Archive = DiscoveryEndpoint{URL: "http://127.0.0.1:8092", TokenEnv: "RESCRATCH_READ_TOKEN"}
 	c := &cfg.Discovery.ColdStart
@@ -79,7 +85,7 @@ func (c DiscoveryConfig) Validate() error {
 	if err := c.Database.Validate(); err != nil {
 		return err
 	}
-	for name, endpoint := range map[string]DiscoveryEndpoint{"executor": c.Executor, "archive": c.Archive} {
+	for name, endpoint := range map[string]DiscoveryEndpoint{"scheduler": c.Scheduler, "executor": c.Executor, "archive": c.Archive} {
 		u, err := url.Parse(endpoint.URL)
 		localHTTP := err == nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
 		if err != nil || (u.Scheme != "https" && !localHTTP) || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
@@ -93,18 +99,15 @@ func (c DiscoveryConfig) Validate() error {
 	if p.Enabled == nil {
 		return errors.New("discovery.enabled is required")
 	}
-	if err := (d.IDRange{
-		Low:  d.ProjectID(p.StartID),
-		High: d.ProjectID(p.EndID),
-	}).Validate(); err != nil {
+	if !validDiscoveryIDRange(p.StartID, p.EndID) {
 		return errors.New("invalid discovery.start_id or discovery.end_id")
 	}
-	if p.BatchSize < 1 || p.BatchSize > d.MaxBatchSize {
-		return fmt.Errorf("discovery.batch_size must be between 1 and %d", d.MaxBatchSize)
+	if p.BatchSize < 1 || p.BatchSize > discoveryMaxBatchSize {
+		return fmt.Errorf("discovery.batch_size must be between 1 and %d", discoveryMaxBatchSize)
 	}
 	seen := map[string]bool{}
 	for _, task := range p.TrackTaskTypes {
-		if seen[task] || (task != string(d.TaskMetadata) && task != string(d.TaskArchive) && task != string(d.TaskComments)) {
+		if seen[task] || (task != "scratch.project.metadata.v1" && task != "scratch.project.archive.v1" && task != "scratch.comments.page.v1") {
 			return errors.New("invalid or duplicate discovery.track_task_types")
 		}
 		seen[task] = true

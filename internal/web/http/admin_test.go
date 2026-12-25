@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	syncapi "github.com/goplus/rescratch/api/sync"
+	executorapi "github.com/goplus/rescratch/api/executor"
 )
 
 type authorizerFunc func(context.Context, string) (bool, error)
@@ -110,32 +110,32 @@ func TestAdminTokenLengthLimits(t *testing.T) {
 	}
 }
 
-func TestSyncReportsProxyAndOutage(t *testing.T) {
+func TestExecutorReportsProxyAndOutage(t *testing.T) {
 	reader, _ := historyFixture(t)
 	auth, _ := NewTokenAuthorizer("public-admin-token")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != syncapi.RunsPath+"/"+run1+"/results" || r.URL.Query().Get("status") != "partial" || r.Header.Get("Authorization") != "Bearer private-read-token" {
+		if r.Method != "GET" || r.URL.Path != executorapi.HistoryRunsPath+"/"+run1+"/results" || r.URL.Query().Get("status") != "partial" || r.Header.Get("Authorization") != "Bearer private-read-token" {
 			t.Errorf("unexpected report request %s %s", r.Method, r.URL)
 			w.WriteHeader(400)
 			return
 		}
 		switch r.URL.Query().Get("limit") {
 		case "2":
-			writeJSON(w, 400, syncapi.ErrorResponse{Code: "INVALID_ARGUMENT"})
+			writeJSON(w, 400, executorapi.ErrorResponse{Code: "INVALID_ARGUMENT"})
 		case "3":
-			writeJSON(w, 400, syncapi.ErrorResponse{Code: "INVALID_MARKER"})
+			writeJSON(w, 400, executorapi.ErrorResponse{Code: "INVALID_MARKER"})
 		case "4":
-			writeJSON(w, 401, syncapi.ErrorResponse{Code: "UNAUTHENTICATED"})
+			writeJSON(w, 401, executorapi.ErrorResponse{Code: "UNAUTHENTICATED"})
 		default:
 			io.WriteString(w, `{"items":[{"projectId":42,"status":"partial","phase":"publishing","privateValue":"redacted"}],"limit":1,"nextMarker":"next"}`)
 		}
 	}))
 	defer upstream.Close()
-	reports, err := NewSyncReports(upstream.URL, "private-read-token", "SYNC_READ_TOKEN")
+	reports, err := NewExecutorReports(upstream.URL, "private-read-token", "EXECUTOR_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := testHandler(reader, false, WithAdminAuthorizer(auth), WithSyncReports(reports))
+	h, err := testHandler(reader, false, WithAdminAuthorizer(auth), WithExecutorReports(reports))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestSyncReportsProxyAndOutage(t *testing.T) {
 	upstream.Close()
 	assertError(t, get(path+"1"), 503, "SERVICE_UNAVAILABLE")
 	if w := get("/health/ready"); w.Code != 200 {
-		t.Fatalf("readiness depends on Sync: %d %s", w.Code, w.Body)
+		t.Fatalf("readiness depends on Executor: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -168,31 +168,31 @@ func TestPublicCollectionStatus(t *testing.T) {
 	reader, _ := historyFixture(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer private-read-token" {
-			t.Error("missing Sync read credential")
+			t.Error("missing Executor read credential")
 		}
 		const summary = `{"runId":"` + run1 + `","status":"running","configSha256":"internal","controlEvents":[]}`
 		switch r.URL.Path {
-		case syncapi.RunsPath:
+		case executorapi.HistoryRunsPath:
 			io.WriteString(w, `{"items":[`+summary+`],"limit":1}`)
-		case syncapi.RunsPath + "/" + run1:
+		case executorapi.HistoryRunsPath + "/" + run1:
 			io.WriteString(w, summary)
-		case syncapi.RunsPath + "/" + run1 + "/results":
+		case executorapi.HistoryRunsPath + "/" + run1 + "/results":
 			if r.URL.Query().Get("status") != "failed" {
 				t.Error("public results must request failures")
 			}
 			io.WriteString(w, `{"items":[{"projectId":42,"status":"failed","receipt":{"commitId":"internal"}}],"limit":1}`)
-		case syncapi.CollectionResultsPath:
+		case executorapi.HistoryCollectionResultsPath:
 			if r.URL.Query().Get("status") != "failed" {
 				t.Error("public recent results must request failures")
 			}
 			io.WriteString(w, `{"items":[{"projectId":42,"status":"failed"}],"limit":1}`)
 		default:
-			t.Errorf("unexpected Sync request: %s", r.URL)
+			t.Errorf("unexpected Executor request: %s", r.URL)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer upstream.Close()
-	reports, err := NewSyncReports(upstream.URL, "private-read-token", "SYNC_READ_TOKEN")
+	reports, err := NewExecutorReports(upstream.URL, "private-read-token", "EXECUTOR_READ_TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestPublicCollectionStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := testHandler(reader, false, WithSyncReports(reports), WithAdminAuthorizer(auth))
+	h, err := testHandler(reader, false, WithExecutorReports(reports), WithAdminAuthorizer(auth))
 	if err != nil {
 		t.Fatal(err)
 	}

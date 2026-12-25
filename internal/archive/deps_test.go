@@ -55,16 +55,17 @@ func TestArchiveImports(t *testing.T) {
 		forbidden []string
 	}{
 		{"./internal/archive", kernelImportRules},
-		{"./internal/scheduler", append(kernelImportRules, module+"internal/sync/", module+"internal/archive/", module+"internal/scheduler/postgres/")},
+		{"./internal/scheduler", append(kernelImportRules, module+"internal/executor/", module+"internal/archive/", module+"internal/scheduler/postgres/")},
 		{"./api/archivebase", []string{module}},
 		{"./internal/archive/http", []string{module + "internal/archive/postgres/", module + "internal/archive/blob/"}},
 		{"./internal/archive/postgres", []string{module + "internal/archive/http/", module + "internal/web/"}},
+		{"./cmd/rescratch-discovery", []string{module + "internal/scheduler/"}},
 		{"./cmd/rescratch-web", []string{module + "internal/archive/"}},
 		{"./internal/web/...", []string{module + "internal/archive/"}},
-		{"./internal/sync/...", []string{module + "internal/archive/"}},
 		{"./api/...", []string{module + "internal/", "database/sql"}},
 		{"./internal/archive/blob", []string{"database/sql"}},
-		{"./internal/discovery", append(slices.Clone(kernelImportRules), module+"api/", module+"internal/archive/", module+"internal/sync/", module+"internal/web/")},
+		{"./internal/discovery", append(slices.Clone(kernelImportRules), module+"api/", module+"internal/archive/", module+"internal/executor/", module+"internal/web/")},
+		{"./internal/executor/...", []string{module + "internal/discovery/"}},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
 			for line := range strings.Lines(goList(t, "-deps", "-f", "{{.ImportPath}} {{.Standard}}", tc.pattern)) {
@@ -89,14 +90,14 @@ func TestArchiveImports(t *testing.T) {
 
 func TestPackageLayout(t *testing.T) {
 	allowed := strings.Fields(`
-	cmd/rescratch cmd/rescratch-archive cmd/rescratch-schedule cmd/rescratch-scheduler-config cmd/rescratch-sync cmd/rescratch-web cmd/rescratch-discovery
+	cmd/rescratch cmd/rescratch-archive cmd/rescratch-web cmd/rescratch-discovery
 	cmd/rescratch-executor cmd/rescratch-scheduler
-	api/archive api/archivebase api/executor api/scheduler api/sync api/web config migrations
+	api/archive api/archivebase api/executor api/history api/scheduler api/scheduler/client api/web config migrations
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/coreclient internal/discovery/history internal/discovery/postgres
 	internal/executor internal/executor/handler internal/executor/http
-	internal/scheduler internal/scheduler/postgres
-	internal/integration/syncarchive internal/integration/webarchive internal/postgres internal/server
-	internal/source internal/source/scratch internal/sync/upstream internal/sync/plan internal/sync/collect internal/sync/http internal/sync/service
+	internal/scheduler internal/scheduler/http internal/scheduler/postgres internal/scheduler/siteconfig
+	internal/integration/executorarchive internal/integration/webarchive internal/postgres internal/server
+	internal/source internal/source/scratch internal/executor/upstream internal/executor/plan internal/executor/collect internal/executor/history internal/executor/service
 	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream tools/package`)
 	for _, pkg := range strings.Fields(goList(t, "./...")) {
 		if !slices.Contains(allowed, strings.TrimPrefix(pkg, module)) {

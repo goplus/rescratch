@@ -1,9 +1,29 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestDiscoveryGrantsRevokeLegacySchedulerColumnPrivileges(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("discovery-grants.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(raw)
+	for _, want := range []string{
+		"REVOKE SELECT (id, name, weight, billing_resource, fairness_window_ms,",
+		"updated_at) ON scheduler.scheduling_groups FROM rescratch_discovery;",
+		"REVOKE SELECT (id, revision, default_duration_ms, default_usage, resource_pool_ids,",
+		"ON scheduler.task_types FROM rescratch_discovery;",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("discovery-grants.sql missing %q", want)
+		}
+	}
+}
 
 func TestDiscoveryConfiguration(t *testing.T) {
 	const good = "executor: {url: http://127.0.0.1:8091, token_env: EXECUTOR_TOKEN}\narchive: {url: http://127.0.0.1:8092, token_env: ARCHIVE_TOKEN}\ndiscovery: {enabled: true, start_id: 1, end_id: 2001, batch_size: 1000}"
