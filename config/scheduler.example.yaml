@@ -1,4 +1,4 @@
-# Scheduler Core 初始化样例。使用 rescratch-scheduler-config 写入独立测试库。
+# Scheduler Core 初始化样例。使用 rescratch-scheduler 的 config apply 写入独立测试库。
 # 站点按 task_type 读取单个基准对象的用量，同类型可绑定多个调度组。
 # 派发层用 Go 构造 Policy 的 Capacities、HeartbeatTTL、Weights、MaxPressure，本文件不接收这四项。
 scheduler:

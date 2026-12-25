@@ -14,7 +14,6 @@ import (
 
 	api "github.com/goplus/rescratch/api/executor"
 	scheduler "github.com/goplus/rescratch/api/scheduler"
-	syncapi "github.com/goplus/rescratch/api/sync"
 	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/executor"
 )
@@ -31,7 +30,7 @@ var _ scheduler.RecoveryAdapter = Client{}
 var errNotAccepted = errors.New("executor dispatch not found")
 
 func (c Client) Validate() error {
-	if _, err := syncapi.ServiceURL(c.BaseURL); err != nil || !validToken(c.Token) || c.HTTP == nil {
+	if _, err := api.ServiceURL(c.BaseURL); err != nil || !validToken(c.Token) || c.HTTP == nil {
 		return errors.New("invalid executor client configuration")
 	}
 	return nil

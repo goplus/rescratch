@@ -127,7 +127,7 @@ func TestWebStartup(t *testing.T) {
 	save()
 	t.Setenv("RESCRATCH_CONFIG", path)
 	t.Setenv(cfg.Archive.ReaderTokenEnv, "test-reader")
-	t.Setenv("RESCRATCH_SYNC_READ_TOKEN", "test-sync-reader-token")
+	t.Setenv("RESCRATCH_EXECUTOR_READ_TOKEN", "test-sync-reader-token")
 	ctx := t.Context()
 	startAndCheck := func(afterReady func()) {
 		t.Helper()

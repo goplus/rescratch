@@ -15,6 +15,7 @@ import (
 	"time"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	schedulerclient "github.com/goplus/rescratch/api/scheduler/client"
 	"github.com/goplus/rescratch/config"
 	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/discovery/coreclient"
@@ -22,7 +23,6 @@ import (
 	store "github.com/goplus/rescratch/internal/discovery/postgres"
 	executorhttp "github.com/goplus/rescratch/internal/executor/http"
 	"github.com/goplus/rescratch/internal/postgres"
-	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
 )
 
 func main() {
@@ -53,12 +53,19 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer db.Close()
-	site, err := schedulerpg.OpenSite(ctx, db, "scratch", "scratch-discovery")
-	if err != nil {
-		return err
-	}
 	repo := &store.Store{DB: db}
 	httpClient := &http.Client{Timeout: 30 * time.Second}
+	siteToken := os.Getenv(cfg.Scheduler.TokenEnv)
+	site, err := schedulerclient.NewClient(cfg.Scheduler.URL, siteToken, httpClient)
+	if err != nil {
+		return fmt.Errorf("scheduler.url or %s: %w", cfg.Scheduler.TokenEnv, err)
+	}
+	if siteToken == os.Getenv(cfg.Executor.TokenEnv) || siteToken == os.Getenv(cfg.Archive.TokenEnv) {
+		return errors.New("scheduler site and read tokens must be distinct")
+	}
+	if _, err = site.GetUsageDefaults(ctx, string(d.TaskMetadata)); err != nil {
+		return fmt.Errorf("scheduler is not configured or unavailable: %w", err)
+	}
 	executor := executorhttp.Client{BaseURL: cfg.Executor.URL, Token: os.Getenv(cfg.Executor.TokenEnv), HTTP: httpClient}
 	if err := executor.Validate(); err != nil {
 		return fmt.Errorf("executor result client: %w", err)
@@ -121,7 +128,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err = engine.Start(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "scheduler core mode: real PostgreSQL Core; executor and archive clients enabled")
+	fmt.Fprintln(out, "scheduler, executor and archive clients enabled")
 	delay := time.Second
 	var nextReconcile time.Time
 	for {

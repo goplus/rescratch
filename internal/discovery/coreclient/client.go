@@ -63,6 +63,9 @@ func (c Client) GetTask(ctx context.Context, id d.TaskID) (d.TaskSnapshot, error
 }
 func (c Client) WatchEvents(ctx context.Context, cursor d.EventCursor) (d.EventPage, error) {
 	page, err := c.Site.WatchEvents(ctx, schedulerapi.EventCursor{SubscriptionID: string(cursor.SubscriptionID), Cursor: cursorValue(cursor.NextCursor), Limit: 100})
+	if errors.Is(err, schedulerapi.ErrCursorExpired) {
+		return d.EventPage{}, d.ErrCursorExpired
+	}
 	if err != nil {
 		return d.EventPage{}, err
 	}

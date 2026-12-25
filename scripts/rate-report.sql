@@ -1,12 +1,12 @@
--- 采集速率与容量报表（sync 账号执行）。只读。
+-- 采集速率与容量报表（Executor 数据库账号执行）。只读。
 --
 -- 用法：
---   按 rescratch-sync.yaml 的 database 字段设置 PGHOST、PGPORT、PGDATABASE、PGUSER；
+--   按 rescratch-executor.yaml 的 database 字段设置 PGHOST、PGPORT、PGDATABASE、PGUSER；
 --   将 database.password_env 指定变量的值传给 PGPASSWORD，再执行：
 --   psql -X -v run_id=<uuid> -f scripts/rate-report.sql
 --
 -- 输出五段：概览、分接口、逐秒（补零）、阶段统计（含限速等待）、尝试次数。
--- 归档上传字节需要 mirror 权限，sync 账号没有，见 scripts/archive-upload-report.sql。
+-- 归档上传字节需要 mirror 权限，Executor 账号没有，见 scripts/archive-upload-report.sql。
 
 \echo '== 1. 概览 =='
 -- 整轮口径取 collection_runs 的起止时间，包含轮次启动与收尾；
@@ -74,7 +74,7 @@ ORDER BY g.sec;
 
 \echo '== 4. 阶段统计：整轮加权均值 =='
 -- stage_stats 按作品聚合，直接平均会低估样本多的作品；
--- 这里按总样本数加权，键与 docs/api/sync.md 一致。
+-- 这里按总样本数加权，键与 docs/api/executor.md 一致。
 SELECT key AS stage,
        sum((value->>'samples')::bigint) AS samples,
        round(sum((value->>'totalMs')::numeric)

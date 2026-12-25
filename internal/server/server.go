@@ -82,13 +82,22 @@ func Serve(ctx context.Context, name, address string, handler http.Handler) erro
 		return fmt.Errorf("%s HTTP listener failed on %s: %w", name, address, err)
 	}
 	defer listener.Close()
+	return serveHTTP(ctx, name, listener, server)
+}
+
+// ServeListener 允许调用方先占用监听端口，再接管调度权。
+func ServeListener(ctx context.Context, name string, listener net.Listener, handler http.Handler) error {
+	return serveHTTP(ctx, name, listener, NewHTTPServer(listener.Addr().String(), handler))
+}
+
+func serveHTTP(ctx context.Context, name string, listener net.Listener, server *http.Server) error {
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	slog.Info(name+" started", "address", listener.Addr().String())
 	select {
 	case err := <-done:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("%s HTTP server failed on %s: %w", name, address, err)
+			return fmt.Errorf("%s HTTP server failed on %s: %w", name, server.Addr, err)
 		}
 		return nil
 	case <-ctx.Done():

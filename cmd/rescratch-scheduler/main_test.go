@@ -168,7 +168,8 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	err = run(ctx, []string{"-config", cfgPath, "-executor-url", server.URL, "-executor-token", "scheduler-token-123456"})
+	t.Setenv("RESCRATCH_SCHEDULER_SITE_TOKEN", "private-site-test-token")
+	err = run(ctx, []string{"-config", cfgPath, "-listen", "127.0.0.1:0", "-executor-url", server.URL, "-executor-token", "scheduler-token-123456"})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}

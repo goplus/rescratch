@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	syncapi "github.com/goplus/rescratch/api/sync"
+	executorapi "github.com/goplus/rescratch/api/executor"
 	"gopkg.in/yaml.v3"
 )
 
@@ -82,7 +82,7 @@ type ArchiveClient struct {
 	ReaderTokenEnv string `yaml:"reader_token_env"`
 }
 
-type SyncClient struct {
+type ExecutorClient struct {
 	URL            string `yaml:"url"`
 	ReaderTokenEnv string `yaml:"reader_token_env"`
 }
@@ -96,20 +96,20 @@ type Fixture struct {
 }
 
 type WebConfig struct {
-	Server   WebServer     `yaml:"server"`
-	Database Database      `yaml:"database"`
-	Archive  ArchiveClient `yaml:"archive"`
-	Sync     SyncClient    `yaml:"sync"`
-	Admin    Admin         `yaml:"admin"`
-	Fixture  Fixture       `yaml:"fixture"`
+	Server   WebServer      `yaml:"server"`
+	Database Database       `yaml:"database"`
+	Archive  ArchiveClient  `yaml:"archive"`
+	Executor ExecutorClient `yaml:"executor"`
+	Admin    Admin          `yaml:"admin"`
+	Fixture  Fixture        `yaml:"fixture"`
 }
 
-type SyncArchive struct {
+type ExecutorArchive struct {
 	URL               string `yaml:"url"`
 	PublisherTokenEnv string `yaml:"publisher_token_env"`
 }
 
-type SyncAuth struct {
+type ExecutorAuth struct {
 	ScheduleTokenEnv string `yaml:"schedule_token_env"`
 	ReaderTokenEnv   string `yaml:"reader_token_env"`
 }
@@ -134,18 +134,15 @@ type ExecutorNode struct {
 	TxBytesPerSec int64  `yaml:"tx_bytes_per_sec"` // 出站字节/秒
 }
 
-type SyncConfig struct {
-	Executor   *ExecutorNode `yaml:"executor,omitempty"` // 未配置时仅运行旧兼容入口
-	Server     Server        `yaml:"server"`
-	Database   Database      `yaml:"database"`
-	Archive    SyncArchive   `yaml:"archive"`
-	Auth       SyncAuth      `yaml:"auth"`
-	Scratch    Scratch       `yaml:"scratch"`
-	Collection Collection    `yaml:"collection"`
+type ExecutorConfig struct {
+	Executor   *ExecutorNode   `yaml:"executor,omitempty"`
+	Server     Server          `yaml:"server"`
+	Database   Database        `yaml:"database"`
+	Archive    ExecutorArchive `yaml:"archive"`
+	Auth       ExecutorAuth    `yaml:"auth"`
+	Scratch    Scratch         `yaml:"scratch"`
+	Collection Collection      `yaml:"collection"`
 }
-
-// ExecutorConfig 沿用 Sync 的配置结构，便于迁移时复用已有的 YAML 文件。
-type ExecutorConfig = SyncConfig
 
 func defaultDatabase(user, passwordEnv string) Database {
 	return Database{
@@ -189,19 +186,19 @@ func DefaultWeb() WebConfig {
 		Server:   WebServer{Listen: "127.0.0.1:8080"},
 		Database: defaultDatabase("rescratch_web", "RESCRATCH_WEB_DATABASE_PASSWORD"),
 		Archive:  ArchiveClient{URL: "http://127.0.0.1:8092", ReaderTokenEnv: "RESCRATCH_READ_TOKEN"},
-		Sync:     SyncClient{URL: "http://127.0.0.1:8091", ReaderTokenEnv: "RESCRATCH_SYNC_READ_TOKEN"},
+		Executor: ExecutorClient{URL: "http://127.0.0.1:8091", ReaderTokenEnv: "RESCRATCH_EXECUTOR_READ_TOKEN"},
 		Admin:    Admin{TokenEnv: "RESCRATCH_ADMIN_TOKEN"},
 	}
 }
 
-func DefaultSync() SyncConfig {
-	database := defaultDatabase("rescratch_sync", "RESCRATCH_SYNC_DATABASE_PASSWORD")
+func DefaultExecutor() ExecutorConfig {
+	database := defaultDatabase("rescratch_sync", "RESCRATCH_EXECUTOR_DATABASE_PASSWORD")
 	database.MaxOpenConns = 20
-	return SyncConfig{
+	return ExecutorConfig{
 		Server:   Server{Listen: "127.0.0.1:8091"},
 		Database: database,
-		Archive:  SyncArchive{URL: "https://localhost:8443", PublisherTokenEnv: "RESCRATCH_STORAGE_TOKEN"},
-		Auth:     SyncAuth{ScheduleTokenEnv: "RESCRATCH_SCHEDULE_TOKEN", ReaderTokenEnv: "RESCRATCH_SYNC_READ_TOKEN"},
+		Archive:  ExecutorArchive{URL: "https://localhost:8443", PublisherTokenEnv: "RESCRATCH_STORAGE_TOKEN"},
+		Auth:     ExecutorAuth{ScheduleTokenEnv: "RESCRATCH_EXECUTOR_CORE_TOKEN", ReaderTokenEnv: "RESCRATCH_EXECUTOR_READ_TOKEN"},
 		Collection: Collection{
 			Workers:           2,
 			MetadataWorkers:   2,
@@ -210,15 +207,6 @@ func DefaultSync() SyncConfig {
 			MaxProjectsPerRun: 1000,
 		},
 	}
-}
-
-// DefaultExecutor 沿用 Sync 的运行账号和端口，仅切换凭据的环境变量名。
-func DefaultExecutor() ExecutorConfig {
-	cfg := DefaultSync()
-	cfg.Database.PasswordEnv = "RESCRATCH_EXECUTOR_DATABASE_PASSWORD"
-	cfg.Auth.ScheduleTokenEnv = "RESCRATCH_EXECUTOR_CORE_TOKEN"
-	cfg.Auth.ReaderTokenEnv = "RESCRATCH_EXECUTOR_READ_TOKEN"
-	return cfg
 }
 
 func LoadArchive(path string) (ArchiveConfig, error) {
@@ -251,26 +239,17 @@ func LoadWeb(path string) (WebConfig, error) {
 	return cfg, nil
 }
 
-func LoadSync(path string) (SyncConfig, error) {
-	cfg, err := loadCollection(path, DefaultSync())
-	if err == nil && cfg.Executor != nil {
-		return SyncConfig{}, errors.New("executor settings require rescratch-executor")
-	}
-	return cfg, err
-}
-
-// LoadExecutor 以执行器默认值加载配置。旧配置中显式指定的账号和环境变量名仍然生效。
 func LoadExecutor(path string) (ExecutorConfig, error) {
-	return loadCollection(path, DefaultExecutor())
+	return loadExecutor(path, DefaultExecutor())
 }
 
-func loadCollection(path string, cfg SyncConfig) (SyncConfig, error) {
+func loadExecutor(path string, cfg ExecutorConfig) (ExecutorConfig, error) {
 	if err := decode(path, &cfg); err != nil {
-		return SyncConfig{}, err
+		return ExecutorConfig{}, err
 	}
 	resolveDatabasePaths(path, &cfg.Database)
 	if err := cfg.Validate(); err != nil {
-		return SyncConfig{}, err
+		return ExecutorConfig{}, err
 	}
 	return cfg, nil
 }
@@ -551,7 +530,7 @@ func (cfg WebConfig) Validate() error {
 			return errors.New("server.content_listen overlaps server.listen")
 		}
 	}
-	archiveURL, err := syncapi.ServiceURL(cfg.Archive.URL)
+	archiveURL, err := executorapi.ServiceURL(cfg.Archive.URL)
 	if err != nil || archiveURL.ForceQuery {
 		return errors.New("archive.url requires an absolute HTTP or HTTPS URL")
 	}
@@ -572,19 +551,19 @@ func (cfg WebConfig) Validate() error {
 	if cfg.Server.ContentListen != "" && listenOverlapsEndpoint(cfg.Server.ContentListen, target, archivePort) {
 		return errors.New("archive.url and server.content_listen must differ")
 	}
-	if cfg.Sync.URL != "" {
-		if _, err := syncapi.ServiceURL(cfg.Sync.URL); err != nil {
-			return errors.New("invalid sync.url")
+	if cfg.Executor.URL != "" {
+		if _, err := executorapi.ServiceURL(cfg.Executor.URL); err != nil {
+			return errors.New("invalid executor.url")
 		}
 	}
 	return requireEnvNames(
 		namedValue{"archive.reader_token_env", cfg.Archive.ReaderTokenEnv},
-		namedValue{"sync.reader_token_env", cfg.Sync.ReaderTokenEnv},
+		namedValue{"executor.reader_token_env", cfg.Executor.ReaderTokenEnv},
 		namedValue{"admin.token_env", cfg.Admin.TokenEnv},
 	)
 }
 
-func (cfg SyncConfig) Validate() error {
+func (cfg ExecutorConfig) Validate() error {
 	if node := cfg.Executor; node != nil {
 		if strings.TrimSpace(node.ID) == "" || strings.ContainsAny(node.ID, " \t\n\r/") || len(node.ID) > 128 || node.RxBytesPerSec <= 0 || node.TxBytesPerSec <= 0 {
 			return errors.New("executor requires a stable id and positive rx_bytes_per_sec and tx_bytes_per_sec")
@@ -596,11 +575,11 @@ func (cfg SyncConfig) Validate() error {
 	if err := validateListen("server.listen", cfg.Server.Listen, true); err != nil {
 		return err
 	}
-	if _, err := syncapi.ServiceURL(cfg.Archive.URL); err != nil {
+	if _, err := executorapi.ServiceURL(cfg.Archive.URL); err != nil {
 		return errors.New("archive.url must be the private archive HTTP or HTTPS URL")
 	}
 	if fixture := cfg.Scratch.FixtureURL; fixture != "" {
-		u, err := syncapi.ServiceURL(fixture)
+		u, err := executorapi.ServiceURL(fixture)
 		if err != nil || u.Scheme != "https" || (u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
 			return errors.New("scratch.fixture_url must be a loopback HTTPS origin")
 		}

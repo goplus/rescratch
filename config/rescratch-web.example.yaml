@@ -40,12 +40,12 @@ archive:
   # 保存 archive 只读令牌的环境变量名称。
   reader_token_env: RESCRATCH_READ_TOKEN
 
-# Sync 采集报告接口配置。
-sync:
+# Executor 执行历史只读接口配置。
+executor:
   # 留空表示不提供采集报告和运行状态。
   url: http://127.0.0.1:8091
-  # 保存 Sync 只读令牌的环境变量名称。
-  reader_token_env: RESCRATCH_SYNC_READ_TOKEN
+  # 保存 Executor 只读令牌的环境变量名称。
+  reader_token_env: RESCRATCH_EXECUTOR_READ_TOKEN
 
 # Web 管理接口配置。
 admin:

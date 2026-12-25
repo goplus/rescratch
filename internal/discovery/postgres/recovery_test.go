@@ -136,3 +136,29 @@ func TestDuplicateEventIDConflictIsReported(t *testing.T) {
 		t.Fatalf("same event ID conflict swallowed: %v", err)
 	}
 }
+
+func TestExpiredReferenceRefetchesOnlyFailedID(t *testing.T) {
+	_, core, e := setup(t, 2)
+	steps(t, e, clock)
+	failed := saved(2, clock)
+	failed.Outcome = d.OutcomeSaveFailed
+	failed.ReceiptRef = nil
+	failed.IndexedNew = nil
+	failed.ErrorCode = ptr(d.ErrorCode("SAVE_FAILED"))
+	failed.RecoveryRef = ptr(d.RecoveryRef("expired"))
+	complete(core, "index:v1:1-2:1", []d.MetadataResult{saved(1, clock), failed})
+	steps(t, e, clock.Add(2*time.Second))
+	retry := outstanding(t, core, d.GroupDiscovery)
+	if retry.Payload.(d.MetadataPayload).RecoveryRef == nil {
+		t.Fatal(retry)
+	}
+	complete(core, retry.WorkKey, []d.MetadataResult{{ProjectID: 2, Outcome: d.OutcomeUnknown, ErrorCode: ptr(d.ErrorCode("RECOVERY_UNAVAILABLE"))}})
+	steps(t, e, clock.Add(4*time.Second))
+	fetch := outstanding(t, core, d.GroupDiscovery)
+	p := fetch.Payload.(d.MetadataPayload)
+	if p.RecoveryRef != nil || len(p.ProjectIDs) != 1 || p.ProjectIDs[0] != 2 || *fetch.EstimatedUsage.HTTPRequests != 1 {
+		t.Fatalf("expected fetch of 2, got %+v", p)
+	}
+	complete(core, fetch.WorkKey, []d.MetadataResult{saved(2, clock.Add(5*time.Second))})
+	steps(t, e, clock.Add(6*time.Second))
+}

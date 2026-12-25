@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goplus/rescratch/config"
 	d "github.com/goplus/rescratch/internal/discovery"
+	schedulerhttp "github.com/goplus/rescratch/internal/scheduler/http"
 	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
@@ -25,10 +27,13 @@ func TestDiscoveryCLIRequiresConfig(t *testing.T) {
 }
 
 func TestDiscoveryDoesNotInitializeCore(t *testing.T) {
+	t.Setenv("RESCRATCH_SCHEDULER_SITE_TOKEN", "private-site-test-token")
+	unavailable := httptest.NewServer(http.NotFoundHandler())
+	defer unavailable.Close()
 	db := testpostgres.New(t, "../../migrations")
 	cfg := testpostgres.DatabaseConfig(t, db)
 	path := filepath.Join(t.TempDir(), "discovery.yaml")
-	content := fmt.Sprintf("database:\n  host: %s\n  port: %d\n  name: %s\n  user: %s\n  password_env: %s\n  ssl_mode: %s\ndiscovery: {enabled: true, start_id: 1, end_id: 3, batch_size: 2, track_task_types: [scratch.project.metadata.v1]}\n", cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLMode)
+	content := fmt.Sprintf("scheduler: {url: %s}\ndatabase:\n  host: %s\n  port: %d\n  name: %s\n  user: %s\n  password_env: %s\n  ssl_mode: %s\ndiscovery: {enabled: true, start_id: 1, end_id: 3, batch_size: 2, track_task_types: [scratch.project.metadata.v1]}\n", unavailable.URL, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLMode)
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +51,20 @@ func TestDiscoverySixGroupSubmission(t *testing.T) {
 	t.Setenv("RESCRATCH_READ_TOKEN", "archive-test-token")
 	db := testpostgres.New(t, "../../migrations")
 	cfg := testpostgres.DatabaseConfig(t, db)
+	cfg.User = fmt.Sprintf("discovery_%d", time.Now().UnixNano())
+	t.Setenv(cfg.PasswordEnv, "restricted-discovery-test")
+	if _, err := db.Exec("CREATE ROLE " + cfg.User + " LOGIN PASSWORD 'restricted-discovery-test'"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DROP ROLE " + cfg.User)
+	defer db.Exec("DROP OWNED BY " + cfg.User)
+	grants, err := os.ReadFile("../../config/discovery-grants.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(strings.ReplaceAll(string(grants), "rescratch_discovery", cfg.User)); err != nil {
+		t.Fatal(err)
+	}
 	scheduler, err := config.LoadScheduler("../../config/scheduler.example.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +75,18 @@ func TestDiscoverySixGroupSubmission(t *testing.T) {
 	if _, err = db.Exec("UPDATE scheduler.scheduling_groups SET weight=77,max_concurrency=3 WHERE id='scratch-discovery'"); err != nil {
 		t.Fatal(err)
 	}
+	const token = "private-site-test-token"
+	t.Setenv("RESCRATCH_SCHEDULER_SITE_TOKEN", token)
+	site, err := schedulerpg.OpenSite(t.Context(), db, "scratch", "scratch-discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := schedulerhttp.NewHandler(site, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
 	example, err := os.ReadFile("../../config/rescratch-discovery.example.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +97,8 @@ func TestDiscoverySixGroupSubmission(t *testing.T) {
 	}
 	scan = bytes.ReplaceAll(scan, []byte("    # - scratch."), []byte("    - scratch."))
 	path := filepath.Join(t.TempDir(), "discovery.yaml")
-	content := fmt.Sprintf(`executor:
+	content := fmt.Sprintf(`scheduler: {url: %s}
+executor:
   url: http://127.0.0.1:8091
   token_env: RESCRATCH_EXECUTOR_READ_TOKEN
 archive:
@@ -79,7 +111,7 @@ database:
   user: %s
   password_env: %s
   ssl_mode: %s
-discovery:%s`, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLMode, scan)
+discovery:%s`, srv.URL, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLMode, scan)
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}

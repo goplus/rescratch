@@ -3,7 +3,7 @@ package migrations
 import (
 	"testing"
 
-	"github.com/goplus/rescratch/internal/sync/collect"
+	"github.com/goplus/rescratch/internal/executor/collect"
 )
 
 func TestCollectionResultRetainsPublicationReceipt(t *testing.T) {

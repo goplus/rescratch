@@ -287,7 +287,9 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 				}
 			}
 		}
-		if item.Outcome == d.OutcomeUnknown && p.RecoveryRef != nil {
+		// 超时仍可用原引用补存。执行器明确报告采样已失效时，下轮只重取这一项。
+		expired := item.ErrorCode != nil && *item.ErrorCode == "RECOVERY_UNAVAILABLE"
+		if item.Outcome == d.OutcomeUnknown && p.RecoveryRef != nil && !expired {
 			for _, prior := range evidence {
 				if prior.ProjectID != item.ProjectID {
 					continue
@@ -311,7 +313,7 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 			reason = d.PendingInaccessible
 		case d.OutcomeUnknown:
 			reason = d.PendingUnknown
-			if p.RecoveryRef != nil {
+			if p.RecoveryRef != nil && !expired {
 				reason = d.PendingSaveFailed
 			}
 		case d.OutcomeSaveFailed:

@@ -11,8 +11,8 @@ import (
 	"syscall"
 
 	"github.com/goplus/rescratch/config"
+	syncservice "github.com/goplus/rescratch/internal/executor/service"
 	"github.com/goplus/rescratch/internal/server"
-	"github.com/goplus/rescratch/internal/sync/service"
 )
 
 func main() {
@@ -32,5 +32,5 @@ func run(ctx context.Context, args []string, listen func(string, string) (net.Li
 	if err != nil {
 		return err
 	}
-	return syncservice.Run(ctx, "Executor", cfg, listen)
+	return syncservice.Run(ctx, cfg, listen)
 }

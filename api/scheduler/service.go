@@ -20,9 +20,9 @@ type ConfiguredSite interface {
 
 // UsageDefaults 表示一个基准任务的默认用量，配置变更不改写已提交的估计。
 type UsageDefaults struct {
-	Version     string
-	BaseObjects int64
-	Usage       ResourceVector
+	Version     string         `json:"version"`
+	BaseObjects int64          `json:"base_objects"`
+	Usage       ResourceVector `json:"usage"`
 }
 
 type EventCursor struct {

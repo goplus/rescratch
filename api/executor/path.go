@@ -38,3 +38,8 @@ type FenceResult struct {
 	FenceRequest
 	Disposition scheduler.Disposition `json:"disposition"` // 已受理或确认不再受理
 }
+
+const (
+	HistoryRunsPath              = "/internal/v1/executor/history/runs"
+	HistoryCollectionResultsPath = "/internal/v1/executor/history/collection-results"
+)

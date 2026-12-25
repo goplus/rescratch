@@ -28,7 +28,7 @@ SELECT
 	}
 }
 
-// 旧轮次无论在升级前还是升级后创建，都不能被执行器轮询。兼容旧预览版的列默认值和索引。
+// 旧轮次无论在升级前还是升级后创建，都不能被 Executor 轮询。验证历史预览版的列默认值和索引。
 func TestExecutorMigrationIsolatesLegacyRuns(t *testing.T) {
 	db := testpostgres.NewThrough(t, ".", "006_service_boundaries.sql")
 	ctx := t.Context()
@@ -47,7 +47,7 @@ func TestExecutorMigrationIsolatesLegacyRuns(t *testing.T) {
 	upgrade := migrationSQL(t, "038_executor_runtime.sql")
 	exec(upgrade)
 	if _, err := db.ExecContext(ctx, legacy); err == nil {
-		t.Fatal("兼容入口同时开启了两轮采集")
+		t.Fatal("Executor 不应同时开启两轮采集")
 	}
 	exec(`UPDATE sync.collection_runs SET status='succeeded',finished_at=now()`)
 	exec(legacy)
