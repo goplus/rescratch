@@ -74,7 +74,7 @@ ORDER BY g.sec;
 
 \echo '== 4. 阶段统计：整轮加权均值 =='
 -- stage_stats 按作品聚合，直接平均会低估样本多的作品；
--- 这里按总样本数加权，键与 docs/api/executor.md 一致。
+-- 这里按总样本数加权，键与 docs/api/executor.md 的执行历史专题一致。
 SELECT key AS stage,
        sum((value->>'samples')::bigint) AS samples,
        round(sum((value->>'totalMs')::numeric)

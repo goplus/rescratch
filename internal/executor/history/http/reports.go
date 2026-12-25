@@ -98,9 +98,12 @@ func pagination(q url.Values, resource, id, status string) (int, cursor, error) 
 		return 0, c, err
 	}
 	if raw := q.Get("marker"); raw != "" {
+		if len(raw) > 4096 {
+			return 0, c, errMarker
+		}
 		data, err := base64.RawURLEncoding.DecodeString(raw)
 		var m cursor
-		if len(raw) > 4096 || err != nil || json.Unmarshal(data, &m) != nil || m.Version != 1 || m.Resource != resource || m.RunID != id || m.Status != status {
+		if err != nil || json.Unmarshal(data, &m) != nil || m.Version != 1 || m.Resource != resource || m.RunID != id || m.Status != status {
 			return 0, c, errMarker
 		}
 		switch resource {
@@ -164,11 +167,17 @@ func (s Service) list(ctx context.Context, q url.Values) (page, error) {
 	return out, nil
 }
 func (s Service) detail(ctx context.Context, id string) (json.RawMessage, error) {
+	if !canonicalID(id) {
+		return nil, errInvalid
+	}
 	var raw []byte
 	err := s.DB.QueryRowContext(ctx, runSummaryProjection+" WHERE r.run_id=$1", id).Scan(&raw)
 	return raw, err
 }
 func (s Service) results(ctx context.Context, q url.Values, id string) (page, error) {
+	if !canonicalID(id) {
+		return page{}, errInvalid
+	}
 	status := q.Get("status")
 	switch status {
 	case "", "pending", "collecting", "complete", "partial", "inaccessible", "failed":
@@ -206,6 +215,9 @@ func (s Service) results(ctx context.Context, q url.Values, id string) (page, er
 }
 func (s Service) stats(ctx context.Context, id string) (api.RequestStatsReport[json.RawMessage], error) {
 	out := api.RequestStatsReport[json.RawMessage]{RunID: id}
+	if !canonicalID(id) {
+		return out, errInvalid
+	}
 	var exists bool
 	if err := s.DB.QueryRowContext(ctx, requestStatsSQL, id).Scan(&exists, &out.Items); err != nil {
 		return out, err
@@ -217,6 +229,9 @@ func (s Service) stats(ctx context.Context, id string) (api.RequestStatsReport[j
 }
 
 func (s Service) stageStats(ctx context.Context, id string) (json.RawMessage, error) {
+	if !canonicalID(id) {
+		return nil, errInvalid
+	}
 	var report json.RawMessage
 	err := s.DB.QueryRowContext(ctx, `SELECT coalesce((
  SELECT jsonb_object_agg(key,jsonb_build_object('samples',samples,'totalMs',total_ms,'maxMs',max_ms))

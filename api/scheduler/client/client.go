@@ -113,7 +113,7 @@ func (c *Client) WatchEvents(ctx context.Context, q api.EventCursor) (v api.Even
 }
 func (c *Client) GetUsageDefaults(ctx context.Context, kind string) (v api.UsageDefaults, err error) {
 	err = c.call(ctx, api.DefaultsPath+"/"+url.PathEscape(kind), nil, &v)
-	if err == nil && (v.Version == "" || v.BaseObjects < 1 || v.Usage == nil) {
+	if err == nil && (v.Version == "" || v.BaseObjects != 1 || v.Usage == nil) {
 		err = errors.New("invalid scheduler usage defaults")
 	}
 	return

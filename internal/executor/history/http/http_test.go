@@ -56,6 +56,20 @@ func TestNewHandlerValidationAndAuthorization(t *testing.T) {
 
 func TestHandlerMapsRoutesAndQueryErrors(t *testing.T) {
 	h := testHistoryHandler(t)
+	for _, path := range []string{
+		api.HistoryRunsPath + "/not-a-uuid",
+		api.HistoryRunsPath + "/not-a-uuid/results",
+		api.HistoryRunsPath + "/not-a-uuid/request-stats",
+		api.HistoryRunsPath + "/not-a-uuid/stage-stats",
+	} {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer "+historyTestToken)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400", path, w.Code)
+		}
+	}
 	for _, path := range []string{api.HistoryRunsPath + "?limit=0", api.HistoryCollectionResultsPath + "?status=pending"} {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		r.Header.Set("Authorization", "Bearer "+historyTestToken)

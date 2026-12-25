@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"math"
 	"net/url"
-
-	d "github.com/goplus/rescratch/internal/discovery"
 )
+
+const discoveryMaxBatchSize int64 = 1_000_000
+
+func validDiscoveryIDRange(low, high int64) bool {
+	return low > 0 && high >= low && high != math.MaxInt64
+}
 
 type DiscoveryConfig struct {
 	Database  Database          `yaml:"database"`  // 仅访问 discovery 的数据库连接配置
@@ -95,18 +99,15 @@ func (c DiscoveryConfig) Validate() error {
 	if p.Enabled == nil {
 		return errors.New("discovery.enabled is required")
 	}
-	if err := (d.IDRange{
-		Low:  d.ProjectID(p.StartID),
-		High: d.ProjectID(p.EndID),
-	}).Validate(); err != nil {
+	if !validDiscoveryIDRange(p.StartID, p.EndID) {
 		return errors.New("invalid discovery.start_id or discovery.end_id")
 	}
-	if p.BatchSize < 1 || p.BatchSize > d.MaxBatchSize {
-		return fmt.Errorf("discovery.batch_size must be between 1 and %d", d.MaxBatchSize)
+	if p.BatchSize < 1 || p.BatchSize > discoveryMaxBatchSize {
+		return fmt.Errorf("discovery.batch_size must be between 1 and %d", discoveryMaxBatchSize)
 	}
 	seen := map[string]bool{}
 	for _, task := range p.TrackTaskTypes {
-		if seen[task] || (task != string(d.TaskMetadata) && task != string(d.TaskArchive) && task != string(d.TaskComments)) {
+		if seen[task] || (task != "scratch.project.metadata.v1" && task != "scratch.project.archive.v1" && task != "scratch.comments.page.v1") {
 			return errors.New("invalid or duplicate discovery.track_task_types")
 		}
 		seen[task] = true
