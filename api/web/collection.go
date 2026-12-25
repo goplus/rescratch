@@ -3,21 +3,21 @@ package web
 import (
 	"time"
 
-	executorapi "github.com/goplus/rescratch/api/executor"
+	historyapi "github.com/goplus/rescratch/api/history"
 )
 
-type CollectionControlEventResponse = executorapi.CollectionControlEventResponse
-type CollectionRunSummaryResponse = executorapi.CollectionRunSummaryResponse
-type ListCollectionRunsResponse = executorapi.ReportPage[CollectionRunSummaryResponse]
+type CollectionControlEventResponse = historyapi.CollectionControlEventResponse
+type CollectionRunSummaryResponse = historyapi.CollectionRunSummaryResponse
+type ListCollectionRunsResponse = historyapi.ReportPage[CollectionRunSummaryResponse]
 
 // Web 对外展示已知回执字段，Sync 的私有报告保留存入数据库时的 JSON。
-type CollectionRunItemResponse = executorapi.CollectionRunItemResponse
-type ListCollectionRunResultsResponse = executorapi.ReportPage[CollectionRunItemResponse]
+type CollectionRunItemResponse = historyapi.CollectionRunItemResponse
+type ListCollectionRunResultsResponse = historyapi.ReportPage[CollectionRunItemResponse]
 
-type ListCollectionResultsResponse = executorapi.CollectionResultsResponse
+type ListCollectionResultsResponse = historyapi.CollectionResultsResponse
 
-type RunRequestStatsItemResponse = executorapi.RunRequestStatsItemResponse
-type GetRunRequestStatsResponse = executorapi.RequestStatsReport[[]RunRequestStatsItemResponse]
+type RunRequestStatsItemResponse = historyapi.RunRequestStatsItemResponse
+type GetRunRequestStatsResponse = historyapi.RequestStatsReport[[]RunRequestStatsItemResponse]
 
 type CollectionRunStatus struct {
 	RunID                  string     `json:"runId"`

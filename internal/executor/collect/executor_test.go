@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	archive "github.com/goplus/rescratch/api/archive"
+	d "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/scheduler"
-	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
 	"github.com/goplus/rescratch/internal/executor/upstream"

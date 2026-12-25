@@ -12,16 +12,18 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/scheduler"
+	"github.com/goplus/rescratch/internal/scheduler/siteconfig"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
-func seeded(t testing.TB) (*sql.DB, config.SchedulerConfig) {
+func seeded(t testing.TB) (*sql.DB, scheduler.SiteConfig) {
 	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
-	cfg, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
+	loaded, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg := siteconfig.FromConfig(loaded)
 	if err := Bootstrap(t.Context(), db, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -78,10 +80,11 @@ func TestBootstrapPreservesState(t *testing.T) {
 
 func TestBootstrapInitialCredit(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	cfg, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
+	loaded, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg := siteconfig.FromConfig(loaded)
 	cfg.EmergencyCredit = 0
 	cfg.EmergencyCreditLimit = 5
 	cfg.UrgentSlackMS = 250

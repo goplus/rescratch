@@ -65,6 +65,7 @@ func TestArchiveImports(t *testing.T) {
 		{"./api/...", []string{module + "internal/", "database/sql"}},
 		{"./internal/archive/blob", []string{"database/sql"}},
 		{"./internal/discovery", append(slices.Clone(kernelImportRules), module+"api/", module+"internal/archive/", module+"internal/executor/", module+"internal/web/")},
+		{"./internal/executor/...", []string{module + "internal/discovery/"}},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
 			for line := range strings.Lines(goList(t, "-deps", "-f", "{{.ImportPath}} {{.Standard}}", tc.pattern)) {
@@ -91,12 +92,12 @@ func TestPackageLayout(t *testing.T) {
 	allowed := strings.Fields(`
 	cmd/rescratch cmd/rescratch-archive cmd/rescratch-web cmd/rescratch-discovery
 	cmd/rescratch-executor cmd/rescratch-scheduler
-	api/archive api/archivebase api/executor api/scheduler api/scheduler/client api/web config migrations
+	api/archive api/archivebase api/executor api/history api/scheduler api/scheduler/client api/web config migrations
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/coreclient internal/discovery/history internal/discovery/postgres
 	internal/executor internal/executor/handler internal/executor/http
-	internal/scheduler internal/scheduler/http internal/scheduler/postgres
+	internal/scheduler internal/scheduler/http internal/scheduler/postgres internal/scheduler/siteconfig
 	internal/integration/executorarchive internal/integration/webarchive internal/postgres internal/server
-	internal/source internal/source/scratch internal/executor/upstream internal/executor/plan internal/executor/collect internal/executor/history internal/executor/history/http internal/executor/service
+	internal/source internal/source/scratch internal/executor/upstream internal/executor/plan internal/executor/collect internal/executor/history internal/executor/service
 	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream tools/package`)
 	for _, pkg := range strings.Fields(goList(t, "./...")) {
 		if !slices.Contains(allowed, strings.TrimPrefix(pkg, module)) {

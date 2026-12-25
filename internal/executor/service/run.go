@@ -10,14 +10,12 @@ import (
 	"time"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/executor/collect"
 	"github.com/goplus/rescratch/internal/executor/upstream"
-	"github.com/goplus/rescratch/internal/postgres"
 	"github.com/goplus/rescratch/internal/server"
 )
 
-func Run(ctx context.Context, cfg config.ExecutorConfig, listen func(string, string) (net.Listener, error)) error {
+func Run(ctx context.Context, cfg Config, listen func(string, string) (net.Listener, error)) error {
 	if cfg.Executor == nil {
 		return errors.New("executor configuration is required")
 	}
@@ -32,7 +30,7 @@ func Run(ctx context.Context, cfg config.ExecutorConfig, listen func(string, str
 	if archiveToken == "" || archiveToken == scheduleToken || archiveToken == readToken {
 		return errors.New("a distinct archive publisher token is required")
 	}
-	db, err := postgres.Open(cfg.Database, false)
+	db, err := cfg.OpenDatabase()
 	if err != nil {
 		return err
 	}

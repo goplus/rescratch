@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"time"
 
+	executorapi "github.com/goplus/rescratch/api/executor"
 	schedulerapi "github.com/goplus/rescratch/api/scheduler"
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
 type ResultClient interface {
-	ReadResult(context.Context, d.ResultRef, *d.Cursor, int) (d.ResultPage, error)
+	ReadResult(context.Context, executorapi.ResultRef, *executorapi.Cursor, int) (executorapi.ResultPage, error)
 }
 
 // Client adapts Scheduler Core to Discovery. ResultClient is deliberately separate:
@@ -26,11 +27,15 @@ func (c Client) SubmitTask(ctx context.Context, s d.TaskSpec) (d.Feedback, error
 	if c.Site == nil {
 		return d.Feedback{}, errors.New("missing scheduler site")
 	}
-	payload, err := json.Marshal(s.Payload)
+	payload, err := payloadOut(s.Payload)
 	if err != nil {
 		return d.Feedback{}, fmt.Errorf("marshal discovery task payload: %w", err)
 	}
-	ref, err := c.Site.SubmitTask(ctx, schedulerapi.TaskSpec{Submitter: string(s.Submitter), WorkKey: string(s.WorkKey), TaskType: string(s.TaskType), Group: string(s.Group), Payload: payload, ExpectedValue: int64(s.ExpectedValue), EstimatedUsage: usageOut(s.EstimatedUsage), EstimatedDurationMS: durationOut(s.EstimatedDurationMS), EligibleAt: s.EligibleAt, DueAt: s.DueAt, ExpiresAt: s.ExpiresAt})
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return d.Feedback{}, fmt.Errorf("marshal discovery task payload: %w", err)
+	}
+	ref, err := c.Site.SubmitTask(ctx, schedulerapi.TaskSpec{Submitter: string(s.Submitter), WorkKey: string(s.WorkKey), TaskType: string(s.TaskType), Group: string(s.Group), Payload: data, ExpectedValue: int64(s.ExpectedValue), EstimatedUsage: usageOut(s.EstimatedUsage), EstimatedDurationMS: durationOut(s.EstimatedDurationMS), EligibleAt: s.EligibleAt, DueAt: s.DueAt, ExpiresAt: s.ExpiresAt})
 	if err != nil {
 		var full *schedulerapi.QueueFullError
 		if errors.As(err, &full) {
@@ -83,7 +88,11 @@ func (c Client) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Curso
 	if c.Results == nil {
 		return d.ResultPage{}, errors.New("missing discovery result client")
 	}
-	return c.Results.ReadResult(ctx, ref, cursor, limit)
+	page, err := c.Results.ReadResult(ctx, executorapi.ResultRef(ref), cursorOut(cursor), limit)
+	if err != nil {
+		return d.ResultPage{}, err
+	}
+	return resultPageIn(page), nil
 }
 func (c Client) Defaults(ctx context.Context, task d.TaskType, _ d.ExecutionMode) (d.UsageDefault, error) {
 	if c.Site == nil {

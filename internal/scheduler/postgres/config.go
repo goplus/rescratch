@@ -6,12 +6,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
 // Bootstrap 仅初始化缺少的记录。重启时已有数据库配置和进度优先，不能清空预留。
-func Bootstrap(ctx context.Context, db *sql.DB, c config.SchedulerConfig) error {
+func Bootstrap(ctx context.Context, db *sql.DB, c scheduler.SiteConfig) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -26,7 +25,7 @@ func Bootstrap(ctx context.Context, db *sql.DB, c config.SchedulerConfig) error 
 	return tx.Commit()
 }
 
-func bootstrap(ctx context.Context, tx *sql.Tx, c config.SchedulerConfig) error {
+func bootstrap(ctx context.Context, tx *sql.Tx, c scheduler.SiteConfig) error {
 	var err error
 	if _, err = tx.ExecContext(ctx, `
         INSERT INTO scheduler.scheduler_state

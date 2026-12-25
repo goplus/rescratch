@@ -6,7 +6,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/goplus/rescratch/internal/discovery"
+	executorapi "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
@@ -14,7 +14,7 @@ import (
 // 只在采集边界增加校验，不依赖发现侧的数据库编码。
 
 // ProjectMetadataPayload 使用闭区间或升序去重的作品编号列表，二者只能选一个。
-type ProjectMetadataPayload discovery.MetadataPayload
+type ProjectMetadataPayload executorapi.MetadataPayload
 
 // Validate 在展开区间前限制批量大小，避免超出发现侧可结算的作品数。
 func (p ProjectMetadataPayload) Validate() error {
@@ -25,11 +25,11 @@ func (p ProjectMetadataPayload) Validate() error {
 		if err := p.Range.Validate(); err != nil {
 			return fmt.Errorf("Range: %w", err)
 		}
-		if p.Range.High-p.Range.Low >= discovery.MaxBatchSize {
+		if p.Range.High-p.Range.Low >= executorapi.MaxBatchSize {
 			return errors.New("Range exceeds batch limit")
 		}
 	}
-	if len(p.ProjectIDs) > discovery.MaxBatchSize {
+	if len(p.ProjectIDs) > executorapi.MaxBatchSize {
 		return errors.New("ProjectIDs exceeds batch limit")
 	}
 	for i, id := range p.ProjectIDs {
@@ -41,7 +41,7 @@ func (p ProjectMetadataPayload) Validate() error {
 }
 
 // ProjectArchivePayload 通过版本指纹或带 obs: 前缀的观察引用指定归档目标。
-type ProjectArchivePayload discovery.ArchivePayload
+type ProjectArchivePayload executorapi.ArchivePayload
 
 // Validate 防止排队期间作品发生变化后，归档操作误取最新版本。
 func (p ProjectArchivePayload) Validate() error {
@@ -49,21 +49,21 @@ func (p ProjectArchivePayload) Validate() error {
 		return errors.New("ProjectID must be positive")
 	}
 	observation, ok := strings.CutPrefix(string(p.VersionKey), "obs:")
-	if !discovery.VersionID(p.VersionKey).Valid() && (!ok || strings.TrimSpace(observation) == "") {
+	if !executorapi.VersionID(p.VersionKey).Valid() && (!ok || strings.TrimSpace(observation) == "") {
 		return errors.New("VersionKey requires a version fingerprint or obs: reference")
 	}
 	return validateRecovery(p.RecoveryRef)
 }
 
 // CommentsPagePayload 只读取一页主评论。首页游标为空，续页原样传回上次的游标。
-type CommentsPagePayload discovery.CommentsPayload
+type CommentsPagePayload executorapi.CommentsPayload
 
 // Validate 检查分页大小和增量停止边界，游标由采集操作解释。
 func (p CommentsPagePayload) Validate() error {
 	switch {
 	case p.ProjectID <= 0:
 		return errors.New("ProjectID must be positive")
-	case p.Stream != discovery.RootComments:
+	case p.Stream != executorapi.RootComments:
 		return errors.New("Stream must be roots")
 	case p.PageSize != 40:
 		return errors.New("PageSize must be 40")
@@ -76,14 +76,14 @@ func (p CommentsPagePayload) Validate() error {
 }
 
 // AssetRepairPayload 用作品编号、源码版本指纹和素材文件名定位一条缺失引用。
-type AssetRepairPayload discovery.RepairPayload
+type AssetRepairPayload executorapi.RepairPayload
 
 // Validate 复用源码解析时的文件名规则，禁止将路径当作素材键。
 func (p AssetRepairPayload) Validate() error {
 	if p.ProjectID <= 0 {
 		return errors.New("ProjectID must be positive")
 	}
-	if !discovery.VersionID(p.VersionKey).Valid() {
+	if !executorapi.VersionID(p.VersionKey).Valid() {
 		return errors.New("VersionKey must be a version fingerprint")
 	}
 	if !scratch.ValidMD5Ext(string(p.AssetMD5Ext)) {
@@ -93,7 +93,7 @@ func (p AssetRepairPayload) Validate() error {
 }
 
 // 未提供引用表示重新采集。仅补存时必须明确给出可复用的结果引用。
-func validateRecovery(ref *discovery.RecoveryRef) error {
+func validateRecovery(ref *executorapi.RecoveryRef) error {
 	if ref != nil && strings.TrimSpace(string(*ref)) == "" {
 		return errors.New("RecoveryRef must be nonblank when set")
 	}

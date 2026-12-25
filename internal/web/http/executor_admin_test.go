@@ -14,7 +14,6 @@ import (
 
 	executorapi "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/executor/history/http"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -27,10 +26,7 @@ func TestAdminReportsThroughExecutor(t *testing.T) {
 	if _, err := db.Exec("SET TIME ZONE 'UTC'"); err != nil {
 		t.Fatal(err)
 	}
-	executorHandler, err := historyhttp.NewHandler(historyhttp.Service{DB: db, MaxProjects: 3, Workers: 1, RPS: 1}, "scheduler-test-token", readToken)
-	if err != nil {
-		t.Fatal(err)
-	}
+	executorHandler := newExecutorHistoryHandler(t, db, "scheduler-test-token", readToken)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+readToken {
 			t.Errorf("proxy forwarded wrong credentials")

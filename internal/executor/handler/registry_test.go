@@ -75,10 +75,12 @@ func TestRegistryRoutesAllTaskTypes(t *testing.T) {
 				Checkpoint: json.RawMessage(`{"item":1}`), CheckpointVersion: 5,
 			}
 			calls := 0
-			check := func(got d.Payload, p executor.Progress) (executor.Result, error) {
+			check := func(got any, p executor.Progress) (executor.Result, error) {
 				calls++
-				if !reflect.DeepEqual(got, tc.payload) {
-					t.Fatalf("操作入参变化: %+v，期望 %+v", got, tc.payload)
+				want, _ := json.Marshal(tc.payload)
+				raw, _ := json.Marshal(got)
+				if !reflect.DeepEqual(raw, want) {
+					t.Fatalf("操作入参变化: %+v，期望 %+v", string(raw), string(want))
 				}
 				if p.Previous.CheckpointVersion != 5 || string(p.Previous.Checkpoint) != `{"item":1}` {
 					t.Fatalf("未传递原断点: %+v", p.Previous)
@@ -93,16 +95,16 @@ func TestRegistryRoutesAllTaskTypes(t *testing.T) {
 			}
 			rt := executor.Runtime{Store: executor.NewMemoryStore(), Handlers: Registry(Operations{
 				Metadata: func(_ context.Context, v ProjectMetadataPayload, p executor.Progress) (executor.Result, error) {
-					return check(d.MetadataPayload(v), p)
+					return check(v, p)
 				},
 				Archive: func(_ context.Context, v ProjectArchivePayload, p executor.Progress) (executor.Result, error) {
-					return check(d.ArchivePayload(v), p)
+					return check(v, p)
 				},
 				Comments: func(_ context.Context, v CommentsPagePayload, p executor.Progress) (executor.Result, error) {
-					return check(d.CommentsPayload(v), p)
+					return check(v, p)
 				},
 				Repair: func(_ context.Context, v AssetRepairPayload, p executor.Progress) (executor.Result, error) {
-					return check(d.RepairPayload(v), p)
+					return check(v, p)
 				},
 			})}
 			for range 2 {

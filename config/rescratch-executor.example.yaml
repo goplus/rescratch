@@ -1,6 +1,7 @@
 # rescratch-executor 的完整配置。打包时复制为 rescratch-executor.yaml。
-# 启动 Executor 前必须配置稳定的节点编号和带宽上限。默认配置保留兼容的空节点，加载时不会启动服务。
+# executor 段为必填项：必须配置稳定的节点编号和正数带宽上限，否则 Executor 拒绝启动。
 # 节点名在重启后保持不变。入站、出站上限按部署环境填写，单位为字节/秒。
+# 以下取值仅为示例，部署时取消注释并替换为实际节点编号和带宽。
 # executor:
 #   id: scratch-01
 #   rx_bytes_per_sec: 125000000

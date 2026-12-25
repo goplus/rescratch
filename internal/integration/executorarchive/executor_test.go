@@ -17,11 +17,12 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	d "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	d "github.com/goplus/rescratch/internal/discovery"
+	discovery "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/collect"
 	"github.com/goplus/rescratch/internal/executor/handler"
@@ -316,7 +317,7 @@ func TestExecutorPartialSaveAndHiddenPage(t *testing.T) {
 	if page.Head != nil || page.Skipped != 1 || page.Read != 1 {
 		t.Fatal(page)
 	}
-	cp, err := (d.CommentsCheckpoint{}).Advance(*page)
+	cp, err := (discovery.CommentsCheckpoint{}).Advance(commentPageIn(*page))
 	if err != nil || !cp.Finished || cp.CoveredAt == nil {
 		t.Fatal(cp, err)
 	}
@@ -380,4 +381,17 @@ func TestMetadataSaveOnlyAfterLostReceipt(t *testing.T) {
 			t.Fatal(item)
 		}
 	}
+}
+
+func commentPageIn(p d.CommentPage) discovery.CommentPage {
+	out := discovery.CommentPage{SampledAt: p.SampledAt, Read: discovery.Count(p.Read), Added: discovery.Count(p.Added), Duplicate: discovery.Count(p.Duplicate), Skipped: discovery.Count(p.Skipped), Finished: p.Finished, Stop: p.Stop}
+	if p.Head != nil {
+		head := discovery.CommentID(*p.Head)
+		out.Head = &head
+	}
+	if p.Next != nil {
+		next := discovery.Cursor(*p.Next)
+		out.Next = &next
+	}
+	return out
 }

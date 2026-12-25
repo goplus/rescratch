@@ -8,7 +8,6 @@ import (
 
 	api "github.com/goplus/rescratch/api/executor"
 	scheduler "github.com/goplus/rescratch/api/scheduler"
-	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/executor"
 )
 
@@ -21,7 +20,7 @@ type Control struct {
 		ConfirmReport(context.Context, string, int64) error
 		QuarantineReport(context.Context, string, int64) error
 	}
-	ResultPage func(context.Context, executor.Run, int64, int) (d.ResultPage, error) // 由站点解释逐项结果
+	ResultPage func(context.Context, executor.Run, int64, int) (api.ResultPage, error) // 由站点解释逐项结果
 }
 
 func (h *Handler) controlRequest(w http.ResponseWriter, r *http.Request, authorized bool) {

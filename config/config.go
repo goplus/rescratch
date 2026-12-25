@@ -127,7 +127,7 @@ type Collection struct {
 	ProjectTimeBudget time.Duration `yaml:"project_time_budget"`
 }
 
-// ExecutorNode 仅在停止旧整轮采集后配置。带宽为本机可用上限，使用量由系统计数器采样。
+// ExecutorNode 是 Executor 启动必填项。带宽为本机可用上限，使用量由系统计数器采样。
 type ExecutorNode struct {
 	ID            string `yaml:"id"`               // 持久节点编号，进程重启后保持不变
 	RxBytesPerSec int64  `yaml:"rx_bytes_per_sec"` // 入站字节/秒

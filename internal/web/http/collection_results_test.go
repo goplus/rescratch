@@ -13,7 +13,6 @@ import (
 
 	executorapi "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/executor/history/http"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -53,10 +52,7 @@ func TestCollectionResultsThroughExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sync, err := historyhttp.NewHandler(historyhttp.Service{DB: db, MaxProjects: 10, Workers: 1, RPS: 1}, "collection-scheduler-test-token", readToken)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sync := newExecutorHistoryHandler(t, db, "collection-scheduler-test-token", readToken)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+readToken {
 			t.Error("missing Executor read credential")

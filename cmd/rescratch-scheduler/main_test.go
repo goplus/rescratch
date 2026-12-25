@@ -14,6 +14,7 @@ import (
 	schedulerapi "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/config"
 	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
+	"github.com/goplus/rescratch/internal/scheduler/siteconfig"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"os"
 	"path/filepath"
@@ -92,7 +93,7 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := testpostgres.New(t, "../../migrations")
-	if err := schedulerpg.Bootstrap(t.Context(), db, cfg); err != nil {
+	if err := schedulerpg.Bootstrap(t.Context(), db, siteconfig.FromConfig(cfg)); err != nil {
 		t.Fatal(err)
 	}
 

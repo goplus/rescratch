@@ -23,6 +23,7 @@ import (
 	executorhttp "github.com/goplus/rescratch/internal/executor/http"
 	"github.com/goplus/rescratch/internal/scheduler"
 	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
+	"github.com/goplus/rescratch/internal/scheduler/siteconfig"
 	_ "github.com/lib/pq"
 )
 
@@ -68,7 +69,7 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("cannot connect to scheduler database")
 	}
 	if apply {
-		return schedulerpg.ApplySiteConfig(ctx, db, cfg)
+		return schedulerpg.ApplySiteConfig(ctx, db, siteconfig.FromConfig(cfg))
 	}
 	p, err := schedulerpg.PublishedPolicy(ctx, db, 15*time.Second, 30*time.Minute)
 	if err != nil {

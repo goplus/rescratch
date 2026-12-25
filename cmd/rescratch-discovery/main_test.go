@@ -16,6 +16,7 @@ import (
 	d "github.com/goplus/rescratch/internal/discovery"
 	schedulerhttp "github.com/goplus/rescratch/internal/scheduler/http"
 	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
+	"github.com/goplus/rescratch/internal/scheduler/siteconfig"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -69,7 +70,7 @@ func TestDiscoverySixGroupSubmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = schedulerpg.ApplySiteConfig(t.Context(), db, scheduler); err != nil {
+	if err = schedulerpg.ApplySiteConfig(t.Context(), db, siteconfig.FromConfig(scheduler)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.Exec("UPDATE scheduler.scheduling_groups SET weight=77,max_concurrency=3 WHERE id='scratch-discovery'"); err != nil {

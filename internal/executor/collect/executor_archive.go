@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	api "github.com/goplus/rescratch/api/archive"
-	d "github.com/goplus/rescratch/internal/discovery"
+	d "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
 	"github.com/goplus/rescratch/internal/executor/upstream"
 )

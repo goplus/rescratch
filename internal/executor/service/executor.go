@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/collect"
 	"github.com/goplus/rescratch/internal/executor/handler"
@@ -19,7 +18,7 @@ import (
 )
 
 // runExecutor 启动唯一的 Executor HTTP 入口。
-func runExecutor(parent context.Context, cfg config.ExecutorConfig, db *sql.DB, worker *collect.Worker, listen func(string, string) (net.Listener, error), scheduleToken, readToken string) (err error) {
+func runExecutor(parent context.Context, cfg Config, db *sql.DB, worker *collect.Worker, listen func(string, string) (net.Listener, error), scheduleToken, readToken string) (err error) {
 	if cfg.Executor == nil {
 		return errors.New("executor configuration is required")
 	}
