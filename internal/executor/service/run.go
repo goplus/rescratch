@@ -50,6 +50,6 @@ func Run(ctx context.Context, cfg config.ExecutorConfig, listen func(string, str
 	archive := archiveapi.RepositoryClient{Client: &archiveClient, BaseURL: cfg.Archive.URL, Token: archiveToken, MaxObjectBytes: maxBytes}
 	worker := collect.NewWorker(db, scratch, archive, archiveapi.Client{Repository: archive}, 5*time.Minute)
 	worker.Checkers = cfg.Collection.MetadataWorkers
-	worker.ProjectBudget, worker.AssetWorkers = cfg.Collection.ProjectTimeBudget, cfg.Collection.AssetWorkers
+	worker.ApplyExecutorLimits(cfg.Collection.ProjectTimeBudget, cfg.Collection.AssetWorkers)
 	return runExecutor(ctx, cfg, db, worker, listen, scheduleToken, readToken)
 }

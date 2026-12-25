@@ -12,6 +12,26 @@ BEGIN
         RETURN;
     END IF;
     REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA scheduler FROM rescratch_discovery;
+    -- REVOKE TABLE does not remove column grants left by older deployments.
+    REVOKE SELECT (id, name, weight, billing_resource, fairness_window_ms,
+        max_concurrency, queue_capacity, aging_after_ms, fairness_settled_usage,
+        fairness_reserved_usage, fairness_window_started_at, enabled, created_at,
+        updated_at), INSERT (id, name, weight, billing_resource, fairness_window_ms,
+        max_concurrency, queue_capacity, aging_after_ms, fairness_settled_usage,
+        fairness_reserved_usage, fairness_window_started_at, enabled, created_at,
+        updated_at), UPDATE (id, name, weight, billing_resource, fairness_window_ms,
+        max_concurrency, queue_capacity, aging_after_ms, fairness_settled_usage,
+        fairness_reserved_usage, fairness_window_started_at, enabled, created_at,
+        updated_at), REFERENCES (id, name, weight, billing_resource, fairness_window_ms,
+        max_concurrency, queue_capacity, aging_after_ms, fairness_settled_usage,
+        fairness_reserved_usage, fairness_window_started_at, enabled, created_at,
+        updated_at) ON scheduler.scheduling_groups FROM rescratch_discovery;
+    REVOKE SELECT (id, revision, default_duration_ms, default_usage, resource_pool_ids,
+        allow_zero_cost), INSERT (id, revision, default_duration_ms, default_usage,
+        resource_pool_ids, allow_zero_cost), UPDATE (id, revision, default_duration_ms,
+        default_usage, resource_pool_ids, allow_zero_cost), REFERENCES (id, revision,
+        default_duration_ms, default_usage, resource_pool_ids, allow_zero_cost)
+        ON scheduler.task_types FROM rescratch_discovery;
     REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA scheduler FROM rescratch_discovery;
     REVOKE ALL PRIVILEGES ON SCHEMA scheduler FROM rescratch_discovery;
     IF has_schema_privilege('rescratch_discovery','scheduler','USAGE, CREATE')
