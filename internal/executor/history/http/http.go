@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+
 	executorapi "github.com/goplus/rescratch/api/executor"
+	"github.com/goplus/rescratch/internal/executor/history"
 )
 
 func NewHandler(s Service, scheduleToken string, readerTokens ...string) (http.Handler, error) {
@@ -22,14 +25,20 @@ func NewHandler(s Service, scheduleToken string, readerTokens ...string) (http.H
 		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Request-ID", uuid.NewString())
 		authorization := r.Header.Get("Authorization")
 		if authorization != "Bearer "+scheduleToken && (readerToken == "" || authorization != "Bearer "+readerToken) {
-			w.WriteHeader(http.StatusUnauthorized)
+			writeError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "valid service token required")
+			return
+		}
+		if r.Method != http.MethodGet {
+			if readerToken != "" && authorization == "Bearer "+readerToken {
+				writeError(w, http.StatusForbidden, "PERMISSION_DENIED", "executor reader permission required")
+				return
+			}
+			w.Header().Set("Allow", http.MethodGet)
+			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
 			return
 		}
 		path, q := r.URL.Path, r.URL.Query()
@@ -65,14 +74,25 @@ func NewHandler(s Service, scheduleToken string, readerTokens ...string) (http.H
 			return
 		}
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				w.WriteHeader(http.StatusNotFound)
-			} else {
-				w.WriteHeader(http.StatusBadRequest)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				writeError(w, http.StatusNotFound, "COLLECTION_RUN_NOT_FOUND", "collection run not found")
+			case errors.Is(err, history.ErrInvalidMarker):
+				writeError(w, http.StatusBadRequest, "INVALID_MARKER", "invalid marker")
+			case errors.Is(err, history.ErrInvalidQuery):
+				writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid history query")
+			default:
+				writeError(w, http.StatusServiceUnavailable, "EXECUTOR_STORE_UNAVAILABLE", "executor store unavailable")
 			}
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(out)
 	}), nil
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(executorapi.ErrorResponse{Code: code, Message: message, RequestID: w.Header().Get("X-Request-ID")})
 }

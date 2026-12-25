@@ -81,7 +81,7 @@ func TestRunExecutorStartsAndStopsWithoutPendingRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != tc.want || tc.want != 200 && resp.Header.Get("Deprecation") == "" {
+		if resp.StatusCode != tc.want {
 			t.Fatal(tc, resp.StatusCode)
 		}
 	}

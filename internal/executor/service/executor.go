@@ -32,7 +32,7 @@ func runExecutor(parent context.Context, cfg config.ExecutorConfig, db *sql.DB, 
          (SELECT count(*) FROM (SELECT r.dispatch_json,r.run_snapshot,r.report_status,r.report_payload,r.report_retry_at,r.report_failures,
               i.result_detail,i.stage_input FROM sync.collection_runs r JOIN sync.collection_run_results i USING(run_id) LIMIT 0) q)`).Scan(&running, new(int))
 	if err != nil {
-		return errors.New("executor database schema or permissions unavailable")
+		return errors.New("Executor database schema or permissions unavailable")
 	}
 	if running {
 		return errors.New("finish active Sync run before enabling executor")

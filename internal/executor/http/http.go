@@ -43,6 +43,9 @@ type Handler struct {
 func NewHandler(ctx context.Context, s Service) (*Handler, error) {
 	if (s.Control != nil && (s.Control.Heartbeat == nil || s.Control.Reports == nil || s.Control.ResultPage == nil)) || s.Runtime == nil || s.Runtime.Store == nil || s.Workers < 1 || !validToken(s.ScheduleToken) ||
 		(s.ReaderToken != "" && (!validToken(s.ReaderToken) || s.ReaderToken == s.ScheduleToken)) {
+		if s.ReaderToken != "" && s.ReaderToken == s.ScheduleToken {
+			return nil, errors.New("invalid Executor service tokens")
+		}
 		return nil, errors.New("invalid Executor HTTP settings")
 	}
 	return &Handler{
@@ -68,6 +71,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if strings.HasPrefix(path, executorapi.HistoryRunsPath) || path == executorapi.HistoryCollectionResultsPath {
 		if !scheduler && (!h.hasReader || !h.readerAuthorized(r)) {
+			writeError(w, http.StatusForbidden, "PERMISSION_DENIED", "executor reader permission required")
+			return
+		}
+		if !scheduler && r.Method != http.MethodGet {
 			writeError(w, http.StatusForbidden, "PERMISSION_DENIED", "executor reader permission required")
 			return
 		}
