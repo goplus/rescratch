@@ -564,10 +564,8 @@ func (cfg WebConfig) Validate() error {
 }
 
 func (cfg ExecutorConfig) Validate() error {
-	if node := cfg.Executor; node != nil {
-		if strings.TrimSpace(node.ID) == "" || strings.ContainsAny(node.ID, " \t\n\r/") || len(node.ID) > 128 || node.RxBytesPerSec <= 0 || node.TxBytesPerSec <= 0 {
-			return errors.New("executor requires a stable id and positive rx_bytes_per_sec and tx_bytes_per_sec")
-		}
+	if node := cfg.Executor; node != nil && (strings.TrimSpace(node.ID) == "" || strings.ContainsAny(node.ID, " \t\n\r/") || len(node.ID) > 128 || node.RxBytesPerSec <= 0 || node.TxBytesPerSec <= 0) {
+		return errors.New("executor requires a stable id and positive rx_bytes_per_sec and tx_bytes_per_sec")
 	}
 	if err := cfg.Database.Validate(); err != nil {
 		return err

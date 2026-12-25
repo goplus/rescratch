@@ -10,16 +10,25 @@ import (
 	executorapi "github.com/goplus/rescratch/api/executor"
 )
 
-func NewHandler(s Service, token string, _ ...string) (http.Handler, error) {
-	if s.DB == nil || !executorapi.ValidHistoryToken(token) {
+func NewHandler(s Service, scheduleToken string, readerTokens ...string) (http.Handler, error) {
+	if s.DB == nil || !executorapi.ValidHistoryToken(scheduleToken) || len(readerTokens) > 1 {
 		return nil, errors.New("invalid Executor history settings")
+	}
+	readerToken := ""
+	if len(readerTokens) == 1 {
+		readerToken = readerTokens[0]
+		if readerToken != "" && (!executorapi.ValidHistoryToken(readerToken) || readerToken == scheduleToken) {
+			return nil, errors.New("invalid Executor history settings")
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if r.Header.Get("Authorization") != "Bearer "+token {
+		authorization := r.Header.Get("Authorization")
+		if authorization != "Bearer "+scheduleToken && (readerToken == "" || authorization != "Bearer "+readerToken) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

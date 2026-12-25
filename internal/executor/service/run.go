@@ -18,6 +18,9 @@ import (
 )
 
 func Run(ctx context.Context, cfg config.ExecutorConfig, listen func(string, string) (net.Listener, error)) error {
+	if cfg.Executor == nil {
+		return errors.New("executor configuration is required")
+	}
 	server.WarnInsecureHTTP("archive", cfg.Archive.URL)
 	gate, err := collect.NewRateGate(cfg.Collection.RequestsPerSecond)
 	if err != nil {

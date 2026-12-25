@@ -28,6 +28,7 @@ func executorConfig(t *testing.T) config.ExecutorConfig {
 	t.Helper()
 	cfg := config.DefaultExecutor()
 	cfg.Server.Listen = "127.0.0.1:0"
+	cfg.Executor = &config.ExecutorNode{ID: "test-node", RxBytesPerSec: 1000, TxBytesPerSec: 1000}
 	t.Setenv(cfg.Auth.ScheduleTokenEnv, coreToken)
 	t.Setenv(cfg.Auth.ReaderTokenEnv, readerToken)
 	t.Setenv(cfg.Archive.PublisherTokenEnv, "executor-test-publisher")
@@ -59,6 +60,11 @@ func rejectStartup(t *testing.T, cfg config.ExecutorConfig, want string) {
 }
 
 func TestStartupValidation(t *testing.T) {
+	t.Run("执行器节点配置缺失", func(t *testing.T) {
+		cfg := executorConfig(t)
+		cfg.Executor = nil
+		rejectStartup(t, cfg, "executor configuration is required")
+	})
 	t.Run("默认查找可执行文件同目录的配置", func(t *testing.T) {
 		exe, err := os.Executable()
 		if err != nil {

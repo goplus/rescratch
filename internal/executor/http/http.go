@@ -67,7 +67,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	if strings.HasPrefix(path, executorapi.HistoryRunsPath) || path == executorapi.HistoryCollectionResultsPath {
-		if !h.hasReader || !h.readerAuthorized(r) {
+		if !scheduler && (!h.hasReader || !h.readerAuthorized(r)) {
 			writeError(w, http.StatusForbidden, "PERMISSION_DENIED", "executor reader permission required")
 			return
 		}
