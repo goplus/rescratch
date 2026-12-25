@@ -2,6 +2,7 @@
 package monitor
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -131,4 +132,5 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-const page = `<!doctype html><meta charset="utf-8"><title>Rescratch 监控</title><style>body{font:14px sans-serif;max-width:1100px;margin:2em auto}pre{background:#f5f5f5;padding:1em;white-space:pre-wrap}button{padding:.5em 1em}</style><h1>Rescratch 本地监控</h1><p>每 5 秒刷新一次，缺失数据不会显示为零。</p><button onclick="load()">刷新</button><pre id="out">加载中...</pre><script>async function load(){let [a,b]=await Promise.all([fetch('/api/monitor/current'),fetch('/api/monitor/trend')]);document.getElementById('out').textContent=JSON.stringify({current:await a.json(),trend:await b.json()},null,2)}load();setInterval(load,5000)</script>`
+//go:embed page.html
+var page string

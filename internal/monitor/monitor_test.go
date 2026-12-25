@@ -54,3 +54,16 @@ func TestHandlerRejectsInvalidAndStoresSnapshot(t *testing.T) {
 		t.Fatalf("body=%s", w.Body)
 	}
 }
+
+func TestHandlerServesDashboard(t *testing.T) {
+	store, _ := NewFileStore(t.TempDir() + "/samples.json")
+	w := httptest.NewRecorder()
+	h := Handler(store)
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/monitor/", nil))
+	body := w.Body.String()
+	for _, want := range []string{"本地采集监控", "Core 队列深度", "Executor 资源压力", "setInterval(load,5000)"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("dashboard missing %q", want)
+		}
+	}
+}
