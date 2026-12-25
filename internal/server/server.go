@@ -75,6 +75,28 @@ func NewHTTPServer(address string, handler http.Handler) *http.Server {
 	}
 }
 
+// WithHealth exposes process liveness and dependency readiness outside private authentication.
+// A nil ready function means the process itself is the only readiness dependency.
+func WithHealth(next http.Handler, ready func(context.Context) error) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
+		if ready != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			if err := ready(ctx); err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.Handle("/", next)
+	return mux
+}
+
 func Serve(ctx context.Context, name, address string, handler http.Handler) error {
 	server := NewHTTPServer(address, handler)
 	listener, err := net.Listen("tcp", server.Addr)

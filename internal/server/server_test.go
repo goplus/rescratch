@@ -2,14 +2,33 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWithHealth(t *testing.T) {
+	h := WithHealth(http.NotFoundHandler(), func(context.Context) error { return nil })
+	for _, path := range []string{"/health/live", "/health/ready"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s = %d", path, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	WithHealth(http.NotFoundHandler(), func(context.Context) error { return errors.New("down") }).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("ready = %d", w.Code)
+	}
+}
 
 func TestHTTPServerLimits(t *testing.T) {
 	srv := NewHTTPServer("127.0.0.1:0", nil)

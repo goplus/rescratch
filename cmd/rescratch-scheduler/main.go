@@ -107,7 +107,9 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	group, ctx := errgroup.WithContext(ctx)
-	group.Go(func() error { return server.ServeListener(ctx, "scheduler", listener, handler) })
+	group.Go(func() error {
+		return server.ServeListener(ctx, "scheduler", listener, server.WithHealth(handler, db.PingContext))
+	})
 	group.Go(func() error { return dispatch(ctx, core, p, adapter) })
 	return group.Wait()
 }

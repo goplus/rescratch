@@ -58,7 +58,7 @@ func runExecutor(parent context.Context, cfg config.ExecutorConfig, db *sql.DB, 
 		return err
 	}
 	defer listener.Close()
-	srv := server.NewHTTPServer(cfg.Server.Listen, h)
+	srv := server.NewHTTPServer(cfg.Server.Listen, server.WithHealth(h, db.PingContext))
 	defer func() {
 		stop()
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
