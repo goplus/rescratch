@@ -123,7 +123,6 @@ type Collection struct {
 	MetadataWorkers   int           `yaml:"metadata_workers"`
 	AssetWorkers      int           `yaml:"asset_workers"`
 	RequestsPerSecond float64       `yaml:"requests_per_second"`
-	MaxProjectsPerRun int           `yaml:"max_projects_per_run"`
 	ProjectTimeBudget time.Duration `yaml:"project_time_budget"`
 }
 
@@ -204,7 +203,6 @@ func DefaultExecutor() ExecutorConfig {
 			MetadataWorkers:   2,
 			AssetWorkers:      8,
 			RequestsPerSecond: 1,
-			MaxProjectsPerRun: 1000,
 		},
 	}
 }
@@ -349,8 +347,8 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 		"database.port": true, "database.max_open_conns": true, "database.max_idle_conns": true,
 		"collection.workers": true, "collection.metadata_workers": true,
 		"executor.rx_bytes_per_sec": true, "executor.tx_bytes_per_sec": true,
-		"collection.asset_workers": true, "collection.max_projects_per_run": true,
-		"discovery.start_id": true, "discovery.end_id": true, "discovery.batch_size": true,
+		"collection.asset_workers": true,
+		"discovery.start_id":       true, "discovery.end_id": true, "discovery.batch_size": true,
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
@@ -599,9 +597,6 @@ func (cfg ExecutorConfig) Validate() error {
 	}
 	if c.RequestsPerSecond <= 0 || math.IsInf(c.RequestsPerSecond, 0) || math.IsNaN(c.RequestsPerSecond) {
 		return errors.New("collection.requests_per_second must be finite and positive")
-	}
-	if c.MaxProjectsPerRun < 1 || c.MaxProjectsPerRun > 1_000_000 {
-		return errors.New("collection.max_projects_per_run must be between 1 and 1000000")
 	}
 	if c.ProjectTimeBudget < 0 {
 		return errors.New("collection.project_time_budget must not be negative")

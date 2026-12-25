@@ -139,7 +139,6 @@ fixture:
   metadata_workers: 3
   asset_workers: 12
   requests_per_second: 1.5
-  max_projects_per_run: 2000
   project_time_budget: 30m
 database:
   ssl_mode: verify-full
@@ -151,7 +150,7 @@ database:
 		t.Fatal(err)
 	}
 	if executor.Collection.Workers != 4 || executor.Collection.RequestsPerSecond != 1.5 ||
-		executor.Collection.MaxProjectsPerRun != 2000 || executor.Collection.ProjectTimeBudget != 30*time.Minute ||
+		executor.Collection.ProjectTimeBudget != 30*time.Minute ||
 		executor.Database.SSLRootCert != filepath.Join(dir, "certs", "executor-ca.pem") {
 		t.Fatal("executor collection overrides were not preserved")
 	}
@@ -174,6 +173,7 @@ func TestServiceSchemasAreStrict(t *testing.T) {
 		{"inline password", "database: {password: secret-inline}", "unknown field password", loadWebError},
 		{"fractional port", "database: {port: 5432.5}", "must be an integer", loadWebError},
 		{"fractional workers", "collection: {workers: 1.5}", "must be an integer", loadExecutorError},
+		{"removed project limit", "collection: {max_projects_per_run: 1000}", "unknown field max_projects_per_run", loadExecutorError},
 		{"public archive bind", "server: {listen: '0.0.0.0:8092'}", "loopback", loadArchiveError},
 		{"unsupported Executor archive protocol", "archive: {url: 'ftp://127.0.0.1:8092'}", "HTTP or HTTPS", loadExecutorError},
 		{"bad rate", "collection: {requests_per_second: 0}", "finite and positive", loadExecutorError},

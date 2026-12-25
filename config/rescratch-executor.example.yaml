@@ -68,7 +68,5 @@ collection:
   asset_workers: 8
   # 发往 Scratch 的合计每秒请求上限，必须大于 0。
   requests_per_second: 1
-  # 单次提交允许包含的最大作品数量。
-  max_projects_per_run: 1000
   # 0s 表示不限制单个作品的采集时间。
   project_time_budget: 0s
