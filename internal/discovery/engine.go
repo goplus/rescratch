@@ -347,7 +347,9 @@ func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 	return progress, failures
 }
 func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bool, error) {
-	const maxSubmissionsPerStep = 8
+	// 每组每轮提交一张，下一轮由主循环立即继续。这样保留已有的
+	// work_key 和候选领取边界，也避免在单次 Step 中长时间占满连接池。
+	const maxSubmissionsPerStep = 1
 	var failures error
 	progress := false
 	for i := 0; i < maxSubmissionsPerStep; i++ {
