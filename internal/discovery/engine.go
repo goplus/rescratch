@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -314,22 +315,55 @@ func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 }
 
 func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
+	groups := []Group{GroupDiscovery, GroupRefresh, GroupRescan, GroupArchive, GroupComments, GroupRepair}
+	results := make(chan struct {
+		group    Group
+		progress bool
+		err      error
+	}, len(groups))
+	var wg sync.WaitGroup
+	for _, group := range groups {
+		wg.Add(1)
+		go func(group Group) {
+			defer wg.Done()
+			progress, err := e.submitGroup(ctx, now, group)
+			results <- struct {
+				group    Group
+				progress bool
+				err      error
+			}{group, progress, err}
+		}(group)
+	}
+	wg.Wait()
+	close(results)
 	var failures error
 	progress := false
-	for _, group := range []Group{GroupDiscovery, GroupRefresh, GroupRescan, GroupArchive, GroupComments, GroupRepair} {
-		done, err := e.submitGroup(ctx, now, group)
-		if err != nil {
-			failures = errors.Join(failures, fmt.Errorf("%s: %w", group, err))
+	for result := range results {
+		if result.err != nil {
+			failures = errors.Join(failures, fmt.Errorf("%s: %w", result.group, result.err))
 		}
-		progress = progress || done
+		progress = progress || result.progress
 	}
 	return progress, failures
 }
 func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bool, error) {
-	started := time.Now().UTC()
-	progress, err := e.submitGroupMeasured(ctx, now, group)
-	e.recordStage(StageSubmit, group, started, err)
-	return progress, err
+	const maxSubmissionsPerStep = 8
+	var failures error
+	progress := false
+	for i := 0; i < maxSubmissionsPerStep; i++ {
+		started := time.Now().UTC()
+		done, err := e.submitGroupMeasured(ctx, now, group)
+		e.recordStage(StageSubmit, group, started, err)
+		progress = progress || done
+		if err != nil {
+			failures = errors.Join(failures, err)
+			break
+		}
+		if !done {
+			break
+		}
+	}
+	return progress, failures
 }
 
 func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Group) (bool, error) {

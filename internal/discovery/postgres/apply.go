@@ -399,7 +399,7 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	if err != nil {
 		return err
 	}
-	if err = recordUsageSample(ctx, tx, sub, event); err != nil {
+	if err = recordUsageSample(ctx, tx, sub, event, now); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -54,6 +54,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer db.Close()
 	repo := &store.Store{DB: db}
+	repo.Timing = repo
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	siteToken := os.Getenv(cfg.Scheduler.TokenEnv)
 	site, err := schedulerclient.NewClient(cfg.Scheduler.URL, siteToken, httpClient)

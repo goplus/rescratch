@@ -46,8 +46,6 @@ CREATE INDEX collection_facts_lookup_idx ON discovery.collection_facts
     (group_name, occurred_at, applied_at, project_id)
     WHERE NOT conflicted;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON discovery.usage_samples, discovery.collection_facts TO rescratch_discovery;
-
 CREATE TABLE discovery.task_timings (
     timing_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     recorded_at timestamptz NOT NULL DEFAULT now(),
@@ -60,10 +58,7 @@ CREATE TABLE discovery.task_timings (
     failed boolean NOT NULL DEFAULT false
 );
 CREATE INDEX task_timings_lookup_idx ON discovery.task_timings(recorded_at, stage, group_name);
-GRANT SELECT, INSERT, UPDATE, DELETE ON discovery.task_timings TO rescratch_discovery;
-GRANT USAGE ON SEQUENCE discovery.task_timings_timing_id_seq TO rescratch_discovery;
-
-INSERT INTO discovery.usage_samples(task_id,group_name,execution_mode,objects,band,concurrency,occurred_at,applied_at,download_bytes,upload_bytes,worker_ms,duration_ms,succeeded)
+INSERT INTO discovery.usage_samples(task_id,group_name,execution_mode,save_only,objects,band,concurrency,occurred_at,applied_at,download_bytes,upload_bytes,worker_ms,duration_ms,succeeded)
 SELECT s.task_id, s.spec->>'group', coalesce(s.estimate#>>'{inputs,Usage,ExecutionMode}', CASE WHEN coalesce((s.estimate#>>'{inputs,SaveOnly}')::boolean,false) THEN 'save' ELSE 'fetch' END),
        coalesce((s.estimate#>>'{inputs,SaveOnly}')::boolean,false),
        (s.estimate#>>'{inputs,Objects}')::bigint,
