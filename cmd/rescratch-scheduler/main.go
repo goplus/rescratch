@@ -79,9 +79,18 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	adapter := executorhttp.Client{BaseURL: *endpoint, Token: *token, HTTP: &http.Client{Timeout: 10 * time.Second}}
-	if err := adapter.Validate(); err != nil {
-		return err
+	clients := make(map[string]executorhttp.Client)
+	if len(cfg.Executors) > 0 {
+		for _, e := range cfg.Executors {
+			clients[e.Endpoint] = executorhttp.Client{BaseURL: e.Endpoint, Token: os.Getenv(e.TokenEnv), HTTP: &http.Client{Timeout: 10 * time.Second}}
+		}
+	} else {
+		clients[*endpoint] = executorhttp.Client{BaseURL: *endpoint, Token: *token, HTTP: &http.Client{Timeout: 10 * time.Second}}
+	}
+	for _, client := range clients {
+		if err := client.Validate(); err != nil {
+			return err
+		}
 	}
 	host, _, err := net.SplitHostPort(*listen)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
@@ -111,87 +120,82 @@ func run(ctx context.Context, args []string) error {
 	group.Go(func() error {
 		return server.ServeListener(ctx, "scheduler", listener, server.WithHealth(handler, db.PingContext))
 	})
-	group.Go(func() error { return dispatch(ctx, core, p, adapter) })
+	group.Go(func() error { return dispatch(ctx, core, p, clients) })
 	return group.Wait()
 }
 
-func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, adapter executorhttp.Client) error {
-	endpoint := adapter.BaseURL
+func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, clients map[string]executorhttp.Client) error {
+	adapter := executorhttp.Router{Clients: clients}
 	dispatcher := scheduler.Dispatcher{Outbox: core, Adapter: adapter}
-	var session, processSession string
+	type runtime struct {
+		client                  executorhttp.Client
+		processSession, session string
+	}
+	runtimes := make(map[string]*runtime, len(clients))
+	for endpoint, client := range clients {
+		runtimes[endpoint] = &runtime{client: client}
+	}
 	backoff := time.Second
 	for {
-		snapshot, err := adapter.Heartbeat(ctx)
-		if err != nil {
-			if err = waitRetry(ctx, &backoff, err); err != nil {
-				return err
-			}
-			continue
-		}
-		if snapshot.ExecutorID == "" || snapshot.SessionID == "" || snapshot.Capacity.Slots == nil || *snapshot.Capacity.Slots < 1 {
-			return errors.New("executor heartbeat has no usable execution slots")
-		}
-		if session == "" || snapshot.SessionID != processSession {
-
-			kinds := make([]string, 0, len(p.Types))
-			pools := map[string]bool{}
-			for kind, profile := range p.Types {
-				kinds = append(kinds, kind)
-				for _, pool := range profile.ResourcePoolIDs {
-					pools[pool] = true
-				}
-			}
-			slices.Sort(kinds)
-			poolIDs := make([]string, 0, len(pools))
-			for pool := range pools {
-				poolIDs = append(poolIDs, pool)
-			}
-			slices.Sort(poolIDs)
-			registered, err := core.RegisterExecutor(ctx, schedulerapi.ExecutorRegistration{
-				ExecutorID: snapshot.ExecutorID, Endpoint: endpoint, TaskTypes: kinds,
-				ResourcePoolIDs: poolIDs, MaxConcurrency: int32(*snapshot.Capacity.Slots),
-			})
+		for endpoint, node := range runtimes {
+			snapshot, err := node.client.Heartbeat(ctx)
 			if err != nil {
-				if err = waitRetry(ctx, &backoff, err); err != nil {
-					return err
-				}
+				slog.Warn("Executor 心跳失败", "endpoint", endpoint, "error", err)
 				continue
 			}
-			session, processSession = registered, snapshot.SessionID
-		}
-		// HTTP 心跳返回的是执行器进程代次，Core 心跳必须使用注册后返回的会话。
-		snapshot.SessionID = session
-		if err := core.Heartbeat(ctx, snapshot); err != nil {
-			if err = waitRetry(ctx, &backoff, err); err != nil {
-				return err
+			if snapshot.ExecutorID == "" || snapshot.SessionID == "" || snapshot.Capacity.Slots == nil || *snapshot.Capacity.Slots < 1 {
+				continue
 			}
-			continue
-		}
-		reports, err := adapter.Reports(ctx)
-		if err != nil {
-			if err = waitRetry(ctx, &backoff, err); err != nil {
-				return err
+			if node.session == "" || snapshot.SessionID != node.processSession {
+				kinds := make([]string, 0, len(p.Types))
+				pools := map[string]bool{}
+				for kind, profile := range p.Types {
+					kinds = append(kinds, kind)
+					for _, pool := range profile.ResourcePoolIDs {
+						pools[pool] = true
+					}
+				}
+				slices.Sort(kinds)
+				poolIDs := make([]string, 0, len(pools))
+				for pool := range pools {
+					poolIDs = append(poolIDs, pool)
+				}
+				slices.Sort(poolIDs)
+				registered, err := core.RegisterExecutor(ctx, schedulerapi.ExecutorRegistration{ExecutorID: snapshot.ExecutorID, Endpoint: endpoint, TaskTypes: kinds, ResourcePoolIDs: poolIDs, MaxConcurrency: int32(*snapshot.Capacity.Slots)})
+				if err != nil {
+					slog.Warn("Executor 注册失败", "endpoint", endpoint, "error", err)
+					continue
+				}
+				node.session, node.processSession = registered, snapshot.SessionID
 			}
-			continue
-		}
-		for _, report := range reports {
-			if terminalReport(report.State) {
-				err = core.AcceptFinal(ctx, snapshot.ExecutorID, endpoint, report)
-			} else {
-				err = core.Report(ctx, report)
+			snapshot.SessionID = node.session
+			if err := core.Heartbeat(ctx, snapshot); err != nil {
+				slog.Warn("Executor 心跳写入失败", "endpoint", endpoint, "error", err)
+				continue
 			}
-			// 新进度可能已经覆盖旧序号。单条确认失败不能拖住其他任务的续租和对账。
-			if err == nil {
-				err = adapter.Confirm(ctx, report)
-			} else if errors.Is(err, schedulerpg.ErrInvalidReport) || errors.Is(err, schedulerpg.ErrStaleReport) {
-				slog.Error("Core 拒绝报告，申请隔离", "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
-				err = adapter.Quarantine(ctx, report)
-			}
-			if errors.Is(err, schedulerpg.ErrFenced) {
-				return err
-			}
+			reports, err := node.client.Reports(ctx)
 			if err != nil {
-				slog.Warn("任务报告待对账", "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
+				slog.Warn("Executor 报告读取失败", "endpoint", endpoint, "error", err)
+				continue
+			}
+			for _, report := range reports {
+				var reportErr error
+				if terminalReport(report.State) {
+					reportErr = core.AcceptFinal(ctx, snapshot.ExecutorID, endpoint, report)
+				} else {
+					reportErr = core.Report(ctx, report)
+				}
+				if reportErr == nil {
+					reportErr = node.client.Confirm(ctx, report)
+				} else if errors.Is(reportErr, schedulerpg.ErrInvalidReport) || errors.Is(reportErr, schedulerpg.ErrStaleReport) {
+					_ = node.client.Quarantine(ctx, report)
+				}
+				if errors.Is(reportErr, schedulerpg.ErrFenced) {
+					return reportErr
+				}
+				if reportErr != nil {
+					slog.Warn("任务报告待对账", "endpoint", endpoint, "dispatch_id", report.DispatchID, "error", reportErr)
+				}
 			}
 		}
 		if err := core.ReconcilePending(ctx, adapter); err != nil {

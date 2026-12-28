@@ -12,6 +12,7 @@ import (
 
 // SchedulerConfig 只提供初始策略。用量、额度和心跳均由数据库保存。
 type SchedulerConfig struct {
+	Executors            []ExecutorEndpoint  `yaml:"executors"`               // 可选的执行器节点
 	SchedulingGroups     []SchedulingGroup   `yaml:"scheduling_groups"`       // 共享同一公平窗口
 	ResourcePools        []ResourcePool      `yaml:"resource_pools"`          // 跨节点限制
 	TaskTypes            map[string]TaskType `yaml:"task_types"`              // 以完整版本名注册
@@ -22,6 +23,13 @@ type SchedulerConfig struct {
 	EmergencyCredit      int64               `yaml:"emergency_credit"`        // 首次建库时的插队额度
 	EmergencyCreditLimit int64               `yaml:"emergency_credit_limit"`  // 可累计的插队额度上限
 	Estimator            Estimator           `yaml:"estimator"`               // 任务预测的平滑参数
+}
+
+// ExecutorEndpoint 描述一个由同一 Scheduler 管理的执行器节点。
+type ExecutorEndpoint struct {
+	ID       string `yaml:"id"`
+	Endpoint string `yaml:"endpoint"`
+	TokenEnv string `yaml:"token_env"`
 }
 
 type SchedulingGroup struct {
@@ -125,6 +133,13 @@ func LoadScheduler(path string) (SchedulerConfig, error) {
 }
 
 func (c SchedulerConfig) Validate() error {
+	ids := make(map[string]bool)
+	for i, e := range c.Executors {
+		if strings.TrimSpace(e.ID) == "" || strings.TrimSpace(e.Endpoint) == "" || strings.TrimSpace(e.TokenEnv) == "" || ids[e.ID] {
+			return fmt.Errorf("invalid scheduler.executors[%d]", i)
+		}
+		ids[e.ID] = true
+	}
 	if c.FairnessWindow <= 0 || c.FairnessWindow%time.Millisecond != 0 || c.DispatchDelayGuardMS < 0 ||
 		c.UrgentSlackMS < 0 || c.EmergencyCredit < 0 || c.EmergencyCredit > c.EmergencyCreditLimit ||
 		!(c.EmergencyRatio >= 0 && c.EmergencyRatio < 1) {
