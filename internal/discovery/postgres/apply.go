@@ -487,6 +487,11 @@ func (s *Store) usageHistory(ctx context.Context, in d.ScanInput, group d.Group)
  FROM discovery.usage_samples
  WHERE group_name=$5 AND execution_mode=$3 AND objects>0
  AND applied_at<=$1 AND occurred_at >= $2 AND occurred_at < $1 AND NOT conflicted
+ AND NOT EXISTS (
+     SELECT 1 FROM discovery.inbox other
+     WHERE other.task_id=usage_samples.task_id
+       AND (other.processed_at IS NULL OR other.conflicting)
+ )
 ), ranked AS (
  SELECT v.*, count(*) OVER part AS n,
  row_number() OVER (part ORDER BY amount::numeric(60,36)/base) AS pos
