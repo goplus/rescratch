@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	executorapi "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/scheduler"
 )
 
@@ -120,6 +121,10 @@ func LoadScheduler(path string) (SchedulerConfig, error) {
 			g.AgingAfter = &d
 		}
 	}
+	for i := range doc.Scheduler.Executors {
+		u, _ := executorapi.ServiceURL(strings.TrimSpace(doc.Scheduler.Executors[i].Endpoint))
+		doc.Scheduler.Executors[i].Endpoint = u.Scheme + "://" + u.Host
+	}
 	for i := range doc.Scheduler.ResourcePools {
 		p := &doc.Scheduler.ResourcePools[i]
 		if p.Name == "" {
@@ -137,6 +142,17 @@ func (c SchedulerConfig) Validate() error {
 	for i, e := range c.Executors {
 		if strings.TrimSpace(e.ID) == "" || strings.TrimSpace(e.Endpoint) == "" || strings.TrimSpace(e.TokenEnv) == "" || ids[e.ID] {
 			return fmt.Errorf("invalid scheduler.executors[%d]", i)
+		}
+		u, err := executorapi.ServiceURL(strings.TrimSpace(e.Endpoint))
+		if err != nil {
+			return fmt.Errorf("invalid scheduler.executors[%d] endpoint", i)
+		}
+		normalized := u.Scheme + "://" + u.Host
+		for _, existing := range c.Executors[:i] {
+			eu, _ := executorapi.ServiceURL(strings.TrimSpace(existing.Endpoint))
+			if eu != nil && eu.Scheme+"://"+eu.Host == normalized {
+				return fmt.Errorf("duplicate scheduler executor endpoint %q", normalized)
+			}
 		}
 		ids[e.ID] = true
 	}

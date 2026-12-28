@@ -87,3 +87,15 @@ func TestSchedulerRejectsMergeKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestSchedulerExecutorEndpointsAreNormalizedAndUnique(t *testing.T) {
+	doc := `scheduler:
+  executors:
+    - {id: a, endpoint: https://executor.example/ , token_env: A}
+    - {id: b, endpoint: https://executor.example, token_env: B}
+  scheduling_groups: [{id: g, weight: 1, max_concurrency: 1}]
+`
+	if _, err := LoadScheduler(writeConfig(t, t.TempDir(), "duplicate.yaml", doc)); err == nil {
+		t.Fatal("accepted duplicate normalized executor endpoint")
+	}
+}

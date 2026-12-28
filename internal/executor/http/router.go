@@ -7,6 +7,8 @@ import (
 	scheduler "github.com/goplus/rescratch/api/scheduler"
 )
 
+var ErrEndpointNotConfigured = errors.New("executor endpoint is not configured")
+
 // Router 根据派发时保存的节点地址把请求转给对应 Executor。
 // 节点地址来自 Core 的 Target，不能从任务负载中推断。
 type Router struct {
@@ -16,7 +18,7 @@ type Router struct {
 func (r Router) client(target scheduler.Target) (Client, error) {
 	c, ok := r.Clients[target.Endpoint]
 	if !ok {
-		return Client{}, errors.New("executor endpoint is not configured")
+		return Client{}, ErrEndpointNotConfigured
 	}
 	return c, nil
 }
