@@ -124,7 +124,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	for _, task := range cfg.Discovery.TrackTaskTypes {
 		settings.Track = append(settings.Track, d.TaskType(task))
 	}
-	engine := d.Engine{Store: repo, Core: client, Results: client, Defaults: client, Settings: settings, Subscription: "scratch-discovery"}
+	engine := d.Engine{Store: repo, Core: client, Results: client, Defaults: client, Settings: settings, Subscription: "scratch-discovery", Timing: repo}
 	if err = engine.Start(ctx); err != nil {
 		return err
 	}

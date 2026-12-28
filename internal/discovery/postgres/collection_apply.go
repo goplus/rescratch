@@ -33,10 +33,11 @@ func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result 
 
 // 核对共享文件凭证前释放事务，返回后重新校验原单、回执及代次。
 func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time, checked map[d.TargetID]referenceCheck) error {
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	sub, err := readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1 FOR UPDATE`, event.TaskID))
 	if err != nil {
@@ -152,12 +153,12 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 							// 只汇总本作品的完整覆盖时段，不在锁内读取全组样本。
 							err = tx.QueryRowContext(ctx, `SELECT coalesce(sum((f->>'Added')::bigint),0),
  coalesce(sum(extract(epoch FROM ((f->>'To')::timestamptz-(f->>'From')::timestamptz)))/86400,0)
- FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
- CROSS JOIN LATERAL (SELECT i.facts->'collection' AS f) data
- WHERE s.target_id=$1 AND s.outcome<>'superseded' AND i.facts ? 'collection'
- AND i.result_at>=$2 AND i.result_at<$3 AND i.processed_at<=$3
+ FROM discovery.collection_facts cf
+ CROSS JOIN LATERAL (SELECT jsonb_build_object('Added', cf.added, 'From', cf.from_at, 'To', cf.to_at) AS f) data
+ WHERE cf.project_id=$1 AND cf.group_name='scratch-comments' AND NOT cf.conflicted
+ AND cf.occurred_at>=$2 AND cf.occurred_at<$3 AND cf.applied_at<=$3
  AND (f->>'From')::timestamptz>=$2 AND (f->>'To')::timestamptz<$3
- AND NOT EXISTS(SELECT 1 FROM discovery.inbox other WHERE other.task_id=i.task_id AND other.conflicting)`, t.id, now.Add(-30*24*time.Hour), now).Scan(&in.Growth, &in.Days)
+`, t.project, now.Add(-30*24*time.Hour), now).Scan(&in.Growth, &in.Days)
 							if err != nil {
 								return err
 							}
@@ -301,6 +302,17 @@ func settleCollection(ctx context.Context, tx *sql.Tx, event d.InboxEvent, outco
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET processed_at=$2,result_at=$3,facts=jsonb_set(facts,'{collection}',$4::jsonb),has_confirmed=$5,all_resolved=$6 WHERE event_id=$1`, event.ID, now, at, string(b), facts.Success != nil, outcome == d.OutcomeSaved)
 	if err != nil {
+		return err
+	}
+	var sub d.Submission
+	sub, err = readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1`, event.TaskID))
+	if err != nil {
+		return err
+	}
+	if err = recordUsageSample(ctx, tx, sub, event); err != nil {
+		return err
+	}
+	if err = recordCollectionFact(ctx, tx, sub, event, facts, now); err != nil {
 		return err
 	}
 	return tx.Commit()

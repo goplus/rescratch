@@ -27,7 +27,22 @@ type Store struct {
 	History          MetricsReader                                                                                         // 有授权的 Archive 历史只读客户端，模拟模式可为空
 	DB               *sql.DB                                                                                               // 发现侧数据库连接池
 	RetryDelay       func(d.RetryRound) time.Duration                                                                      // 按补查轮次返回等待时长，未指定时使用随机退避
+	Timing           LockTimingRecorder                                                                                    // 可选的数据库等待和持锁时间记录器
 }
+
+type LockTiming struct{ ConnectionWait, LockWait, HoldTime time.Duration }
+type LockTimingRecorder interface{ RecordLockTiming(LockTiming) }
+
+func (s *Store) RecordStage(t d.StageTiming) {
+	_, _ = s.DB.ExecContext(context.Background(), `INSERT INTO discovery.task_timings(stage,group_name,duration_ms,failed) VALUES($1,NULLIF($2,''),$3,$4)`, t.Stage, t.Group, t.Duration.Milliseconds(), t.Err != nil)
+}
+
+func (s *Store) RecordLockTiming(t LockTiming) {
+	_, _ = s.DB.ExecContext(context.Background(), `INSERT INTO discovery.task_timings(stage,duration_ms,connection_wait_ms,lock_wait_ms,lock_hold_ms) VALUES('database_lock',$1,$2,$3,$4)`, t.HoldTime.Milliseconds(), t.ConnectionWait.Milliseconds(), t.LockWait.Milliseconds(), t.HoldTime.Milliseconds())
+}
+
+var _ d.TimingRecorder = (*Store)(nil)
+var _ LockTimingRecorder = (*Store)(nil)
 
 var _ d.Repository = (*Store)(nil)
 
@@ -45,14 +60,36 @@ func locked(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	}
 	return tx, nil
 }
+
+func (s *Store) beginLocked(ctx context.Context) (*sql.Tx, func(), error) {
+	started := time.Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	connectionWait := time.Since(started)
+	if err != nil {
+		return nil, nil, err
+	}
+	lockStarted := time.Now()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, discoveryLockID); err != nil {
+		_ = tx.Rollback()
+		return nil, nil, err
+	}
+	lockWait := time.Since(lockStarted)
+	record := func() {
+		if s.Timing != nil {
+			s.Timing.RecordLockTiming(LockTiming{ConnectionWait: connectionWait, LockWait: lockWait, HoldTime: time.Since(lockStarted)})
+		}
+	}
+	return tx, record, nil
+}
 func (s *Store) RegisterRange(ctx context.Context, b d.IDRange) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	var low, high sql.NullInt64
 	if err = tx.QueryRowContext(ctx, `SELECT min(low_id),max(high_id) FROM discovery.scan_ranges`).Scan(&low, &high); err != nil {
@@ -236,10 +273,11 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 	if err != nil {
 		return out, err
 	}
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return out, err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	var waiting bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.submissions WHERE spec->>'submitter'=$1 AND spec->>'group'=$2 AND task_id IS NULL AND applied_at IS NULL)`, spec.Submitter, spec.Group).Scan(&waiting); err != nil {
@@ -342,10 +380,11 @@ func (s *Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, e
 }
 
 func (s *Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, now time.Time) error {
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	sub, err := readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE work_key=$1 FOR UPDATE`, key))
 	if err != nil {
@@ -489,6 +528,12 @@ func (s *Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage
 			}
 			if !sameEvent(existing, e) {
 				if _, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET facts=jsonb_set(facts,'{conflict}','true') WHERE event_id=$1 AND NOT conflicting`, e.ID); err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE discovery.usage_samples SET conflicted=true WHERE task_id=$1`, existing.TaskID); err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE discovery.collection_facts SET conflicted=true WHERE task_id=$1`, existing.TaskID); err != nil {
 					return err
 				}
 				if conflict == nil {

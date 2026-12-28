@@ -256,37 +256,41 @@ type collectionFacts struct {
 
 func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectID, now time.Time, in *d.CollectionInputs) error {
 	start := now.Add(-30 * 24 * time.Hour)
-	rows, err := db.QueryContext(ctx, `SELECT s.estimate->'inputs',i.facts->'collection',i.result_at,t.project_id,s.task_id,i.processed_at,s.actual_usage,s.actual_duration_ms,i.task_status
- FROM discovery.inbox i JOIN discovery.submissions s USING(task_id) JOIN discovery.targets t USING(target_id)
- WHERE s.spec->>'group'=$1 AND i.result_at>=$2 AND i.result_at<$3 AND i.processed_at<=$3 AND i.facts ? 'collection'
- AND NOT EXISTS(SELECT 1 FROM discovery.inbox other WHERE other.task_id=i.task_id AND other.conflicting)
- AND s.outcome<>'superseded'`, g, start, now)
+	rows, err := db.QueryContext(ctx, `SELECT f.task_id,f.project_id,f.incremental,f.save_only,f.extension,f.reason,f.round,f.page,
+ f.added,f.from_at,f.to_at,f.succeeded,f.occurred_at,f.applied_at,
+ u.download_bytes,u.upload_bytes,u.worker_ms,u.duration_ms
+ FROM discovery.collection_facts f LEFT JOIN discovery.usage_samples u USING(task_id)
+ WHERE f.group_name=$1 AND f.occurred_at>=$2 AND f.occurred_at<$3 AND f.applied_at<=$3 AND NOT f.conflicted
+ ORDER BY f.occurred_at,f.task_id`, g, start, now)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	var pages, success, added d.Count
 	for rows.Next() {
-		var a, b []byte
-		var at time.Time
+		var taskID d.TaskID
+		var at, applied time.Time
 		var project d.ProjectID
 		var sample d.UsageSample
-		var usage []byte
-		var status d.TerminalStatus
-		if err = rows.Scan(&a, &b, &at, &project, &sample.TaskID, &sample.AppliedAt, &usage, &sample.DurationMS, &status); err != nil {
+		var incremental bool
+		var saveOnly bool
+		var extension sql.NullString
+		var reason sql.NullString
+		var round, page, factAdded d.Count
+		var from, to *time.Time
+		var factSuccess *bool
+		var download, upload, worker *int64
+		var duration *int64
+		if err = rows.Scan(&taskID, &project, &incremental, &saveOnly, &extension, &reason, &round, &page, &factAdded, &from, &to, &factSuccess, &at, &applied,
+			&download, &upload, &worker, &duration); err != nil {
 			return err
 		}
-		var old d.CollectionInputs
-		var f collectionFacts
-		if err = json.Unmarshal(a, &old); err != nil {
-			return err
-		}
-		if err = json.Unmarshal(b, &f); err != nil {
-			return err
-		}
-		if g == d.GroupComments && project == id && f.From != nil && f.To != nil && !f.From.Before(start) && f.To.Before(now) {
-			in.Days += f.To.Sub(*f.From).Hours() / 24
-			in.Growth += f.Added
+		old := d.CollectionInputs{Incremental: incremental, Reason: d.RepairReason(reason.String), Round: d.RepairRound(round), Page: page}
+		old.SaveOnly = saveOnly
+		old.Extension = extension.String
+		if from != nil && to != nil && g == d.GroupComments && project == id && !from.Before(start) && to.Before(now) {
+			in.Days += to.Sub(*from).Hours() / 24
+			in.Growth += factAdded
 		}
 		sameUsage := old.Incremental == in.Incremental
 		sameDuration := sameUsage
@@ -301,21 +305,32 @@ func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectI
 		if old.SaveOnly == in.SaveOnly && (sameDuration || sameUsage) {
 			sample.Objects = 1
 			sample.OccurredAt = at
+			sample.AppliedAt = applied
+			sample.TaskID = taskID
 			sample.Mode = d.ExecutionFetch
 			if old.SaveOnly {
 				sample.Mode = d.ExecutionSave
 			}
-			sample.Succeeded = sameDuration && status == d.TaskSucceeded && f.Success != nil && *f.Success
-			if sameUsage && len(usage) > 0 {
-				var u usageJSON
-				if err = json.Unmarshal(usage, &u); err != nil {
-					return err
-				}
-				sample.Usage = u.domain()
+			sample.Succeeded = sameDuration && factSuccess != nil && *factSuccess
+			if download != nil {
+				v := d.ByteCount(*download)
+				sample.Usage.DownloadBytes = &v
+			}
+			if upload != nil {
+				v := d.ByteCount(*upload)
+				sample.Usage.UploadBytes = &v
+			}
+			if worker != nil {
+				v := d.Milliseconds(*worker)
+				sample.Usage.WorkerMS = &v
+			}
+			if duration != nil {
+				v := d.Milliseconds(*duration)
+				sample.DurationMS = &v
 			}
 			in.Samples = append(in.Samples, sample)
 		}
-		if f.Success == nil || old.SaveOnly {
+		if factSuccess == nil || old.SaveOnly {
 			continue
 		}
 		same := old.Incremental == in.Incremental
@@ -330,22 +345,22 @@ func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectI
 				continue
 			}
 			pages++
-			if *f.Success {
+			if *factSuccess {
 				success++
-				added += f.Result.Comments.Added
+				added += factAdded
 			}
 			same = old.Page == in.Page
 		}
 		in.Total++
-		if *f.Success {
+		if *factSuccess {
 			in.Saved++
 		}
 		if same {
 			in.Confirmed++
-			if *f.Success {
+			if *factSuccess {
 				in.Success++
 				if g == d.GroupComments {
-					in.Added += f.Result.Comments.Added
+					in.Added += factAdded
 				}
 			}
 		}

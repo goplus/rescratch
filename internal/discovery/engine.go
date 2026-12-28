@@ -206,6 +206,40 @@ type Engine struct {
 	Defaults     UsageDefaults   // 历史样本不足时提供基准用量
 	Settings     Settings        // 当前生效的扫描与跟踪配置
 	Subscription SubscriptionID  // 读取和推进事件游标所用的订阅标识
+	Timing       TimingRecorder  // 可选的阶段耗时记录器
+}
+
+// Stage 是 Discovery 主循环中的可观测阶段。
+type Stage string
+
+const (
+	StageReceive      Stage = "receive"
+	StageApply        Stage = "apply"
+	StageReconcile    Stage = "reconcile"
+	StageCandidate    Stage = "candidate"
+	StageEstimate     Stage = "estimate"
+	StageClaim        Stage = "claim"
+	StageSubmit       Stage = "submit"
+	StageFirstReceipt Stage = "first_receipt"
+)
+
+// StageTiming 记录一次阶段执行。错误阶段也会记录，便于区分慢查和失败。
+type StageTiming struct {
+	Stage    Stage
+	Group    Group
+	Started  time.Time
+	Duration time.Duration
+	Err      error
+}
+
+type TimingRecorder interface {
+	RecordStage(StageTiming)
+}
+
+func (e Engine) recordStage(stage Stage, group Group, started time.Time, err error) {
+	if e.Timing != nil {
+		e.Timing.RecordStage(StageTiming{Stage: stage, Group: group, Started: started, Duration: time.Since(started), Err: err})
+	}
 }
 
 func (e Engine) Start(ctx context.Context) error {
@@ -219,7 +253,9 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	started := time.Now().UTC()
 	page, watchErr := e.Core.WatchEvents(ctx, cursor)
+	e.recordStage(StageReceive, "", started, watchErr)
 	expired := errors.Is(watchErr, ErrCursorExpired)
 	if expired {
 		page, watchErr = e.Core.WatchEvents(ctx, EventCursor{SubscriptionID: e.Subscription})
@@ -228,7 +264,9 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 		}
 	}
 	if watchErr == nil {
+		started = time.Now().UTC()
 		watchErr = e.Store.Receive(ctx, cursor, page, now)
+		e.recordStage(StageFirstReceipt, "", started, watchErr)
 		if watchErr != nil && !errors.Is(watchErr, ErrEventConflict) && !errors.Is(watchErr, ErrInvalidEvent) {
 			return false, watchErr
 		}
@@ -236,18 +274,21 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 			watchErr = errors.Join(watchErr, e.Reconcile(ctx, now))
 		}
 	}
+	started = time.Now().UTC()
 	progress, applyErr := e.applyPending(ctx, now)
+	e.recordStage(StageApply, "", started, applyErr)
 	submitted, submitErr := e.submit(ctx, now)
 	return progress || submitted, errors.Join(watchErr, applyErr, submitErr)
 }
 
 func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 	const pageSize = 100
+	const maxPagesPerStep = 10
 	var after *InboxEvent
 	var applyErr error
 	progress := false
 	failed := make(map[TaskID]bool)
-	for {
+	for page := 0; page < maxPagesPerStep; page++ {
 		events, err := e.Store.Events(ctx, pageSize, after)
 		if err != nil {
 			return progress, errors.Join(applyErr, err)
@@ -264,11 +305,12 @@ func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 			}
 			progress = progress || done
 		}
-		if len(events) < pageSize || progress {
+		if len(events) < pageSize {
 			return progress, applyErr
 		}
 		after = &events[len(events)-1]
 	}
+	return progress, applyErr
 }
 
 func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
@@ -284,6 +326,13 @@ func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 	return progress, failures
 }
 func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bool, error) {
+	started := time.Now().UTC()
+	progress, err := e.submitGroupMeasured(ctx, now, group)
+	e.recordStage(StageSubmit, group, started, err)
+	return progress, err
+}
+
+func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Group) (bool, error) {
 	waiting, err := e.Store.WaitingGroup(ctx, group)
 	if err != nil {
 		return false, err
@@ -325,14 +374,20 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 	}
 	var candidate *Candidate
 	if group == GroupDiscovery {
+		started := time.Now().UTC()
 		candidate, err = e.Store.SelectCandidate(ctx, e.Settings.BatchSize, now)
+		e.recordStage(StageCandidate, group, started, err)
 	} else {
+		started := time.Now().UTC()
 		candidate, err = e.Store.FollowCandidate(ctx, group, e.Settings.BatchSize, now, slices.Contains(e.Settings.Track, TaskMetadata))
+		e.recordStage(StageCandidate, group, started, err)
 	}
 	if err != nil || candidate == nil {
 		return false, err
 	}
+	started := time.Now().UTC()
 	input, err := e.Store.EstimateInput(ctx, *candidate, now)
+	e.recordStage(StageEstimate, group, started, err)
 	if err != nil {
 		return false, err
 	}
@@ -379,7 +434,9 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 	if err = spec.Validate(); err != nil {
 		return false, err
 	}
+	started = time.Now().UTC()
 	sub, err := e.Store.Claim(ctx, *candidate, spec, snapshot)
+	e.recordStage(StageClaim, group, started, err)
 	if errors.Is(err, ErrStaleCandidate) {
 		return false, nil
 	}

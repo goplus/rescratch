@@ -83,10 +83,11 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	return s.apply(ctx, event, items, track, now, &heatPlan{})
 }
 func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.MetadataResult, track []d.TaskType, now time.Time, plan *heatPlan) error {
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	sub, err := readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1 FOR UPDATE`, event.TaskID))
 	if err != nil {
@@ -398,6 +399,9 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	if err != nil {
 		return err
 	}
+	if err = recordUsageSample(ctx, tx, sub, event); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -478,20 +482,11 @@ func (s *Store) usageHistory(ctx context.Context, in d.ScanInput, group d.Group)
 		band = in.Follow.Band
 	}
 	rows, err := s.DB.QueryContext(ctx, `WITH samples AS (
- SELECT DISTINCT ON (s.task_id) s.task_id,
- (s.estimate#>>'{inputs,Objects}')::bigint AS objects,
- (s.estimate#>>'{inputs,Concurrency}')::bigint AS concurrency,
- (s.estimate#>>'{inputs,Follow,Band}')::int AS band,
- (s.actual_usage->>'download_bytes')::bigint AS download,
- (s.actual_usage->>'upload_bytes')::bigint AS upload,
- (s.actual_usage->>'worker_ms')::bigint AS worker,
- CASE WHEN i.task_status='succeeded' AND i.all_resolved THEN s.actual_duration_ms END AS duration
- FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
- WHERE s.spec->>'group'=$5 AND s.spec->>'task_type'='scratch.project.metadata.v1'
- AND s.estimate#>>'{inputs,Usage,ExecutionMode}'=$3 AND (s.estimate#>>'{inputs,Objects}')::bigint>0
- AND s.applied_at<=$1 AND i.processed_at<=$1 AND i.result_at >= $2 AND i.result_at < $1
- AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.conflicting))
- ORDER BY s.task_id,i.processed_at,i.event_id
+ SELECT task_id,objects,concurrency,band,download_bytes AS download,upload_bytes AS upload,
+        worker_ms AS worker,CASE WHEN succeeded THEN duration_ms END AS duration
+ FROM discovery.usage_samples
+ WHERE group_name=$5 AND execution_mode=$3 AND objects>0
+ AND applied_at<=$1 AND occurred_at >= $2 AND occurred_at < $1 AND NOT conflicted
 ), ranked AS (
  SELECT v.*, count(*) OVER part AS n,
  row_number() OVER (part ORDER BY amount::numeric(60,36)/base) AS pos
@@ -505,7 +500,7 @@ func (s *Store) usageHistory(ctx context.Context, in d.ScanInput, group d.Group)
  WINDOW part AS (PARTITION BY kind,workers)
 )
 SELECT kind,workers,n,amount::text,base FROM ranked WHERE pos BETWEEN (n+1)/2 AND (n+2)/2
-UNION ALL SELECT 'upload',0,count(*),sum(upload)::text,objects FROM samples WHERE upload IS NOT NULL GROUP BY objects
+	UNION ALL SELECT 'upload',0,count(*),sum(upload)::text,objects FROM samples WHERE upload IS NOT NULL GROUP BY objects
 UNION ALL SELECT 'tasks',0,count(*),'0',1 FROM samples`, in.AsOf, in.AsOf.Add(-30*24*time.Hour), in.Mode, in.Objects, group, band)
 	if err != nil {
 		return nil, err
