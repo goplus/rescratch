@@ -8,7 +8,7 @@ import (
 	d "github.com/goplus/rescratch/internal/discovery"
 )
 
-func recordUsageSample(ctx context.Context, tx *sql.Tx, sub d.Submission, event d.InboxEvent, appliedAt time.Time) error {
+func recordUsageSample(ctx context.Context, tx *sql.Tx, sub d.Submission, event d.InboxEvent, appliedAt time.Time, succeeded bool) error {
 	if event.Facts.ActualUsage == nil || event.Facts.OccurredAt.IsZero() {
 		return nil
 	}
@@ -48,9 +48,10 @@ func recordUsageSample(ctx context.Context, tx *sql.Tx, sub d.Submission, event 
 		duration = int64(*event.Facts.ActualDurationMS)
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO discovery.usage_samples(task_id,group_name,execution_mode,save_only,objects,band,concurrency,occurred_at,applied_at,download_bytes,upload_bytes,worker_ms,duration_ms,succeeded)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(task_id) DO UPDATE SET conflicted=false`,
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+ON CONFLICT(task_id) DO UPDATE SET execution_mode=excluded.execution_mode,save_only=excluded.save_only,objects=excluded.objects,band=excluded.band,concurrency=excluded.concurrency,occurred_at=excluded.occurred_at,applied_at=excluded.applied_at,download_bytes=excluded.download_bytes,upload_bytes=excluded.upload_bytes,worker_ms=excluded.worker_ms,duration_ms=excluded.duration_ms,succeeded=excluded.succeeded,conflicted=false`,
 		*sub.TaskID, sub.Spec.Group, mode, mode == d.ExecutionSave, objects, band, concurrency, event.Facts.OccurredAt, appliedAt,
-		download, upload, worker, duration, event.TaskStatus == d.TaskSucceeded && event.Facts.Metadata != nil && event.Facts.Metadata.Unknown == 0 && event.Facts.Metadata.SaveFailed == 0)
+		download, upload, worker, duration, succeeded)
 	return err
 }
 

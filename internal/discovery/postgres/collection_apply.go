@@ -309,7 +309,7 @@ func settleCollection(ctx context.Context, tx *sql.Tx, event d.InboxEvent, outco
 	if err != nil {
 		return err
 	}
-	if err = recordUsageSample(ctx, tx, sub, event, now); err != nil {
+	if err = recordUsageSample(ctx, tx, sub, event, now, outcome == d.OutcomeSaved); err != nil {
 		return err
 	}
 	if err = recordCollectionFact(ctx, tx, sub, event, facts, now); err != nil {
