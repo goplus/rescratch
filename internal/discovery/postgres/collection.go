@@ -247,20 +247,25 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 }
 
 type collectionFacts struct {
-	Result  *d.CollectionResult // 原始结果及保存凭证
-	Success *bool               // 有明确执行结论时参与统计
-	From    *time.Time          // 完整增量时段的上次覆盖时间
-	To      *time.Time          // 本轮首页采样时间
-	Added   d.Count             // 整轮新增主评论
+	Result    *d.CollectionResult // 原始结果及保存凭证
+	Success   *bool               // 有明确执行结论时参与统计
+	From      *time.Time          // 完整增量时段的上次覆盖时间
+	To        *time.Time          // 本轮首页采样时间
+	Added     d.Count             // 整轮新增主评论
+	PageAdded d.Count             // 当前页新增主评论
 }
 
 func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectID, now time.Time, in *d.CollectionInputs) error {
 	start := now.Add(-30 * 24 * time.Hour)
 	rows, err := db.QueryContext(ctx, `SELECT f.task_id,f.project_id,f.incremental,f.save_only,f.extension,f.reason,f.round,f.page,
- f.added,f.from_at,f.to_at,f.succeeded,f.occurred_at,f.applied_at,
+	 f.added,f.page_added,f.from_at,f.to_at,f.succeeded,f.occurred_at,f.applied_at,
  u.download_bytes,u.upload_bytes,u.worker_ms,u.duration_ms
- FROM discovery.collection_facts f LEFT JOIN discovery.usage_samples u USING(task_id)
- WHERE f.group_name=$1 AND f.occurred_at>=$2 AND f.occurred_at<$3 AND f.applied_at<=$3 AND NOT f.conflicted
+	FROM discovery.collection_facts f
+	JOIN discovery.submissions s USING(task_id)
+	LEFT JOIN discovery.usage_samples u USING(task_id)
+	WHERE f.group_name=$1 AND f.occurred_at>=$2 AND f.occurred_at<$3 AND f.applied_at<=$3 AND NOT f.conflicted
+	AND (s.outcome IS NULL OR s.outcome <> 'superseded')
+	AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=f.task_id AND conflict.conflicting)
  ORDER BY f.occurred_at,f.task_id`, g, start, now)
 	if err != nil {
 		return err
@@ -276,12 +281,12 @@ func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectI
 		var saveOnly bool
 		var extension sql.NullString
 		var reason sql.NullString
-		var round, page, factAdded d.Count
+		var round, page, factAdded, pageAdded d.Count
 		var from, to *time.Time
 		var factSuccess *bool
 		var download, upload, worker *int64
 		var duration *int64
-		if err = rows.Scan(&taskID, &project, &incremental, &saveOnly, &extension, &reason, &round, &page, &factAdded, &from, &to, &factSuccess, &at, &applied,
+		if err = rows.Scan(&taskID, &project, &incremental, &saveOnly, &extension, &reason, &round, &page, &factAdded, &pageAdded, &from, &to, &factSuccess, &at, &applied,
 			&download, &upload, &worker, &duration); err != nil {
 			return err
 		}
@@ -312,19 +317,21 @@ func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectI
 				sample.Mode = d.ExecutionSave
 			}
 			sample.Succeeded = sameDuration && factSuccess != nil && *factSuccess
-			if download != nil {
-				v := d.ByteCount(*download)
-				sample.Usage.DownloadBytes = &v
+			if sameUsage {
+				if download != nil {
+					v := d.ByteCount(*download)
+					sample.Usage.DownloadBytes = &v
+				}
+				if upload != nil {
+					v := d.ByteCount(*upload)
+					sample.Usage.UploadBytes = &v
+				}
+				if worker != nil {
+					v := d.Milliseconds(*worker)
+					sample.Usage.WorkerMS = &v
+				}
 			}
-			if upload != nil {
-				v := d.ByteCount(*upload)
-				sample.Usage.UploadBytes = &v
-			}
-			if worker != nil {
-				v := d.Milliseconds(*worker)
-				sample.Usage.WorkerMS = &v
-			}
-			if duration != nil {
+			if sameDuration && duration != nil {
 				v := d.Milliseconds(*duration)
 				sample.DurationMS = &v
 			}
@@ -347,7 +354,7 @@ func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectI
 			pages++
 			if *factSuccess {
 				success++
-				added += factAdded
+				added += pageAdded
 			}
 			same = old.Page == in.Page
 		}
@@ -360,7 +367,7 @@ func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectI
 			if *factSuccess {
 				in.Success++
 				if g == d.GroupComments {
-					in.Added += factAdded
+					in.Added += pageAdded
 				}
 			}
 		}

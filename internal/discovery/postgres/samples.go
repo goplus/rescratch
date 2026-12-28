@@ -9,6 +9,9 @@ import (
 )
 
 func recordUsageSample(ctx context.Context, tx *sql.Tx, sub d.Submission, event d.InboxEvent, appliedAt time.Time, succeeded bool) error {
+	if outcomeSuperseded(sub.Outcome) {
+		return nil
+	}
 	if event.Facts.ActualUsage == nil || event.Facts.OccurredAt.IsZero() {
 		return nil
 	}
@@ -70,9 +73,18 @@ func recordCollectionFact(ctx context.Context, tx *sql.Tx, sub d.Submission, eve
 	if fact.Result != nil && fact.Result.ProjectID != project {
 		return d.ErrConflict
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO discovery.collection_facts(task_id,group_name,project_id,occurred_at,applied_at,incremental,save_only,extension,reason,round,page,confirmed,success_count,total,saved,added,growth,from_at,to_at,succeeded)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT(task_id) DO UPDATE SET conflicted=false`,
+	if outcomeSuperseded(sub.Outcome) {
+		return nil
+	}
+	collectionSucceeded := event.TaskStatus == d.TaskSucceeded && fact.Success != nil && *fact.Success
+	_, err := tx.ExecContext(ctx, `INSERT INTO discovery.collection_facts(task_id,group_name,project_id,occurred_at,applied_at,incremental,save_only,extension,reason,round,page,confirmed,success_count,total,saved,added,page_added,growth,from_at,to_at,succeeded)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+ON CONFLICT(task_id) DO UPDATE SET group_name=excluded.group_name,project_id=excluded.project_id,occurred_at=excluded.occurred_at,applied_at=excluded.applied_at,incremental=excluded.incremental,save_only=excluded.save_only,extension=excluded.extension,reason=excluded.reason,round=excluded.round,page=excluded.page,confirmed=excluded.confirmed,success_count=excluded.success_count,total=excluded.total,saved=excluded.saved,added=excluded.added,page_added=excluded.page_added,growth=excluded.growth,from_at=excluded.from_at,to_at=excluded.to_at,succeeded=excluded.succeeded,conflicted=false`,
 		*sub.TaskID, sub.Spec.Group, project, event.Facts.OccurredAt, now, inputs.Incremental, inputs.SaveOnly, inputs.Extension, inputs.Reason, inputs.Round, inputs.Page,
-		inputs.Confirmed, inputs.Success, inputs.Total, inputs.Saved, fact.Added, inputs.Growth, fact.From, fact.To, fact.Success)
+		inputs.Confirmed, inputs.Success, inputs.Total, inputs.Saved, fact.Added, fact.PageAdded, inputs.Growth, fact.From, fact.To, collectionSucceeded)
 	return err
+}
+
+func outcomeSuperseded(outcome *d.Outcome) bool {
+	return outcome != nil && *outcome == d.OutcomeSuperseded
 }

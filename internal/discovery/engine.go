@@ -183,6 +183,7 @@ type Repository interface {
 	Cursor(context.Context, SubscriptionID) (EventCursor, error)
 	Receive(context.Context, EventCursor, EventPage, time.Time) error
 	Events(context.Context, int, *InboxEvent) ([]InboxEvent, error)
+	MarkApplyFailure(context.Context, EventID, error) error
 	SubmissionForTask(context.Context, TaskID) (*Submission, error)
 	UnfinishedTaskIDs(context.Context) ([]TaskID, error)
 	Apply(context.Context, InboxEvent, []MetadataResult, []TaskType, time.Time) error
@@ -208,6 +209,19 @@ type Engine struct {
 	Settings     Settings        // 当前生效的扫描与跟踪配置
 	Subscription SubscriptionID  // 读取和推进事件游标所用的订阅标识
 	Timing       TimingRecorder  // 可选的阶段耗时记录器
+	submitState  *submitState
+}
+
+type submitResult struct {
+	group    Group
+	progress bool
+	err      error
+}
+
+type submitState struct {
+	mu      sync.Mutex
+	running map[Group]bool
+	pending map[Group]submitResult
 }
 
 // Stage 是 Discovery 主循环中的可观测阶段。
@@ -243,12 +257,18 @@ func (e Engine) recordStage(stage Stage, group Group, started time.Time, err err
 	}
 }
 
-func (e Engine) Start(ctx context.Context) error {
+func (e *Engine) Start(ctx context.Context) error {
+	if e.submitState == nil {
+		e.submitState = &submitState{running: make(map[Group]bool), pending: make(map[Group]submitResult)}
+	}
 	return e.Store.RegisterRange(ctx, e.Settings.Bounds)
 }
 
 // Step 拉取一页事件、应用已落库结果并按组各提交至多一张单。等待由进程驱动负责。
-func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
+func (e *Engine) Step(ctx context.Context, now time.Time) (bool, error) {
+	if e.submitState == nil {
+		e.submitState = &submitState{running: make(map[Group]bool), pending: make(map[Group]submitResult)}
+	}
 	now = now.UTC().Truncate(time.Microsecond)
 	cursor, err := e.Store.Cursor(ctx, e.Subscription)
 	if err != nil {
@@ -301,12 +321,15 @@ func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 			done, err := e.apply(ctx, event, now)
 			if err != nil {
 				failed[event.TaskID] = true
+				if errors.Is(err, ErrConflict) || errors.Is(err, ErrStaleCandidate) || errors.Is(err, ErrInvalidEvent) {
+					_ = e.Store.MarkApplyFailure(ctx, event.ID, err)
+				}
 				applyErr = errors.Join(applyErr, fmt.Errorf("event %s: %w", event.ID, err))
 				continue
 			}
 			progress = progress || done
 		}
-		if len(events) < pageSize {
+		if len(events) < pageSize || progress {
 			return progress, applyErr
 		}
 		after = &events[len(events)-1]
@@ -314,31 +337,32 @@ func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 	return progress, applyErr
 }
 
-func (e Engine) submit(ctx context.Context, now time.Time) (bool, error) {
+func (e *Engine) submit(ctx context.Context, now time.Time) (bool, error) {
 	groups := []Group{GroupDiscovery, GroupRefresh, GroupRescan, GroupArchive, GroupComments, GroupRepair}
-	results := make(chan struct {
-		group    Group
-		progress bool
-		err      error
-	}, len(groups))
-	var wg sync.WaitGroup
 	for _, group := range groups {
-		wg.Add(1)
-		go func(group Group) {
-			defer wg.Done()
-			progress, err := e.submitGroup(ctx, now, group)
-			results <- struct {
-				group    Group
-				progress bool
-				err      error
-			}{group, progress, err}
-		}(group)
+		e.submitState.mu.Lock()
+		if !e.submitState.running[group] {
+			e.submitState.running[group] = true
+			go func(group Group) {
+				progress, err := e.submitGroup(ctx, now, group)
+				e.submitState.mu.Lock()
+				e.submitState.running[group] = false
+				e.submitState.pending[group] = submitResult{group: group, progress: progress, err: err}
+				e.submitState.mu.Unlock()
+			}(group)
+		}
+		e.submitState.mu.Unlock()
 	}
-	wg.Wait()
-	close(results)
 	var failures error
 	progress := false
-	for result := range results {
+	e.submitState.mu.Lock()
+	results := make([]submitResult, 0, len(e.submitState.pending))
+	for group, result := range e.submitState.pending {
+		results = append(results, result)
+		delete(e.submitState.pending, group)
+	}
+	e.submitState.mu.Unlock()
+	for _, result := range results {
 		if result.err != nil {
 			failures = errors.Join(failures, fmt.Errorf("%s: %w", result.group, result.err))
 		}
@@ -494,19 +518,23 @@ func (e Engine) send(ctx context.Context, sub Submission, now time.Time) (bool, 
 
 // Reconcile 补收未结算任务的终态。定期调用，事件订阅故障时仍可恢复。
 func (e Engine) Reconcile(ctx context.Context, now time.Time) error {
+	started := time.Now().UTC()
 	pending, err := e.Store.UnfinishedTaskIDs(ctx)
 	if err != nil {
+		e.recordStage(StageReconcile, "", started, err)
 		return err
 	}
 	var failures error
 	for _, id := range pending {
 		if err := ctx.Err(); err != nil {
+			e.recordStage(StageReconcile, "", started, errors.Join(failures, err))
 			return errors.Join(failures, err)
 		}
 		if err := e.reconcileTask(ctx, id, now); err != nil {
 			failures = errors.Join(failures, fmt.Errorf("task %s: %w", id, err))
 		}
 	}
+	e.recordStage(StageReconcile, "", started, failures)
 	return failures
 }
 

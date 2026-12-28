@@ -126,6 +126,7 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 		switch p := sub.Spec.Payload.(type) {
 		case d.CommentsPayload:
 			if page := result.Comments; page != nil {
+				facts.PageAdded = page.Added
 				saved := result.Receipt != nil
 				facts.Success = &saved
 				if saved {

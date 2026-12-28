@@ -132,12 +132,19 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintln(out, "scheduler, executor and archive clients enabled")
 	delay := time.Second
 	var nextReconcile time.Time
+	var nextTimingPrune time.Time
 	for {
 		now := time.Now().UTC()
 		var reconcileErr error
 		if !now.Before(nextReconcile) {
 			reconcileErr = engine.Reconcile(ctx, now)
 			nextReconcile = time.Now().UTC().Add(time.Second)
+		}
+		if !now.Before(nextTimingPrune) {
+			if pruneErr := repo.PruneTimings(ctx, now.Add(-30*24*time.Hour)); pruneErr != nil {
+				fmt.Fprintf(out, "timing cleanup failed: %v\n", pruneErr)
+			}
+			nextTimingPrune = now.Add(24 * time.Hour)
 		}
 		progress, stepErr := engine.Step(ctx, now)
 		err = errors.Join(reconcileErr, stepErr)

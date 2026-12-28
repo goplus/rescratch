@@ -33,12 +33,24 @@ type Store struct {
 type LockTiming struct{ ConnectionWait, LockWait, HoldTime time.Duration }
 type LockTimingRecorder interface{ RecordLockTiming(LockTiming) }
 
+// PruneTimings removes observations outside the configured retention window.
+func (s *Store) PruneTimings(ctx context.Context, before time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM discovery.task_timings WHERE recorded_at < $1`, before)
+	return err
+}
+
 func (s *Store) RecordStage(t d.StageTiming) {
-	_, _ = s.DB.ExecContext(context.Background(), `INSERT INTO discovery.task_timings(stage,group_name,duration_ms,failed) VALUES($1,NULLIF($2,''),$3,$4)`, t.Stage, t.Group, t.Duration.Milliseconds(), t.Err != nil)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _ = s.DB.ExecContext(ctx, `INSERT INTO discovery.task_timings(started_at,stage,group_name,duration_ms,failed) VALUES($1,NULLIF($2,''),$3,$4,$5)`, t.Started, t.Stage, t.Group, t.Duration.Milliseconds(), t.Err != nil)
 }
 
 func (s *Store) RecordLockTiming(t LockTiming) {
-	_, _ = s.DB.ExecContext(context.Background(), `INSERT INTO discovery.task_timings(stage,duration_ms,connection_wait_ms,lock_wait_ms,lock_hold_ms) VALUES('database_lock',$1,$2,$3,$4)`, t.HoldTime.Milliseconds(), t.ConnectionWait.Milliseconds(), t.LockWait.Milliseconds(), t.HoldTime.Milliseconds())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _ = s.DB.ExecContext(ctx, `INSERT INTO discovery.task_timings(stage,duration_ms,connection_wait_ms,lock_wait_ms,lock_hold_ms) VALUES('database_lock',$1,$2,$3,$4)`, (t.ConnectionWait + t.LockWait + t.HoldTime).Milliseconds(), t.ConnectionWait.Milliseconds(), t.LockWait.Milliseconds(), t.HoldTime.Milliseconds())
 }
 
 var _ d.TimingRecorder = (*Store)(nil)
@@ -74,9 +86,10 @@ func (s *Store) beginLocked(ctx context.Context) (*sql.Tx, func(), error) {
 		return nil, nil, err
 	}
 	lockWait := time.Since(lockStarted)
+	holdStarted := time.Now()
 	record := func() {
 		if s.Timing != nil {
-			s.Timing.RecordLockTiming(LockTiming{ConnectionWait: connectionWait, LockWait: lockWait, HoldTime: time.Since(lockStarted)})
+			s.Timing.RecordLockTiming(LockTiming{ConnectionWait: connectionWait, LockWait: lockWait, HoldTime: time.Since(holdStarted)})
 		}
 	}
 	return tx, record, nil
@@ -558,7 +571,7 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	if after != nil {
 		receivedAt, eventID = &after.ReceivedAt, after.ID
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL AND dead_lettered_at IS NULL
  AND EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.task_id=discovery.inbox.task_id)
  AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
  AND ($2::timestamptz IS NULL OR (received_at,event_id)>($2,$3)) ORDER BY received_at,event_id LIMIT $1`, limit, receivedAt, eventID)
@@ -575,6 +588,15 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) MarkApplyFailure(ctx context.Context, id d.EventID, applyErr error) error {
+	message := applyErr.Error()
+	_, err := s.DB.ExecContext(ctx, `UPDATE discovery.inbox
+SET apply_failures=apply_failures+1,last_apply_error=$2,
+    dead_lettered_at=CASE WHEN apply_failures+1 >= 10 THEN clock_timestamp() END
+WHERE event_id=$1 AND processed_at IS NULL`, id, message)
+	return err
 }
 
 func (s *Store) recovery(ctx context.Context, c *d.Candidate) error {
