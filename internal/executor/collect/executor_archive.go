@@ -27,6 +27,7 @@ func (x *execution) archive(ctx context.Context, p handler.ProjectArchivePayload
 	var planned bool
 	var code string
 	read := func() error {
+		defer archiveTimer(ctx, "read_receipt")()
 		return x.w.pg.DB.QueryRowContext(ctx, `SELECT receipt_json,coalesce(error_code,''),
 			EXISTS(SELECT 1 FROM sync.sync_commit_plans WHERE run_id=$1 AND project_id=$2)
 			FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, x.source, id).Scan(&receipt, &code, &planned)
@@ -82,7 +83,9 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 		if !ok {
 			return failure("OBSERVATION_UNAVAILABLE")
 		}
+		stop := archiveTimer(ctx, "observation")
 		r, err := catalog.Receipt(ctx, id, observation)
+		stop()
 		if err != nil {
 			return err
 		}
@@ -121,7 +124,9 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 			return failure("OBSERVATION_CHANGED")
 		}
 		if !result.ReuseSnapshot {
-			fresh, _, err := c.Scratch.Metadata(ctx, upstream.RequestKey{Run: x.run, Project: id})
+			stop := archiveTimer(ctx, "metadata_recheck")
+			fresh, _, err := c.Scratch.Metadata(upstream.WithMeasure(ctx, measure), upstream.RequestKey{Run: x.run, Project: id})
+			stop()
 			if err != nil {
 				return err
 			}

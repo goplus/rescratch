@@ -100,7 +100,7 @@ func statsFrom(ctx context.Context) *stageStats {
 func measure(ctx context.Context, key string) (context.Context, func()) {
 	stats := statsFrom(ctx)
 	if stats == nil {
-		return ctx, func() {}
+		return ctx, archiveTimer(ctx, key)
 	}
 	parent, _ := ctx.Value(spanKey{}).(*stageSpan)
 	span := new(stageSpan)
@@ -116,7 +116,19 @@ func measure(ctx context.Context, key string) (context.Context, func()) {
 
 type measuredArchive struct{ Archive }
 
+func (a measuredArchive) Check(ctx context.Context, repo, algo, digest string) (Object, bool, error) {
+	stage := "object_check"
+	if algo == "md5" {
+		stage = "asset_check"
+	}
+	defer archiveTimer(ctx, stage)()
+	return a.Archive.Check(ctx, repo, algo, digest)
+}
+
 func (a measuredArchive) Put(ctx context.Context, repo string, obj Object, digest string, data []byte) error {
+	if digest != "" {
+		defer archiveTimer(ctx, "asset_put")()
+	}
 	ctx, end := measure(ctx, "uploading")
 	defer end()
 	return a.Archive.Put(ctx, repo, obj, digest, data)

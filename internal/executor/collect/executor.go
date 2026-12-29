@@ -31,9 +31,14 @@ func (w *Worker) Operations() handler.Operations {
 			})
 		},
 		Archive: func(ctx context.Context, p handler.ProjectArchivePayload, progress executor.Progress) (executor.Result, error) {
-			return w.execute(ctx, progress, api.ProjectArchive, p.RecoveryRef, func(ctx context.Context, x *execution) error {
+			start := time.Now()
+			timing := new(archiveTiming)
+			ctx = context.WithValue(ctx, archiveTimingKey{}, timing)
+			result, err := w.execute(ctx, progress, api.ProjectArchive, p.RecoveryRef, func(ctx context.Context, x *execution) error {
 				return x.collection(ctx, p.ProjectID, string(p.VersionKey), func() (d.CollectionResult, error) { return x.archive(ctx, p) })
 			})
+			w.archiveStats.record(start, timing, err != nil)
+			return result, err
 		},
 		Comments: func(ctx context.Context, p handler.CommentsPagePayload, progress executor.Progress) (executor.Result, error) {
 			return w.execute(ctx, progress, api.CommentsPage, p.RecoveryRef, func(ctx context.Context, x *execution) error {

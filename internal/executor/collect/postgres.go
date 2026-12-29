@@ -245,6 +245,13 @@ func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64)
 }
 
 func (p Postgres) Audit(ctx context.Context, a upstream.RequestAttempt) error {
+	if stats, _ := ctx.Value(archiveTimingKey{}).(*archiveTiming); stats != nil {
+		stats.add("upstream_request", time.Duration(a.DurationMS)*time.Millisecond)
+		if a.FirstByteMS != nil {
+			stats.add("first_byte", time.Duration(*a.FirstByteMS)*time.Millisecond)
+		}
+		defer archiveTimer(ctx, "request_audit")()
+	}
 	_, err := p.DB.ExecContext(ctx, `
 		INSERT INTO sync.request_attempts (run_id,project_id,endpoint_kind,target_identifier,requested_at,
 			first_byte_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded)

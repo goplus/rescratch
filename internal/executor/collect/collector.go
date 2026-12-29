@@ -345,7 +345,9 @@ func budgetError(ctx context.Context, err error) error {
 func (c Collector) Check(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *upstream.CheckedScratchMetadata, ProjectState, error) {
 	ctx, end := measure(ctx, "checking")
 	defer end()
+	stop := archiveTimer(ctx, "state")
 	state, err := c.Planner.State(ctx, task.ProjectID)
+	stop()
 	if err != nil {
 		return Result{}, nil, state, err
 	}
@@ -356,7 +358,9 @@ func (c Collector) Check(ctx context.Context, run uuid.UUID, task ProjectTask) (
 	metadata := task.Metadata
 	if !c.metadataFresh(task) {
 		var status archiveapi.CollectionResultStatus
+		stop = archiveTimer(ctx, "metadata")
 		metadata, status, err = c.Scratch.Metadata(upstream.WithMeasure(ctx, measure), upstream.RequestKey{Run: run, Project: task.ProjectID})
+		stop()
 		if err != nil {
 			return result, nil, state, err
 		}
@@ -460,7 +464,9 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		return err
 	}
 	if source.SHA256 == "" {
+		stop := archiveTimer(ctx, "source_parse")
 		path, refs, err := sourceLayout(data)
+		stop()
 		if err != nil {
 			r.Status, r.ErrorCode = archiveapi.CollectionResultFailed, "INVALID_PROJECT_FILE"
 			return nil
@@ -512,7 +518,9 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 	r.Source = source
 	r.Files = []File{source}
 	r.Assets = assets
+	stopAssets := archiveTimer(ctx, "assets_wall")
 	outcomes, err := c.assets(ctx, key, r.RepoID, assets)
+	stopAssets()
 	if err != nil {
 		return err
 	}
@@ -541,8 +549,10 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		r.Thumbnail = Object{}
 		id := strconv.FormatInt(key.Project, 10)
 		thumbCtx, endThumb := measure(ctx, "downloading")
+		stop := archiveTimer(ctx, "thumbnail_download")
 		out, err := c.Scratch.Get(upstream.WithMeasure(thumbCtx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(c.Scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", thumbnailVerdict)
+		stop()
 		endThumb()
 		if err != nil {
 			return err
@@ -605,7 +615,9 @@ func (c Collector) source(ctx context.Context, key upstream.RequestKey, metadata
 			return nil, state.Source, state.Assets, nil
 		}
 	}
+	stop := archiveTimer(ctx, "source_download")
 	out, err := c.Scratch.Project(upstream.WithMeasure(ctx, measure), key, metadata)
+	stop()
 	if err != nil {
 		return nil, File{}, nil, err
 	}
@@ -626,7 +638,9 @@ func (c Collector) source(ctx context.Context, key upstream.RequestKey, metadata
 			return nil, File{}, nil, nil
 		}
 		r.setMetadata(fresh)
+		stop = archiveTimer(ctx, "source_download")
 		out, err = c.Scratch.Project(upstream.WithMeasure(ctx, measure), key, fresh)
+		stop()
 		if err != nil {
 			return nil, File{}, nil, err
 		}
@@ -758,10 +772,13 @@ func (c Collector) inlineAssets(ctx context.Context, key upstream.RequestKey, re
 func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, name string, expected *Object) (Object, archiveapi.MissingAssetReason, error) {
 	// 按已保存摘要补传时，此次检查与获取属于发布重放；实际写入仍单独计时。
 	if c.assetSlots != nil {
+		stop := archiveTimer(ctx, "asset_wait")
 		select {
 		case c.assetSlots <- struct{}{}:
+			stop()
 			defer func() { <-c.assetSlots }()
 		case <-ctx.Done():
+			stop()
 			return Object{}, "", ctx.Err()
 		}
 	}
@@ -783,12 +800,14 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 	var transient error
 	reason := archiveapi.MissingAssetReasonMissing
 	for _, loc := range []location{{archiveapi.EndpointAsset, c.Scratch.Endpoints.Asset}, {archiveapi.EndpointAssetBackup, c.Scratch.Endpoints.Backup}} {
+		stop := archiveTimer(ctx, "asset_download")
 		out, err := c.Scratch.Get(upstream.WithMeasure(ctx, measure), key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) upstream.Verdict {
 			if fmt.Sprintf("%x", md5.Sum(data)) != digest || expected != nil && objectOf(data) != *expected {
 				return upstream.VerdictHashMismatch
 			}
 			return ""
 		})
+		stop()
 		if err != nil {
 			return Object{}, "", err
 		}

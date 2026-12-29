@@ -141,7 +141,11 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 		return reject("INVALID_PUBLICATION_PLAN")
 	}
 	key := publicationID.String
-	receipt, err := s.catalog.Publish(ctx, id, key, body)
+	publish := func() (archiveapi.Receipt, error) {
+		defer archiveTimer(ctx, "catalog_publish")()
+		return s.catalog.Publish(ctx, id, key, body)
+	}
+	receipt, err := publish()
 	if archiveapi.NeedsObjects(err) {
 		repaired, repairErr := s.repairObjects(ctx, upstream.RequestKey{Run: run, Project: id}, body)
 		if repairErr != nil {
@@ -149,7 +153,7 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 		} else if !repaired {
 			return reject(archiveapi.Code(err))
 		} else {
-			receipt, err = s.catalog.Publish(ctx, id, key, body)
+			receipt, err = publish()
 		}
 	}
 	endPublish()
