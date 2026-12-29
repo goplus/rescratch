@@ -3,15 +3,16 @@ package blob
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
-	"github.com/qiniu/go-sdk/v7/client"
+
 	kodo "github.com/qiniu/go-sdk/v7/storage"
 	"github.com/qiniu/go-sdk/v7/storagev2/apis"
 	"github.com/qiniu/go-sdk/v7/storagev2/objects"
@@ -44,22 +45,58 @@ func (b *kodoBackend) Grant(ctx context.Context, key string, size int64, expires
 
 var hashClient = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+type directInfo struct {
+	size int64
+	md5  string
+	err  error
+}
+
+func (b *kodoBackend) directStats(ctx context.Context, keys []string) ([]directInfo, error) {
+	ops := make([]string, len(keys))
+	for i, key := range keys {
+		ops[i] = b.bucket.Object(key).Stat().String()
+	}
+	resp, err := b.batch(ctx, &apis.BatchOpsRequest{Operations: ops}, &apis.Options{OverwrittenBucketName: b.config.Bucket})
+	if err != nil || resp == nil || len(resp.OperationResponses) != len(keys) {
+		return nil, archive.ErrUnavailable
+	}
+	out := make([]directInfo, len(keys))
+	for i, r := range resp.OperationResponses {
+		switch r.Code {
+		case 200:
+			if r.Data.Status != int64(objects.EnabledStatus) || r.Data.Hash == "" || r.Data.Error != "" {
+				out[i].err = archive.ErrUnavailable
+				continue
+			}
+			out[i].size = r.Data.Size
+			out[i].md5 = r.Data.Md5
+		case 612, 404:
+			out[i].err = fs.ErrNotExist
+		default:
+			out[i].err = archive.ErrUnavailable
+		}
+	}
+	return out, nil
+}
 func (b *kodoBackend) VerifyDirect(ctx context.Context, key string, in api.UploadIntent) error {
 	remote := b.config.Prefix + "/" + key
-	details, err := b.stat(ctx, remote)
+	info, err := b.directQueue.Do(ctx, remote)
 	if err != nil {
-		return kodoReadError(err)
+		return err
 	}
-	if details.Status != objects.EnabledStatus {
-		return archive.ErrUnavailable
+	if info.err != nil {
+		return info.err
 	}
-	if details.Size != in.Size {
+	if info.size != in.Size {
+		return archive.ErrHashMismatch
+	}
+	if in.MD5 != "" && info.md5 != "" && !strings.EqualFold(in.MD5, info.md5) {
 		return archive.ErrHashMismatch
 	}
 	if err = b.checkHash(ctx, remote, "sha256", in.SHA256, in.Size); err != nil {
 		return err
 	}
-	if in.MD5 != "" {
+	if in.MD5 != "" && info.md5 == "" {
 		return b.checkHash(ctx, remote, "md5", in.MD5, in.Size)
 	}
 	return nil
@@ -87,21 +124,7 @@ func (b *kodoBackend) checkHash(ctx context.Context, key, algo, want string, siz
 	}
 	return nil
 }
-func (b *kodoBackend) Promote(ctx context.Context, stage, key string, in api.UploadIntent) error {
-	remote, err := b.objectKey(key)
-	if err != nil {
-		return err
-	}
-	err = b.bucket.Object(b.config.Prefix+"/"+stage).CopyTo(b.config.Bucket, remote).Force(false).Call(ctx)
-	if err == nil {
-		return nil
-	}
-	var e *client.ErrorInfo
-	if errors.As(err, &e) && e.Code == 614 {
-		return b.VerifyDirect(ctx, key, in)
-	}
-	return archive.ErrUnavailable
-}
+
 func (b *kodoBackend) Discard(ctx context.Context, keys []string) error {
 	ops := make([]string, len(keys))
 	for i, key := range keys {

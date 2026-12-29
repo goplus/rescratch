@@ -65,6 +65,10 @@ func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers i
 	}
 	w.collector.bodySlots = slots(bodies)
 	w.collector.directMin = w.DirectUploadMinBytes
+	w.collector.direct = nil
+	if a, ok := w.archive.(uploadControl); ok && w.DirectUploadMinBytes > 0 {
+		w.collector.direct = newUploadQueues(a)
+	}
 	w.collector.bodyBytes = nil
 	if w.AssetBufferBytes > 0 {
 		w.collector.bodyBytes = semaphore.NewWeighted(w.AssetBufferBytes)

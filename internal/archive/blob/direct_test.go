@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,16 +15,14 @@ import (
 
 	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
-	"github.com/qiniu/go-sdk/v7/auth"
-	kodo "github.com/qiniu/go-sdk/v7/storage"
-	"github.com/qiniu/go-sdk/v7/storagev2/http_client"
-	"github.com/qiniu/go-sdk/v7/storagev2/objects"
+	"github.com/qiniu/go-sdk/v7/storagev2/apis"
+	"github.com/qiniu/go-sdk/v7/storagev2/apis/batch_ops"
 )
 
 func TestDirectGrantAndHash(t *testing.T) {
 	var calls []string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("token") == "" || r.URL.Path != "/prefix/incoming/id" {
+		if r.URL.Query().Get("token") == "" || r.URL.Path != "/prefix/direct/id" {
 			t.Error("unsigned or incorrect target")
 		}
 		op := strings.Split(r.URL.RawQuery, "&")[0]
@@ -34,11 +33,21 @@ func TestDirectGrantAndHash(t *testing.T) {
 	old := hashClient
 	hashClient = srv.Client()
 	defer func() { hashClient = old }()
-	b := &kodoBackend{credentials: auth.New("test", "secret"), config: KodoConfig{Bucket: "bucket", Region: "na0", Prefix: "prefix", HashDomain: srv.URL}, stat: func(context.Context, string) (*objects.ObjectDetails, error) {
-		return &objects.ObjectDetails{Size: 5, Status: objects.EnabledStatus}, nil
-	}}
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Region: "na0", Prefix: "prefix", HashDomain: srv.URL}, "test", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := store.(*kodoBackend)
+	stat := batch_ops.OperationResponseData{Hash: "etag", Size: 5, Md5: "abcdef"}
+	b.batch = func(ctx context.Context, r *apis.BatchOpsRequest, o *apis.Options) (*apis.BatchOpsResponse, error) {
+		if len(r.Operations) != 1 || !strings.HasPrefix(r.Operations[0], "stat/") {
+			t.Error("expected stat")
+		}
+		return &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{{Code: 200, Data: stat}}}, nil
+	}
+
 	expiry := time.Now().Add(time.Minute)
-	g, err := b.Grant(t.Context(), "incoming/id", 5, expiry)
+	g, err := b.Grant(t.Context(), "direct/id", 5, expiry)
 	if err != nil || !validDomain(g.Endpoint) {
 		t.Fatal(err, g.Endpoint)
 	}
@@ -50,58 +59,34 @@ func TestDirectGrantAndHash(t *testing.T) {
 		Scope                                      string
 		InsertOnly, FsizeMin, FsizeLimit, Deadline int64
 	}
-	if json.Unmarshal(raw, &p) != nil || p.Scope != "bucket:prefix/incoming/id" || p.InsertOnly != 1 || p.FsizeMin != 5 || p.FsizeLimit != 5 || p.Deadline != expiry.Unix() {
+	if json.Unmarshal(raw, &p) != nil || p.Scope != "bucket:prefix/direct/id" || p.InsertOnly != 1 || p.FsizeMin != 5 || p.FsizeLimit != 5 || p.Deadline != expiry.Unix() {
 		t.Fatal(p)
 	}
-	in := api.UploadIntent{Size: 5, SHA256: "sha256", MD5: "md5"}
-	if err = b.VerifyDirect(t.Context(), "incoming/id", in); err != nil || strings.Join(calls, ",") != "qhash/sha256,qhash/md5" {
+	in := api.UploadIntent{Size: 5, SHA256: "sha256", MD5: "abcdef"}
+	if err = b.VerifyDirect(t.Context(), "direct/id", in); err != nil || strings.Join(calls, ",") != "qhash/sha256" {
 		t.Fatal(err, calls)
 	}
 	in.MD5 = "incorrect"
-	if err = b.VerifyDirect(t.Context(), "incoming/id", in); !errors.Is(err, archive.ErrHashMismatch) {
+	if err = b.VerifyDirect(t.Context(), "direct/id", in); !errors.Is(err, archive.ErrHashMismatch) || len(calls) != 1 {
+		t.Fatal(err, calls)
+	}
+	stat.Md5 = ""
+	in.MD5 = "md5"
+	if err = b.VerifyDirect(t.Context(), "direct/id", in); err != nil || strings.Join(calls[1:], ",") != "qhash/sha256,qhash/md5" {
+		t.Fatal(err, calls)
+	}
+	in.SHA256 = "wrong"
+	if err = b.VerifyDirect(t.Context(), "direct/id", in); !errors.Is(err, archive.ErrHashMismatch) {
 		t.Fatal(err)
 	}
-}
-
-func TestDirectCopyConflictChecksExistingBytes(t *testing.T) {
-	// Exercise the actual SDK response mapping when another node wins the copy.
-	rs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/copy/") || strings.Contains(r.URL.Path, "/force/true") {
-			t.Error("unexpected copy", r.URL.Path)
+	b.batch = func(ctx context.Context, r *apis.BatchOpsRequest, o *apis.Options) (*apis.BatchOpsResponse, error) {
+		if len(r.Operations) != 2 {
+			t.Fatal("not batched")
 		}
-		w.Header().Set("X-Reqid", "test")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(614)
-		fmt.Fprint(w, `{"error":"file exists"}`)
-	}))
-	defer rs.Close()
-	hashes := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/prefix/repository/aa/object" {
-			t.Error(r.URL.Path)
-		}
-		fmt.Fprint(w, `{"hash":"actual","fsize":5}`)
-	}))
-	defer hashes.Close()
-	old := hashClient
-	hashClient = hashes.Client()
-	defer func() { hashClient = old }()
-	cred := auth.New("test", "secret")
-	manager := objects.NewObjectsManager(&objects.ObjectsManagerOptions{Options: http_client.Options{
-		Credentials: cred, Regions: &kodo.Region{RsHost: strings.TrimPrefix(rs.URL, "http://")}, UseInsecureProtocol: true,
-	}})
-	b := &kodoBackend{credentials: cred, bucket: manager.Bucket("bucket"), config: KodoConfig{Bucket: "bucket", Prefix: "prefix", HashDomain: hashes.URL},
-		stat: func(context.Context, string) (*objects.ObjectDetails, error) {
-			return &objects.ObjectDetails{Size: 5, Status: objects.EnabledStatus}, nil
-		}}
-	for _, tc := range []struct {
-		digest string
-		want   error
-	}{{"actual", nil}, {"incorrect", archive.ErrHashMismatch}} {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		err := b.Promote(ctx, "incoming/id", "repository/aa/object", api.UploadIntent{SHA256: tc.digest, Size: 5})
-		cancel()
-		if !errors.Is(err, tc.want) {
-			t.Fatal(err)
-		}
+		return &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{{Code: 612}, {Code: 200, Data: stat}}}, nil
+	}
+	info, err := b.directStats(t.Context(), []string{"absent", "available"})
+	if err != nil || !errors.Is(info[0].err, fs.ErrNotExist) || info[1].err != nil || info[1].size != 5 {
+		t.Fatal(info, err)
 	}
 }

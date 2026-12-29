@@ -92,6 +92,7 @@ type Publisher interface {
 
 type Collector struct {
 	directMin   int64
+	direct      *uploadQueues
 	Scratch     upstream.Scratch
 	Archive     Archive
 	Planner     Planner

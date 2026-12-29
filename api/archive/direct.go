@@ -9,6 +9,7 @@ import (
 
 // UploadIntent identifies immutable content across retries, including a different executor.
 type UploadIntent struct {
+	Repo   string `json:"repo,omitempty"`
 	Member string `json:"member"`
 	Kind   string `json:"kind"`
 	SHA256 string `json:"sha256"`
@@ -23,7 +24,8 @@ type UploadGrant struct {
 	Token    string `json:"token,omitempty"`
 }
 type UploadConfirmation struct {
-	ID string `json:"id"`
+	Repo string `json:"repo,omitempty"`
+	ID   string `json:"id"`
 }
 
 func (a RepositoryClient) PrepareUpload(ctx context.Context, repo string, items []UploadIntent) ([]UploadGrant, error) {
@@ -33,14 +35,18 @@ func (a RepositoryClient) CompleteUpload(ctx context.Context, repo string, items
 	return a.uploadControl(ctx, repo, "complete", items, len(items))
 }
 func (a RepositoryClient) uploadControl(ctx context.Context, repo, path string, items any, n int) ([]UploadGrant, error) {
-	if !repositoryID.MatchString(repo) || n < 1 || n > 64 {
+	if repo != "" && !repositoryID.MatchString(repo) || n < 1 || n > 64 {
 		return nil, ErrUnavailable
 	}
 	raw, err := json.Marshal(items)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.request(ctx, http.MethodPost, repo, "/objects/"+path, "application/json", "", raw)
+	route := "/internal/v1/repos/uploads/" + path
+	if repo != "" {
+		route = "/internal/v1/repos/" + repo + "/objects/" + path
+	}
+	resp, err := a.ServiceRequest(ctx, http.MethodPost, route, "application/json", "", raw)
 	if err != nil {
 		return nil, err
 	}

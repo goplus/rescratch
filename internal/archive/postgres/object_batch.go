@@ -14,6 +14,7 @@ import (
 )
 
 type objectWrite struct {
+	uploadID                  string
 	ctx                       context.Context
 	repo, sha, kind, key, md5 string
 	size, id                  int64

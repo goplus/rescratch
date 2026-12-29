@@ -12,11 +12,47 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/batch"
 )
 
 type uploadControl interface {
 	PrepareUpload(context.Context, string, []api.UploadIntent) ([]api.UploadGrant, error)
 	CompleteUpload(context.Context, string, []api.UploadConfirmation) ([]api.UploadGrant, error)
+}
+
+type controlItem[T any] struct {
+	data  T
+	meter *meter
+}
+
+type uploadQueues struct {
+	prepare  *batch.Queue[controlItem[api.UploadIntent], api.UploadGrant]
+	complete *batch.Queue[controlItem[api.UploadConfirmation], api.UploadGrant]
+}
+
+func controlQueue[T any](send func(context.Context, string, []T) ([]api.UploadGrant, error)) *batch.Queue[controlItem[T], api.UploadGrant] {
+	return batch.New(64, 2*time.Millisecond, func(ctx context.Context, items []controlItem[T]) ([]api.UploadGrant, error) {
+		input := make([]T, len(items))
+		for i, item := range items {
+			input[i] = item.data
+		}
+		var total meter
+		out, err := send(context.WithValue(ctx, meterKey{}, &total), "", input)
+		// Split the measured control bytes once. File bodies remain individually metered.
+		left := total.upload.Load()
+		for i, item := range items {
+			share := left / int64(len(items)-i)
+			if item.meter != nil {
+				item.meter.upload.Add(share)
+			}
+			left -= share
+		}
+		return out, err
+	})
+}
+
+func newUploadQueues(a uploadControl) *uploadQueues {
+	return &uploadQueues{prepare: controlQueue(a.PrepareUpload), complete: controlQueue(a.CompleteUpload)}
 }
 
 func (c Collector) putFile(ctx context.Context, repo, name string, obj Object, md5 string, data []byte) error {
@@ -40,17 +76,19 @@ func (c Collector) putFile(ctx context.Context, repo, name string, obj Object, m
 	if md5 != "" {
 		kind = "asset"
 	}
-	intent := api.UploadIntent{Member: name, Kind: kind, SHA256: obj.SHA256, MD5: md5, Size: obj.Size}
+	queues := c.direct
+	if queues == nil {
+		queues = newUploadQueues(control)
+	}
+	intent := api.UploadIntent{Repo: repo, Member: name, Kind: kind, SHA256: obj.SHA256, MD5: md5, Size: obj.Size}
 	stop := archiveTimer(ctx, "direct_prepare")
-	grants, err := control.PrepareUpload(ctx, repo, []api.UploadIntent{intent})
+	m, _ := ctx.Value(meterKey{}).(*meter)
+	grant, err := queues.prepare.Do(ctx, controlItem[api.UploadIntent]{intent, m})
 	stop()
 	if err != nil {
 		return err
 	}
-	if len(grants) != 1 {
-		return api.ErrUnavailable
-	}
-	grant := grants[0]
+
 	switch grant.State {
 	case "ready":
 		return nil
@@ -75,13 +113,13 @@ func (c Collector) putFile(ctx context.Context, repo, name string, obj Object, m
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		stop = archiveTimer(ctx, "direct_confirm")
-		results, e := control.CompleteUpload(ctx, repo, []api.UploadConfirmation{{ID: grant.ID}})
+		result, e := queues.complete.Do(ctx, controlItem[api.UploadConfirmation]{api.UploadConfirmation{Repo: repo, ID: grant.ID}, m})
 		stop()
-		if e == nil && len(results) == 1 {
-			if results[0].State == "ready" && results[0].ID == grant.ID {
+		if e == nil {
+			if result.State == "ready" && result.ID == grant.ID {
 				return nil
 			}
-			if results[0].State == "rejected" {
+			if result.State == "rejected" {
 				return errors.New("upload verification rejected")
 			}
 		}

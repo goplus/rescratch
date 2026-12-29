@@ -6,12 +6,72 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	api "github.com/goplus/rescratch/api/archive"
 )
+
+type controlStub struct {
+	prepare, confirm int
+}
+
+func (s *controlStub) PrepareUpload(ctx context.Context, repo string, items []api.UploadIntent) ([]api.UploadGrant, error) {
+	s.prepare++
+	ctx.Value(meterKey{}).(*meter).upload.Add(101)
+	out := make([]api.UploadGrant, len(items))
+	for i, v := range items {
+		out[i].ID = v.Repo
+	}
+	return out, nil
+}
+func (s *controlStub) CompleteUpload(ctx context.Context, repo string, items []api.UploadConfirmation) ([]api.UploadGrant, error) {
+	s.confirm++
+	ctx.Value(meterKey{}).(*meter).upload.Add(99)
+	out := make([]api.UploadGrant, len(items))
+	for i, v := range items {
+		out[i].ID = v.ID
+	}
+	return out, nil
+}
+func TestDirectSharedControl(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := new(controlStub)
+		queues := newUploadQueues(s)
+		var meters [8]meter
+		var wg sync.WaitGroup
+		for i := range meters {
+			wg.Go(func() {
+				repo := "scratch-" + strconv.Itoa(i+1)
+				grant, e := queues.prepare.Do(t.Context(), controlItem[api.UploadIntent]{api.UploadIntent{Repo: repo}, &meters[i]})
+				if e != nil || grant.ID != repo {
+					t.Error(grant.ID, e)
+					return
+				}
+				result, e := queues.complete.Do(t.Context(), controlItem[api.UploadConfirmation]{api.UploadConfirmation{Repo: repo, ID: grant.ID}, &meters[i]})
+				if e != nil || result.ID != repo {
+					t.Error(result.ID, e)
+				}
+			})
+		}
+		wg.Wait()
+		var total int64
+		for i := range meters {
+			n := meters[i].upload.Load()
+			if n < 24 || n > 26 {
+				t.Error(n)
+			}
+			total += n
+		}
+		if total != 200 || s.prepare != 1 || s.confirm != 1 {
+			t.Fatal(total, s.prepare, s.confirm)
+		}
+	})
+}
 
 func TestDirectDataAndControl(t *testing.T) {
 	data := []byte(strings.Repeat("file", 1024))

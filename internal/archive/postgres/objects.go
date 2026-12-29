@@ -31,12 +31,12 @@ var (
 )
 
 type Objects struct {
-	directSlots                chan struct{}
-	snapshots                  *Snapshots
-	backend                    objectBackend
-	uploads                    sync.RWMutex
-	closed                     bool
-	reservations, publications objectQueue
+	directSlots                              chan struct{}
+	snapshots                                *Snapshots
+	backend                                  objectBackend
+	uploads                                  sync.RWMutex
+	closed                                   bool
+	reservations, publications, directWrites objectQueue
 }
 
 type objectBackend = archive.Backend

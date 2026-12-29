@@ -21,10 +21,7 @@ import (
 
 type stagedStore struct {
 	archive.Backend
-	staged             sync.Map
-	mu                 sync.Mutex
-	copies             int
-	interruptAfterCopy bool
+	staged sync.Map
 }
 
 func (*stagedStore) DirectEnabled() bool { return true }
@@ -42,34 +39,23 @@ func (s *stagedStore) VerifyDirect(_ context.Context, key string, in api.UploadI
 	}
 	return nil
 }
-func (s *stagedStore) Promote(ctx context.Context, stage, key string, in api.UploadIntent) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.Check(ctx, key, in.Size) == nil {
-		return nil
-	}
+func (s *stagedStore) upload(t *testing.T, ctx context.Context, key string, data []byte) {
+	t.Helper()
 	f, cleanup, err := s.Stage()
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
 	defer cleanup()
-	v, _ := s.staged.Load(stage)
-	_, err = f.Write(v.([]byte))
-	if e := f.Close(); err == nil {
-		err = e
+	if _, err = f.Write(data); err != nil {
+		t.Fatal(err)
 	}
-	if err != nil {
-		return err
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
 	}
-	s.copies++
 	if err = s.Put(ctx, key, f.Name()); err != nil {
-		return err
+		t.Fatal(err)
 	}
-	if s.interruptAfterCopy {
-		s.interruptAfterCopy = false
-		return archive.ErrUnavailable
-	}
-	return nil
+	s.staged.Store(key, data)
 }
 func (s *stagedStore) Discard(_ context.Context, keys []string) error {
 	for _, key := range keys {
@@ -130,17 +116,42 @@ func TestExampleDirectUpload(t *testing.T) {
 	if _, ok, e := c.Check(ctx, repo, "sha256", in.SHA256); ok || e != nil {
 		t.Fatal(ok, e)
 	}
+	// Both repos upload the same new bytes. Confirm in reverse order with a duplicate.
+	x := api.UploadIntent{Kind: "source", Member: "project.json", Size: 3, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("abc"))), Repo: repo}
+	y := x
+	y.Repo = "scratch-42"
+	if _, e := c.PrepareUpload(ctx, repo, []api.UploadIntent{x, y}); e == nil {
+		t.Fatal("repo override")
+	}
+	if _, e := reader.PrepareUpload(ctx, "", []api.UploadIntent{x, y}); e == nil {
+		t.Fatal("unauthorized batch")
+	}
+	grants, e := c.PrepareUpload(ctx, "", []api.UploadIntent{x, y})
+	if e != nil || len(grants) != 2 || grants[0].Key == grants[1].Key {
+		t.Fatal(grants, e)
+	}
+	for _, grant := range grants {
+		b.upload(t, ctx, grant.Key, []byte("abc"))
+	}
+	first := api.UploadConfirmation{Repo: x.Repo, ID: grants[0].ID}
+	second := api.UploadConfirmation{Repo: y.Repo, ID: grants[1].ID}
+	batch := []api.UploadConfirmation{second, first, first}
+	results, e := c.CompleteUpload(ctx, "", batch)
+	if e != nil || len(results) != len(batch) {
+		t.Fatal(results, e)
+	}
+	for i, v := range results {
+		if v.ID != batch[i].ID || v.State != "ready" {
+			t.Fatal(results)
+		}
+	}
 	previous := g.ID
 	g = prepare(repo)
 	if g.ID == previous || g.State != "upload" {
 		t.Fatal("bad content must retire its temporary key")
 	}
 	confirm[0].ID = g.ID
-	b.staged.Store(g.Key, data)
-	b.interruptAfterCopy = true
-	if r, e := c.CompleteUpload(ctx, repo, confirm); e != nil || r[0].State != "retry" {
-		t.Fatal(r, e)
-	}
+	b.upload(t, ctx, g.Key, data)
 	if _, ok, e := c.Check(ctx, repo, "sha256", in.SHA256); ok || e != nil {
 		t.Fatal("unregistered object visible", e)
 	}
@@ -156,9 +167,11 @@ func TestExampleDirectUpload(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if b.copies != 1 {
-		t.Fatal(b.copies)
+	var key string
+	if err = db.QueryRow("SELECT object_key FROM mirror.blobs WHERE content_hash=$1", in.SHA256).Scan(&key); err != nil || key != g.Key {
+		t.Fatal("original key not adopted", key, err)
 	}
+
 	if r, e := c.CompleteUpload(ctx, repo, append(confirm, api.UploadConfirmation{ID: "invalid"})); e != nil || r[0].State != "ready" || r[1].State != "rejected" {
 		t.Fatal(r, e)
 	}
@@ -186,8 +199,21 @@ func TestExampleDirectUpload(t *testing.T) {
 	if err = objects.CleanUploads(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := b.staged.Load(g.Key); ok {
-		t.Fatal("stale object")
+	_, a := b.staged.Load(grants[0].Key)
+	_, d := b.staged.Load(grants[1].Key)
+	if a == d {
+		t.Fatal("expected one surviving object")
+	}
+	for _, r := range []string{x.Repo, y.Repo} {
+		if body, ok, e := c.Read(ctx, r, x.SHA256); e != nil || !ok || string(body) != "abc" {
+			t.Fatal(r, ok, e)
+		}
+	}
+	if _, ok := b.staged.Load(g.Key); !ok {
+		t.Fatal("deleted live object")
+	}
+	if _, ok := b.staged.Load(other.Key); ok {
+		t.Fatal("duplicate left behind")
 	}
 	if body, ok, e := c.Read(ctx, repo, in.SHA256); !ok || e != nil || string(body) != "hello" {
 		t.Fatal(ok, e)

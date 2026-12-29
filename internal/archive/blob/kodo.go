@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/goplus/rescratch/internal/archive"
+	"github.com/goplus/rescratch/internal/batch"
 	"github.com/qiniu/go-sdk/v7/auth"
 	"github.com/qiniu/go-sdk/v7/client"
 	kodo "github.com/qiniu/go-sdk/v7/storage"
@@ -35,6 +36,7 @@ type KodoConfig struct {
 }
 
 type kodoBackend struct {
+	directQueue *batch.Queue[string, directInfo]
 	config      KodoConfig
 	credentials *auth.Credentials
 	upload      func(context.Context, string, *uploader.ObjectOptions, any) error
@@ -64,6 +66,7 @@ func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, err
 			return bucket.Object(key).Stat().Call(ctx)
 		},
 	}
+	backend.directQueue = batch.New(64, 2*time.Millisecond, backend.directStats)
 	return backend, nil
 }
 
