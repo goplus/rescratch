@@ -99,6 +99,11 @@ func (f *fakeCore) Defaults(_ context.Context, task d.TaskType, mode d.Execution
 }
 func setup(t *testing.T, count int) (*p.Store, *fakeCore, d.Engine) {
 	t.Helper()
+	return setupRange(t, d.IDRange{Low: 1, High: d.ProjectID(count)})
+}
+
+func setupRange(t *testing.T, bounds d.IDRange) (*p.Store, *fakeCore, d.Engine) {
+	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
 	store := &p.Store{
 		DB:         db,
@@ -114,11 +119,8 @@ func setup(t *testing.T, count int) (*p.Store, *fakeCore, d.Engine) {
 		Results:  core,
 		Defaults: core,
 		Settings: d.Settings{
-			Enabled: true,
-			Bounds: d.IDRange{
-				Low:  1,
-				High: d.ProjectID(count),
-			},
+			Enabled:     true,
+			Bounds:      bounds,
 			BatchSize:   1000,
 			ColdStart:   .2,
 			Track:       []d.TaskType{d.TaskMetadata},
@@ -199,13 +201,56 @@ func TestRangeRestartExpansionAndTail(t *testing.T) {
 		Low:  2,
 		High: 2010,
 	}); err == nil {
-		t.Fatal("changed lower bound accepted")
+		t.Fatal("lower bound shrink accepted")
 	}
 	if err := store.RegisterRange(t.Context(), d.IDRange{
 		Low:  1,
 		High: 2001,
 	}); err == nil {
 		t.Fatal("shrink accepted")
+	}
+}
+
+func TestRangeExpandLowerMillion(t *testing.T) {
+	store, core, e := setupRange(t, d.IDRange{Low: 1453069437, High: 1454069436})
+	ctx := t.Context()
+	// The old range is exhausted. Keep its identity and cursor across restarts.
+	var oldID int64
+	if err := store.DB.QueryRow("UPDATE discovery.scan_ranges SET next_id=low_id-1 RETURNING range_id").Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	e.Settings.Bounds.Low -= 1_000_000
+	e.Settings.BatchSize = 1_000_000
+	for range 2 {
+		if err := e.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		steps(t, e, clock)
+	}
+	if _, ok := core.tasks["index:v1:1452069437-1453069436:1"]; !ok || len(core.tasks) != 1 {
+		t.Fatalf("unexpected submissions: %v", core.tasks)
+	}
+	var count, unchanged int
+	if err := store.DB.QueryRow(`SELECT count(*),count(*) FILTER (WHERE range_id=$1 AND low_id=1453069437 AND high_id=1454069436 AND next_id=1453069436) FROM discovery.scan_ranges`, oldID).Scan(&count, &unchanged); err != nil || count != 2 || unchanged != 1 {
+		t.Fatal(count, unchanged, err)
+	}
+}
+
+func TestRangeExpandBothKeepsPartialCursor(t *testing.T) {
+	store, core, e := setupRange(t, d.IDRange{Low: 11, High: 1013})
+	steps(t, e, clock)
+	e.Settings.Bounds = d.IDRange{Low: 1, High: 1014}
+	if err := e.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []d.WorkKey{"index:v1:1014-1014:1", "index:v1:11-13:1", "index:v1:1-10:1"} {
+		steps(t, e, clock)
+		if _, ok := core.tasks[key]; !ok {
+			t.Fatalf("missing %s", key)
+		}
+	}
+	if err := store.RegisterRange(t.Context(), d.IDRange{Low: 2, High: 1015}); err == nil {
+		t.Fatal("shift accepted")
 	}
 }
 
