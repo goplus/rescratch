@@ -34,3 +34,11 @@ CREATE TABLE discovery.heat_ranks (
     total bigint NOT NULL,
     PRIMARY KEY(cutoff,metric,rate)
 );
+
+-- 匹配复访、评论、归档和修复按组领取时的排序，避免每次预取都重排目标表。
+CREATE INDEX targets_task_due_idx ON discovery.targets(task_type,next_check_at,target_id)
+    WHERE next_check_at IS NOT NULL;
+CREATE INDEX submissions_active_target_idx ON discovery.submissions(target_id)
+    WHERE target_id IS NOT NULL AND applied_at IS NULL;
+CREATE INDEX collection_comments_history_idx ON discovery.collection_facts(project_id,occurred_at)
+    WHERE group_name='scratch-comments' AND NOT conflicted;

@@ -487,8 +487,30 @@ func (e Engine) applyPage(ctx context.Context, events []InboxEvent, now time.Tim
 	return progress, failures
 }
 
+type collectionWriter interface {
+	ApplyCollections(context.Context, []InboxEvent, []*CollectionResult, time.Time) error
+}
+
+func (e Engine) readCollection(ctx context.Context, event InboxEvent) (*CollectionResult, error) {
+	if event.ResultRef == nil {
+		return nil, nil
+	}
+	started := time.Now()
+	page, err := e.Results.ReadResult(ctx, *event.ResultRef, nil, 1)
+	e.recordStage(StageReadResult, event.Group, started, err)
+	if err != nil {
+		return nil, err
+	}
+	if page.TaskID != event.TaskID || page.Version != 1 || page.Collection == nil || len(page.Items) > 0 || page.NextCursor != nil {
+		return nil, ErrConflict
+	}
+	return page.Collection, nil
+}
+
 func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Time, failed map[receiptGroup]bool) (bool, error) {
+	writer, _ := e.Store.(collectionWriter)
 	type batch struct {
+		result   *CollectionResult
 		key      receiptGroup
 		events   []InboxEvent
 		progress bool
@@ -543,7 +565,13 @@ func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Ti
 						return
 					}
 					started := time.Now()
-					done, err := e.apply(ctx, event, now)
+					var done bool
+					var err error
+					if writer != nil && len(b.events) == 1 && event.TargetID != nil && !event.CheckDuplicate && event.BatchKey == "" && event.MetadataPayload == nil && event.ResultRef != nil && event.TaskStatus == TaskSucceeded && (event.Group == GroupArchive || event.Group == GroupComments) {
+						b.result, err = e.readCollection(ctx, event)
+					} else {
+						done, err = e.apply(ctx, event, now)
+					}
 					if err != nil {
 						if ctx.Err() == nil {
 							if saveErr := e.Store.MarkApplyFailure(ctx, event.ID, err, now.Add(time.Since(started).Truncate(time.Second))); saveErr != nil {
@@ -561,6 +589,49 @@ func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Ti
 		})
 	}
 	wg.Wait()
+	// 旧单沿用四个读取位。同一目标有多张回执时仍逐条处理。
+	for _, g := range []Group{GroupArchive, GroupComments} {
+		var ready []*batch
+		var pending []InboxEvent
+		var results []*CollectionResult
+		for _, b := range ordered {
+			if b.result != nil && b.events[0].Group == g {
+				ready = append(ready, b)
+				pending = append(pending, b.events[0])
+				results = append(results, b.result)
+			}
+		}
+		if len(ready) == 0 {
+			continue
+		}
+		started := time.Now()
+		var batchErr error
+		if len(ready) > 1 {
+			batchErr = writer.ApplyCollections(ctx, pending, results, now)
+		}
+		var writeErr error
+		for _, b := range ready {
+			if len(ready) > 1 && batchErr == nil {
+				b.progress = true
+				continue
+			}
+			event := b.events[0]
+			if cause := e.Store.ApplyCollection(ctx, event, b.result, now); cause != nil {
+				writeErr = errors.Join(writeErr, cause)
+				b.err = cause
+				if ctx.Err() == nil {
+					saved := e.Store.MarkApplyFailure(ctx, event.ID, cause, now.Add(time.Since(started).Truncate(time.Second)))
+					if saved == nil {
+						saved = errDeferred
+					}
+					b.err = errors.Join(cause, saved)
+				}
+			} else {
+				b.progress = true
+			}
+		}
+		e.recordStage(StageWriteResult, g, started, writeErr)
+	}
 	var progress bool
 	var failures error
 	for _, b := range ordered {
@@ -788,21 +859,12 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 	}
 	payload := event.MetadataPayload
 	if payload == nil {
-		var result *CollectionResult
-		if event.ResultRef != nil {
-			started := time.Now()
-			page, err := e.Results.ReadResult(ctx, *event.ResultRef, nil, 1)
-			e.recordStage(StageReadResult, event.Group, started, err)
-			if err != nil {
-				return false, err
-			}
-			if page.TaskID != event.TaskID || page.Version != 1 || page.Collection == nil || len(page.Items) > 0 || page.NextCursor != nil {
-				return false, ErrConflict
-			}
-			result = page.Collection
+		result, err := e.readCollection(ctx, event)
+		if err != nil {
+			return false, err
 		}
 		started := time.Now()
-		err := e.Store.ApplyCollection(ctx, event, result, now)
+		err = e.Store.ApplyCollection(ctx, event, result, now)
 		e.recordStage(StageWriteResult, event.Group, started, err)
 		return err == nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/lib/pq"
 )
 
@@ -41,23 +42,48 @@ func (s *Objects) checkAssets(ctx context.Context, repo string, queries []Object
 	if err = rows.Err(); err != nil {
 		return ObjectCheck{}, err
 	}
-	hits := map[string]assetCandidate{}
-	var hashes []string
-	var ids []int64
+	var first []archive.ObjectCheckTarget
 	for digest, list := range candidates {
-		// 同一 MD5 对应不同内容时禁止复用，即使其中一个对象已经不可读。
 		ambiguous := false
-		for _, c := range list {
+		for _, c := range list[1:] {
 			if c.sha != list[0].sha {
 				ambiguous = true
 				break
 			}
 		}
 		if ambiguous {
+			delete(candidates, digest)
 			continue
 		}
+		first = append(first, archive.ObjectCheckTarget{Key: list[0].key, Size: list[0].size})
+	}
+	checked := map[archive.ObjectCheckTarget]error{}
+	if backend, ok := s.backend.(archive.BatchChecker); ok && len(first) > 1 {
+		errs, err := backend.CheckBatch(ctx, first)
+		if err != nil {
+			return ObjectCheck{}, err
+		}
+		if len(errs) != len(first) {
+			return ObjectCheck{}, ErrUnavailable
+		}
+		for i, t := range first {
+			checked[t] = errs[i]
+		}
+	}
+	hits := map[string]assetCandidate{}
+	var hashes []string
+	var ids []int64
+	for digest, list := range candidates {
 		for _, c := range list {
-			valid, err := s.checkIndexedObject(ctx, c.indexedObject)
+			var valid bool
+			if cause, ok := checked[archive.ObjectCheckTarget{Key: c.key, Size: c.size}]; ok {
+				valid = cause == nil
+				if !valid {
+					err = s.recordObjectFailure(ctx, c.indexedObject, cause)
+				}
+			} else {
+				valid, err = s.checkIndexedObject(ctx, c.indexedObject)
+			}
 			if err != nil {
 				return ObjectCheck{}, err
 			}

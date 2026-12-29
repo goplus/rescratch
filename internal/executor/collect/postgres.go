@@ -19,7 +19,8 @@ import (
 )
 
 type Postgres struct {
-	DB *sql.DB
+	DB     *sql.DB
+	audits *auditQueue
 	// RetryBackoff 是任务级失败后的重试间隔，按尝试次数成倍累加。零表示立即重试。
 	RetryBackoff time.Duration
 }
@@ -252,11 +253,12 @@ func (p Postgres) Audit(ctx context.Context, a upstream.RequestAttempt) error {
 		}
 		defer archiveTimer(ctx, "request_audit")()
 	}
-	_, err := p.DB.ExecContext(ctx, `
-		INSERT INTO sync.request_attempts (run_id,project_id,endpoint_kind,target_identifier,requested_at,
-			first_byte_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, a.RunID, a.ProjectID, a.EndpointKind, a.TargetIdentifier,
-		a.RequestedAt, a.FirstByteMS, a.DurationMS, a.HTTPStatus, a.ResponseBytes, a.RetryNumber, a.ErrorCode, a.CacheStatus, a.Succeeded)
+	var err error
+	if p.audits == nil {
+		err = insertAttempts(ctx, p.DB, []upstream.RequestAttempt{a})
+	} else {
+		err = p.audits.write(ctx, a)
+	}
 	if m, _ := ctx.Value(meterKey{}).(*meter); err == nil && m != nil {
 		m.requests.Add(1)
 		if a.ResponseBytes != nil {

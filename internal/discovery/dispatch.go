@@ -66,6 +66,7 @@ type DispatchBatch struct {
 type BatchStore interface {
 	OpenBatch(context.Context, Group, bool, time.Time) (*DispatchBatch, error)
 	StageBatch(*DispatchBatch) Repository
+	ClaimCollectionBatch(context.Context, *DispatchBatch, Group, int, time.Time, CollectionDefaults, UsageDefaults) (bool, bool, error)
 	RefreshCandidates(context.Context, int, time.Time) ([]Candidate, []ScanInput, error)
 	ClaimRefreshBatch(context.Context, *DispatchBatch, []Candidate) error
 	SealBatch(context.Context, *DispatchBatch) error
@@ -178,6 +179,18 @@ func (e Engine) submitBatch(ctx context.Context, store BatchStore, g Group, now 
 				stage := store.StageBatch(b)
 				start := time.Now()
 				for len(b.Members) < limit && time.Since(start) < 5*time.Second {
+					if g == GroupArchive || g == GroupComments {
+						more, local, claimErr := store.ClaimCollectionBatch(ctx, b, g, min(64, limit-len(b.Members)), now, e.Settings.Collection, e.Defaults)
+						if claimErr != nil {
+							err = claimErr
+							break
+						}
+						localProgress = localProgress || local
+						if more {
+							continue
+						}
+						break
+					}
 					var item *Submission
 					var local bool
 					item, local, err = stage.ClaimCollection(ctx, g, now, e.Settings.Collection, e.Defaults)

@@ -360,3 +360,27 @@ func TestDispatchArchiveAlreadyPresent(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+func TestDispatchCompleteArchive(t *testing.T) {
+	s, e, now := archiveChecks(t, 3)
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) { return nil, nil }
+	e.Settings.BatchLimits = map[d.Group]int{d.GroupArchive: 3}
+	core := e.Core.(*fakeCore)
+	steps(t, e, now)
+	spec := outstanding(t, core, d.GroupArchive)
+	var reader memberReader
+	for _, m := range spec.Payload.(d.BatchPayload).Members {
+		id := m.Payload.(d.ArchivePayload).ProjectID
+		reader.results = append(reader.results, d.ItemResult{Key: m.WorkKey, ProjectID: id, Measured: &d.ItemUsage{Usage: d.Usage{DownloadBytes: ptr(d.ByteCount(13)), HTTPRequests: ptr(d.RequestCount(1)), UploadBytes: ptr(d.ByteCount(2)), WorkerMS: ptr(d.Milliseconds(3))}, Duration: 5},
+			Result: &d.CollectionResult{ProjectID: id, Receipt: ptr(d.ReceiptRef("ok")), Archive: &d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), Complete: true}}})
+	}
+	complete(core, spec.WorkKey, nil)
+	e.Results = reader
+	e.Settings.Enabled = false
+	steps(t, e, now.Add(time.Minute))
+	var n int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM discovery.collection_facts f JOIN discovery.usage_samples u USING(task_id) JOIN discovery.submissions s USING(task_id)
+ JOIN discovery.targets t ON t.project_id=f.project_id AND t.item_key LIKE 'sha256:%' WHERE t.status='done' AND f.succeeded AND u.download_bytes=13 AND u.duration_ms=5 AND s.actual_usage IS NULL`).Scan(&n); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+}

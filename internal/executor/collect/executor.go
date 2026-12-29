@@ -134,6 +134,7 @@ func (t ArchiveTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 type execution struct {
 	member   string
+	baseline *[2]int64
 	w        *Worker           // 只使用无状态采集操作
 	run      uuid.UUID         // 本尝试的上游请求记账编号
 	source   uuid.UUID         // 持久化逐项结果及发布计划的首个派发
@@ -185,6 +186,12 @@ func (w *Worker) runItems(ctx context.Context, p executor.Progress, kind api.Tas
 			return executor.Result{}, failure("INVALID_CHECKPOINT")
 		}
 	}
+	if batch {
+		x.baseline = new([2]int64)
+		if err = x.loadRequests(ctx, &x.baseline[0], &x.baseline[1]); err != nil {
+			return executor.Result{}, err
+		}
+	}
 	ctx = context.WithValue(ctx, meterKey{}, &x.meter)
 	parent := ctx
 	if !batch && w.ProjectBudget > 0 && kind != api.ProjectMetadata {
@@ -196,6 +203,7 @@ func (w *Worker) runItems(ctx context.Context, p executor.Progress, kind api.Tas
 	if errors.Is(context.Cause(ctx), errProjectBudgetExceeded) {
 		err = failure("COLLECTION_BUDGET_EXCEEDED")
 	}
+	x.baseline = nil // 终态仍按实际落库的审计完整复核。
 	result, usageErr := x.result(parent)
 	if usageErr != nil {
 		return executor.Result{}, usageErr
@@ -240,11 +248,17 @@ func classifyExecution(err error) error {
 
 func (x *execution) ref() string { return "run/" + x.source.String() }
 
+func (x *execution) loadRequests(ctx context.Context, requests, download *int64) error {
+	return x.w.pg.DB.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(response_bytes),0) FROM sync.request_attempts WHERE run_id=$1`, x.run).Scan(requests, download)
+}
+
 // 只结算本派发的用量。重启后请求从审计表恢复，其他累计量从最后一份断点继续。
 func (x *execution) result(ctx context.Context) (executor.Result, error) {
 	var requests, download int64
-	err := x.w.pg.DB.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(response_bytes),0) FROM sync.request_attempts WHERE run_id=$1`, x.run).Scan(&requests, &download)
-	if err != nil {
+	if x.baseline != nil {
+		requests = x.baseline[0] + x.meter.requests.Load()
+		download = x.baseline[1] + x.meter.download.Load()
+	} else if err := x.loadRequests(ctx, &requests, &download); err != nil {
 		return executor.Result{}, err
 	}
 	prev := x.progress.Previous

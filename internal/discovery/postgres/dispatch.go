@@ -208,6 +208,11 @@ func (s *Store) ApplyMembers(ctx context.Context, events []d.InboxEvent, items [
 	if err := s.receive(ctx, nil, d.EventPage{Events: events}, now); err != nil {
 		return err
 	}
+	if len(detail) > 1 && (events[0].Group == d.GroupArchive || events[0].Group == d.GroupComments) {
+		if err := s.ApplyCollections(ctx, events, detail, now); err == nil {
+			return nil
+		}
+	}
 	if len(items) > 1 {
 		var accepted []d.InboxEvent
 		var saved []d.MetadataResult

@@ -152,6 +152,10 @@ func (s *Store) claimCandidate(ctx context.Context, g d.Group, now time.Time, co
 	if err != nil {
 		return nil, false, err
 	}
+	return s.claimTarget(ctx, g, now, cold, provider, t)
+}
+func (s *Store) claimTarget(ctx context.Context, g d.Group, now time.Time, cold d.CollectionDefaults, provider d.UsageDefaults, t collectionTarget) (*d.Submission, bool, error) {
+	task, _ := g.TaskType()
 	original := t
 	// 外部查询和估值不持锁，写入前按原观察、代次和排期重新领取。
 	var recordLock func()
@@ -226,123 +230,13 @@ func (s *Store) claimCandidate(ctx context.Context, g d.Group, now time.Time, co
 			return nil, err == nil, errors.Join(lookupErr, err)
 		}
 	}
+	submission, err := s.prepareCollection(ctx, g, t, now, cold, provider, s.batch)
+	if err != nil {
+		return nil, false, err
+	}
+	spec, estimate := submission.Spec, submission.Estimate
+	now = estimate.AsOf
 	t.generation++
-	spec := d.TaskSpec{
-		Submitter:  "scratch",
-		Group:      g,
-		TaskType:   task,
-		WorkKey:    d.WorkKey(fmt.Sprintf("%s:%d:%d", g, t.id, t.generation)),
-		EligibleAt: t.due,
-	}
-	in := d.CollectionInputs{
-		SaveOnly: t.recovery != nil,
-	}
-	unit := d.UnitCompleteVersion
-	switch g {
-	case d.GroupArchive:
-		if t.state.Observation == "" {
-			return nil, false, d.ErrConflict
-		}
-		spec.Payload = d.ArchivePayload{
-			ProjectID:   t.project,
-			VersionKey:  d.VersionKey("obs:" + t.state.Observation),
-			RecoveryRef: t.recovery,
-		}
-		err = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.targets WHERE project_id=$1 AND task_type=$2 AND item_key<>'check' AND last_success_at IS NOT NULL)`, t.project, task).Scan(&in.Incremental)
-		if err != nil {
-			return nil, false, err
-		}
-	case d.GroupComments:
-		unit = "root_comment"
-		c := t.state.Comments
-		if c == nil {
-			c = &d.CommentsCheckpoint{
-				Stream: d.RootComments,
-				PageNo: 1,
-			}
-		}
-		spec.Payload = d.CommentsPayload{
-			ProjectID:       t.project,
-			Stream:          d.RootComments,
-			PageSize:        40,
-			Cursor:          c.NextCursor,
-			StopAtCommentID: c.StopAtCommentID,
-			RecoveryRef:     t.recovery,
-		}
-		in.Page = c.PageNo
-		in.Previous = c.AddedSoFar
-		in.Incremental = c.CoveredAt != nil
-	case d.GroupRepair:
-		unit = d.UnitVerifiedAsset
-		if a := t.state.Avatar; a != nil {
-			if !a.Valid() || a.ProjectID != t.project || t.recovery != nil {
-				return nil, false, d.ErrConflict
-			}
-			spec.Payload = *a
-			in.Reason = d.RepairMissing
-			in.Round = d.RepairRound(t.retry) + 1
-			in.Extension = ".png"
-			break
-		}
-		in.Extension = path.Ext(string(t.state.Asset))
-		in.Reason = t.state.Reason
-		in.Round = t.state.Round
-		if !in.Reason.Valid() || in.Round < 1 || !t.state.Version.Valid() {
-			return nil, false, d.ErrConflict
-		}
-		spec.Payload = d.RepairPayload{
-			ProjectID:   t.project,
-			VersionKey:  d.VersionKey(t.state.Version),
-			AssetMD5Ext: t.state.Asset,
-			RecoveryRef: t.recovery,
-		}
-	}
-	started := time.Now()
-	now, err = s.collectionInput(ctx, g, t.project, now, &in)
-	if timing, ok := s.Timing.(d.TimingRecorder); ok {
-		timing.RecordStage(d.StageTiming{Started: started, Group: g, Stage: d.StageEstimate, Duration: time.Since(started), Err: err})
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if g == d.GroupComments && in.Incremental {
-		c := t.state.Comments
-		end := now
-		if c.StartedAt != nil {
-			end = *c.StartedAt
-		}
-		in.Elapsed = end.Sub(*c.CoveredAt).Hours() / 24
-	}
-	mode := d.ExecutionFetch
-	if in.SaveOnly {
-		mode = d.ExecutionSave
-	}
-	defaults, err := provider.Defaults(ctx, task, mode)
-	if err != nil {
-		return nil, false, err
-	}
-	if defaults.TaskType != task || defaults.BaseObjects != 1 || defaults.Version == "" {
-		return nil, false, d.ErrConflict
-	}
-	if err = in.Resources(g, now, defaults); err != nil {
-		return nil, false, err
-	}
-	spec.EstimatedUsage = in.Usage.Values
-	spec.EstimatedDurationMS = in.Duration.MedianMS
-	spec.ExpectedValue = in.Expected(g, cold)
-	if err = spec.Validate(); err != nil {
-		return nil, false, err
-	}
-	estimate := d.Estimate{
-		Formula: d.RuleVersion(string(g) + ".v1"),
-		Unit:    unit,
-		Scale:   1000,
-		AsOf:    now,
-		Inputs:  in,
-	}
-	if s.batch != nil && !s.batch.CanAppend(spec, estimate) {
-		return nil, false, d.ErrStaleCandidate
-	}
 	wire, err := encodeSpec(spec)
 	if err != nil {
 		return nil, false, err
@@ -516,4 +410,128 @@ func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectI
 		in.Added = added
 	}
 	return rows.Err()
+}
+
+func (s *Store) prepareCollection(ctx context.Context, g d.Group, t collectionTarget, now time.Time, cold d.CollectionDefaults, provider d.UsageDefaults, batch *d.DispatchBatch) (*d.Submission, error) {
+	task, _ := g.TaskType()
+	var err error
+	t.generation++
+	spec := d.TaskSpec{
+		Submitter:  "scratch",
+		Group:      g,
+		TaskType:   task,
+		WorkKey:    d.WorkKey(fmt.Sprintf("%s:%d:%d", g, t.id, t.generation)),
+		EligibleAt: t.due,
+	}
+	in := d.CollectionInputs{
+		SaveOnly: t.recovery != nil,
+	}
+	unit := d.UnitCompleteVersion
+	switch g {
+	case d.GroupArchive:
+		if t.state.Observation == "" {
+			return nil, d.ErrConflict
+		}
+		spec.Payload = d.ArchivePayload{
+			ProjectID:   t.project,
+			VersionKey:  d.VersionKey("obs:" + t.state.Observation),
+			RecoveryRef: t.recovery,
+		}
+		err = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.targets WHERE project_id=$1 AND task_type=$2 AND item_key<>'check' AND last_success_at IS NOT NULL)`, t.project, task).Scan(&in.Incremental)
+		if err != nil {
+			return nil, err
+		}
+	case d.GroupComments:
+		unit = "root_comment"
+		c := t.state.Comments
+		if c == nil {
+			c = &d.CommentsCheckpoint{
+				Stream: d.RootComments,
+				PageNo: 1,
+			}
+		}
+		spec.Payload = d.CommentsPayload{
+			ProjectID:       t.project,
+			Stream:          d.RootComments,
+			PageSize:        40,
+			Cursor:          c.NextCursor,
+			StopAtCommentID: c.StopAtCommentID,
+			RecoveryRef:     t.recovery,
+		}
+		in.Page = c.PageNo
+		in.Previous = c.AddedSoFar
+		in.Incremental = c.CoveredAt != nil
+	case d.GroupRepair:
+		unit = d.UnitVerifiedAsset
+		if a := t.state.Avatar; a != nil {
+			if !a.Valid() || a.ProjectID != t.project || t.recovery != nil {
+				return nil, d.ErrConflict
+			}
+			spec.Payload = *a
+			in.Reason = d.RepairMissing
+			in.Round = d.RepairRound(t.retry) + 1
+			in.Extension = ".png"
+			break
+		}
+		in.Extension = path.Ext(string(t.state.Asset))
+		in.Reason = t.state.Reason
+		in.Round = t.state.Round
+		if !in.Reason.Valid() || in.Round < 1 || !t.state.Version.Valid() {
+			return nil, d.ErrConflict
+		}
+		spec.Payload = d.RepairPayload{
+			ProjectID:   t.project,
+			VersionKey:  d.VersionKey(t.state.Version),
+			AssetMD5Ext: t.state.Asset,
+			RecoveryRef: t.recovery,
+		}
+	}
+	started := time.Now()
+	now, err = s.collectionInput(ctx, g, t.project, now, &in)
+	if timing, ok := s.Timing.(d.TimingRecorder); ok {
+		timing.RecordStage(d.StageTiming{Started: started, Group: g, Stage: d.StageEstimate, Duration: time.Since(started), Err: err})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if g == d.GroupComments && in.Incremental {
+		c := t.state.Comments
+		end := now
+		if c.StartedAt != nil {
+			end = *c.StartedAt
+		}
+		in.Elapsed = end.Sub(*c.CoveredAt).Hours() / 24
+	}
+	mode := d.ExecutionFetch
+	if in.SaveOnly {
+		mode = d.ExecutionSave
+	}
+	defaults, err := provider.Defaults(ctx, task, mode)
+	if err != nil {
+		return nil, err
+	}
+	if defaults.TaskType != task || defaults.BaseObjects != 1 || defaults.Version == "" {
+		return nil, d.ErrConflict
+	}
+	if err = in.Resources(g, now, defaults); err != nil {
+		return nil, err
+	}
+	spec.EstimatedUsage = in.Usage.Values
+	spec.EstimatedDurationMS = in.Duration.MedianMS
+	spec.ExpectedValue = in.Expected(g, cold)
+	if err = spec.Validate(); err != nil {
+		return nil, err
+	}
+	estimate := d.Estimate{
+		Formula: d.RuleVersion(string(g) + ".v1"),
+		Unit:    unit,
+		Scale:   1000,
+		AsOf:    now,
+		Inputs:  in,
+	}
+	if batch != nil && !batch.CanAppend(spec, estimate) {
+		return nil, d.ErrStaleCandidate
+	}
+
+	return &d.Submission{WorkKey: spec.WorkKey, Spec: spec, Estimate: estimate, CreatedAt: now, Target: &d.TargetGeneration{TargetID: t.id, Generation: t.generation}}, nil
 }

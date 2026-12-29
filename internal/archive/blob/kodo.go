@@ -15,6 +15,7 @@ import (
 	"github.com/qiniu/go-sdk/v7/auth"
 	"github.com/qiniu/go-sdk/v7/client"
 	kodo "github.com/qiniu/go-sdk/v7/storage"
+	"github.com/qiniu/go-sdk/v7/storagev2/apis"
 	"github.com/qiniu/go-sdk/v7/storagev2/http_client"
 	"github.com/qiniu/go-sdk/v7/storagev2/objects"
 	"github.com/qiniu/go-sdk/v7/storagev2/uploader"
@@ -37,6 +38,8 @@ type kodoBackend struct {
 	credentials *auth.Credentials
 	upload      func(context.Context, string, *uploader.ObjectOptions, any) error
 	get         func(string, string, *kodo.GetObjectInput) (*kodo.GetObjectOutput, error)
+	batch       func(context.Context, *apis.BatchOpsRequest, *apis.Options) (*apis.BatchOpsResponse, error)
+	bucket      *objects.Bucket
 	stat        func(context.Context, string) (*objects.ObjectDetails, error)
 }
 
@@ -55,7 +58,7 @@ func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, err
 	}).Bucket(cfg.Bucket)
 
 	backend := &kodoBackend{
-		config: cfg, credentials: credentials, upload: uploads.UploadFile, get: downloader.Get,
+		batch: apis.NewStorage(&options).BatchOps, bucket: bucket, config: cfg, credentials: credentials, upload: uploads.UploadFile, get: downloader.Get,
 		stat: func(ctx context.Context, key string) (*objects.ObjectDetails, error) {
 			return bucket.Object(key).Stat().Call(ctx)
 		},
@@ -153,4 +156,42 @@ func kodoReadError(err error) error {
 	}
 	// SDK 错误可能包含签名下载地址，服务层只返回稳定错误。
 	return archive.ErrUnavailable
+}
+
+// 直接读取每项状态码，只有明确缺失的对象才允许转入补传。
+func (b *kodoBackend) CheckBatch(ctx context.Context, targets []archive.ObjectCheckTarget) ([]error, error) {
+	ops := make([]string, len(targets))
+	for i, t := range targets {
+		key, err := b.objectKey(t.Key)
+		if err != nil {
+			return nil, err
+		}
+		ops[i] = b.bucket.Object(key).Stat().String()
+	}
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	resp, err := b.batch(ctx, &apis.BatchOpsRequest{Operations: ops}, &apis.Options{OverwrittenBucketName: b.config.Bucket})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil || resp == nil || len(resp.OperationResponses) != len(ops) {
+		return nil, archive.ErrUnavailable
+	}
+	results := make([]error, len(ops))
+	for i, r := range resp.OperationResponses {
+		switch r.Code {
+		case 200:
+			if r.Data.Status != int64(objects.EnabledStatus) || r.Data.Hash == "" || r.Data.Error != "" {
+				results[i] = archive.ErrUnavailable
+			} else if r.Data.Size != targets[i].Size {
+				results[i] = archive.ErrObjectSize
+			}
+		case 612, 404:
+			results[i] = fs.ErrNotExist
+		default:
+			results[i] = archive.ErrUnavailable
+		}
+	}
+	return results, nil
 }
