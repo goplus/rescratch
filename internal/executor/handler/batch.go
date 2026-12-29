@@ -1,9 +1,10 @@
 package handler
 
 import (
+	"strings"
+
 	contract "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/scheduler"
-	"strings"
 )
 
 type batchPayload contract.BatchPayload

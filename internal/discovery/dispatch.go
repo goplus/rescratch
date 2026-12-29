@@ -19,6 +19,43 @@ func (p BatchPayload) taskType() TaskType {
 	return p.Members[0].TaskType
 }
 
+// 同一评论或归档批次中每个作品只有一个执行位置。修复按素材或用户去重。
+func (p BatchPayload) validate(parent TaskSpec) error {
+	limit := map[Group]int{GroupArchive: 512, GroupComments: 2000, GroupRepair: 256}
+	if len(p.Members) > limit[parent.Group] {
+		return ErrConflict
+	}
+	keys := map[WorkKey]bool{}
+	projects := map[ProjectID]bool{}
+	assets := map[AssetMD5Ext]bool{}
+	users := map[int64]bool{}
+	for _, m := range p.Members {
+		if _, nested := m.Payload.(BatchPayload); nested || m.Group != parent.Group || m.Submitter != parent.Submitter || keys[m.WorkKey] || m.Validate() != nil {
+			return ErrConflict
+		}
+		keys[m.WorkKey] = true
+		switch v := m.Payload.(type) {
+		case AvatarPayload:
+			if users[v.UserID] || len(assets) > 0 {
+				return ErrConflict
+			}
+			users[v.UserID] = true
+		case RepairPayload:
+			if assets[v.AssetMD5Ext] || len(users) > 0 {
+				return ErrConflict
+			}
+			assets[v.AssetMD5Ext] = true
+		default:
+			id := memberProject(m.Payload)
+			if projects[id] {
+				return ErrConflict
+			}
+			projects[id] = true
+		}
+	}
+	return nil
+}
+
 type DispatchBatch struct {
 	cost    batchCost
 	Key     WorkKey
@@ -27,11 +64,12 @@ type DispatchBatch struct {
 	Members []Submission
 }
 type BatchStore interface {
-	OpenBatch(context.Context, Group, bool) (*DispatchBatch, error)
+	OpenBatch(context.Context, Group, bool, time.Time) (*DispatchBatch, error)
 	StageBatch(*DispatchBatch) Repository
 	RefreshCandidates(context.Context, int, time.Time) ([]Candidate, []ScanInput, error)
 	ClaimRefreshBatch(context.Context, *DispatchBatch, []Candidate) error
 	SealBatch(context.Context, *DispatchBatch) error
+	PrepareBatch(context.Context, WorkKey, time.Time) (bool, error)
 	BindBatch(context.Context, Feedback, time.Time) error
 	DispatchMembers(context.Context, WorkKey) ([]Submission, error)
 	ApplyMembers(context.Context, []InboxEvent, []MetadataResult, []*CollectionResult, []TaskType, time.Time) error
@@ -44,6 +82,7 @@ func (b *DispatchBatch) Spec() (TaskSpec, error) {
 	}
 	spec := b.Members[0].Spec
 	spec.WorkKey = b.Key
+	spec.DedupeKey = nil
 	spec.ExpectedValue = 0
 	spec.EstimatedUsage = Usage{new(RequestCount), new(ByteCount), new(ByteCount), new(Milliseconds)}
 	spec.EstimatedDurationMS = new(Milliseconds)
@@ -54,8 +93,17 @@ func (b *DispatchBatch) Spec() (TaskSpec, error) {
 		if s.Group != spec.Group || s.TaskType != spec.TaskType || s.Submitter != spec.Submitter || !s.EstimatedUsage.Complete() {
 			return TaskSpec{}, ErrConflict
 		}
+		if member.WorkKey != s.WorkKey {
+			return TaskSpec{}, ErrConflict
+		}
 		if err := s.Validate(); err != nil {
 			return TaskSpec{}, err
+		}
+		if s.DueAt != nil && (spec.DueAt == nil || s.DueAt.Before(*spec.DueAt)) {
+			spec.DueAt = s.DueAt
+		}
+		if s.ExpiresAt != nil && (spec.ExpiresAt == nil || s.ExpiresAt.Before(*spec.ExpiresAt)) {
+			spec.ExpiresAt = s.ExpiresAt
 		}
 		if s.EligibleAt.After(spec.EligibleAt) {
 			spec.EligibleAt = s.EligibleAt
@@ -70,7 +118,7 @@ func (b *DispatchBatch) Spec() (TaskSpec, error) {
 			return TaskSpec{}, ErrConflict
 		}
 		if p, ok := s.Payload.(MetadataPayload); ok {
-			if len(p.ProjectIDs) != 1 || p.RecoveryRef != nil && len(b.Members) > 1 {
+			if s.Group != GroupRefresh || len(p.ProjectIDs) != 1 || p.RecoveryRef != nil && len(b.Members) > 1 || len(meta.ProjectIDs) > 0 && meta.CollectAvatar != p.CollectAvatar {
 				return TaskSpec{}, ErrConflict
 			}
 			meta.ProjectIDs = append(meta.ProjectIDs, p.ProjectIDs[0])
@@ -103,13 +151,20 @@ func (e Engine) submitBatch(ctx context.Context, store BatchStore, g Group, now 
 		track = TaskArchive
 	}
 	create := limit > 1 && e.Settings.Enabled && slices.Contains(e.Settings.Track, track)
-	b, err := store.OpenBatch(ctx, g, create)
+	b, err := store.OpenBatch(ctx, g, create, now)
 	if err != nil || b == nil {
 		return false, false, err
 	}
 	if b.RetryAt != nil && (!e.Settings.Enabled || now.Before(*b.RetryAt)) {
 		return true, false, nil
 	}
+	if b.RetryAt != nil {
+		ready, err := store.PrepareBatch(ctx, b.Key, now)
+		if err != nil || !ready {
+			return true, false, err
+		}
+	}
+	localProgress := false
 	if !b.Sealed {
 		if !e.Settings.Enabled {
 			return true, false, nil
@@ -129,6 +184,7 @@ func (e Engine) submitBatch(ctx context.Context, store BatchStore, g Group, now 
 					if err != nil || item == nil && !local {
 						break
 					}
+					localProgress = localProgress || local
 					if item != nil {
 						b.Members = append(b.Members, *item)
 					}
@@ -142,7 +198,7 @@ func (e Engine) submitBatch(ctx context.Context, store BatchStore, g Group, now 
 			return true, false, err
 		}
 		if len(b.Members) == 0 {
-			return true, false, nil
+			return true, localProgress, nil
 		}
 	}
 	slices.SortFunc(b.Members, func(a, b Submission) int { return strings.Compare(string(a.WorkKey), string(b.WorkKey)) })
@@ -174,6 +230,9 @@ func (e Engine) applyDispatch(ctx context.Context, event InboxEvent, now time.Ti
 	}
 	meta := map[ProjectID]MetadataResult{}
 	results := map[WorkKey]ItemResult{}
+	if event.ResultRef == nil && event.TaskStatus == TaskSucceeded {
+		return false, ErrConflict
+	}
 	if event.ResultRef != nil {
 		var cursor *Cursor
 		seen := map[Cursor]bool{}
@@ -216,13 +275,16 @@ func (e Engine) applyDispatch(ctx context.Context, event InboxEvent, now time.Ti
 		}
 	}
 	for _, s := range members {
-		if s.TaskID == nil || s.Target == nil {
+		if s.TaskID == nil || s.Target == nil || s.Spec.Group != event.Group {
 			return false, ErrConflict
 		}
 		if event.ResultRef == nil {
 			continue
 		}
 		if p, ok := s.Spec.Payload.(MetadataPayload); ok {
+			if len(p.ProjectIDs) != 1 {
+				return false, ErrConflict
+			}
 			id := p.ProjectIDs[0]
 			r, ok := meta[id]
 			if !ok {
@@ -346,23 +408,40 @@ func (c *batchCost) add(s TaskSpec) bool {
 	return c.upload <= 640<<20 && c.download <= 1<<30 && c.requests <= 10000 && c.worker <= 12_000_000 && c.elapsed <= 1_800_000
 }
 func (b *DispatchBatch) CanAppend(spec TaskSpec, estimate Estimate) bool {
+	if !spec.EstimatedUsage.Complete() {
+		return false
+	}
 	if len(b.Members) == 0 {
 		b.cost.add(spec)
 		return true
 	}
 	first := b.Members[0]
+	if spec.Group != first.Spec.Group || spec.TaskType != first.Spec.TaskType {
+		return false
+	}
 	switch p := spec.Payload.(type) {
 	case MetadataPayload:
-		prior := first.Spec.Payload.(MetadataPayload)
-		if prior.CollectAvatar != p.CollectAvatar || prior.RecoveryRef != nil || p.RecoveryRef != nil || estimate.Inputs.(ScanEstimateInputs).Follow.Band != first.Estimate.Inputs.(ScanEstimateInputs).Follow.Band {
+		prior, ok := first.Spec.Payload.(MetadataPayload)
+		a, aok := estimate.Inputs.(ScanEstimateInputs)
+		z, zok := first.Estimate.Inputs.(ScanEstimateInputs)
+		if !ok || !aok || !zok || a.Follow == nil || z.Follow == nil {
 			return false
+		}
+		if prior.CollectAvatar != p.CollectAvatar || prior.RecoveryRef != nil || p.RecoveryRef != nil || a.Follow.Band != z.Follow.Band {
+			return false
+		}
+	case ArchivePayload, CommentsPayload:
+		for _, m := range b.Members {
+			if memberProject(m.Spec.Payload) == memberProject(spec.Payload) {
+				return false
+			}
 		}
 	case AvatarPayload:
 		if _, ok := first.Spec.Payload.(AvatarPayload); !ok {
 			return false
 		}
 		for _, m := range b.Members {
-			if m.Spec.Payload.(AvatarPayload).UserID == p.UserID {
+			if a, ok := m.Spec.Payload.(AvatarPayload); !ok || a.UserID == p.UserID {
 				return false
 			}
 		}
@@ -371,12 +450,17 @@ func (b *DispatchBatch) CanAppend(spec TaskSpec, estimate Estimate) bool {
 			return false
 		}
 		for _, m := range b.Members {
-			if m.Spec.Payload.(RepairPayload).AssetMD5Ext == p.AssetMD5Ext {
+			if a, ok := m.Spec.Payload.(RepairPayload); !ok || a.AssetMD5Ext == p.AssetMD5Ext {
 				return false
 			}
 		}
 	}
-	return b.cost.add(spec)
+	next := b.cost
+	if !next.add(spec) {
+		return false
+	}
+	b.cost = next
+	return true
 }
 
 func (e Engine) fillRefresh(ctx context.Context, store BatchStore, b *DispatchBatch, limit int, now time.Time) error {

@@ -43,8 +43,21 @@ func (s *Store) PruneTimings(ctx context.Context, before time.Time) (bool, error
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	// 保留最近 30 天内的日快照，历史重放按原始截止时间重建。
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM discovery.heat_ranks WHERE cutoff<$1`, before.AddDate(0, 0, -30)); err != nil {
+	// 清理与同日读者互斥。第一批先删完成标记，重放不会读到残缺排名。
+	pruned, err := s.DB.ExecContext(ctx, `WITH oldest AS MATERIALIZED (
+ SELECT cutoff FROM discovery.heat_ranks WHERE cutoff<$1 ORDER BY cutoff LIMIT 1),
+ locked AS MATERIALIZED (SELECT cutoff FROM oldest WHERE
+ pg_try_advisory_xact_lock(139004,(extract(epoch FROM cutoff)/86400)::int))
+ DELETE FROM discovery.heat_ranks WHERE ctid IN (
+ SELECT r.ctid FROM discovery.heat_ranks r JOIN locked USING(cutoff)
+ WHERE metric=0 AND rate='Infinity'
+ UNION ALL (SELECT r.ctid FROM discovery.heat_ranks r JOIN locked USING(cutoff)
+ WHERE NOT (metric=0 AND rate='Infinity') LIMIT $2))`, before, batchSize-1)
+	if err != nil {
 		return false, err
+	}
+	if n, err := pruned.RowsAffected(); err != nil || n >= batchSize-1 {
+		return n >= batchSize-1, err
 	}
 	result, err := s.DB.ExecContext(ctx, `DELETE FROM discovery.task_timings WHERE timing_id IN (
  SELECT timing_id FROM discovery.task_timings WHERE recorded_at < $1
@@ -782,15 +795,18 @@ func claimSets(ctx context.Context, tx *sql.Tx, parts []d.RescanPart, key d.Work
 	}
 	var n int
 	err = tx.QueryRowContext(ctx, `WITH locked AS MATERIALIZED (
- SELECT p.set_id,x."Selected" AS selected,p.members-x."Selected" AS rest
+ SELECT p.set_id,x."Selected" AS selected,p.members-x."Selected" AS rest,
+ CASE WHEN p.members=x."Selected" THEN p.observations ELSE
+ (SELECT jsonb_object_agg(key,value) FROM jsonb_each(p.observations) WHERE x."Selected" @> key::bigint) END AS chosen,
+ (SELECT jsonb_object_agg(key,value) FROM jsonb_each(p.observations) WHERE NOT (x."Selected" @> key::bigint)) AS leftover
  FROM discovery.pending_ids p JOIN jsonb_to_recordset($1) AS x("ID" bigint,"Due" timestamptz,"Selected" int8multirange) ON p.set_id=x."ID"
  WHERE p.claimed_by IS NULL AND p.members @> x."Selected" AND (NOT $3::boolean OR
  (p.reason='inaccessible' AND p.next_check_at=x."Due" AND
  width_bucket(extract(epoch from ($4::timestamptz-p.last_inaccessible_at)),array[604800,2592000,7776000,15552000]::numeric[])=$5))
  ORDER BY p.set_id FOR UPDATE OF p),
- taken AS (UPDATE discovery.pending_ids p SET members=l.selected,claimed_by=$2 FROM locked l WHERE p.set_id=l.set_id RETURNING p.*,l.rest),
+ taken AS (UPDATE discovery.pending_ids p SET members=l.selected,observations=l.chosen,claimed_by=$2 FROM locked l WHERE p.set_id=l.set_id RETURNING p.*,l.rest,l.leftover),
  remaining AS (INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,observations,last_failure_key)
- SELECT origin_key,reason,rest,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,observations,last_failure_key FROM taken WHERE NOT isempty(rest))
+ SELECT origin_key,reason,rest,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,leftover,last_failure_key FROM taken WHERE NOT isempty(rest))
  SELECT count(*) FROM taken`, string(raw), key, rescan, now, band).Scan(&n)
 	if err != nil {
 		return err

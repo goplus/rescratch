@@ -22,6 +22,8 @@ ALTER TABLE discovery.submissions ADD CONSTRAINT submission_batch_fk FOREIGN KEY
 
 -- 集合用最晚到期时间，分拆和补偿仍使用成员的精确观测时间。
 ALTER TABLE discovery.pending_ids ADD COLUMN observations jsonb;
+CREATE INDEX pending_ids_unclaimed_due_idx ON discovery.pending_ids(next_check_at,set_id)
+    WHERE claimed_by IS NULL AND next_check_at IS NOT NULL;
 
 -- 每个 UTC 截止日共享一份排名。空样本也会写入三条无穷大哨兵。
 CREATE TABLE discovery.heat_ranks (

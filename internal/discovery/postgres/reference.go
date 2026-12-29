@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 )
@@ -25,18 +26,22 @@ func (s *Store) reference(ctx context.Context, day time.Time, needed []threshold
 	if len(needed) == 0 {
 		return out, nil
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	// 允许同日并发读取，只阻止过期清理在检查和查询之间移除排名。
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(139004,$1::int)`, day.Unix()/86400); err != nil {
+		return nil, err
+	}
 	const exists = `SELECT EXISTS(SELECT FROM discovery.heat_ranks WHERE cutoff=$1 AND metric=0 AND rate='Infinity')`
 	var ready bool
 	if err = tx.QueryRowContext(ctx, exists, day).Scan(&ready); err != nil {
 		return nil, err
 	}
 	if !ready {
-		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(139002,$1::int)`, day.Unix()/86400); err != nil {
+		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(139003,$1::int)`, day.Unix()/86400); err != nil {
 			return nil, err
 		}
 		if err = tx.QueryRowContext(ctx, exists, day).Scan(&ready); err != nil {
@@ -44,6 +49,9 @@ func (s *Store) reference(ctx context.Context, day time.Time, needed []threshold
 		}
 	}
 	if !ready {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM discovery.heat_ranks WHERE cutoff=$1`, day); err != nil {
+			return nil, err
+		}
 		_, err = tx.ExecContext(ctx, `WITH latest(metric,rate) AS (
  SELECT DISTINCT ON (entry.key,n) n,(entry.value->'Growth'->>n)::float8
  FROM discovery.inbox i CROSS JOIN LATERAL jsonb_each(i.facts->'heat') entry

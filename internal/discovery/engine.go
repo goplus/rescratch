@@ -640,6 +640,10 @@ func (e Engine) submitOne(ctx context.Context, now time.Time, group Group) (bool
 	if !e.Settings.Enabled {
 		return false, nil
 	}
+	// 开启组批时这里只处理升级前尚未提交的单项，避免并发到期的目标绕过组批。
+	if _, ok := e.Store.(BatchStore); ok && group != GroupDiscovery && group != GroupRescan && e.Settings.BatchLimits[group] > 1 && (group != GroupRefresh || slices.Contains(e.Settings.Track, TaskMetadata)) {
+		return false, nil
+	}
 	task, _ := group.TaskType()
 	if task != TaskMetadata {
 		track := task

@@ -2,8 +2,9 @@ package postgres
 
 import (
 	"context"
-	"github.com/lib/pq"
 	"strings"
+
+	"github.com/lib/pq"
 )
 
 // 同一查询复用单项的候选范围、权限过滤和优先级，按摘要分组。

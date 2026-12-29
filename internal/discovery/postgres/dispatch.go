@@ -38,11 +38,14 @@ func (s *Store) checkBatch(ctx context.Context, tx *sql.Tx, g d.Group) error {
 	return nil
 }
 
-func (s *Store) OpenBatch(ctx context.Context, g d.Group, create bool) (*d.DispatchBatch, error) {
+func (s *Store) OpenBatch(ctx context.Context, g d.Group, create bool, now time.Time) (*d.DispatchBatch, error) {
 	if create {
+		task, _ := g.TaskType()
 		_, err := s.DB.ExecContext(ctx, `INSERT INTO discovery.dispatch_batches(work_key,group_name)
  SELECT $1,$2 WHERE NOT EXISTS(SELECT FROM discovery.submissions WHERE task_id IS NULL AND applied_at IS NULL AND batch_key IS NULL AND spec->>'group'=$2)
- ON CONFLICT DO NOTHING`, "batch/"+uuid.NewString(), g)
+ AND EXISTS(SELECT FROM discovery.targets t WHERE task_type=$3 AND next_check_at<=$4
+ AND NOT EXISTS(SELECT FROM discovery.submissions s WHERE s.target_id=t.target_id AND s.applied_at IS NULL))
+ ON CONFLICT DO NOTHING`, "batch/"+uuid.NewString(), g, task, now)
 		if err != nil {
 			return nil, err
 		}
@@ -242,4 +245,37 @@ func (s *Store) ApplyMembers(ctx context.Context, events []d.InboxEvent, items [
 		}
 	}
 	return failures
+}
+
+// 只有 Core 明确回复队列满，才允许在重发前取消已失效的整张原单。
+// 成员的到期时间保留，可用目标以新代次重组。清空 retry_at 后失联则仅按原键确认。
+func (s *Store) PrepareBatch(ctx context.Context, key d.WorkKey, now time.Time) (bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var stale bool
+	err = tx.QueryRowContext(ctx, `UPDATE discovery.dispatch_batches b SET retry_at=NULL
+ WHERE work_key=$1 AND retry_at<=$2 AND sealed AND task_id IS NULL AND NOT rejected
+ RETURNING EXISTS(SELECT FROM discovery.submissions s JOIN discovery.targets t USING(target_id)
+ WHERE s.batch_key=b.work_key AND (s.generation<>t.generation OR
+ (t.task_type='scratch.comments.page.v1' AND t.recovery_ref IS NULL AND EXISTS(
+ SELECT FROM discovery.pending_ids p WHERE p.inaccessible_since IS NOT NULL AND p.members @> t.project_id))))`, key, now).Scan(&stale)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if stale {
+		if _, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET rejection_reason='discovery_target_unavailable',applied_at=$2,
+ outcome=CASE WHEN target_id IS NOT NULL THEN 'rejected' END WHERE work_key=$1 OR batch_key=$1`, key, now); err != nil {
+			return false, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE discovery.dispatch_batches SET rejected=true WHERE work_key=$1`, key); err != nil {
+			return false, err
+		}
+	}
+	return !stale, tx.Commit()
 }

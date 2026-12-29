@@ -408,15 +408,9 @@ func (s *Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time
 					f = &d.FollowHistory{Group: g, Band: c.Band, Previous: c.Previous}
 					out.Follow = f
 				}
-				if g != d.GroupRefresh || f.Previous != nil {
-					b := bucket{group: g, band: c.Band}
-					if g == d.GroupRefresh {
-						b.project = c.IDs[0]
-					}
-					local, all := outcomeKeys(b)
-					a, z := x.outcomes[local], x.outcomes[all]
-					f.Positive, f.Total, f.AllPositive, f.AllTotal = a.yes, a.total, z.yes, z.total
-				}
+				local, all := outcomeKeys(bucket{group: g, band: c.Band})
+				a, z := x.outcomes[local], x.outcomes[all]
+				f.Positive, f.Total, f.AllPositive, f.AllTotal = a.yes, a.total, z.yes, z.total
 			}
 			out.AsOf = x.asOf
 			out.History = x.history(bucket{group: g, save: out.Mode == d.ExecutionSave, band: c.Band}, out.Objects)

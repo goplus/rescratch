@@ -116,3 +116,46 @@ func TestAvatarResultConversion(t *testing.T) {
 }
 
 func ptrConvert[T any](v T) *T { return &v }
+
+func TestBatchConversion(t *testing.T) {
+	for _, p := range []d.Payload{d.ArchivePayload{ProjectID: 1}, d.RepairPayload{ProjectID: 2}, d.AvatarPayload{ProjectID: 3}, d.CommentsPayload{ProjectID: 4}, d.MetadataPayload{}, nil} {
+		raw, err := payloadOut(d.BatchPayload{Members: []d.TaskSpec{{WorkKey: "member", Payload: p}}})
+		if _, meta := p.(d.MetadataPayload); p == nil || meta {
+			if err == nil {
+				t.Fatal(p)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := raw.(executorapi.BatchPayload).Batch[0]
+		if item.Key != "member" {
+			t.Fatal(item)
+		}
+		switch p.(type) {
+		case d.ArchivePayload:
+			if item.Archive.ProjectID != 1 {
+				t.Fatal(item)
+			}
+		case d.RepairPayload:
+			if item.Asset.Project.ProjectID != 2 {
+				t.Fatal(item)
+			}
+		case d.AvatarPayload:
+			if item.Asset.Avatar.ProjectID != 3 {
+				t.Fatal(item)
+			}
+		case d.CommentsPayload:
+			if item.Comments.ProjectID != 4 {
+				t.Fatal(item)
+			}
+		}
+	}
+	u := &executorapi.ItemUsage{Requests: 5, Download: 6, Upload: 7, WorkerMS: 8, DurationMS: 9}
+	page := resultPageIn(executorapi.ResultPage{Results: []executorapi.ItemResult{{Key: "member", ProjectID: 4, Usage: u, ErrorCode: "missing"}, {Key: "next"}}})
+	v := page.Results[0]
+	if v.Key != "member" || v.ProjectID != 4 || v.ErrorCode != "missing" || v.Measured.Duration != 9 || *v.Measured.Usage.WorkerMS != 8 || *v.Measured.Usage.UploadBytes != 7 || *v.Measured.Usage.DownloadBytes != 6 || *v.Measured.Usage.HTTPRequests != 5 || page.Results[1].Measured != nil {
+		t.Fatal(page)
+	}
+}

@@ -43,6 +43,19 @@ func TestDispatchCommentsRecovery(t *testing.T) {
 	if !ok || len(b.Members) != 3 {
 		t.Fatalf("bad batch %+v", spec)
 	}
+	header, err := store.SubmissionForTask(t.Context(), d.TaskID(spec.WorkKey))
+	if err != nil || header == nil || len(header.Spec.Payload.(d.BatchPayload).Members) != 3 || *header.Spec.EstimatedUsage.HTTPRequests != *spec.EstimatedUsage.HTTPRequests {
+		t.Fatal(header, err)
+	}
+	keys, err := store.MissingReceipts(t.Context(), clock.Add(time.Minute), nil, 100)
+	if err != nil || len(keys) != 2 {
+		t.Fatal(keys, err)
+	}
+	for _, key := range keys {
+		if strings.HasPrefix(string(key.TaskID), "member/") {
+			t.Fatal(key)
+		}
+	}
 	var reader memberReader
 	for i, m := range b.Members {
 		p := m.Payload.(d.CommentsPayload)
@@ -58,6 +71,9 @@ func TestDispatchCommentsRecovery(t *testing.T) {
 	e.Results = reader
 	e.Settings.Enabled = false
 	steps(t, e, clock.Add(time.Minute))
+	dupe := core.events[0]
+	dupe.ID = "duplicate"
+	core.events = append(core.events, dupe)
 	steps(t, e, clock.Add(2*time.Minute))
 	var saved, failed int
 	if err = store.DB.QueryRow(`SELECT count(*) filter(where outcome='saved'),count(*) filter(where outcome='unknown') FROM discovery.submissions WHERE batch_key IS NOT NULL`).Scan(&saved, &failed); err != nil || saved != 2 || failed != 1 {
@@ -154,7 +170,7 @@ func TestDispatchArchiveQueueAndReject(t *testing.T) {
 	core := e.Core.(*fakeCore)
 	core.feedback = d.QueueFull
 	steps(t, e, now)
-	b, err := s.OpenBatch(t.Context(), d.GroupArchive, false)
+	b, err := s.OpenBatch(t.Context(), d.GroupArchive, false, now)
 	if err != nil || b == nil || !b.Sealed || b.RetryAt == nil || len(b.Members) != 3 {
 		t.Fatal(b, err)
 	}
@@ -227,6 +243,32 @@ func TestDispatchThousandRefresh(t *testing.T) {
 	if err != nil || savedCount != 990 || missing != 8 || ref != 2 || samples != 1000 {
 		t.Fatal(savedCount, missing, ref, samples, err)
 	}
+	var ready, recovery int
+	if err = s.DB.QueryRow(`SELECT count(*) FILTER (WHERE project_id<=8 AND recovery_ref IS NULL),count(*) FILTER (WHERE project_id BETWEEN 9 AND 10 AND recovery_ref=(project_id-1)::text)
+ FROM discovery.targets WHERE task_type=$1 AND next_check_at IS NOT NULL AND status='blocked'`, d.TaskMetadata).Scan(&ready, &recovery); err != nil || ready != 8 || recovery != 2 {
+		t.Fatal(ready, recovery, err)
+	}
+	e.Settings.Enabled = true
+	e.Results = core
+	for range 3 {
+		steps(t, e, clock.Add(2*time.Minute))
+	}
+	retried := map[d.ProjectID]bool{}
+	for key, task := range core.tasks {
+		if task.Group != d.GroupRefresh || key == spec.WorkKey {
+			continue
+		}
+		payload := task.Payload.(d.MetadataPayload)
+		for _, id := range payload.ProjectIDs {
+			if retried[id] || id > 10 || (payload.RecoveryRef != nil) != (id > 8) || payload.RecoveryRef != nil && len(payload.ProjectIDs) != 1 {
+				t.Fatal(payload)
+			}
+			retried[id] = true
+		}
+	}
+	if len(retried) != 10 {
+		t.Fatal(retried)
+	}
 	t.Logf("隔离库 1000 个复访目标 1 张任务，组批 %v，10 页乱序回执应用 %v，成功 %d、重取 %d、补存 %d", elapsed, apply, savedCount, missing, ref)
 }
 
@@ -264,5 +306,57 @@ func TestDispatchSeparateAvatar(t *testing.T) {
 	}
 	if n != 2 {
 		t.Fatal(n)
+	}
+}
+
+func TestDispatchResumesUnsealedAndDropsStaleRetry(t *testing.T) {
+	s, e, now := archiveChecks(t, 3)
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) { return nil, nil }
+	e.Settings.BatchLimits = map[d.Group]int{d.GroupArchive: 3}
+	b, err := s.OpenBatch(t.Context(), d.GroupArchive, true, now)
+	if err != nil || b == nil {
+		t.Fatal(b, err)
+	}
+	m, _, err := s.StageBatch(b).ClaimCollection(t.Context(), d.GroupArchive, now, e.Settings.Collection, e.Defaults)
+	if err != nil || m == nil {
+		t.Fatal(m, err)
+	}
+	if err = e.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	core := e.Core.(*fakeCore)
+	core.feedback = d.QueueFull
+	steps(t, e, now)
+	pending, err := s.OpenBatch(t.Context(), d.GroupArchive, false, now)
+	if err != nil || pending == nil || pending.Key != b.Key || !pending.Sealed || len(pending.Members) != 1 || pending.Members[0].WorkKey != m.WorkKey {
+		t.Fatal(pending, err)
+	}
+	if ok, err := s.PrepareBatch(t.Context(), b.Key, clock); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	execCheck(t, s, "UPDATE discovery.targets SET generation=generation+1 WHERE target_id=$1", m.Target.TargetID)
+	if ok, err := s.PrepareBatch(t.Context(), b.Key, clock.Add(time.Hour)); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	core.feedback = d.Accepted
+	steps(t, e, now.Add(time.Hour))
+	got := outstanding(t, core, d.GroupArchive)
+	if got.WorkKey == b.Key || len(got.Payload.(d.BatchPayload).Members) != 3 {
+		t.Fatal(got)
+	}
+}
+
+func TestDispatchArchiveAlreadyPresent(t *testing.T) {
+	s, e, now := archiveChecks(t, 2)
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) {
+		return &d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), Complete: true}, nil
+	}
+	e.Settings.BatchLimits = map[d.Group]int{d.GroupArchive: 3}
+	if progress, err := e.Step(t.Context(), now); err != nil || !progress {
+		t.Fatal(progress, err)
+	}
+	var n int
+	if err := s.DB.QueryRow("SELECT count(*) FROM discovery.dispatch_batches").Scan(&n); err != nil || n != 0 || len(e.Core.(*fakeCore).tasks) != 0 {
+		t.Fatal(n, err)
 	}
 }

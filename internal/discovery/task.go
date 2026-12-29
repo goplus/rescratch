@@ -49,8 +49,8 @@ type Payload interface{ taskType() TaskType }
 
 type MetadataPayload struct {
 	CollectAvatar bool         `json:",omitempty"`
-	Range         *IDRange     // 与 ProjectIDs 二选一；只有批量任务使用范围。
-	ProjectIDs    []ProjectID  // 按升序去重的作品 ID，复访时仅含一个作品
+	Range         *IDRange     // 与 ProjectIDs 二选一，首扫使用连续范围。
+	ProjectIDs    []ProjectID  // 按升序去重的作品 ID，复访按同档作品组批
 	RecoveryRef   *RecoveryRef // 仅补存时复用的结果引用，重新获取时为空
 }
 
@@ -120,10 +120,8 @@ func (s TaskSpec) Validate() error {
 		if !strings.HasPrefix(string(s.WorkKey), "batch/") || len(p.Members) == 0 {
 			return ErrConflict
 		}
-		for _, m := range p.Members {
-			if _, nested := m.Payload.(BatchPayload); nested || m.Group != s.Group || m.Validate() != nil {
-				return ErrConflict
-			}
+		if err := p.validate(s); err != nil {
+			return err
 		}
 	case ArchivePayload:
 		if p.ProjectID <= 0 || p.VersionKey == "" {

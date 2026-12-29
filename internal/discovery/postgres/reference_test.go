@@ -67,3 +67,40 @@ func TestRanksSharedAcrossConnections(t *testing.T) {
 	}
 	t.Logf("8 个并发连接，同日排名构建 %d 次，耗时 %v", n, time.Since(start))
 }
+
+func TestRanksPruneAndReplay(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	s := Store{DB: db}
+	day := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	if _, err := db.Exec(`INSERT INTO discovery.heat_ranks SELECT $1,0,i,i-1,1200 FROM generate_series(1,1200) i
+ UNION ALL SELECT $1::timestamptz,0,'Infinity'::float8,1200,1200`, day); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("SELECT pg_advisory_xact_lock_shared(139004,$1::int)", day.Unix()/86400); err != nil {
+		t.Fatal(err)
+	}
+	before := day.Add(time.Hour)
+	if more, err := s.PruneTimings(t.Context(), before); err != nil || more {
+		t.Fatal(more, err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if more, err := s.PruneTimings(t.Context(), before); err != nil || !more {
+		t.Fatal(more, err)
+	}
+	var count int
+	if err = db.QueryRow("SELECT count(*) FROM discovery.heat_ranks WHERE cutoff=$1", day).Scan(&count); err != nil || count != 201 {
+		t.Fatal(count, err)
+	}
+	key := threshold{0, 1100}
+	r, err := s.reference(t.Context(), day, []threshold{key})
+	if err != nil || len(r) != 1 || r[key] != (rank{}) {
+		t.Fatal(r, err)
+	}
+}

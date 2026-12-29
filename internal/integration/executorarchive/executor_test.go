@@ -502,9 +502,12 @@ func TestDispatchPublicationAndPageRecovery(t *testing.T) {
 	}})
 	f.dropPage.Store(true)
 	fail = f.execute(t, comments, executor.RunFailed)
+	if fail.Result.ActualUsage[api.HTTPRequests] != 3 {
+		t.Fatal("第一项待确认不应阻塞第二项", fail.Result)
+	}
 	saved = f.execute(t, attempt(comments, fail), executor.RunSucceeded)
 	page = f.result(t, saved, 0, 2)
-	if len(page.Results) != 2 || page.Results[0].Result == nil || page.Results[0].Result.Comments.Added != 40 || page.Results[0].Result.Comments.Next == nil || page.Results[1].ErrorCode == "" || saved.Result.ActualUsage[api.HTTPRequests] != 1 {
+	if len(page.Results) != 2 || page.Results[0].Result == nil || page.Results[0].Result.Comments.Added != 40 || page.Results[0].Result.Comments.Next == nil || page.Results[1].ErrorCode == "" || saved.Result.ActualUsage[api.HTTPRequests] != 0 {
 		t.Fatal(page, saved.Result)
 	}
 }

@@ -77,7 +77,7 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 			case d.OutcomeUnknown, d.OutcomeSaveFailed:
 				status = "failed"
 			}
-			if len(p.ProjectIDs) > 1 {
+			if len(p.ProjectIDs) > 0 {
 				item.Usage = measured()
 			}
 			if err = x.finishItem(ctx, id, status, item.Outcome, item.ReceiptRef, item); err != nil {

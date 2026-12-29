@@ -30,16 +30,17 @@ func (s *Store) FollowCandidate(ctx context.Context, group d.Group, limit int, n
 	}
 	// 先按集合到期时间选档，再在同档内按到期时间和作品 ID 组批。
 	rows, err := s.DB.QueryContext(ctx, `WITH due AS (
- SELECT p.*,CASE WHEN reason='inaccessible' THEN
+ SELECT p.set_id,p.next_check_at,p.members,p.reason,p.retry_round,p.origin_key,p.last_failure_key,p.last_inaccessible_at,p.rescan_round,CASE WHEN reason='inaccessible' THEN
  width_bucket(extract(epoch from ($1::timestamptz-last_inaccessible_at)),array[604800,2592000,7776000,15552000]::numeric[])
  WHEN s.estimate#>>'{inputs,Follow,Band}' ~ '^[1-4]$' THEN (s.estimate#>>'{inputs,Follow,Band}')::int END AS band
  FROM discovery.pending_ids p JOIN discovery.submissions s ON s.work_key=p.last_failure_key
  WHERE claimed_by IS NULL AND next_check_at<=$1 AND
  ((reason='inaccessible' AND last_inaccessible_at<=$1::timestamptz-interval '168 hours')
- OR (reason IN ('unknown','save_failed') AND s.spec->>'group'='scratch-rescan'))),
+ OR (reason IN ('unknown','save_failed') AND s.spec->>'group'='scratch-rescan' AND s.estimate#>>'{inputs,Follow,Band}' ~ '^[1-4]$'))
+ ORDER BY p.next_check_at,p.set_id LIMIT $2),
  first_due AS (SELECT * FROM due WHERE band BETWEEN 1 AND 4 ORDER BY next_check_at,set_id LIMIT 1),
  selected AS MATERIALIZED (
- SELECT p.* FROM due p JOIN first_due f ON p.set_id=f.set_id OR (p.reason='inaccessible' AND f.reason=p.reason AND p.band=f.band)
+ SELECT p.* FROM due p JOIN first_due f ON p.set_id=f.set_id OR (p.reason='inaccessible' AND f.reason=p.reason AND p.band=f.band AND p.rescan_round=f.rescan_round)
  ORDER BY p.next_check_at,p.set_id LIMIT $2),
  ranges AS (
  SELECT p.set_id,p.next_check_at,r,

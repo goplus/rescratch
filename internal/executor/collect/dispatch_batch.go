@@ -50,6 +50,7 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 				return err
 			}
 		}
+		var pending error
 		for i, item := range items {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -58,6 +59,12 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 				x.member = item.Key
 				result, err := x.executeMember(ctx, item)
 				if err != nil {
+					// 已冻结的成员等待原单重试，其余成员仍可独立完成。
+					var retry *executor.Failure
+					if errors.As(err, &retry) && retry.Code == "PUBLICATION_PENDING" {
+						pending = err
+						continue
+					}
 					return err
 				}
 				raw, err := json.Marshal(result)
@@ -75,7 +82,7 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 				}
 			}
 		}
-		return nil
+		return pending
 	}, run, true)
 }
 
@@ -158,8 +165,8 @@ func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemRes
 			if checkErr := x.w.pg.DB.QueryRowContext(ctx, `SELECT stage_input IS NOT NULL OR EXISTS(SELECT FROM sync.sync_commit_plans WHERE run_id=$1 AND project_id=$2 AND r.error_code IS NULL) FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, x.source, out.ProjectID).Scan(&pending); checkErr != nil {
 				return out, checkErr
 			}
-			if pending && f != nil && f.RetryAt != nil {
-				return out, err
+			if pending && (f != nil && f.RetryAt != nil || errors.Is(err, context.DeadlineExceeded)) {
+				return out, retry("PUBLICATION_PENDING")
 			}
 			return out, x.finishItem(ctx, out.ProjectID, "failed", d.OutcomeUnknown, nil, out)
 		}
