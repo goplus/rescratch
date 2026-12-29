@@ -22,11 +22,32 @@ type AssetReference struct {
 }
 
 type Store struct {
+	Estimates        *Estimates                                                                                            // 可选的增量统计，空值沿用历史查询
 	CurrentArchive   func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error)                               // 返回同一修改时间下有凭证的当前版本
 	VerifyReferences func(context.Context, []AssetReference, d.AssetMD5Ext, d.ReceiptRef) (map[AssetReference]bool, error) // 事务外按批核对，只有明确通过的引用才可完成
 	History          MetricsReader                                                                                         // 有授权的 Archive 历史只读客户端，模拟模式可为空
 	DB               *sql.DB                                                                                               // 发现侧数据库连接池
 	RetryDelay       func(d.RetryRound) time.Duration                                                                      // 按补查轮次返回等待时长，未指定时使用随机退避
+	Timing           LockTimingRecorder                                                                                    // 可选的数据库等待和持锁时间记录器
+}
+
+type LockTiming struct{ ConnectionWait, LockWait, HoldTime time.Duration }
+type LockTimingRecorder interface{ RecordLockTiming(LockTiming) }
+
+// PruneTimings 每次只提交一批，返回是否需要继续清理。
+func (s *Store) PruneTimings(ctx context.Context, before time.Time) (bool, error) {
+	const batchSize = 1000
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	result, err := s.DB.ExecContext(ctx, `DELETE FROM discovery.task_timings WHERE timing_id IN (
+ SELECT timing_id FROM discovery.task_timings WHERE recorded_at < $1
+ ORDER BY recorded_at LIMIT $2
+ )`, before, batchSize)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == batchSize, err
 }
 
 var _ d.Repository = (*Store)(nil)
@@ -45,14 +66,37 @@ func locked(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	}
 	return tx, nil
 }
+
+func (s *Store) beginLocked(ctx context.Context) (*sql.Tx, func(), error) {
+	started := time.Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	connectionWait := time.Since(started)
+	if err != nil {
+		return nil, nil, err
+	}
+	lockStarted := time.Now()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, discoveryLockID); err != nil {
+		_ = tx.Rollback()
+		return nil, nil, err
+	}
+	lockWait := time.Since(lockStarted)
+	holdStarted := time.Now()
+	record := func() {
+		if s.Timing != nil {
+			s.Timing.RecordLockTiming(LockTiming{ConnectionWait: connectionWait, LockWait: lockWait, HoldTime: time.Since(holdStarted)})
+		}
+	}
+	return tx, record, nil
+}
 func (s *Store) RegisterRange(ctx context.Context, b d.IDRange) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	var low, high sql.NullInt64
 	if err = tx.QueryRowContext(ctx, `SELECT min(low_id),max(high_id) FROM discovery.scan_ranges`).Scan(&low, &high); err != nil {
@@ -236,10 +280,11 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 	if err != nil {
 		return out, err
 	}
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return out, err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	var waiting bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.submissions WHERE spec->>'submitter'=$1 AND spec->>'group'=$2 AND task_id IS NULL AND applied_at IS NULL)`, spec.Submitter, spec.Group).Scan(&waiting); err != nil {
@@ -342,10 +387,11 @@ func (s *Store) PrepareSend(ctx context.Context, key d.WorkKey, now time.Time, e
 }
 
 func (s *Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback, now time.Time) error {
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	sub, err := readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE work_key=$1 FOR UPDATE`, key))
 	if err != nil {
@@ -491,6 +537,12 @@ func (s *Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage
 				if _, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET facts=jsonb_set(facts,'{conflict}','true') WHERE event_id=$1 AND NOT conflicting`, e.ID); err != nil {
 					return err
 				}
+				if _, err = tx.ExecContext(ctx, `UPDATE discovery.usage_samples SET conflicted=true WHERE task_id=$1`, existing.TaskID); err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE discovery.collection_facts SET conflicted=true WHERE task_id=$1`, existing.TaskID); err != nil {
+					return err
+				}
 				if conflict == nil {
 					conflict = fmt.Errorf("event %s (stored task %s, received task %s): %w", e.ID, existing.TaskID, e.TaskID, d.ErrEventConflict)
 				}
@@ -513,7 +565,7 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	if after != nil {
 		receivedAt, eventID = &after.ReceivedAt, after.ID
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL AND dead_lettered_at IS NULL
  AND EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.task_id=discovery.inbox.task_id)
  AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
  AND ($2::timestamptz IS NULL OR (received_at,event_id)>($2,$3)) ORDER BY received_at,event_id LIMIT $1`, limit, receivedAt, eventID)
@@ -530,6 +582,15 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) MarkApplyFailure(ctx context.Context, id d.EventID, applyErr error) error {
+	message := applyErr.Error()
+	_, err := s.DB.ExecContext(ctx, `UPDATE discovery.inbox
+SET apply_failures=apply_failures+1,last_apply_error=$2,
+    dead_lettered_at=CASE WHEN apply_failures+1 >= 10 THEN clock_timestamp() END
+WHERE event_id=$1 AND processed_at IS NULL`, id, message)
+	return err
 }
 
 func (s *Store) recovery(ctx context.Context, c *d.Candidate) error {

@@ -127,7 +127,7 @@ func claimRefresh(ctx context.Context, tx *sql.Tx, c d.Candidate) error {
 	return nil
 }
 
-func (s *Store) followHistory(ctx context.Context, c d.Candidate, now time.Time) (*d.FollowHistory, error) {
+func (s *Store) followBase(ctx context.Context, c d.Candidate) (*d.FollowHistory, error) {
 	f := &d.FollowHistory{
 		Group:    c.Group(),
 		Band:     c.Band,
@@ -139,6 +139,14 @@ func (s *Store) followHistory(ctx context.Context, c d.Candidate, now time.Time)
 		}
 		f.Recovered = f.Recovered || c.Reason == d.PendingSaveFailed
 	}
+	return f, nil
+}
+
+func (s *Store) followHistory(ctx context.Context, c d.Candidate, now time.Time) (*d.FollowHistory, error) {
+	f, err := s.followBase(ctx, c)
+	if err != nil {
+		return nil, err
+	}
 	if f.Group == d.GroupRefresh && f.Previous == nil {
 		return f, nil
 	}
@@ -146,7 +154,7 @@ func (s *Store) followHistory(ctx context.Context, c d.Candidate, now time.Time)
 	if f.Group == d.GroupRescan {
 		days = 90
 	}
-	err := s.DB.QueryRowContext(ctx, `WITH samples AS (
+	err = s.DB.QueryRowContext(ctx, `WITH samples AS (
  SELECT (s.estimate#>>'{inputs,Follow,Band}')::int band,
  (s.spec#>>'{payload,project_ids,0}')::bigint project,
  i.follow_positive a,i.follow_total b

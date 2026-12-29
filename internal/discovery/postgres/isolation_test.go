@@ -107,3 +107,54 @@ func TestUsageSummaryOutsideRecentBatches(t *testing.T) {
 		t.Fatal(input.History, input.Accessible, err)
 	}
 }
+
+type blockedArchive struct {
+	d.Repository
+	started chan struct{}
+}
+
+func (s blockedArchive) WaitingGroup(ctx context.Context, g d.Group) (*d.Submission, error) {
+	switch g {
+	case d.GroupArchive:
+		close(s.started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	case d.GroupDiscovery:
+		select {
+		case <-s.started:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return s.Repository.WaitingGroup(ctx, g)
+}
+
+func TestContinuousSubmissionIsolatesBlockedGroup(t *testing.T) {
+	store, _, e := setup(t, 3)
+	e.Settings.BatchSize = 1
+	e.Store = blockedArchive{store, make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.RunSubmissions(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	for {
+		var accepted int
+		if err := store.DB.QueryRowContext(ctx, "SELECT count(*) FROM discovery.submissions WHERE task_id IS NOT NULL").Scan(&accepted); err != nil {
+			t.Fatal(err)
+		}
+		if accepted == 3 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("accepted %d tasks while archive was blocked", accepted)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if _, err := e.ReceiveAndApply(ctx, clock); err != nil {
+		t.Fatal(err)
+	}
+}
