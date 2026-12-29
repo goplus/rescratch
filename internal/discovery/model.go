@@ -165,6 +165,7 @@ type MetadataFacts struct {
 }
 
 type EventCursor struct {
+	Replaying      bool           // 游标失效后，先按页重放，再逐单补查剩余缺口
 	RepairRevision *Revision      // 最近一次未补查的订阅缺口，正常翻页不变
 	SubscriptionID SubscriptionID // 事件订阅标识，不同订阅独立推进
 	NextCursor     *Cursor        // 读取下一页的位置，首次订阅时为空

@@ -14,6 +14,7 @@ type receiptProbe struct {
 	release chan struct{}
 }
 
+func (p *receiptProbe) MarkApplyFailure(context.Context, EventID, error, time.Time) error { return nil }
 func (p *receiptProbe) SubmissionForTask(ctx context.Context, id TaskID) (*Submission, error) {
 	return &Submission{}, nil
 }
@@ -139,7 +140,7 @@ func TestNonTerminalPageAdvancesWithoutReconcile(t *testing.T) {
 			t.Fatal(progress, fatal, err)
 		}
 		// 健康订阅没有缺口，不应访问未实现的 MissingReceipts。
-		if err := e.repairGap(t.Context(), time.Now()); err != nil {
+		if _, err := e.repairGap(t.Context(), time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}

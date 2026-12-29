@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-
+	"sync"
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
@@ -70,25 +70,32 @@ func locked(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 }
 
 func (s *Store) beginLocked(ctx context.Context) (*sql.Tx, func(), error) {
+	return s.beginWrite(ctx, true)
+}
+
+func (s *Store) beginWrite(ctx context.Context, global bool) (*sql.Tx, func(), error) {
 	started := time.Now()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	connectionWait := time.Since(started)
 	if err != nil {
 		return nil, nil, err
 	}
-	lockStarted := time.Now()
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, discoveryLockID); err != nil {
-		_ = tx.Rollback()
-		return nil, nil, err
+	var lockWait time.Duration
+	if global {
+		lockStarted := time.Now()
+		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, discoveryLockID); err != nil {
+			_ = tx.Rollback()
+			return nil, nil, err
+		}
+		lockWait = time.Since(lockStarted)
 	}
-	lockWait := time.Since(lockStarted)
 	holdStarted := time.Now()
 	record := func() {
-		if s.Timing != nil {
+		if global && s.Timing != nil {
 			s.Timing.RecordLockTiming(LockTiming{ConnectionWait: connectionWait, LockWait: lockWait, HoldTime: time.Since(holdStarted)})
 		}
 	}
-	return tx, record, nil
+	return tx, sync.OnceFunc(record), nil
 }
 func (s *Store) RegisterRange(ctx context.Context, b d.IDRange) error {
 	if err := b.Validate(); err != nil {
@@ -462,13 +469,14 @@ func (s *Store) Cursor(ctx context.Context, id d.SubscriptionID) (d.EventCursor,
 	if _, err := s.DB.ExecContext(ctx, `INSERT INTO discovery.event_cursors(subscription_id) VALUES($1) ON CONFLICT DO NOTHING`, id); err != nil {
 		return out, err
 	}
-	err := s.DB.QueryRowContext(ctx, `SELECT next_cursor,revision,repair_revision FROM discovery.event_cursors WHERE subscription_id=$1`, id).Scan(&out.NextCursor, &out.Revision, &out.RepairRevision)
+	err := s.DB.QueryRowContext(ctx, `SELECT next_cursor,revision,repair_revision,replaying FROM discovery.event_cursors WHERE subscription_id=$1`, id).Scan(&out.NextCursor, &out.Revision, &out.RepairRevision, &out.Replaying)
 	return out, err
 }
 
 // FinishRepair 仅清除本次已覆盖的缺口。并发出现的新缺口留给下一轮。
 func (s *Store) FinishRepair(ctx context.Context, cursor d.EventCursor) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE discovery.event_cursors SET repair_revision=NULL WHERE subscription_id=$1 AND repair_revision=$2`, cursor.SubscriptionID, cursor.RepairRevision)
+	_, err := s.DB.ExecContext(ctx, `UPDATE discovery.event_cursors SET repair_revision=NULL WHERE subscription_id=$1 AND repair_revision=$2 AND NOT replaying
+ AND NOT EXISTS(SELECT FROM discovery.submissions WHERE repair_revision IS NOT NULL)`, cursor.SubscriptionID, cursor.RepairRevision)
 	return err
 }
 
@@ -542,6 +550,8 @@ func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPag
 		}
 	}
 	var conflict, invalid error
+	var invalidIDs []string
+	var unknown bool
 	// 批量写入新事件。相同 ID 的后续投递仍逐条核验，包含页内重复。
 	var ids, tasks, refs, statuses, facts []string
 	var indexes []int64
@@ -551,6 +561,11 @@ func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPag
 			continue
 		}
 		if cause := validateEvent(e); cause != nil {
+			if e.TaskID == "" {
+				unknown = true
+			} else {
+				invalidIDs = append(invalidIDs, string(e.TaskID))
+			}
 			invalid = errors.Join(invalid, fmt.Errorf("%w %q (task %q): %v", d.ErrInvalidEvent, e.ID, e.TaskID, cause))
 			continue
 		}
@@ -626,8 +641,7 @@ func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPag
 		}
 	}
 	if old != nil && conflict == nil {
-		if _, err = tx.ExecContext(ctx, `UPDATE discovery.event_cursors SET next_cursor=$2,revision=revision+1,
- repair_revision=CASE WHEN $3 THEN revision+1 ELSE repair_revision END WHERE subscription_id=$1`, old.SubscriptionID, page.NextCursor, page.CursorReset || invalid != nil); err != nil {
+		if err = trackGaps(ctx, tx, *old, page, tasks, invalidIDs, unknown); err != nil {
 			return err
 		}
 	}
@@ -656,6 +670,11 @@ func (s *Store) ReuseReceipt(ctx context.Context, id d.EventID, now time.Time) (
 }
 
 func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
+	return s.ReadyEvents(ctx, limit, after, time.Now())
+}
+
+// ReadyEvents 跳过冷却中的回执及同目标后续代次。失败行仍然留在收件箱。
+func (s *Store) ReadyEvents(ctx context.Context, limit int, after *d.InboxEvent, now time.Time) ([]d.InboxEvent, error) {
 	var receivedAt *time.Time
 	var eventID d.EventID
 	var index int
@@ -665,8 +684,14 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id, page_index, s.spec,s.applied_at IS NOT NULL FROM discovery.inbox
  JOIN discovery.submissions s USING(task_id)
  WHERE processed_at IS NULL AND dead_lettered_at IS NULL
+ AND (apply_after IS NULL OR apply_after<=$5)
+ AND NOT EXISTS (
+ SELECT FROM discovery.inbox earlier JOIN discovery.submissions prev ON prev.task_id=earlier.task_id
+ WHERE earlier.processed_at IS NULL AND earlier.dead_lettered_at IS NULL AND earlier.apply_after>$5
+ AND (prev.target_id=s.target_id OR prev.task_id=s.task_id)
+ AND (earlier.received_at,earlier.page_index,earlier.event_id)<(discovery.inbox.received_at,discovery.inbox.page_index,discovery.inbox.event_id))
  AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
- AND ($2::timestamptz IS NULL OR (received_at,page_index,event_id)>($2,$3,$4)) ORDER BY received_at,page_index,event_id LIMIT $1`, limit, receivedAt, index, eventID)
+ AND ($2::timestamptz IS NULL OR (received_at,page_index,event_id)>($2,$3,$4)) ORDER BY received_at,page_index,event_id LIMIT $1`, limit, receivedAt, index, eventID, now)
 	if err != nil {
 		return nil, err
 	}
@@ -695,12 +720,14 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	return out, rows.Err()
 }
 
-func (s *Store) MarkApplyFailure(ctx context.Context, id d.EventID, applyErr error) error {
-	message := applyErr.Error()
+func (s *Store) MarkApplyFailure(ctx context.Context, id d.EventID, applyErr error, now time.Time) error {
+	permanent := errors.Is(applyErr, d.ErrConflict) || errors.Is(applyErr, d.ErrStaleCandidate) || errors.Is(applyErr, d.ErrInvalidEvent)
 	_, err := s.DB.ExecContext(ctx, `UPDATE discovery.inbox
-SET apply_failures=apply_failures+1,last_apply_error=$2,
-    dead_lettered_at=CASE WHEN apply_failures+1 >= 10 THEN clock_timestamp() END
-WHERE event_id=$1 AND processed_at IS NULL`, id, message)
+ SET last_apply_error=$2, apply_failures=apply_failures+$3::boolean::int,
+ retry_delay_seconds=least(30,greatest(1,retry_delay_seconds*2)),
+ apply_after=$4::timestamptz+least(30,greatest(1,retry_delay_seconds*2))*interval '1 second',
+ dead_lettered_at=CASE WHEN $3 AND apply_failures+1>=10 THEN clock_timestamp() END
+ WHERE event_id=$1 AND processed_at IS NULL AND dead_lettered_at IS NULL`, id, applyErr.Error(), permanent, now)
 	return err
 }
 
