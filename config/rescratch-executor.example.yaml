@@ -64,7 +64,7 @@ collection:
   workers: 2
   # 同时检查的作品元数据数量，范围为 1 到 64。
   metadata_workers: 2
-  # 单轮共享的素材下载并发数，范围为 1 到 128。
+  # 单轮共享的素材下载并发数，范围为 1 到 64。
   asset_workers: 8
   # 发往 Scratch 的合计每秒请求上限，必须大于 0。
   requests_per_second: 1
