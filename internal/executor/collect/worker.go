@@ -18,6 +18,7 @@ type Catalog interface {
 }
 
 type Worker struct {
+	refreshSlots      chan struct{} // 节点共享的复访额外执行位，派发自身保留一位
 	archiveStats      archiveWindow
 	pg                Postgres
 	archive           Archive
@@ -31,15 +32,29 @@ type Worker struct {
 	// Checkers 与 AssetWorkers 分别是元数据检查和共享素材池的并发数。
 	Checkers     int
 	AssetWorkers int
+	// 两个阶段独立限流。零值沿用 AssetWorkers。
+	AssetCheckWorkers, AssetUploadWorkers int
 }
 
 // ApplyExecutorLimits 将常驻执行器配置同步到采集器。
 func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers int) {
+	w.refreshSlots = make(chan struct{}, max(0, w.Checkers))
 	w.ProjectBudget = projectBudget
 	w.AssetWorkers = assetWorkers
 	w.collector.ProjectBudget = projectBudget
 	w.collector.AssetWorkers = assetWorkers
-	w.collector.assetSlots = make(chan struct{}, w.collector.assetWorkerCount())
+	n := w.collector.assetWorkerCount()
+	slots := func(limit int) chan struct{} {
+		if limit <= 0 {
+			limit = n
+		}
+		return make(chan struct{}, limit)
+	}
+	w.collector.assetSlots = slots(n)
+	w.collector.checkSlots = slots(w.AssetCheckWorkers)
+	w.collector.uploadSlots = slots(w.AssetUploadWorkers)
+	// 从发起下载到上传结束都持有名额，防止慢上传导致正文无限堆积。
+	w.collector.bodySlots = slots(n + cap(w.collector.uploadSlots))
 }
 
 func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {

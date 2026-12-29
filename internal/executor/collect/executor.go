@@ -404,10 +404,13 @@ func (w *Worker) ResultPage(ctx context.Context, run executor.Run, after int64, 
 	return page, nil
 }
 
-// 批内成员在同一执行位串行推进，计量差值只用于单项历史估算。
 func (x *execution) measureItem() func() *d.ItemUsage {
+	return x.meter.measureItem()
+}
+
+// 并行成员各自持有计量器，差值只用于单项历史估算。
+func (m *meter) measureItem() func() *d.ItemUsage {
 	start := time.Now()
-	m := &x.meter
 	r, down, up, work := m.requests.Load(), m.download.Load(), m.upload.Load(), m.workers.Load()
 	return func() *d.ItemUsage {
 		ms := time.Since(start).Milliseconds()

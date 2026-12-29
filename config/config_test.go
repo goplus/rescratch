@@ -347,3 +347,18 @@ func TestExecutorConfiguredConcurrency(t *testing.T) {
 		})
 	}
 }
+
+func TestAssetStageLimits(t *testing.T) {
+	for _, key := range []string{"asset_check_workers", "asset_upload_workers"} {
+		for _, v := range []string{"-1", "9", "1.5", "0", "3"} {
+			cfg, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {asset_workers: 8, "+key+": "+v+"}"))
+			if v == "0" || v == "3" {
+				if err != nil || v == "3" && cfg.Collection.AssetCheckWorkers+cfg.Collection.AssetUploadWorkers != 3 {
+					t.Fatal(key, v, err)
+				}
+			} else if err == nil {
+				t.Fatal(key, v)
+			}
+		}
+	}
+}

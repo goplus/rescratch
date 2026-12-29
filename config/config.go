@@ -119,11 +119,13 @@ type Scratch struct {
 }
 
 type Collection struct {
-	Workers           int           `yaml:"workers"`
-	MetadataWorkers   int           `yaml:"metadata_workers"`
-	AssetWorkers      int           `yaml:"asset_workers"`
-	RequestsPerSecond float64       `yaml:"requests_per_second"`
-	ProjectTimeBudget time.Duration `yaml:"project_time_budget"`
+	Workers            int           `yaml:"workers"`
+	MetadataWorkers    int           `yaml:"metadata_workers"`
+	AssetWorkers       int           `yaml:"asset_workers"`
+	AssetCheckWorkers  int           `yaml:"asset_check_workers"`
+	AssetUploadWorkers int           `yaml:"asset_upload_workers"`
+	RequestsPerSecond  float64       `yaml:"requests_per_second"`
+	ProjectTimeBudget  time.Duration `yaml:"project_time_budget"`
 }
 
 // ExecutorNode 是 Executor 启动必填项。带宽为本机可用上限，使用量由系统计数器采样。
@@ -347,8 +349,8 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 		"database.port": true, "database.max_open_conns": true, "database.max_idle_conns": true,
 		"collection.workers": true, "collection.metadata_workers": true,
 		"executor.rx_bytes_per_sec": true, "executor.tx_bytes_per_sec": true,
-		"collection.asset_workers": true,
-		"discovery.start_id":       true, "discovery.end_id": true, "discovery.batch_size": true,
+		"collection.asset_workers": true, "collection.asset_check_workers": true, "collection.asset_upload_workers": true,
+		"discovery.start_id": true, "discovery.end_id": true, "discovery.batch_size": true,
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
@@ -607,6 +609,12 @@ func (cfg ExecutorConfig) Validate() error {
 			return errors.New("required database.max_open_conns exceeds integer range")
 		}
 		minimumOpenConnections += field.count
+	}
+	if c.AssetCheckWorkers < 0 || c.AssetCheckWorkers > c.AssetWorkers {
+		return errors.New("collection.asset_check_workers must be between 0 and asset_workers")
+	}
+	if c.AssetUploadWorkers < 0 || c.AssetUploadWorkers > c.AssetWorkers {
+		return errors.New("collection.asset_upload_workers must be between 0 and asset_workers")
 	}
 	if cfg.Database.MaxOpenConns < minimumOpenConnections {
 		return fmt.Errorf("database.max_open_conns must be at least %d for the configured collection workers", minimumOpenConnections)

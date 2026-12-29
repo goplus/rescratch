@@ -1,0 +1,63 @@
+package collect
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/goplus/rescratch/internal/executor/upstream"
+)
+
+// 占满上传位时，下一份正文可下载，命中缓存的作品也能完成查重。
+func TestAssetStagesIndependent(t *testing.T) {
+	up := newParallelUpstream(t, 3, 0)
+	srv := httptest.NewTLSServer(up.handler(t))
+	defer srv.Close()
+	a := &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}
+	w := Worker{collector: up.collector(srv, a, nil), AssetCheckWorkers: 1, AssetUploadWorkers: 1}
+	w.ApplyExecutorLimits(0, 2)
+	c := w.collector
+	if cap(c.bodySlots) != 3 || cap(c.uploadSlots) != 1 || cap(c.checkSlots) != 1 {
+		t.Fatal("stage limits")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c.uploadSlots <- struct{}{}
+	done := make(chan error, 3)
+	for _, name := range up.names {
+		go func() {
+			_, _, err := c.asset(ctx, upstream.RequestKey{Project: parallelProject}, "repo", name, nil)
+			done <- err
+		}()
+	}
+	for len(c.bodySlots) != 3 || len(c.assetSlots) != 0 || up.hit(up.names[0])+up.hit(up.names[1])+up.hit(up.names[2]) != 3 {
+		if ctx.Err() != nil {
+			t.Fatal("downloads blocked by upload")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	const cached = "00000000000000000000000000000000"
+	a.mu.Lock()
+	a.md5[cached] = objectOf([]byte("cached"))
+	a.mu.Unlock()
+	obj, _, err := c.asset(ctx, upstream.RequestKey{}, "repo", cached+".png", nil)
+	if err != nil || obj.SHA256 == "" {
+		t.Fatal(obj, err)
+	}
+	cancel()
+	for range 3 {
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+	<-c.uploadSlots
+	if len(c.bodySlots)+len(c.checkSlots)+len(c.assetSlots)+len(c.uploadSlots) != 0 {
+		t.Fatal("leaked stage slot")
+	}
+	obj, _, err = c.asset(t.Context(), upstream.RequestKey{Project: parallelProject}, "repo", up.names[0], nil)
+	if err != nil || obj.SHA256 == "" {
+		t.Fatal(obj, err)
+	}
+}

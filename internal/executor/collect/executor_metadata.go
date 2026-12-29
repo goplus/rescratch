@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,63 +35,139 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 	if _, err := x.w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_runs SET configured_project_count=$2 WHERE dispatch_id=$1`, x.run, count); err != nil {
 		return err
 	}
-	for i := range count {
+	parallel := len(p.ProjectIDs) > 1 && p.Range == nil && p.RecoveryRef == nil
+	return x.runMetadata(ctx, count, parallel, func(ctx context.Context, i int, m *meter) error {
+		if p.Range != nil {
+			return x.metadataItem(ctx, p.Range.Low+d.ProjectID(i), p, m)
+		}
+		return x.metadataItem(ctx, p.ProjectIDs[i], p, m)
+	})
+}
+
+// 每个派发保留原执行位，额外执行位只从节点共享池非阻塞借用。
+func (x *execution) runMetadata(ctx context.Context, count int, parallel bool, run func(context.Context, int, *meter) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var mu sync.Mutex
+	complete := func() error {
+		mu.Lock()
+		defer mu.Unlock()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var id d.ProjectID
-		if p.Range != nil {
-			id = p.Range.Low + d.ProjectID(i)
-		} else {
-			id = p.ProjectIDs[i]
-		}
-		saved, raw, err := x.beginItem(ctx, id, strconv.FormatInt(int64(id), 10))
-		if err != nil {
-			return err
-		}
-		if !saved {
-			measured := x.measureItem()
-			itemCtx, cancel := withBudget(ctx, x.w.collector.projectDeadline())
-			item, err := x.observeMetadata(itemCtx, id, raw, p)
-			if item.Outcome != d.OutcomeSaved && errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
-				err = failure("COLLECTION_BUDGET_EXCEEDED")
+		x.done++
+		if x.done%100 == 0 || x.done == count {
+			if err := x.save(ctx); err != nil {
+				cancel(err)
+				return err
 			}
-			cancel()
-			if ctx.Err() != nil {
-				return ctx.Err()
+		}
+		return nil
+	}
+	if !parallel || count < 2 || cap(x.w.refreshSlots) == 0 {
+		for i := range count {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := run(ctx, i, &x.meter); err != nil {
+				return err
+			}
+			if err := complete(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	work := func(extra bool) {
+		defer func() {
+			if recover() != nil {
+				cancel(executor.ErrInvalidResult)
+			}
+		}()
+		for ctx.Err() == nil {
+			i := int(next.Add(1) - 1)
+			if i >= count {
+				return
+			}
+			start := time.Now()
+			var m meter
+			err := run(context.WithValue(ctx, meterKey{}, &m), i, &m)
+			x.meter.requests.Add(m.requests.Load())
+			x.meter.download.Add(m.download.Load())
+			x.meter.upload.Add(m.upload.Load())
+			if extra {
+				x.meter.workers.Add(int64(time.Since(start)))
 			}
 			if err != nil {
-				item.ErrorCode = metadataErrorCode(err)
-				if item.ObservationRef != nil {
-					item.Outcome = d.OutcomeSaveFailed
-					item.RecoveryRef = new(d.RecoveryRef(*item.ObservationRef))
-				} else {
-					item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown, ErrorCode: item.ErrorCode}
-				}
+				cancel(err)
+				return
 			}
-			if err = d.ValidateResults([]d.ProjectID{id}, []d.MetadataResult{item}); err != nil {
-				return err
-			}
-			status := "complete"
-			switch item.Outcome {
-			case d.OutcomeInaccessible:
-				status = "inaccessible"
-			case d.OutcomeUnknown, d.OutcomeSaveFailed:
-				status = "failed"
-			}
-			if len(p.ProjectIDs) > 0 {
-				item.Usage = measured()
-			}
-			if err = x.finishItem(ctx, id, status, item.Outcome, item.ReceiptRef, item); err != nil {
-				return err
+			if err := complete(); err != nil {
+				cancel(err)
+				return
 			}
 		}
-		x.done++
-		// 逐项结果已持久化，分段汇总审计用量，避免每个作品都重扫整批。
-		if x.done%100 == 0 || x.done == count {
-			if err = x.save(ctx); err != nil {
-				return err
+	}
+borrow:
+	for range min(count-1, cap(x.w.refreshSlots)) {
+		select {
+		case x.w.refreshSlots <- struct{}{}:
+			wg.Go(func() {
+				defer func() { <-x.w.refreshSlots }()
+				work(true)
+			})
+		default:
+			break borrow
+		}
+	}
+	work(false)
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+func (x *execution) metadataItem(ctx context.Context, id d.ProjectID, p handler.ProjectMetadataPayload, m *meter) error {
+	saved, raw, err := x.beginItem(ctx, id, strconv.FormatInt(int64(id), 10))
+	if err != nil {
+		return err
+	}
+	if !saved {
+		measured := m.measureItem()
+		itemCtx, cancel := withBudget(ctx, x.w.collector.projectDeadline())
+		item, err := x.observeMetadata(itemCtx, id, raw, p)
+		if item.Outcome != d.OutcomeSaved && errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
+			err = failure("COLLECTION_BUDGET_EXCEEDED")
+		}
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			item.ErrorCode = metadataErrorCode(err)
+			if item.ObservationRef != nil {
+				item.Outcome = d.OutcomeSaveFailed
+				item.RecoveryRef = new(d.RecoveryRef(*item.ObservationRef))
+			} else {
+				item = d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown, ErrorCode: item.ErrorCode}
 			}
+		}
+		if err = d.ValidateResults([]d.ProjectID{id}, []d.MetadataResult{item}); err != nil {
+			return err
+		}
+		status := "complete"
+		switch item.Outcome {
+		case d.OutcomeInaccessible:
+			status = "inaccessible"
+		case d.OutcomeUnknown, d.OutcomeSaveFailed:
+			status = "failed"
+		}
+		if len(p.ProjectIDs) > 0 {
+			item.Usage = measured()
+		}
+		if err = x.finishItem(ctx, id, status, item.Outcome, item.ReceiptRef, item); err != nil {
+			return err
 		}
 	}
 	return nil
