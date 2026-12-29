@@ -420,6 +420,13 @@ func TestArchiveManifestLateRepair(t *testing.T) {
 	result := d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), Missing: []d.AssetMD5Ext{fixtureAsset}, Errors: map[d.AssetMD5Ext]d.RepairReason{fixtureAsset: d.RepairLost}}
 	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) { return &result, nil }
 	steps(t, e, now)
+	// 归档检查和修复并行，首轮修复可能早于缺件落库。先确保修复在途，再让清单完成。
+	steps(t, e, now)
+	var inFlight int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM discovery.submissions JOIN discovery.targets USING(target_id)
+ WHERE task_type=$1 AND task_id IS NOT NULL AND applied_at IS NULL`, d.TaskRepair).Scan(&inFlight); err != nil || inFlight != 1 {
+		t.Fatal(inFlight, err)
+	}
 	now = now.Add(time.Minute)
 	result.Complete = true
 	result.Missing = nil

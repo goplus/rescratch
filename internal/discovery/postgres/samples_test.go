@@ -14,11 +14,11 @@ func TestUnconfirmedCollectionSample(t *testing.T) {
 	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) { return nil, nil }
 	ctx := t.Context()
 	steps(t, e, now)
-	ids, err := s.UnfinishedTaskIDs(ctx)
+	ids, err := s.MissingReceipts(ctx, now, nil, 2)
 	if err != nil || len(ids) != 1 {
 		t.Fatal(ids, err)
 	}
-	event := d.InboxEvent{ID: "unknown", TaskID: ids[0], TaskStatus: d.TaskFailed, Facts: d.EventFacts{Version: 1, OccurredAt: now}}
+	event := d.InboxEvent{ID: "unknown", TaskID: ids[0].TaskID, TaskStatus: d.TaskFailed, Facts: d.EventFacts{Version: 1, OccurredAt: now}}
 	cursor, err := s.Cursor(ctx, e.Subscription)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestUnconfirmedCollectionSample(t *testing.T) {
 	check := func(stage string) {
 		t.Helper()
 		var unknown bool
-		if err := s.DB.QueryRow("SELECT succeeded IS NULL FROM discovery.collection_facts WHERE task_id=$1", ids[0]).Scan(&unknown); err != nil || !unknown {
+		if err := s.DB.QueryRow("SELECT succeeded IS NULL FROM discovery.collection_facts WHERE task_id=$1", ids[0].TaskID).Scan(&unknown); err != nil || !unknown {
 			t.Errorf("%s unknown=%v: %v", stage, unknown, err)
 		}
 	}

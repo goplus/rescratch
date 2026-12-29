@@ -147,8 +147,11 @@ type ResultPage struct {
 }
 
 type EventPage struct {
-	Events     []InboxEvent // 按订阅顺序返回的事件
-	NextCursor *Cursor      // 整页入库后保存的续读位置
+	Active      []TaskID     // 重放时可由非终态事件证明该任务仍在事件流中
+	Full        bool         // 原始页已满，可能还有后续事件
+	CursorReset bool         // 本页从失效游标重新开始，须与新位置一起记录补查请求
+	Events      []InboxEvent // 按订阅顺序返回的事件
+	NextCursor  *Cursor      // 整页入库后保存的续读位置
 }
 
 type TaskSnapshot struct {
@@ -182,11 +185,16 @@ type Repository interface {
 	PrepareSend(context.Context, WorkKey, time.Time, bool) (bool, error)
 	RecordFeedback(context.Context, WorkKey, Feedback, time.Time) error
 	Cursor(context.Context, SubscriptionID) (EventCursor, error)
+	FinishRepair(context.Context, EventCursor) error
+	RepairTasks(context.Context, time.Time, int) ([]TaskID, error)
+	RecordRepairs(context.Context, EventCursor, []TaskID, []TaskID, time.Time) error
 	Receive(context.Context, EventCursor, EventPage, time.Time) error
-	Events(context.Context, int, *InboxEvent) ([]InboxEvent, error)
-	MarkApplyFailure(context.Context, EventID, error) error
+	ReadyEvents(context.Context, int, *InboxEvent, time.Time) ([]InboxEvent, error)
+	ReuseReceipt(context.Context, EventID, time.Time) (bool, error)
+	MarkApplyFailure(context.Context, EventID, error, time.Time) error
 	SubmissionForTask(context.Context, TaskID) (*Submission, error)
-	UnfinishedTaskIDs(context.Context) ([]TaskID, error)
+	MissingReceipts(context.Context, time.Time, *ReceiptKey, int) ([]ReceiptKey, error)
+	Recover(context.Context, InboxEvent, time.Time) error
 	Apply(context.Context, InboxEvent, []MetadataResult, []TaskType, time.Time) error
 }
 
@@ -218,6 +226,8 @@ type Stage string
 const (
 	StageReceive      Stage = "receive"
 	StageApply        Stage = "apply"
+	StageReadResult   Stage = "read_result"
+	StageWriteResult  Stage = "write_result"
 	StageReconcile    Stage = "reconcile"
 	StageCandidate    Stage = "candidate"
 	StageEstimate     Stage = "estimate"
@@ -254,39 +264,18 @@ func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 	return e.step(ctx, now, true)
 }
 
-// ReceiveAndApply 供常驻进程独立收件，不等待提交组。
+// ReceiveAndApply 单轮收件并应用，不提交新任务。
 func (e Engine) ReceiveAndApply(ctx context.Context, now time.Time) (bool, error) {
 	return e.step(ctx, now, false)
 }
 
 func (e Engine) step(ctx context.Context, now time.Time, submit bool) (bool, error) {
 	now = now.UTC().Truncate(time.Microsecond)
-	cursor, err := e.Store.Cursor(ctx, e.Subscription)
-	if err != nil {
-		return false, err
+	_, fatal, watchErr := e.receive(ctx, now, true)
+	if fatal {
+		return false, watchErr
 	}
 	started := time.Now().UTC()
-	page, watchErr := e.Core.WatchEvents(ctx, cursor)
-	e.recordStage(StageReceive, "", started, watchErr)
-	expired := errors.Is(watchErr, ErrCursorExpired)
-	if expired {
-		page, watchErr = e.Core.WatchEvents(ctx, EventCursor{SubscriptionID: e.Subscription})
-		if watchErr != nil {
-			return false, watchErr
-		}
-	}
-	if watchErr == nil {
-		started = time.Now().UTC()
-		watchErr = e.Store.Receive(ctx, cursor, page, now)
-		e.recordStage(StageFirstReceipt, "", started, watchErr)
-		if watchErr != nil && !errors.Is(watchErr, ErrEventConflict) && !errors.Is(watchErr, ErrInvalidEvent) {
-			return false, watchErr
-		}
-		if expired && !errors.Is(watchErr, ErrEventConflict) {
-			watchErr = errors.Join(watchErr, e.Reconcile(ctx, now))
-		}
-	}
-	started = time.Now().UTC()
 	progress, applyErr := e.applyPending(ctx, now)
 	e.recordStage(StageApply, "", started, applyErr)
 	if !submit {
@@ -313,39 +302,235 @@ func (e Engine) step(ctx context.Context, now time.Time, submit bool) (bool, err
 	return progress || submitted, errors.Join(watchErr, applyErr, submitErr)
 }
 
+// 订阅暂时不可用时，单次运行仍可处理已收件的结果并提交其他组。
+func (e Engine) receive(ctx context.Context, now time.Time, inlineRepair bool) (progress, fatal bool, err error) {
+	cursor, err := e.Store.Cursor(ctx, e.Subscription)
+	if err != nil {
+		return false, true, err
+	}
+	started := time.Now().UTC()
+	page, err := e.Core.WatchEvents(ctx, cursor)
+	e.recordStage(StageReceive, "", started, err)
+	if errors.Is(err, ErrCursorExpired) {
+		page, err = e.Core.WatchEvents(ctx, EventCursor{SubscriptionID: e.Subscription})
+		if err != nil {
+			return false, true, err
+		}
+		page.CursorReset = true
+	} else if err != nil {
+		return false, false, err
+	}
+	started = time.Now().UTC()
+	err = e.Store.Receive(ctx, cursor, page, now)
+	e.recordStage(StageFirstReceipt, "", started, err)
+	if err != nil && !errors.Is(err, ErrEventConflict) && !errors.Is(err, ErrInvalidEvent) {
+		return false, true, err
+	}
+	if inlineRepair && (page.CursorReset || cursor.RepairRevision != nil || errors.Is(err, ErrInvalidEvent)) {
+		_, repairErr := e.repairGap(ctx, now)
+		err = errors.Join(err, repairErr)
+	}
+	// 非终态事件在客户端被过滤，仍应连续读取后续页。
+	advanced := page.NextCursor != nil && (cursor.NextCursor == nil || *page.NextCursor != *cursor.NextCursor)
+	return advanced && err == nil, false, err
+}
+
+// 整页保存核对进度。中断最多重做当前页，其他任务失败不会重扫成功页。
+func (e Engine) repairGap(ctx context.Context, now time.Time) (bool, error) {
+	cursor, err := e.Store.Cursor(ctx, e.Subscription)
+	if err != nil || cursor.RepairRevision == nil || cursor.Replaying {
+		return false, err
+	}
+	const limit = 100
+	ids, err := e.Store.RepairTasks(ctx, now, limit)
+	if err != nil {
+		return false, err
+	}
+	if len(ids) == 0 {
+		return false, e.Store.FinishRepair(ctx, cursor)
+	}
+	started := time.Now()
+	var done, retry []TaskID
+	var failures error
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := e.reconcileTask(ctx, id, now); err != nil {
+			retry = append(retry, id)
+			failures = errors.Join(failures, fmt.Errorf("task %s: %w", id, err))
+		} else {
+			done = append(done, id)
+		}
+	}
+	err = e.Store.RecordRepairs(ctx, cursor, done, retry, now)
+	if err == nil && len(ids) < limit && len(retry) == 0 {
+		err = e.Store.FinishRepair(ctx, cursor)
+	}
+	failures = errors.Join(failures, err)
+	e.recordStage(StageReconcile, "", started, failures)
+	return len(ids) == limit, failures
+}
+
+// RunReceipts 让订阅、应用和异常补查独立退避。重启后继续处理未完成的缺口。
+func (e Engine) RunReceipts(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		runLoop(ctx, "订阅收件失败", func(ctx context.Context, now time.Time) (bool, error) {
+			progress, _, err := e.receive(ctx, now, false)
+			return progress, err
+		})
+	})
+	wg.Go(func() {
+		runLoop(ctx, "应用回执失败", func(ctx context.Context, now time.Time) (bool, error) {
+			started := time.Now()
+			progress, err := e.applyPending(ctx, now)
+			e.recordStage(StageApply, "", started, err)
+			// 单条失败已持久化重试时间，不应让正常页跟着退避。
+			if err != nil && errors.Is(err, errDeferred) && ctx.Err() == nil {
+				slog.Warn("回执已延后重试", "error", err)
+				return progress, nil
+			}
+			return progress, err
+		})
+	})
+	wg.Go(func() {
+		runLoop(ctx, "补查终态失败", func(ctx context.Context, now time.Time) (bool, error) {
+			return e.repairGap(ctx, now)
+		})
+	})
+	wg.Wait()
+}
+
+var errDeferred = errors.New("receipt retry scheduled")
+
 func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 	const pageSize = 100
 	const maxPagesPerStep = 10
 	var after *InboxEvent
 	var applyErr error
 	progress := false
-	failed := make(map[TaskID]bool)
+	failed := make(map[receiptGroup]bool)
 	for page := 0; page < maxPagesPerStep; page++ {
-		events, err := e.Store.Events(ctx, pageSize, after)
+		events, err := e.Store.ReadyEvents(ctx, pageSize, after, now)
 		if err != nil {
 			return progress, errors.Join(applyErr, err)
 		}
-		for _, event := range events {
-			if failed[event.TaskID] {
-				continue
-			}
-			done, err := e.apply(ctx, event, now)
-			if err != nil {
-				failed[event.TaskID] = true
-				if errors.Is(err, ErrConflict) || errors.Is(err, ErrStaleCandidate) || errors.Is(err, ErrInvalidEvent) {
-					_ = e.Store.MarkApplyFailure(ctx, event.ID, err)
-				}
-				applyErr = errors.Join(applyErr, fmt.Errorf("event %s: %w", event.ID, err))
-				continue
-			}
-			progress = progress || done
-		}
+		done, pageErr := e.applyPage(ctx, events, now, failed)
+		progress = progress || done
+		applyErr = errors.Join(applyErr, pageErr)
 		if len(events) < pageSize || progress {
 			return progress, applyErr
 		}
 		after = &events[len(events)-1]
 	}
 	return progress, applyErr
+}
+
+// 单目标跨代次保序，批量任务按任务 ID 保序。各页之间有完成屏障。
+type receiptGroup struct {
+	target TargetID
+	task   TaskID
+}
+
+func (e Engine) applyPage(ctx context.Context, events []InboxEvent, now time.Time, failed map[receiptGroup]bool) (bool, error) {
+	// 修复回执会核验同一素材的所有作品引用，不能越过创建这些引用的归档回执。
+	// 按收件顺序分段，修复前后的普通回执仍按目标并行。
+	var progress bool
+	var failures error
+	apply := func(part []InboxEvent) {
+		if len(part) == 0 {
+			return
+		}
+		done, err := e.applyBatch(ctx, part, now, failed)
+		progress = progress || done
+		failures = errors.Join(failures, err)
+	}
+	// 一个任务的两份回执也可能被素材修复屏障隔开。
+	seen := make(map[TaskID]bool, len(events))
+	for i, event := range events {
+		if seen[event.TaskID] {
+			events[i].CheckDuplicate = true
+		}
+		seen[event.TaskID] = true
+	}
+	start := 0
+	for i, event := range events {
+		if event.Group == GroupRepair {
+			apply(events[start:i])
+			apply(events[i : i+1])
+			start = i + 1
+		}
+	}
+	apply(events[start:])
+	return progress, failures
+}
+
+func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Time, failed map[receiptGroup]bool) (bool, error) {
+	type batch struct {
+		key      receiptGroup
+		events   []InboxEvent
+		progress bool
+		err      error
+	}
+	groups := make(map[receiptGroup]*batch)
+	var ordered []*batch
+	for _, event := range events {
+		key := receiptGroup{task: event.TaskID}
+		if event.TargetID != nil {
+			key = receiptGroup{target: *event.TargetID}
+		}
+		if failed[key] {
+			continue
+		}
+		if groups[key] == nil {
+			groups[key] = &batch{key: key}
+			ordered = append(ordered, groups[key])
+		}
+		groups[key].events = append(groups[key].events, event)
+	}
+	jobs := make(chan *batch, len(ordered))
+	for _, b := range ordered {
+		jobs <- b
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range min(4, len(ordered)) {
+		wg.Go(func() {
+			for b := range jobs {
+				for _, event := range b.events {
+					if ctx.Err() != nil {
+						return
+					}
+					started := time.Now()
+					done, err := e.apply(ctx, event, now)
+					if err != nil {
+						if ctx.Err() == nil {
+							if saveErr := e.Store.MarkApplyFailure(ctx, event.ID, err, now.Add(time.Since(started).Truncate(time.Second))); saveErr != nil {
+								err = errors.Join(err, saveErr)
+							} else {
+								err = errors.Join(err, errDeferred)
+							}
+						}
+						b.err = fmt.Errorf("event %s: %w", event.ID, err)
+						break
+					}
+					b.progress = b.progress || done
+				}
+			}
+		})
+	}
+	wg.Wait()
+	var progress bool
+	var failures error
+	for _, b := range ordered {
+		progress = progress || b.progress
+		if b.err != nil {
+			failed[b.key] = true
+			failures = errors.Join(failures, b.err)
+		}
+	}
+	return progress, errors.Join(failures, ctx.Err())
 }
 
 var submissionGroups = [...]Group{GroupDiscovery, GroupRefresh, GroupRescan, GroupArchive, GroupComments, GroupRepair}
@@ -355,30 +540,41 @@ func (e Engine) RunSubmissions(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, group := range submissionGroups {
 		wg.Go(func() {
-			delay := time.Second
-			for ctx.Err() == nil {
-				progress, err := e.submitGroup(ctx, time.Now().UTC().Truncate(time.Microsecond), group)
-				if ctx.Err() != nil {
-					return
-				}
-				if err != nil {
-					slog.Warn("任务提交失败", "group", group, "error", err)
-					delay = min(delay*2, 30*time.Second)
-				} else {
-					delay = time.Second
-					if progress {
-						continue
-					}
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(delay):
-				}
-			}
+			runLoop(ctx, "任务提交失败", func(ctx context.Context, now time.Time) (bool, error) {
+				progress, err := e.submitGroup(ctx, now, group)
+				return progress && err == nil, err
+			}, "group", group)
 		})
 	}
 	wg.Wait()
+}
+
+// 各循环独立退避。仅整轮成功且有进展时立即取下一页。
+func runLoop(ctx context.Context, name string, step func(context.Context, time.Time) (bool, error), attrs ...any) {
+	delay := time.Second
+	for ctx.Err() == nil {
+		progress, err := step(ctx, time.Now().UTC().Truncate(time.Microsecond))
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			slog.Warn(name, append(attrs, "error", err)...)
+		}
+		if progress && err == nil {
+			delay = time.Second
+			continue
+		}
+		if err != nil {
+			delay = min(delay*2, 30*time.Second)
+		} else {
+			delay = time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
 }
 
 func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bool, error) {
@@ -514,26 +710,36 @@ func (e Engine) send(ctx context.Context, sub Submission, now time.Time) (bool, 
 	return true, e.Store.RecordFeedback(ctx, sub.WorkKey, f, now)
 }
 
-// Reconcile 补收未结算任务的终态。定期调用，事件订阅故障时仍可恢复。
-func (e Engine) Reconcile(ctx context.Context, now time.Time) error {
+type ReceiptKey struct {
+	CreatedAt time.Time
+	WorkKey   WorkKey
+	TaskID    TaskID
+}
+
+// Reconcile 补收未结算任务的终态。供显式对账和订阅缺口恢复使用。
+func (e Engine) Reconcile(ctx context.Context, now time.Time) (failures error) {
+	const pageSize = 100
 	started := time.Now().UTC()
-	pending, err := e.Store.UnfinishedTaskIDs(ctx)
-	if err != nil {
-		e.recordStage(StageReconcile, "", started, err)
-		return err
-	}
-	var failures error
-	for _, id := range pending {
-		if err := ctx.Err(); err != nil {
-			e.recordStage(StageReconcile, "", started, errors.Join(failures, err))
+	defer func() { e.recordStage(StageReconcile, "", started, failures) }()
+	var after *ReceiptKey
+	for {
+		pending, err := e.Store.MissingReceipts(ctx, now, after, pageSize)
+		if err != nil {
 			return errors.Join(failures, err)
 		}
-		if err := e.reconcileTask(ctx, id, now); err != nil {
-			failures = errors.Join(failures, fmt.Errorf("task %s: %w", id, err))
+		for _, k := range pending {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(failures, err)
+			}
+			if err := e.reconcileTask(ctx, k.TaskID, now); err != nil {
+				failures = errors.Join(failures, fmt.Errorf("task %s: %w", k.TaskID, err))
+			}
 		}
+		if len(pending) < pageSize {
+			return failures
+		}
+		after = &pending[len(pending)-1]
 	}
-	e.recordStage(StageReconcile, "", started, failures)
-	return failures
 }
 
 func (e Engine) reconcileTask(ctx context.Context, id TaskID, now time.Time) error {
@@ -551,26 +757,22 @@ func (e Engine) reconcileTask(ctx context.Context, id TaskID, now time.Time) err
 	if event.TaskID != id {
 		return ErrConflict
 	}
-	cursor, err := e.Store.Cursor(ctx, e.Subscription)
-	if err != nil {
-		return err
-	}
-	return e.Store.Receive(ctx, cursor, EventPage{
-		Events:     []InboxEvent{event},
-		NextCursor: cursor.NextCursor,
-	}, now)
+	return e.Store.Recover(ctx, event, now)
 }
 
 func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (bool, error) {
-	sub, err := e.Store.SubmissionForTask(ctx, event.TaskID)
-	if err != nil || sub == nil {
-		return false, err
+	if event.CheckDuplicate {
+		if reused, err := e.Store.ReuseReceipt(ctx, event.ID, now); err != nil || reused {
+			return reused, err
+		}
 	}
-	payload, ok := sub.Spec.Payload.(MetadataPayload)
-	if !ok {
+	payload := event.MetadataPayload
+	if payload == nil {
 		var result *CollectionResult
 		if event.ResultRef != nil {
+			started := time.Now()
 			page, err := e.Results.ReadResult(ctx, *event.ResultRef, nil, 1)
+			e.recordStage(StageReadResult, event.Group, started, err)
 			if err != nil {
 				return false, err
 			}
@@ -579,7 +781,10 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 			}
 			result = page.Collection
 		}
-		return true, e.Store.ApplyCollection(ctx, event, result, now)
+		started := time.Now()
+		err := e.Store.ApplyCollection(ctx, event, result, now)
+		e.recordStage(StageWriteResult, event.Group, started, err)
+		return err == nil, err
 	}
 	ids := payload.ProjectIDs
 	if payload.Range != nil {
@@ -604,7 +809,9 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 		var cursor *Cursor
 		visited := map[Cursor]bool{}
 		for {
+			started := time.Now()
 			p, err := e.Results.ReadResult(ctx, *event.ResultRef, cursor, 1000)
+			e.recordStage(StageReadResult, event.Group, started, err)
 			if err != nil {
 				return false, err
 			}
@@ -625,7 +832,7 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 			cursor = p.NextCursor
 		}
 	}
-	if sub.Spec.Group == GroupRefresh {
+	if event.Group == GroupRefresh {
 		for _, item := range items {
 			if (item.Outcome == OutcomeSaved || item.Outcome == OutcomeUnchanged) && item.Snapshot == nil {
 				return false, fmt.Errorf("refresh result lacks saved snapshot")
@@ -635,7 +842,10 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 	if err := ValidateResults(ids, items); err != nil {
 		return false, err
 	}
-	return true, e.Store.Apply(ctx, event, items, e.Settings.Track, now)
+	started := time.Now()
+	err := e.Store.Apply(ctx, event, items, e.Settings.Track, now)
+	e.recordStage(StageWriteResult, event.Group, started, err)
+	return err == nil, err
 }
 
 func ValidateResults(ids []ProjectID, items []MetadataResult) error {
