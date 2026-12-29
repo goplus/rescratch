@@ -92,7 +92,11 @@ func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemRes
 	case b.Archive != nil:
 		out.ProjectID = b.Archive.ProjectID
 		collect = func() (d.CollectionResult, error) {
-			return x.archive(itemCtx, handler.ProjectArchivePayload(*b.Archive))
+			start := time.Now()
+			timing := new(archiveTiming)
+			result, err := x.archive(context.WithValue(itemCtx, archiveTimingKey{}, timing), handler.ProjectArchivePayload(*b.Archive))
+			x.w.archiveStats.record(start, timing, err != nil)
+			return result, err
 		}
 	case b.Comments != nil:
 		p := handler.CommentsPagePayload(*b.Comments)

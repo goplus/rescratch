@@ -37,6 +37,14 @@ func (d Dispatcher) DispatchNext(ctx context.Context) (*Delivery, error) {
 		// 提交结果未知时保留派发 ID，只允许对账。
 		return v, err
 	}
+	return d.DispatchReserved(ctx, v)
+}
+
+// DispatchReserved 只发送已成功提交的预留。调用方必须保证同一派发只发送一次。
+func (d Dispatcher) DispatchReserved(ctx context.Context, v *Delivery) (*Delivery, error) {
+	if d.Outbox == nil || d.Adapter == nil || v == nil {
+		return nil, errors.New("missing reserved dispatch dependency")
+	}
 	status, err := d.Adapter.Dispatch(ctx, v.Target, v.Dispatch)
 	return d.record(ctx, v, status, err)
 }

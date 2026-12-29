@@ -10,7 +10,6 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
-	"github.com/goplus/rescratch/internal/scheduler"
 )
 
 var (
@@ -56,22 +55,12 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, reconcile
 }
 
 func (c *Core) commitReport(ctx context.Context, r api.ExecutionReport, reconciled bool, source *api.Target) error {
-	if err := validateReport(r); err != nil {
-		return err
-	}
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	state, err := c.lockState(ctx, tx)
-	if err != nil {
-		return err
-	}
-	v, err := readDispatch(tx.QueryRowContext(ctx, selectDispatch+` FOR NO KEY UPDATE OF t,a`, r.DispatchID))
-	if err != nil {
-		return err
-	}
+	return c.commitReports(ctx, []api.ExecutionReport{r}, reconciled, source)
+}
+
+// 每张报告仍单独校验、结算。事件统一在事务尾部写入，防止持有事件锁时再等待业务行锁。
+func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, reconciled bool, source *api.Target) error {
+	var err error
 	d := v.Dispatch
 	if source != nil && (v.Target.ExecutorID != source.ExecutorID || api.EndpointKey(v.Target.Endpoint) != api.EndpointKey(source.Endpoint)) {
 		return ErrStaleReport
@@ -94,9 +83,6 @@ func (c *Core) commitReport(ctx context.Context, r api.ExecutionReport, reconcil
 		}
 		return nil
 	}
-	if err = lockResources(ctx, tx, v.group, v.Target.ExecutorID, d.ResourcePoolIDs); err != nil {
-		return err
-	}
 	previous, err := reportBaseline(ctx, tx, d, r, reconciled)
 	if err != nil {
 		return err
@@ -110,10 +96,7 @@ func (c *Core) commitReport(ctx context.Context, r api.ExecutionReport, reconcil
 			r.RetryAt = &limit
 		}
 	}
-	if err = advanceWindows(ctx, tx); err != nil {
-		return err
-	}
-	if err = chargePools(ctx, tx, v, previous, r); err != nil {
+	if err = b.chargePools(ctx, tx, v, previous, r); err != nil {
 		return err
 	}
 	if err = saveReport(ctx, tx, d, r, c.policy.LeaseTTL); err != nil {
@@ -130,7 +113,7 @@ func (c *Core) commitReport(ctx context.Context, r api.ExecutionReport, reconcil
 		e.status = api.TaskLeased
 	}
 	if terminal(r.State) {
-		if err = c.finish(ctx, tx, state, v, r, &e); err != nil {
+		if err = c.finish(ctx, tx, b, v, r, &e); err != nil {
 			return err
 		}
 	}
@@ -142,15 +125,8 @@ func (c *Core) commitReport(ctx context.Context, r api.ExecutionReport, reconcil
         WHERE id=$1 AND status IN ('leased','running')`, d.TaskID, e.status, retryAt)); err != nil {
 		return err
 	}
-	// 执行回报可能先于 Dispatch 的应答抵达，也能证明远端已受理。
-	if _, err = tx.ExecContext(ctx, `UPDATE scheduler.events SET published_at=clock_timestamp()
-        WHERE task_id=$1 AND attempt_id=$2 AND event_type='attempt_dispatched' AND published_at IS NULL`, d.TaskID, d.AttemptID); err != nil {
-		return err
-	}
-	if err = appendEvent(ctx, tx, e); err != nil {
-		return err
-	}
-	return tx.Commit()
+	b.events = append(b.events, e)
+	return nil
 }
 
 // 在派发身份与当前节点均已锁定后检查累计读数，拒绝回退或覆盖已结算尝试。
@@ -206,17 +182,13 @@ func saveReport(ctx context.Context, tx *sql.Tx, d api.Dispatch, r api.Execution
 		nullableJSON(r.Checkpoint), r.CheckpointVersion, nullableJSON(r.Result), r.ErrorCode, r.ErrorMessage, terminal(r.State), ttl.Microseconds()))
 }
 
-func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerState, v dispatchRecord, r api.ExecutionReport, e *event) error {
+func (c *Core) finish(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, e *event) error {
 	// 缺测时沿用预留的公平费用，不伪造对外的实测值。
 	charge := v.duration
 	if r.DurationMS != nil {
 		charge = *r.DurationMS
 	}
-	if err := requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.scheduling_groups SET
-        fairness_reserved_usage=fairness_reserved_usage-$2,fairness_settled_usage=LEAST(fairness_settled_usage::numeric+$3,9223372036854775807)::bigint,
-        updated_at=clock_timestamp() WHERE id=$1 AND fairness_reserved_usage>=$2`, v.group, v.duration, charge)); err != nil {
-		return err
-	}
+	b.groups.add(v.group, v.duration, charge)
 	if r.State == api.AttemptFailed && r.RetryAt != nil {
 		var retry bool
 		if err := tx.QueryRowContext(ctx, `SELECT count(*)<$2 FROM scheduler.task_attempts
@@ -244,7 +216,7 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, state scheduler.Scheduler
 		if err != nil {
 			return err
 		}
-		return calibrate(ctx, tx, state, t.Spec, r)
+		b.sample(t.Spec, r)
 	}
 	return nil
 }

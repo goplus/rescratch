@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
-	"github.com/lib/pq"
 )
 
 // Core 保存一个实例的派生索引，跨实例仲裁由数据库负责。
@@ -24,6 +24,7 @@ type Core struct {
 	epoch        atomic.Int64                  // 接管时领取的调度代次
 	forecasts    map[string]scheduler.Forecast // 当前等待队列采用的校准系数
 	nextForecast time.Time                     // 下一次向等待队列发布校准系数的时刻
+	pricing      pricingIndex                  // 等待任务的原始估价输入，不保存载荷
 	cursor       int64                         // 已应用的最后一条事件序号
 }
 
@@ -89,7 +90,7 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(max(sequence),0) FROM scheduler.events`).Scan(&end); err != nil {
 		return err
 	}
-	// 样本逐次落库，队列沿用同一批估计。首份模型和冷启动立即生效。
+	// 仅登记发生变化的类型。存量任务分轮重估，新增和锁后复核直接采用最新系数。
 	var changed []string
 	now := time.Now()
 	if c.queue == nil || !now.Before(c.nextForecast) || (len(c.forecasts) == 0 && end != c.cursor) {
@@ -100,22 +101,26 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 		c.forecasts, changed = forecasts, kinds
 		c.nextForecast = now.Add(30 * time.Second)
 	}
-	if c.queue != nil && end == c.cursor && len(changed) == 0 {
+	if c.queue != nil {
+		c.pricing.invalidate(changed)
+		c.reprice(ctx)
+	}
+	if c.queue != nil && end == c.cursor {
 		return nil
 	}
 	query := selectTask + ` WHERE status='queued'`
 	var args []any
 	if c.queue == nil {
 		var err error
+		c.pricing = newPricingIndex()
 		c.queue, err = scheduler.NewQueue(c.policy)
 		if err != nil {
 			return err
 		}
 	} else {
 		query = selectTask + ` WHERE id IN (
-   SELECT task_id FROM scheduler.events WHERE sequence>$1 AND sequence<=$2
-   UNION ALL SELECT id FROM scheduler.tasks WHERE status='queued' AND task_type=ANY($3))`
-		args = []any{c.cursor, end, pq.Array(changed)}
+   SELECT task_id FROM scheduler.events WHERE sequence>$1 AND sequence<=$2 AND task_id IS NOT NULL)`
+		args = []any{c.cursor, end}
 	}
 	if err := each(ctx, tx, query, func(row scanner) error {
 		t, err := scanTask(row)
@@ -133,6 +138,15 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 
 // 只隔离估价失败的单条记录。读取、解码和事务错误仍由调用方处理。
 func (c *Core) indexTask(ctx context.Context, t scheduler.Task, forecast scheduler.Forecast) bool {
+	if t.Status == api.TaskQueued {
+		c.pricing.put(t)
+	} else {
+		c.pricing.remove(t.ID)
+	}
+	return c.rankTask(ctx, t, forecast)
+}
+
+func (c *Core) rankTask(ctx context.Context, t scheduler.Task, forecast scheduler.Forecast) bool {
 	missing, err := c.queue.Upsert(t, forecast)
 	if err != nil {
 		c.queue.Quarantine(t)
@@ -160,15 +174,14 @@ func (c *Core) lockState(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerSt
 }
 
 // KEY SHARE 允许心跳、普通回执与派发并行。接管用 FOR UPDATE 等待所有旧代次事务结束。
-func (c *Core) guardEpoch(ctx context.Context, tx *sql.Tx) (float64, error) {
-	var epoch int64
-	var alpha float64
-	err := tx.QueryRowContext(ctx, `SELECT leader_epoch,estimator_alpha FROM scheduler.scheduler_state
-    WHERE scope_id='default' FOR KEY SHARE`).Scan(&epoch, &alpha)
-	if err == nil && epoch != c.epoch.Load() {
-		return 0, ErrFenced
+func (c *Core) guardEpoch(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerState, error) {
+	var s scheduler.SchedulerState
+	err := tx.QueryRowContext(ctx, `SELECT leader_epoch,estimator_alpha,ratio_min,ratio_max FROM scheduler.scheduler_state
+ WHERE scope_id='default' FOR KEY SHARE`).Scan(&s.LeaderEpoch, &s.EstimatorAlpha, &s.RatioMin, &s.RatioMax)
+	if err == nil && s.LeaderEpoch != c.epoch.Load() {
+		return s, ErrFenced
 	}
-	return alpha, err
+	return s, err
 }
 
 func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState, sessions map[string]string) (scheduler.Round, error) {

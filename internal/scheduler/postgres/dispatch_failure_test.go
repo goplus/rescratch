@@ -18,6 +18,9 @@ func TestDispatchRequiresDependenciesAndKnownID(t *testing.T) {
 	submit(t, site, "pending")
 	const unknownID = "00000000-0000-0000-0000-000000000001"
 	for _, d := range []scheduler.Dispatcher{{Outbox: c}, {Adapter: adapter{}}} {
+		if v, err := d.DispatchReserved(ctx, &scheduler.Delivery{}); err == nil || v != nil {
+			t.Fatal(v, err)
+		}
 		if v, err := d.DispatchNext(ctx); err == nil || v != nil {
 			t.Fatal(v, err)
 		}
