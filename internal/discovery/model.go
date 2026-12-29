@@ -129,6 +129,7 @@ type PendingIDs struct {
 }
 
 type InboxEvent struct {
+	Group       Group          // 读取待处理事件时关联的本地任务组，用于识别跨作品的素材修复
 	TargetID    *TargetID      // 读取待处理事件时关联的本地目标，不属于上游事件内容
 	ID          EventID        // Core 事件 ID，用于识别重复投递
 	TaskID      TaskID         // 关联的 Core 任务 ID，可能早于受理响应到达

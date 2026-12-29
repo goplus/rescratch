@@ -371,6 +371,31 @@ type receiptGroup struct {
 }
 
 func (e Engine) applyPage(ctx context.Context, events []InboxEvent, now time.Time, failed map[receiptGroup]bool) (bool, error) {
+	// 修复回执会核验同一素材的所有作品引用，不能越过创建这些引用的归档回执。
+	// 按收件顺序分段，修复前后的普通回执仍按目标并行。
+	var progress bool
+	var failures error
+	apply := func(part []InboxEvent) {
+		if len(part) == 0 {
+			return
+		}
+		done, err := e.applyBatch(ctx, part, now, failed)
+		progress = progress || done
+		failures = errors.Join(failures, err)
+	}
+	start := 0
+	for i, event := range events {
+		if event.Group == GroupRepair {
+			apply(events[start:i])
+			apply(events[i : i+1])
+			start = i + 1
+		}
+	}
+	apply(events[start:])
+	return progress, failures
+}
+
+func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Time, failed map[receiptGroup]bool) (bool, error) {
 	type batch struct {
 		key      receiptGroup
 		events   []InboxEvent

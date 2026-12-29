@@ -591,7 +591,7 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	if after != nil {
 		receivedAt, eventID = &after.ReceivedAt, after.ID
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id FROM discovery.inbox
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id,coalesce(s.spec->>'group','') FROM discovery.inbox
  JOIN discovery.submissions s USING(task_id)
  WHERE processed_at IS NULL AND dead_lettered_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
@@ -603,8 +603,9 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	var out []d.InboxEvent
 	for rows.Next() {
 		var target *d.TargetID
-		e, _, err := readEvent(rows, &target)
-		e.TargetID = target
+		var group d.Group
+		e, _, err := readEvent(rows, &target, &group)
+		e.TargetID, e.Group = target, group
 		if err != nil {
 			return nil, err
 		}

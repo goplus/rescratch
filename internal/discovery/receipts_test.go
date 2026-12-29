@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -18,6 +19,9 @@ func (p *receiptProbe) SubmissionForTask(ctx context.Context, id TaskID) (*Submi
 }
 func (p *receiptProbe) ApplyCollection(ctx context.Context, event InboxEvent, _ *CollectionResult, _ time.Time) error {
 	p.entered <- event.TaskID
+	if event.TaskID == "archive" {
+		<-p.release
+	}
 	if event.TaskID == "first" {
 		select {
 		case <-p.release:
@@ -58,4 +62,32 @@ func TestApplyPageOrdersTargetAcrossTasks(t *testing.T) {
 	if progress, err := e.applyPage(ctx, events[1:2], time.Now(), failed); err != nil || progress || len(p.entered) != 0 {
 		t.Fatal(progress, err)
 	}
+}
+
+func TestSharedRepairWaitsForEarlierArchive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &receiptProbe{entered: make(chan TaskID, 3), release: make(chan struct{})}
+		e := Engine{Store: p}
+		events := []InboxEvent{
+			{TaskID: "archive", Group: GroupArchive},
+			{TaskID: "repair", Group: GroupRepair},
+			{TaskID: "next", Group: GroupArchive},
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.applyPage(t.Context(), events, time.Now(), map[receiptGroup]bool{})
+			done <- err
+		}()
+		synctest.Wait()
+		if len(p.entered) != 1 || <-p.entered != "archive" {
+			t.Fatal("repair overtook pending archive")
+		}
+		close(p.release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if len(p.entered) != 2 || <-p.entered != "repair" || <-p.entered != "next" {
+			t.Fatal("unexpected receipt order")
+		}
+	})
 }
