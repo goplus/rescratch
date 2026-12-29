@@ -8,7 +8,18 @@ import (
 )
 
 func TestHistoryUsesLastFiveOriginalBatchesAndActualUsage(t *testing.T) {
+	t.Run("query", func(t *testing.T) { testLastFive(t, false) })
+	t.Run("incremental", func(t *testing.T) { testLastFive(t, true) })
+}
+
+func testLastFive(t *testing.T, incremental bool) {
 	store, core, e := setup(t, 21)
+	if incremental {
+		if err := store.StartEstimates(t.Context(), clock); err != nil {
+			t.Fatal(err)
+		}
+		defer store.Estimates.Close()
+	}
 	e.Settings.BatchSize = 1
 	for i := 0; i < 20; i++ {
 		now := clock.Add(time.Duration(i+2) * time.Second)

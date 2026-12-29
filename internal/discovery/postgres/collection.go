@@ -59,7 +59,15 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		}
 		return t, err
 	}
+	candidateStart := time.Now()
 	t, err := read(s.DB.QueryRowContext(ctx, candidate+" ORDER BY next_check_at,target_id LIMIT 1", task, now, g))
+	if timing, ok := s.Timing.(d.TimingRecorder); ok {
+		var failure error
+		if !errors.Is(err, sql.ErrNoRows) {
+			failure = err
+		}
+		timing.RecordStage(d.StageTiming{Started: candidateStart, Group: g, Stage: d.StageCandidate, Duration: time.Since(candidateStart), Err: failure})
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -68,11 +76,18 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 	}
 	original := t
 	// 外部查询和估值不持锁，写入前按原观察、代次和排期重新领取。
+	var recordLock func()
+	defer func() {
+		if recordLock != nil {
+			recordLock()
+		}
+	}()
 	recheck := func() (*sql.Tx, error) {
-		tx, err := locked(ctx, s.DB)
+		tx, record, err := s.beginLocked(ctx)
 		if err != nil {
 			return nil, err
 		}
+		recordLock = record
 		latest, err := read(tx.QueryRowContext(ctx, candidate+" AND t.target_id=$4 FOR UPDATE", task, now, g, original.id))
 		if err == nil && reflect.DeepEqual(latest, original) {
 			return tx, nil
@@ -169,13 +184,6 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		in.Page = c.PageNo
 		in.Previous = c.AddedSoFar
 		in.Incremental = c.CoveredAt != nil
-		if in.Incremental {
-			end := now
-			if c.StartedAt != nil {
-				end = *c.StartedAt
-			}
-			in.Elapsed = end.Sub(*c.CoveredAt).Hours() / 24
-		}
 	case d.GroupRepair:
 		unit = d.UnitVerifiedAsset
 		in.Extension = path.Ext(string(t.state.Asset))
@@ -191,8 +199,21 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 			RecoveryRef: t.recovery,
 		}
 	}
-	if err = collectionHistory(ctx, s.DB, g, t.project, now, &in); err != nil {
+	started := time.Now()
+	now, err = s.collectionInput(ctx, g, t.project, now, &in)
+	if timing, ok := s.Timing.(d.TimingRecorder); ok {
+		timing.RecordStage(d.StageTiming{Started: started, Group: g, Stage: d.StageEstimate, Duration: time.Since(started), Err: err})
+	}
+	if err != nil {
 		return nil, false, err
+	}
+	if g == d.GroupComments && in.Incremental {
+		c := t.state.Comments
+		end := now
+		if c.StartedAt != nil {
+			end = *c.StartedAt
+		}
+		in.Elapsed = end.Sub(*c.CoveredAt).Hours() / 24
 	}
 	mode := d.ExecutionFetch
 	if in.SaveOnly {
@@ -253,6 +274,13 @@ type collectionFacts struct {
 	To        *time.Time          // 本轮首页采样时间
 	Added     d.Count             // 整轮新增主评论
 	PageAdded d.Count             // 当前页新增主评论
+}
+
+func (s *Store) collectionInput(ctx context.Context, g d.Group, id d.ProjectID, now time.Time, in *d.CollectionInputs) (time.Time, error) {
+	if s.Estimates.snapshot(ctx, now, func(x *index) { now = x.asOf; x.collection(g, id, in) }) {
+		return now, nil
+	}
+	return now, collectionHistory(ctx, s.DB, g, id, now, in)
 }
 
 func collectionHistory(ctx context.Context, db *sql.DB, g d.Group, id d.ProjectID, now time.Time, in *d.CollectionInputs) error {

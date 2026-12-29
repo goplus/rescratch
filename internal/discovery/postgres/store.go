@@ -22,6 +22,7 @@ type AssetReference struct {
 }
 
 type Store struct {
+	Estimates        *Estimates                                                                                            // 可选的增量统计，空值沿用历史查询
 	CurrentArchive   func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error)                               // 返回同一修改时间下有凭证的当前版本
 	VerifyReferences func(context.Context, []AssetReference, d.AssetMD5Ext, d.ReceiptRef) (map[AssetReference]bool, error) // 事务外按批核对，只有明确通过的引用才可完成
 	History          MetricsReader                                                                                         // 有授权的 Archive 历史只读客户端，模拟模式可为空
@@ -48,21 +49,6 @@ func (s *Store) PruneTimings(ctx context.Context, before time.Time) (bool, error
 	count, err := result.RowsAffected()
 	return count == batchSize, err
 }
-
-func (s *Store) RecordStage(t d.StageTiming) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, _ = s.DB.ExecContext(ctx, `INSERT INTO discovery.task_timings(started_at,stage,group_name,duration_ms,failed) VALUES($1,NULLIF($2,''),$3,$4,$5)`, t.Started, t.Stage, t.Group, t.Duration.Milliseconds(), t.Err != nil)
-}
-
-func (s *Store) RecordLockTiming(t LockTiming) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, _ = s.DB.ExecContext(ctx, `INSERT INTO discovery.task_timings(stage,duration_ms,connection_wait_ms,lock_wait_ms,lock_hold_ms) VALUES('database_lock',$1,$2,$3,$4)`, (t.ConnectionWait + t.LockWait + t.HoldTime).Milliseconds(), t.ConnectionWait.Milliseconds(), t.LockWait.Milliseconds(), t.HoldTime.Milliseconds())
-}
-
-var _ d.TimingRecorder = (*Store)(nil)
-var _ LockTimingRecorder = (*Store)(nil)
 
 var _ d.Repository = (*Store)(nil)
 

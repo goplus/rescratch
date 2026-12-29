@@ -37,6 +37,7 @@ func main() {
 func run(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("rescratch-discovery", flag.ContinueOnError)
 	path := flags.String("config", "", "discovery YAML configuration")
+	incremental := flags.Bool("incremental-estimates", false, "use incremental discovery statistics")
 	once := flags.Bool("once", false, "reconcile and process one iteration")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -54,7 +55,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer db.Close()
 	repo := &store.Store{DB: db}
-	repo.Timing = repo
+	timings := store.NewTimings(db)
+	defer timings.Close()
+	repo.Timing = timings
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	siteToken := os.Getenv(cfg.Scheduler.TokenEnv)
 	site, err := schedulerclient.NewClient(cfg.Scheduler.URL, siteToken, httpClient)
@@ -125,9 +128,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	for _, task := range cfg.Discovery.TrackTaskTypes {
 		settings.Track = append(settings.Track, d.TaskType(task))
 	}
-	engine := d.Engine{Store: repo, Core: client, Results: client, Defaults: client, Settings: settings, Subscription: "scratch-discovery", Timing: repo}
+	engine := d.Engine{Store: repo, Core: client, Results: client, Defaults: client, Settings: settings, Subscription: "scratch-discovery", Timing: timings}
 	if err = engine.Start(ctx); err != nil {
 		return err
+	}
+	if *incremental {
+		if err = repo.StartEstimates(ctx, time.Now().UTC()); err != nil {
+			return err
+		}
+		repo.Estimates.Clock = time.Now
+		defer repo.Estimates.Close()
 	}
 	fmt.Fprintln(out, "scheduler, executor and archive clients enabled")
 	step := engine.Step

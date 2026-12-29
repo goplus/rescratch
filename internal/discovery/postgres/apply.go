@@ -411,6 +411,58 @@ func (s *Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time
 		AsOf:    asOf,
 		Mode:    c.Mode(),
 	}
+	if s.Estimates != nil {
+		var ready bool
+		if c.Group() == d.GroupDiscovery && c.Bounds == nil {
+			if err := s.DB.QueryRowContext(ctx, `SELECT range_id FROM discovery.submissions WHERE work_key=$1`, c.OriginKey).Scan(&c.RangeID); err != nil {
+				return out, err
+			}
+		}
+		if c.Group() == d.GroupRescan && c.RetryRound > 0 {
+			// 保留前一轮恢复标记的按键读取。
+			f, err := s.followBase(ctx, c)
+			if err != nil {
+				return out, err
+			}
+			out.Follow = f
+		}
+		s.Estimates.snapshot(ctx, asOf, func(x *index) {
+			g := c.Group()
+			if g == d.GroupDiscovery {
+				if x.asOf.Before(x.batchTime) {
+					return
+				}
+				var high int64
+				if c.Bounds != nil {
+					high = int64(c.Bounds.High)
+				}
+				if r := x.ranges[c.RangeID]; r != nil {
+					r.fill(r.starts, high, &out)
+				}
+			} else {
+				f := out.Follow
+				if f == nil {
+					f = &d.FollowHistory{Group: g, Band: c.Band, Previous: c.Previous}
+					out.Follow = f
+				}
+				if g != d.GroupRefresh || f.Previous != nil {
+					b := bucket{group: g, band: c.Band}
+					if g == d.GroupRefresh {
+						b.project = c.IDs[0]
+					}
+					local, all := outcomeKeys(b)
+					a, z := x.outcomes[local], x.outcomes[all]
+					f.Positive, f.Total, f.AllPositive, f.AllTotal = a.yes, a.total, z.yes, z.total
+				}
+			}
+			out.AsOf = x.asOf
+			out.History = x.history(bucket{group: g, save: out.Mode == d.ExecutionSave, band: c.Band}, out.Objects)
+			ready = true
+		})
+		if ready {
+			return out, nil
+		}
+	}
 	if c.Group() != d.GroupDiscovery {
 		f, err := s.followHistory(ctx, c, asOf)
 		if err != nil {

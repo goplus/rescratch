@@ -135,7 +135,8 @@ func EstimateScan(in ScanInput, defaults UsageDefault) (ScanEstimate, error) {
 	return out, nil
 }
 
-func durationBucket(n Count) int {
+// DurationBucket 返回首扫和复扫耗时统计共用的对象规模档。
+func DurationBucket(n Count) int {
 	switch {
 	case n <= 10:
 		return 0
@@ -318,7 +319,7 @@ func estimateResources(in ScanInput, group Group, defaults UsageDefault) (UsageE
 		Objects:     in.Objects,
 	}
 	if group == GroupDiscovery || group == GroupRescan {
-		bucket := durationBucket(in.Objects)
+		bucket := DurationBucket(in.Objects)
 		duration.Bucket = &bucket
 		if in.Concurrency > 0 {
 			duration.Concurrency = &in.Concurrency
@@ -331,7 +332,7 @@ func estimateResources(in ScanInput, group Group, defaults UsageDefault) (UsageE
 		if !s.Succeeded || s.DurationMS == nil || *s.DurationMS <= 0 {
 			continue
 		}
-		if duration.Bucket != nil && (duration.Concurrency == nil || s.Concurrency != in.Concurrency || durationBucket(s.Objects) != *duration.Bucket) {
+		if duration.Bucket != nil && (duration.Concurrency == nil || s.Concurrency != in.Concurrency || DurationBucket(s.Objects) != *duration.Bucket) {
 			continue
 		}
 		durations = append(durations, big.NewRat(int64(*s.DurationMS), 1))
