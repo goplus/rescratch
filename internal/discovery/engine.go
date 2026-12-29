@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -209,19 +210,6 @@ type Engine struct {
 	Settings     Settings        // 当前生效的扫描与跟踪配置
 	Subscription SubscriptionID  // 读取和推进事件游标所用的订阅标识
 	Timing       TimingRecorder  // 可选的阶段耗时记录器
-	submitState  *submitState
-}
-
-type submitResult struct {
-	group    Group
-	progress bool
-	err      error
-}
-
-type submitState struct {
-	mu      sync.Mutex
-	running map[Group]bool
-	pending map[Group]submitResult
 }
 
 // Stage 是 Discovery 主循环中的可观测阶段。
@@ -257,18 +245,21 @@ func (e Engine) recordStage(stage Stage, group Group, started time.Time, err err
 	}
 }
 
-func (e *Engine) Start(ctx context.Context) error {
-	if e.submitState == nil {
-		e.submitState = &submitState{running: make(map[Group]bool), pending: make(map[Group]submitResult)}
-	}
+func (e Engine) Start(ctx context.Context) error {
 	return e.Store.RegisterRange(ctx, e.Settings.Bounds)
 }
 
-// Step 拉取一页事件、应用已落库结果并按组各提交至多一张单。等待由进程驱动负责。
-func (e *Engine) Step(ctx context.Context, now time.Time) (bool, error) {
-	if e.submitState == nil {
-		e.submitState = &submitState{running: make(map[Group]bool), pending: make(map[Group]submitResult)}
-	}
+// Step 执行一次完整迭代，等待本轮各组提交完成后再返回。
+func (e Engine) Step(ctx context.Context, now time.Time) (bool, error) {
+	return e.step(ctx, now, true)
+}
+
+// ReceiveAndApply 供常驻进程独立收件，不等待提交组。
+func (e Engine) ReceiveAndApply(ctx context.Context, now time.Time) (bool, error) {
+	return e.step(ctx, now, false)
+}
+
+func (e Engine) step(ctx context.Context, now time.Time, submit bool) (bool, error) {
 	now = now.UTC().Truncate(time.Microsecond)
 	cursor, err := e.Store.Cursor(ctx, e.Subscription)
 	if err != nil {
@@ -298,7 +289,27 @@ func (e *Engine) Step(ctx context.Context, now time.Time) (bool, error) {
 	started = time.Now().UTC()
 	progress, applyErr := e.applyPending(ctx, now)
 	e.recordStage(StageApply, "", started, applyErr)
-	submitted, submitErr := e.submit(ctx, now)
+	if !submit {
+		return progress, errors.Join(watchErr, applyErr)
+	}
+	var submitted bool
+	var submitErr error
+	type result struct {
+		progress bool
+		err      error
+	}
+	var results [len(submissionGroups)]result
+	var wg sync.WaitGroup
+	for i, group := range submissionGroups {
+		wg.Go(func() { results[i].progress, results[i].err = e.submitGroup(ctx, now, group) })
+	}
+	wg.Wait()
+	for i, r := range results {
+		submitted = submitted || r.progress
+		if r.err != nil {
+			submitErr = errors.Join(submitErr, fmt.Errorf("%s: %w", submissionGroups[i], r.err))
+		}
+	}
 	return progress || submitted, errors.Join(watchErr, applyErr, submitErr)
 }
 
@@ -337,59 +348,46 @@ func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 	return progress, applyErr
 }
 
-func (e *Engine) submit(ctx context.Context, now time.Time) (bool, error) {
-	groups := []Group{GroupDiscovery, GroupRefresh, GroupRescan, GroupArchive, GroupComments, GroupRepair}
-	for _, group := range groups {
-		e.submitState.mu.Lock()
-		if !e.submitState.running[group] {
-			e.submitState.running[group] = true
-			go func(group Group) {
-				progress, err := e.submitGroup(ctx, now, group)
-				e.submitState.mu.Lock()
-				e.submitState.running[group] = false
-				e.submitState.pending[group] = submitResult{group: group, progress: progress, err: err}
-				e.submitState.mu.Unlock()
-			}(group)
-		}
-		e.submitState.mu.Unlock()
+var submissionGroups = [...]Group{GroupDiscovery, GroupRefresh, GroupRescan, GroupArchive, GroupComments, GroupRepair}
+
+// RunSubmissions 为每组保留一个提交循环。单组退避不影响收件或其他组。
+func (e Engine) RunSubmissions(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, group := range submissionGroups {
+		wg.Go(func() {
+			delay := time.Second
+			for ctx.Err() == nil {
+				progress, err := e.submitGroup(ctx, time.Now().UTC().Truncate(time.Microsecond), group)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					slog.Warn("任务提交失败", "group", group, "error", err)
+					delay = min(delay*2, 30*time.Second)
+				} else {
+					delay = time.Second
+					if progress {
+						continue
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+			}
+		})
 	}
-	var failures error
-	progress := false
-	e.submitState.mu.Lock()
-	results := make([]submitResult, 0, len(e.submitState.pending))
-	for group, result := range e.submitState.pending {
-		results = append(results, result)
-		delete(e.submitState.pending, group)
-	}
-	e.submitState.mu.Unlock()
-	for _, result := range results {
-		if result.err != nil {
-			failures = errors.Join(failures, fmt.Errorf("%s: %w", result.group, result.err))
-		}
-		progress = progress || result.progress
-	}
-	return progress, failures
+	wg.Wait()
 }
+
 func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bool, error) {
-	// 每组每轮提交一张，下一轮由主循环立即继续。这样保留已有的
-	// work_key 和候选领取边界，也避免在单次 Step 中长时间占满连接池。
-	const maxSubmissionsPerStep = 1
-	var failures error
-	progress := false
-	for i := 0; i < maxSubmissionsPerStep; i++ {
-		started := time.Now().UTC()
-		done, err := e.submitGroupMeasured(ctx, now, group)
+	started := time.Now().UTC()
+	done, err := e.submitGroupMeasured(ctx, now, group)
+	if done || err != nil {
 		e.recordStage(StageSubmit, group, started, err)
-		progress = progress || done
-		if err != nil {
-			failures = errors.Join(failures, err)
-			break
-		}
-		if !done {
-			break
-		}
 	}
-	return progress, failures
+	return done, err
 }
 
 func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Group) (bool, error) {

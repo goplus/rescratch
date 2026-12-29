@@ -130,6 +130,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(out, "scheduler, executor and archive clients enabled")
+	step := engine.Step
+	if !*once {
+		step = engine.ReceiveAndApply
+		workers, cancel := context.WithCancel(ctx)
+		stopped := make(chan struct{})
+		go func() { defer close(stopped); engine.RunSubmissions(workers) }()
+		defer func() { cancel(); <-stopped }()
+	}
 	delay := time.Second
 	var nextReconcile time.Time
 	var nextTimingPrune time.Time
@@ -146,7 +154,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			}
 			nextTimingPrune = now.Add(24 * time.Hour)
 		}
-		progress, stepErr := engine.Step(ctx, now)
+		progress, stepErr := step(ctx, now)
 		err = errors.Join(reconcileErr, stepErr)
 		if *once {
 			if err != nil {
