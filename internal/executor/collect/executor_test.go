@@ -338,7 +338,7 @@ func runCommentSchedule(t *testing.T, slots int, run func(context.Context, *exec
 }
 
 func TestCommentSharedSlots(t *testing.T) {
-	for _, slots := range []int{1, 4} {
+	for _, slots := range []int{1, 4, 12} {
 		var total, active, peak atomic.Int32
 		ready := make(chan struct{})
 		runCommentSchedule(t, slots, func(ctx context.Context, w *executor.Workers) error {
@@ -350,8 +350,8 @@ func TestCommentSharedSlots(t *testing.T) {
 				if w.Active() > slots {
 					return errors.New("node over budget")
 				}
-				if i < slots {
-					if n == int32(slots) {
+				if i < min(slots, 8) {
+					if n == int32(min(slots, 8)) {
 						close(ready)
 					}
 					select {
@@ -365,10 +365,77 @@ func TestCommentSharedSlots(t *testing.T) {
 			}, new(meter))
 
 		})
-		if int(peak.Load()) != slots || total.Load() != 500 {
+		if int(peak.Load()) != min(slots, 8) || total.Load() != 500 {
 			t.Fatal(peak.Load(), total.Load())
 		}
 	}
+}
+
+// 第九页启动才允许慢页返回，分别阻塞原派发位和借用位。
+func TestCommentRefillBeforeSlowPage(t *testing.T) {
+	for _, slow := range []int{0, 7} {
+		t.Run(strconv.Itoa(slow+1), func(t *testing.T) {
+			runCommentSchedule(t, 8, func(ctx context.Context, w *executor.Workers) error {
+				ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				ready, ninth := make(chan struct{}), make(chan struct{})
+				var active, started, completed atomic.Int32
+				err := runMembers(ctx, api.CommentsPage, 500, func(ctx context.Context, i int) error {
+					if active.Add(1) > 8 || w.Active() > 8 {
+						return errors.New("comment budget exceeded")
+					}
+					defer active.Add(-1)
+					if i < 8 {
+						if started.Add(1) == 8 {
+							close(ready)
+						}
+						wait := ready
+						if i == slow {
+							wait = ninth
+						}
+						select {
+						case <-wait:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					if i == 8 {
+						close(ninth)
+					}
+					completed.Add(1)
+					return nil
+				}, new(meter))
+				if err == nil && (completed.Load() != 500 || w.Active() != 1) {
+					return errors.New("incomplete batch or leaked slots")
+				}
+				return err
+			})
+		})
+	}
+}
+
+func TestCommentRefillStopsOnFailure(t *testing.T) {
+	runCommentSchedule(t, 4, func(ctx context.Context, w *executor.Workers) error {
+		failed := errors.New("page failed")
+		ready := make(chan struct{})
+		var started, finished atomic.Int32
+		err := runMembers(ctx, api.CommentsPage, 500, func(ctx context.Context, i int) error {
+			defer finished.Add(1)
+			if started.Add(1) == 4 {
+				close(ready)
+			}
+			if i == 1 {
+				<-ready
+				return failed
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}, new(meter))
+		if !errors.Is(err, failed) || started.Load() != 4 || finished.Load() != 4 || w.Active() != 1 {
+			return errors.New("failure did not drain active pages")
+		}
+		return nil
+	})
 }
 
 func TestParallelCommentResume(t *testing.T) {

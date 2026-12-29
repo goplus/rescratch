@@ -13,7 +13,6 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
-	"golang.org/x/sync/errgroup"
 )
 
 // 逐项持久化，重启仅复用同一输入的已完成项。
@@ -250,49 +249,63 @@ func (w *Worker) batchPage(ctx context.Context, page d.ResultPage, source string
 	return page, nil
 }
 
-// 评论批内作品互异。每轮最多借七个位，执行完一页就归还，满载时沿用原派发位。
+// 评论批内作品互异。原派发位与借用位分别归还，任一页结束即可补位。
 func runMembers(ctx context.Context, kind api.TaskType, n int, run func(context.Context, int) error, m *meter) error {
-	for i := 0; i < n; {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if kind != api.CommentsPage || n-i == 1 {
+	if kind != api.CommentsPage || n < 2 {
+		for i := range n {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := run(ctx, i); err != nil {
 				return err
 			}
-			i++
-			continue
 		}
-		group, child := errgroup.WithContext(ctx)
-		first := i
-		for i < n && i-first < 8 {
-			pos := i
+		return nil
+	}
+	const limit = 8
+	child, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	finished := make(chan bool, limit)
+	launch := func(pos int, release func()) {
+		defer func() {
+			if recover() != nil {
+				cancel(executor.ErrInvalidResult)
+			}
+			finished <- release == nil
+		}()
+		if release != nil {
+			defer release()
+			start := time.Now()
+			defer func() { m.workers.Add(int64(time.Since(start))) }()
+		}
+		if err := run(child, pos); err != nil {
+			cancel(err)
+		}
+	}
+	baseFree := true
+	next, active := 0, 0
+	for {
+		for next < n && active < limit && child.Err() == nil {
 			var release func()
-			if pos != first {
+			if baseFree {
+				baseFree = false
+			} else {
 				var ok bool
 				release, ok = executor.BorrowWorker(child)
 				if !ok {
 					break
 				}
 			}
-			i++
-			group.Go(func() (err error) {
-				if release != nil {
-					defer release()
-					start := time.Now()
-					defer func() { m.workers.Add(int64(time.Since(start))) }()
-				}
-				defer func() {
-					if recover() != nil {
-						err = executor.ErrInvalidResult
-					}
-				}()
-				return run(child, pos)
-			})
+			go launch(next, release)
+			next++
+			active++
 		}
-		if err := group.Wait(); err != nil {
-			return err
+		if active == 0 {
+			return context.Cause(child)
 		}
+		if <-finished {
+			baseFree = true
+		}
+		active--
 	}
-	return nil
 }
