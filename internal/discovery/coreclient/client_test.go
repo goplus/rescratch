@@ -95,7 +95,7 @@ func TestWatchEventsMapsAndSkipsNonTerminal(t *testing.T) {
 	when := time.Unix(30, 0).UTC()
 	f := &fakeSite{page: schedulerapi.EventPage{NextCursor: "next", Events: []schedulerapi.Event{{EventID: "running", TaskID: "task-1", TaskStatus: schedulerapi.TaskRunning}, {EventID: "done", TaskID: "task-1", TaskStatus: schedulerapi.TaskSucceeded, OccurredAt: when}}}}
 	got, err := (Client{Site: f}).WatchEvents(t.Context(), d.EventCursor{SubscriptionID: "scratch", NextCursor: ptr(d.Cursor("old"))})
-	if err != nil || len(got.Events) != 1 || got.Events[0].ID != "done" || got.NextCursor == nil || *got.NextCursor != "next" {
+	if err != nil || len(got.Active) != 1 || got.Active[0] != "task-1" || len(got.Events) != 1 || got.Events[0].ID != "done" || got.NextCursor == nil || *got.NextCursor != "next" {
 		t.Fatalf("page=%+v err=%v", got, err)
 	}
 }

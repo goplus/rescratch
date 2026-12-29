@@ -58,17 +58,13 @@ ON CONFLICT(task_id) DO UPDATE SET execution_mode=excluded.execution_mode,save_o
 	return err
 }
 
-func recordCollectionFact(ctx context.Context, tx *sql.Tx, sub d.Submission, event d.InboxEvent, fact collectionFacts, now time.Time) error {
+func recordCollectionFact(ctx context.Context, tx *sql.Tx, sub d.Submission, project d.ProjectID, event d.InboxEvent, fact collectionFacts, now time.Time) error {
 	inputs, ok := sub.Estimate.Inputs.(d.CollectionInputs)
 	if !ok || event.Facts.OccurredAt.IsZero() || sub.Target == nil {
 		return nil
 	}
 	if sub.TaskID == nil {
 		return nil
-	}
-	var project d.ProjectID
-	if err := tx.QueryRowContext(ctx, `SELECT project_id FROM discovery.targets WHERE target_id=$1`, sub.Target.TargetID).Scan(&project); err != nil {
-		return err
 	}
 	if fact.Result != nil && fact.Result.ProjectID != project {
 		return d.ErrConflict
