@@ -22,6 +22,11 @@ func (c *Core) Reserve(ctx context.Context) (*scheduler.Delivery, error) {
 
 // ReserveOn 在初选和加锁复核时使用同一份可用会话清单。nil 沿用数据库心跳策略。
 func (c *Core) ReserveOn(ctx context.Context, sessions map[string]string) (delivery *scheduler.Delivery, err error) {
+	return c.ReserveTimed(ctx, sessions, nil)
+}
+
+// ReserveTimed 单独测量带行锁的 SQL 耗时，包含数据库往返及锁等待。
+func (c *Core) ReserveTimed(ctx context.Context, sessions map[string]string, observe func(string, time.Time)) (delivery *scheduler.Delivery, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -29,7 +34,11 @@ func (c *Core) ReserveOn(ctx context.Context, sessions map[string]string) (deliv
 		return nil, err
 	}
 	defer tx.Rollback()
+	start := time.Now()
 	state, err := c.lockState(ctx, tx)
+	if observe != nil {
+		observe("lock_state", start)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +70,7 @@ func (c *Core) ReserveOn(ctx context.Context, sessions map[string]string) (deliv
 	}
 	var send *event
 	if selection.Choice != nil {
-		delivery, send, err = c.claim(ctx, tx, state, selection.Choice, &expired, sessions)
+		delivery, send, err = c.claim(ctx, tx, state, selection.Choice, &expired, sessions, observe)
 		if err != nil {
 			return nil, err
 		}
@@ -139,7 +148,8 @@ func lockResources(ctx context.Context, tx *sql.Tx, group, node string, pools []
 	return nil
 }
 
-func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerState, pick *scheduler.Choice, expired *[]string, sessions map[string]string) (*scheduler.Delivery, *event, error) {
+func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerState, pick *scheduler.Choice, expired *[]string, sessions map[string]string, observe func(string, time.Time)) (*scheduler.Delivery, *event, error) {
+	start := time.Now()
 	task, err := scanTask(tx.QueryRowContext(ctx, selectTask+` WHERE id=$1 FOR NO KEY UPDATE`, pick.TaskID))
 	if err != nil {
 		return nil, nil, err
@@ -151,6 +161,9 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 	profile := c.policy.Types[task.Spec.TaskType]
 	if err = lockResources(ctx, tx, task.Spec.Group, pick.ExecutorID, profile.ResourcePoolIDs); err != nil {
 		return nil, nil, err
+	}
+	if observe != nil {
+		observe("lock_resources", start)
 	}
 	// 等待行锁期间可能发生心跳失效、缩容或冷却。锁后重读并沿用 PR2 的全部规则。
 	if !c.indexTask(ctx, task, c.forecasts[task.Spec.TaskType]) {

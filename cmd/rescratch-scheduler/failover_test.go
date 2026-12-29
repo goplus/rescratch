@@ -107,18 +107,42 @@ func TestDispatchFailoverAndLegacySettlement(t *testing.T) {
 	}
 	nodes := map[string]*executorRuntime{}
 	ids := map[string]string{}
+	l := &loops{clients: map[string]executorhttp.Client{}, nodes: map[string]*nodeState{}, active: map[string]bool{}}
+	step := func() (*scheduler.Delivery, error) {
+		l.core = core
+		for endpoint, n := range nodes {
+			if err := pollExecutor(ctx, core, p, endpoint, ids[endpoint], n); err != nil {
+				return nil, err
+			}
+			state := l.nodes[endpoint]
+			state.id, state.session = n.verified, n.session
+		}
+		for endpoint := range nodes {
+			if err := l.reconcile(ctx, endpoint); err != nil {
+				return nil, err
+			}
+		}
+		router, sessions, _ := l.snapshot()
+		d, err := l.reserve(ctx, sessions)
+		if err == nil && d != nil {
+			l.send(ctx, router, d, time.Now())
+		}
+		return d, err
+	}
 	add := func(n *testNode) string {
 		srv := httptest.NewServer(n)
 		t.Cleanup(srv.Close)
 		nodes[srv.URL] = &executorRuntime{client: executorhttp.Client{BaseURL: srv.URL, Token: "scheduler-token-123456", HTTP: srv.Client()}}
 		ids[srv.URL] = n.id
+		l.nodes[srv.URL] = &nodeState{}
+		l.clients[srv.URL] = nodes[srv.URL].client
 		return srv.URL
 	}
 	a := &testNode{id: "A", slots: new(int64(4)), loseReply: true}
 	urlA := add(a)
 	round := func(wantID, task string) *scheduler.Delivery {
 		t.Helper()
-		d, err := dispatchRound(ctx, core, p, nodes, ids)
+		d, err := step()
 		if err != nil || (wantID == "" && d != nil) || (wantID != "" && (d == nil || d.Target.ExecutorID != wantID || d.Dispatch.TaskID != task || d.State != api.Accepted)) {
 			t.Fatalf("期望节点 %s 任务 %s，得到 %+v, %v", wantID, task, d, err)
 		}
@@ -149,13 +173,13 @@ func TestDispatchFailoverAndLegacySettlement(t *testing.T) {
 	a.failLookup = true
 	a.Unlock()
 	round("B", submit("lookup-failed"))
-	if nodes[urlA].delay == 0 {
+	if l.nodes[urlA].delay == 0 {
 		t.Fatal("对账失败未对原节点退避")
 	}
 	a.Lock()
 	a.offline = true
 	a.Unlock()
-	nodes[urlA].retryAt = time.Time{}
+	l.nodes[urlA].retryAt = time.Time{}
 	round("B", submit("offline"))
 	var holds int
 	if err = db.QueryRow("SELECT reserved FROM scheduler.resource_pools WHERE id='scratch-projects'").Scan(&holds); err != nil || holds != 3 {
@@ -175,7 +199,7 @@ func TestDispatchFailoverAndLegacySettlement(t *testing.T) {
 	a.runs[0].Result.ActualUsage = api.ResourceVector{api.HTTPRequests: 1}
 	report := a.runs[0].Report()
 	a.Unlock()
-	nodes[urlA].retryAt = time.Time{}
+	l.nodes[urlA].retryAt = time.Time{}
 	round("A", submit("recovered"))
 	if err = core.AcceptFinal(ctx, "A", urlA, report); err != nil {
 		t.Fatal("旧地址终态重报", err)
@@ -216,8 +240,8 @@ func TestDispatchFailoverAndLegacySettlement(t *testing.T) {
 	a.loseReply = true
 	a.Unlock()
 	lost := submit("lost-response")
-	got, err := dispatchRound(ctx, core, p, nodes, ids)
-	if err != nil || got == nil || got.Dispatch.TaskID != lost || got.Target.ExecutorID != "A" || got.State != api.Unknown || nodes[urlA].delay == 0 {
+	got, err := step()
+	if err != nil || got == nil || got.Dispatch.TaskID != lost || got.Target.ExecutorID != "A" || got.State != api.Unknown || l.nodes[urlA].delay == 0 {
 		t.Fatal(got, err)
 	}
 	round("B", submit("after-lost-response"))

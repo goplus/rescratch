@@ -160,7 +160,7 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 			quarantined.Add(1)
 			_ = json.NewEncoder(w).Encode(ack)
 		case executorapi.ReportsPath:
-			if calls.Load() == 2 {
+			if calls.Load() == 2 && quarantined.Load() == 0 {
 				// 五条无效报告不能在调度循环内逐条等待退避。
 				reports := make([]schedulerapi.ExecutionReport, 5)
 				for i := range reports {
@@ -172,7 +172,9 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte("[]"))
-			go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+			if calls.Load() >= 4 {
+				go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -227,6 +229,7 @@ func TestRunMultipleExecutors(t *testing.T) {
 		token := "scheduler-node-test-" + id
 		env := "TEST_EXECUTOR_" + id
 		t.Setenv(env, token)
+		var counted atomic.Bool
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+token {
@@ -254,7 +257,7 @@ func TestRunMultipleExecutors(t *testing.T) {
 				} else {
 					_, _ = w.Write([]byte("[]"))
 				}
-				if ready.Add(1) == 2 {
+				if counted.CompareAndSwap(false, true) && ready.Add(1) == 2 {
 					cancel()
 				}
 			default:
@@ -319,13 +322,13 @@ func TestPollStopsAfterTakeover(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := executorhttp.Client{BaseURL: srv.URL, Token: "scheduler-token-123456", HTTP: srv.Client()}
-	node := executorRuntime{client: client, session: "old", processSession: "proc"}
+	node := executorRuntime{client: client, id: "node", session: "old", processSession: "proc"}
 	if err := pollExecutor(ctx, core, p, srv.URL, "node", &node); !errors.Is(err, schedulerpg.ErrFenced) {
 		t.Fatal("旧会话心跳", err)
 	}
 	timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if err := dispatch(timeout, core, p, map[string]executorhttp.Client{srv.URL: client}, map[string]string{srv.URL: "node"}); !errors.Is(err, schedulerpg.ErrFenced) {
+	if err := dispatch(timeout, core, p, map[string]executorhttp.Client{srv.URL: client}, map[string]string{srv.URL: "node"}, make(signalQueue, 1)); !errors.Is(err, schedulerpg.ErrFenced) {
 		t.Fatal("旧主节点注册", err)
 	}
 }
