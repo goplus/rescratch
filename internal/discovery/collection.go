@@ -33,6 +33,7 @@ type CollectionInputs struct {
 	Usage       UsageEstimate // 四维估计和样本依据
 	Duration    DurationBasis // 执行耗时样本和中位数
 	Extension   string        // 修复文件扩展名
+	History     *UsageHistory `json:"-"` // 同一时点的增量统计结果
 	Samples     []UsageSample `json:"-"` // 本轮计算临时使用的历史单
 	SaveOnly    bool          // 仅补存，不增加收益和样本
 }
@@ -50,6 +51,7 @@ func (i *CollectionInputs) Resources(g Group, now time.Time, defaults UsageDefau
 		AsOf:    now,
 		Objects: 1,
 		Samples: i.Samples,
+		History: i.History,
 	}, g, defaults)
 	return err
 }

@@ -83,10 +83,11 @@ func (s *Store) Apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	return s.apply(ctx, event, items, track, now, &heatPlan{})
 }
 func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.MetadataResult, track []d.TaskType, now time.Time, plan *heatPlan) error {
-	tx, err := locked(ctx, s.DB)
+	tx, recordLock, err := s.beginLocked(ctx)
 	if err != nil {
 		return err
 	}
+	defer recordLock()
 	defer tx.Rollback()
 	sub, err := readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1 FOR UPDATE`, event.TaskID))
 	if err != nil {
@@ -398,6 +399,9 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	if err != nil {
 		return err
 	}
+	if err = recordUsageSample(ctx, tx, sub, event, now, event.TaskStatus == d.TaskSucceeded && counts.Unknown == 0 && counts.SaveFailed == 0); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -406,6 +410,58 @@ func (s *Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time
 		Objects: c.Objects(),
 		AsOf:    asOf,
 		Mode:    c.Mode(),
+	}
+	if s.Estimates != nil {
+		var ready bool
+		if c.Group() == d.GroupDiscovery && c.Bounds == nil {
+			if err := s.DB.QueryRowContext(ctx, `SELECT range_id FROM discovery.submissions WHERE work_key=$1`, c.OriginKey).Scan(&c.RangeID); err != nil {
+				return out, err
+			}
+		}
+		if c.Group() == d.GroupRescan && c.RetryRound > 0 {
+			// 保留前一轮恢复标记的按键读取。
+			f, err := s.followBase(ctx, c)
+			if err != nil {
+				return out, err
+			}
+			out.Follow = f
+		}
+		s.Estimates.snapshot(ctx, asOf, func(x *index) {
+			g := c.Group()
+			if g == d.GroupDiscovery {
+				if x.asOf.Before(x.batchTime) {
+					return
+				}
+				var high int64
+				if c.Bounds != nil {
+					high = int64(c.Bounds.High)
+				}
+				if r := x.ranges[c.RangeID]; r != nil {
+					r.fill(r.starts, high, &out)
+				}
+			} else {
+				f := out.Follow
+				if f == nil {
+					f = &d.FollowHistory{Group: g, Band: c.Band, Previous: c.Previous}
+					out.Follow = f
+				}
+				if g != d.GroupRefresh || f.Previous != nil {
+					b := bucket{group: g, band: c.Band}
+					if g == d.GroupRefresh {
+						b.project = c.IDs[0]
+					}
+					local, all := outcomeKeys(b)
+					a, z := x.outcomes[local], x.outcomes[all]
+					f.Positive, f.Total, f.AllPositive, f.AllTotal = a.yes, a.total, z.yes, z.total
+				}
+			}
+			out.AsOf = x.asOf
+			out.History = x.history(bucket{group: g, save: out.Mode == d.ExecutionSave, band: c.Band}, out.Objects)
+			ready = true
+		})
+		if ready {
+			return out, nil
+		}
 	}
 	if c.Group() != d.GroupDiscovery {
 		f, err := s.followHistory(ctx, c, asOf)
@@ -478,20 +534,16 @@ func (s *Store) usageHistory(ctx context.Context, in d.ScanInput, group d.Group)
 		band = in.Follow.Band
 	}
 	rows, err := s.DB.QueryContext(ctx, `WITH samples AS (
- SELECT DISTINCT ON (s.task_id) s.task_id,
- (s.estimate#>>'{inputs,Objects}')::bigint AS objects,
- (s.estimate#>>'{inputs,Concurrency}')::bigint AS concurrency,
- (s.estimate#>>'{inputs,Follow,Band}')::int AS band,
- (s.actual_usage->>'download_bytes')::bigint AS download,
- (s.actual_usage->>'upload_bytes')::bigint AS upload,
- (s.actual_usage->>'worker_ms')::bigint AS worker,
- CASE WHEN i.task_status='succeeded' AND i.all_resolved THEN s.actual_duration_ms END AS duration
- FROM discovery.submissions s JOIN discovery.inbox i USING(task_id)
- WHERE s.spec->>'group'=$5 AND s.spec->>'task_type'='scratch.project.metadata.v1'
- AND s.estimate#>>'{inputs,Usage,ExecutionMode}'=$3 AND (s.estimate#>>'{inputs,Objects}')::bigint>0
- AND s.applied_at<=$1 AND i.processed_at<=$1 AND i.result_at >= $2 AND i.result_at < $1
- AND NOT EXISTS(SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=s.task_id AND (conflict.processed_at IS NULL OR conflict.conflicting))
- ORDER BY s.task_id,i.processed_at,i.event_id
+ SELECT task_id,objects,concurrency,band,download_bytes AS download,upload_bytes AS upload,
+        worker_ms AS worker,CASE WHEN succeeded THEN duration_ms END AS duration
+ FROM discovery.usage_samples
+ WHERE group_name=$5 AND execution_mode=$3 AND objects>0
+ AND applied_at<=$1 AND occurred_at >= $2 AND occurred_at < $1 AND NOT conflicted
+ AND NOT EXISTS (
+     SELECT 1 FROM discovery.inbox other
+     WHERE other.task_id=usage_samples.task_id
+       AND (other.processed_at IS NULL OR other.conflicting)
+ )
 ), ranked AS (
  SELECT v.*, count(*) OVER part AS n,
  row_number() OVER (part ORDER BY amount::numeric(60,36)/base) AS pos
@@ -505,7 +557,7 @@ func (s *Store) usageHistory(ctx context.Context, in d.ScanInput, group d.Group)
  WINDOW part AS (PARTITION BY kind,workers)
 )
 SELECT kind,workers,n,amount::text,base FROM ranked WHERE pos BETWEEN (n+1)/2 AND (n+2)/2
-UNION ALL SELECT 'upload',0,count(*),sum(upload)::text,objects FROM samples WHERE upload IS NOT NULL GROUP BY objects
+	UNION ALL SELECT 'upload',0,count(*),sum(upload)::text,objects FROM samples WHERE upload IS NOT NULL GROUP BY objects
 UNION ALL SELECT 'tasks',0,count(*),'0',1 FROM samples`, in.AsOf, in.AsOf.Add(-30*24*time.Hour), in.Mode, in.Objects, group, band)
 	if err != nil {
 		return nil, err
