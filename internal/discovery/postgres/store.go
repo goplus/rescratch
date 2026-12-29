@@ -22,6 +22,7 @@ type AssetReference struct {
 }
 
 type Store struct {
+	batches          map[d.Group]*targetBatch
 	Estimates        *Estimates                                                                                            // 可选的增量统计，空值沿用历史查询
 	CurrentArchive   func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error)                               // 返回同一修改时间下有凭证的当前版本
 	VerifyReferences func(context.Context, []AssetReference, d.AssetMD5Ext, d.ReceiptRef) (map[AssetReference]bool, error) // 事务外按批核对，只有明确通过的引用才可完成
@@ -217,22 +218,35 @@ func (s *Store) SubmissionForTask(ctx context.Context, id d.TaskID) (*d.Submissi
 	}
 	return &sub, err
 }
-func (s *Store) UnfinishedTaskIDs(ctx context.Context) ([]d.TaskID, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT task_id FROM discovery.submissions WHERE applied_at IS NULL AND task_id IS NOT NULL ORDER BY created_at,work_key`)
+
+// MissingReceipts 只补查尚未收到终态的原单，按创建时间和唯一键向后翻页。
+func (s *Store) MissingReceipts(ctx context.Context, before time.Time, after *d.ReceiptKey, limit int) ([]d.ReceiptKey, error) {
+	var at *time.Time
+	var key d.WorkKey
+	if after != nil {
+		at = &after.CreatedAt
+		key = after.WorkKey
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT created_at,work_key,task_id FROM discovery.submissions s
+ WHERE applied_at IS NULL AND task_id IS NOT NULL AND created_at <= $1
+ AND ($2::timestamptz IS NULL OR (created_at,work_key)>($2,$3))
+ AND NOT EXISTS (SELECT 1 FROM discovery.inbox i WHERE i.task_id=s.task_id AND i.processed_at IS NULL AND i.dead_lettered_at IS NULL AND NOT i.conflicting)
+ ORDER BY created_at,work_key LIMIT $4`, before, at, key, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var ids []d.TaskID
+	var out []d.ReceiptKey
 	for rows.Next() {
-		var id d.TaskID
-		if err := rows.Scan(&id); err != nil {
+		var k d.ReceiptKey
+		if err := rows.Scan(&k.CreatedAt, &k.WorkKey, &k.TaskID); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		out = append(out, k)
 	}
-	return ids, rows.Err()
+	return out, rows.Err()
 }
+
 func members(ids []d.ProjectID) string {
 	var out strings.Builder
 	out.WriteByte('{')
@@ -479,10 +493,11 @@ func sameEvent(a, b d.InboxEvent) bool {
 
 const eventColumns = `event_id,task_id,result_ref,task_status,facts,received_at,processed_at`
 
-func readEvent(row rowScanner) (d.InboxEvent, []d.MetadataResult, error) {
+func readEvent(row rowScanner, extra ...any) (d.InboxEvent, []d.MetadataResult, error) {
 	var e d.InboxEvent
 	var raw []byte
-	err := row.Scan(&e.ID, &e.TaskID, &e.ResultRef, &e.TaskStatus, &raw, &e.ReceivedAt, &e.ProcessedAt)
+	args := []any{&e.ID, &e.TaskID, &e.ResultRef, &e.TaskStatus, &raw, &e.ReceivedAt, &e.ProcessedAt}
+	err := row.Scan(append(args, extra...)...)
 	if err != nil {
 		return e, nil, err
 	}
@@ -492,19 +507,30 @@ func readEvent(row rowScanner) (d.InboxEvent, []d.MetadataResult, error) {
 	return e, f.Items, err
 }
 func (s *Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage, now time.Time) error {
+	return s.receive(ctx, &old, page, now)
+}
+
+// Recover 只幂等补入终态，不读写订阅游标。
+func (s *Store) Recover(ctx context.Context, event d.InboxEvent, now time.Time) error {
+	return s.receive(ctx, nil, d.EventPage{Events: []d.InboxEvent{event}}, now)
+}
+
+func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPage, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	// 先锁住旧版本。发生内容冲突时保留整页证据，但不能越过有争议的游标。
-	var revision int64
-	err = tx.QueryRowContext(ctx, `SELECT revision FROM discovery.event_cursors WHERE subscription_id=$1 AND revision=$2 FOR UPDATE`, old.SubscriptionID, old.Revision).Scan(&revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return d.ErrConflict
-	}
-	if err != nil {
-		return err
+	if old != nil {
+		var revision int64
+		err = tx.QueryRowContext(ctx, `SELECT revision FROM discovery.event_cursors WHERE subscription_id=$1 AND revision=$2 FOR UPDATE`, old.SubscriptionID, old.Revision).Scan(&revision)
+		if errors.Is(err, sql.ErrNoRows) {
+			return d.ErrConflict
+		}
+		if err != nil {
+			return err
+		}
 	}
 	var conflict, invalid error
 	for _, e := range page.Events {
@@ -549,7 +575,7 @@ func (s *Store) Receive(ctx context.Context, old d.EventCursor, page d.EventPage
 			}
 		}
 	}
-	if conflict == nil {
+	if old != nil && conflict == nil {
 		if _, err = tx.ExecContext(ctx, `UPDATE discovery.event_cursors SET next_cursor=$2,revision=revision+1 WHERE subscription_id=$1`, old.SubscriptionID, page.NextCursor); err != nil {
 			return err
 		}
@@ -565,8 +591,9 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	if after != nil {
 		receivedAt, eventID = &after.ReceivedAt, after.ID
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE processed_at IS NULL AND dead_lettered_at IS NULL
- AND EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.task_id=discovery.inbox.task_id)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id FROM discovery.inbox
+ JOIN discovery.submissions s USING(task_id)
+ WHERE processed_at IS NULL AND dead_lettered_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
  AND ($2::timestamptz IS NULL OR (received_at,event_id)>($2,$3)) ORDER BY received_at,event_id LIMIT $1`, limit, receivedAt, eventID)
 	if err != nil {
@@ -575,7 +602,9 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	defer rows.Close()
 	var out []d.InboxEvent
 	for rows.Next() {
-		e, _, err := readEvent(rows)
+		var target *d.TargetID
+		e, _, err := readEvent(rows, &target)
+		e.TargetID = target
 		if err != nil {
 			return nil, err
 		}

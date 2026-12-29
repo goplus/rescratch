@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path"
 	"reflect"
+	"sync"
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
@@ -34,33 +35,91 @@ type collectionTarget struct {
 	state      collectionState // 当前进度
 }
 
+// 分开判断目标占用、组内待确认原单和文件去重，避免逐个候选遍历全部未应用提交。
+func collectionCandidate(g d.Group) string {
+	const base = `SELECT target_id,project_id,generation,retry_round,recovery_ref,next_check_at,coalesce(checkpoint,'{}'),observed_modified_at,coalesce(last_observed_at,next_check_at)
+ FROM discovery.targets t WHERE task_type=$1 AND next_check_at<=$2 AND status IN ('active','blocked')
+ AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL AND s.target_id=t.target_id)
+ AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL AND s.task_id IS NULL
+ AND s.spec->>'group'=$3 AND s.spec->>'submitter'='scratch')`
+	switch g {
+	case d.GroupArchive:
+		return base + " AND item_key='check'"
+	case d.GroupComments:
+		return base + ` AND (t.recovery_ref IS NOT NULL OR NOT EXISTS (
+ SELECT 1 FROM discovery.pending_ids p WHERE p.inaccessible_since IS NOT NULL AND p.members @> t.project_id))`
+	case d.GroupRepair:
+		return base + ` AND NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE owner.task_type='scratch.asset.repair.v1' AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
+ AND owner.target_id<t.target_id AND owner.status <> 'done' AND owner.next_check_at IS NOT NULL)
+ AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL
+ AND s.spec->'payload'->>'asset_md5ext'=t.checkpoint->>'Asset')`
+	}
+	return base + " AND false"
+}
+
+func readTarget(row rowScanner) (collectionTarget, error) {
+	var t collectionTarget
+	var raw []byte
+	err := row.Scan(&t.id, &t.project, &t.generation, &t.retry, &t.recovery, &t.due, &raw, &t.modified, &t.observed)
+	if err == nil {
+		err = json.Unmarshal(raw, &t.state)
+	}
+	return t, err
+}
+
+// 每组单独缓存。只预取快照，领取时仍按原条件加锁复核。
+type targetBatch struct {
+	sync.Mutex
+	pending []collectionTarget
+}
+
+func (s *Store) nextTarget(ctx context.Context, task d.TaskType, now time.Time, g d.Group) (collectionTarget, error) {
+	ordered := collectionCandidate(g) + " ORDER BY next_check_at,target_id"
+	batch := s.batches[g]
+	if batch == nil {
+		return readTarget(s.DB.QueryRowContext(ctx, ordered+" LIMIT 1", task, now, g))
+	}
+	batch.Lock()
+	defer batch.Unlock()
+	if len(batch.pending) == 0 {
+		rows, err := s.DB.QueryContext(ctx, ordered+" LIMIT 64", task, now, g)
+		if err != nil {
+			return collectionTarget{}, err
+		}
+		defer rows.Close()
+		var targets []collectionTarget
+		for rows.Next() {
+			t, err := readTarget(rows)
+			if err != nil {
+				return collectionTarget{}, err
+			}
+			targets = append(targets, t)
+		}
+		if err := rows.Err(); err != nil {
+			return collectionTarget{}, err
+		}
+		if len(targets) == 0 {
+			return collectionTarget{}, sql.ErrNoRows
+		}
+		batch.pending = targets
+	}
+	t := batch.pending[0]
+	batch.pending = batch.pending[1:]
+	return t, nil
+}
+
+// EnablePrefetch 在启动提交循环前调用。素材修复需要逐次核对跨作品的文件归属。
+func (s *Store) EnablePrefetch() {
+	s.batches = map[d.Group]*targetBatch{d.GroupArchive: {}, d.GroupComments: {}}
+}
+
 func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, cold d.CollectionDefaults, provider d.UsageDefaults) (*d.Submission, bool, error) {
 	task, ok := g.TaskType()
 	if !ok || task == d.TaskMetadata {
 		return nil, false, d.ErrConflict
 	}
-	const candidate = `SELECT target_id,project_id,generation,retry_round,recovery_ref,next_check_at,coalesce(checkpoint,'{}'),observed_modified_at,coalesce(last_observed_at,next_check_at)
- FROM discovery.targets t WHERE task_type=$1 AND next_check_at<=$2 AND status IN ('active','blocked')
- AND (t.task_type<>'scratch.comments.page.v1' OR t.recovery_ref IS NOT NULL OR NOT EXISTS (
- SELECT 1 FROM discovery.pending_ids p WHERE p.inaccessible_since IS NOT NULL AND p.members @> t.project_id))
- AND (task_type<>'scratch.project.archive.v1' OR item_key='check')
- AND (t.task_type<>'scratch.asset.repair.v1' OR NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE owner.task_type='scratch.asset.repair.v1' AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
- AND owner.target_id<t.target_id AND owner.status <> 'done' AND owner.next_check_at IS NOT NULL))
- AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL AND
- (s.target_id=t.target_id OR (s.task_id IS NULL AND s.spec->>'group'=$3 AND s.spec->>'submitter'='scratch')
- OR (t.task_type='scratch.asset.repair.v1' AND s.spec->'payload'->>'asset_md5ext'=t.checkpoint->>'Asset')))
-`
-	read := func(row *sql.Row) (collectionTarget, error) {
-		var t collectionTarget
-		var raw []byte
-		err := row.Scan(&t.id, &t.project, &t.generation, &t.retry, &t.recovery, &t.due, &raw, &t.modified, &t.observed)
-		if err == nil {
-			err = json.Unmarshal(raw, &t.state)
-		}
-		return t, err
-	}
 	candidateStart := time.Now()
-	t, err := read(s.DB.QueryRowContext(ctx, candidate+" ORDER BY next_check_at,target_id LIMIT 1", task, now, g))
+	t, err := s.nextTarget(ctx, task, now, g)
 	if timing, ok := s.Timing.(d.TimingRecorder); ok {
 		var failure error
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -88,11 +147,17 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 			return nil, err
 		}
 		recordLock = record
-		latest, err := read(tx.QueryRowContext(ctx, candidate+" AND t.target_id=$4 FOR UPDATE", task, now, g, original.id))
+		latest, err := readTarget(tx.QueryRowContext(ctx, collectionCandidate(g)+" AND t.target_id=$4 FOR UPDATE", task, now, g, original.id))
 		if err == nil && reflect.DeepEqual(latest, original) {
 			return tx, nil
 		}
 		tx.Rollback()
+		// 原排期失效时重新选批，避免一整批过期快照逐个触发空闲等待。
+		if batch := s.batches[g]; batch != nil {
+			batch.Lock()
+			batch.pending = nil
+			batch.Unlock()
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}
