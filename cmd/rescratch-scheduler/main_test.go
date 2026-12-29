@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	executorapi "github.com/goplus/rescratch/api/executor"
@@ -331,4 +332,23 @@ func TestPollStopsAfterTakeover(t *testing.T) {
 	if err := dispatch(timeout, core, p, map[string]executorhttp.Client{srv.URL: client}, map[string]string{srv.URL: "node"}, make(signalQueue, 1)); !errors.Is(err, schedulerpg.ErrFenced) {
 		t.Fatal("旧主节点注册", err)
 	}
+}
+
+func TestWaitForSample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct{ ahead, want time.Duration }{
+			{-time.Second, 0}, {0, 0}, {5 * time.Millisecond, 5 * time.Millisecond}, {50 * time.Millisecond, 50 * time.Millisecond}, {51 * time.Millisecond, 0},
+		} {
+			start := time.Now()
+			err := waitForSample(t.Context(), start.Add(tc.ahead))
+			if err != nil || time.Since(start) != tc.want {
+				t.Fatalf("ahead %v: elapsed %v, err %v", tc.ahead, time.Since(start), err)
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := waitForSample(ctx, time.Now().Add(time.Millisecond)); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
 }

@@ -599,6 +599,37 @@ ANALYZE mirror.blobs, mirror.repository_objects, mirror.blob_digests;`); err != 
 	}
 }
 
+func TestPopularAssetReusePrefersTarget(t *testing.T) {
+	ctx := t.Context()
+	db := newSnapshotTestDB(t)
+	if _, err := db.ExecContext(ctx, `
+ INSERT INTO mirror.repositories(repo_id) SELECT 'work-'||g FROM generate_series(1,5000) g;
+ INSERT INTO mirror.blobs(blob_kind,hash_algorithm,content_hash,object_key,byte_size,first_seen_at,last_seen_at)
+ VALUES('asset','md5',md5('popular'),'asset/popular',7,now(),now());
+ INSERT INTO mirror.repository_objects(repo_id,sha256,blob_id)
+ SELECT repo_id,encode(sha256('popular'::bytea),'hex'),blob_id FROM mirror.repositories CROSS JOIN mirror.blobs WHERE object_key='asset/popular';
+ ANALYZE mirror.repository_objects;`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ target, want string }{{"work-4999", "work-4999"}, {"absent", "work-1"}} {
+		rows, err := db.QueryContext(ctx, reuseMD5SQL, fmt.Sprintf("%x", md5.Sum([]byte("popular"))), tc.target, pq.Array([]string(nil)), true, "^work-([1-9][0-9]{0,18})$")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for rows.Next() {
+			var repo string
+			if err := rows.Scan(&repo, new(any), new(any), new(any), new(any), new(any)); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, repo)
+		}
+		if rows.Err() != nil || len(got) != 1 || got[0] != tc.want {
+			t.Fatal(got, rows.Err())
+		}
+	}
+}
+
 func OpenLocalObjects(s *Snapshots, dir string) (*Objects, error) {
 	b, err := blob.OpenLocal(dir)
 	if err != nil {

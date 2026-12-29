@@ -185,6 +185,9 @@ func pollExecutor(ctx context.Context, core *schedulerpg.Core, p scheduler.Polic
 		node.id, node.session, node.processSession = snapshot.ExecutorID, registered, snapshot.SessionID
 	}
 	snapshot.SessionID = node.session
+	if err := waitForSample(ctx, snapshot.SampledAt); err != nil {
+		return err
+	}
 	if err := core.Heartbeat(ctx, snapshot); err != nil {
 		if errors.Is(err, schedulerpg.ErrFenced) {
 			return err
@@ -193,6 +196,20 @@ func pollExecutor(ctx context.Context, core *schedulerpg.Core, p scheduler.Polic
 		return nil
 	}
 	node.verified = snapshot.ExecutorID
+	return nil
+}
+
+// 节点时钟略快时，等到采样时间再写入。保留原时间和数据库的会话、顺序及有效期校验。
+// 偏差过大时直接交给原校验拒绝，避免单台机器拖住轮询。
+func waitForSample(ctx context.Context, sampledAt time.Time) error {
+	const maxWait = 50 * time.Millisecond
+	if ahead := time.Until(sampledAt); ahead > 0 && ahead <= maxWait {
+		select {
+		case <-time.After(ahead):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return nil
 }
 
