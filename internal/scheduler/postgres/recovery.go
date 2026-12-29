@@ -107,15 +107,25 @@ type pendingDispatch struct {
 	target api.Target // 原执行器会话与地址
 }
 
-// 逐页读出原派发目标，先释放查询连接再调用适配器。扫描期间新增的记录可由下一轮处理。
-func (c *Core) pendingPage(ctx context.Context, after string) ([]pendingDispatch, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.reservation_refs->'target' FROM scheduler.task_attempts a
-   JOIN scheduler.executors e ON e.id=a.executor_id
-   WHERE a.settled_at IS NULL AND a.dispatch_id>$2::uuid AND (a.status IN ('created','unknown') OR a.lease_expires_at IS NULL
+const pendingCondition = `a.settled_at IS NULL AND (a.status IN ('created','unknown') OR a.lease_expires_at IS NULL
    OR a.lease_expires_at<=statement_timestamp()
    OR e.session_id IS DISTINCT FROM a.reservation_refs->'target'->>'session_id'
-   OR e.last_heartbeat_at IS NULL OR e.last_heartbeat_at<statement_timestamp()-$1*interval '1 microsecond')
-   ORDER BY a.dispatch_id LIMIT $3`, c.policy.HeartbeatTTL/time.Microsecond, after, reconcilePageSize)
+   OR e.last_heartbeat_at IS NULL OR e.last_heartbeat_at<statement_timestamp()-$1*interval '1 microsecond')`
+
+// StillPending 在本地发送保护解除后复核，避免对账使用写回前读到的旧状态。
+func (c *Core) StillPending(ctx context.Context, id string) (bool, error) {
+	var pending bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scheduler.task_attempts a
+ JOIN scheduler.executors e ON e.id=a.executor_id WHERE a.dispatch_id=$2 AND `+pendingCondition+`)`, c.policy.HeartbeatTTL/time.Microsecond, id).Scan(&pending)
+	return pending, err
+}
+
+// 逐页读出原派发目标，先释放查询连接再调用适配器。扫描期间新增的记录可由下一轮处理。
+func (c *Core) pendingPage(ctx context.Context, after, executorID string) ([]pendingDispatch, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.reservation_refs->'target' FROM scheduler.task_attempts a
+   JOIN scheduler.executors e ON e.id=a.executor_id
+   WHERE ($4='' OR a.executor_id=$4) AND a.dispatch_id>$2::uuid AND `+pendingCondition+`
+   ORDER BY a.dispatch_id LIMIT $3`, c.policy.HeartbeatTTL/time.Microsecond, after, reconcilePageSize, executorID)
 	if err != nil {
 		return nil, err
 	}
@@ -137,13 +147,18 @@ func (c *Core) pendingPage(ctx context.Context, after string) ([]pendingDispatch
 
 // ReconcilePending 在数据库事务外查询原执行器。租约超时本身不授权重新派发。
 func (c *Core) ReconcilePending(ctx context.Context, adapter api.RecoveryAdapter) error {
+	return c.ReconcileExecutor(ctx, adapter, "", nil)
+}
+
+// ReconcileExecutor 按节点隔离慢查询。空节点表示全量恢复，回调仅在释放资源后执行。
+func (c *Core) ReconcileExecutor(ctx context.Context, adapter api.RecoveryAdapter, executorID string, released func()) error {
 	if adapter == nil {
 		return errors.New("missing scheduler recovery adapter")
 	}
 	after := "00000000-0000-0000-0000-000000000000"
 	var failures []error
 	for {
-		page, err := c.pendingPage(ctx, after)
+		page, err := c.pendingPage(ctx, after, executorID)
 		if err != nil {
 			return err
 		}
@@ -151,7 +166,7 @@ func (c *Core) ReconcilePending(ctx context.Context, adapter api.RecoveryAdapter
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err = c.inspect(ctx, adapter, v); err != nil {
+			if err = c.inspect(ctx, adapter, v, released); err != nil {
 				if errors.Is(err, ErrFenced) {
 					return err
 				}
@@ -167,12 +182,15 @@ func (c *Core) ReconcilePending(ctx context.Context, adapter api.RecoveryAdapter
 	}
 }
 
-func (c *Core) inspect(ctx context.Context, adapter api.RecoveryAdapter, v pendingDispatch) error {
+func (c *Core) inspect(ctx context.Context, adapter api.RecoveryAdapter, v pendingDispatch, released func()) error {
 	status, err := adapter.Inspect(ctx, v.target, v.id)
 	if err != nil {
 		return err
 	}
 	recorded, settled, err := c.record(ctx, v.id, status)
+	if err == nil && recorded == api.Rejected && released != nil {
+		released()
+	}
 	if err != nil || settled {
 		return err
 	}
@@ -189,5 +207,9 @@ func (c *Core) inspect(ctx context.Context, adapter api.RecoveryAdapter, v pendi
 	if r.DispatchID != v.id || !terminal(r.State) {
 		return ErrInvalidReport
 	}
-	return c.applyReport(ctx, *r, true)
+	err = c.applyReport(ctx, *r, true)
+	if err == nil && released != nil {
+		released()
+	}
+	return err
 }

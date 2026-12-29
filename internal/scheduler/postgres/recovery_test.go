@@ -230,3 +230,22 @@ func TestWindowRolloverAndCancellation(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestPendingSnapshotAfterConcurrentWriteback(t *testing.T) {
+	c, site := fixture(t)
+	ctx := t.Context()
+	ready(t, c)
+	submit(t, site, "in-flight")
+	d := reserveOne(t, c)
+	id := d.Dispatch.DispatchID
+	page, err := c.pendingPage(ctx, "00000000-0000-0000-0000-000000000000", d.Target.ExecutorID)
+	if err != nil || len(page) != 1 || page[0].id != id {
+		t.Fatal(page, err)
+	}
+	if _, err = c.Record(ctx, id, api.Accepted); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := c.StillPending(ctx, page[0].id); err != nil || pending {
+		t.Fatal("旧分页快照不能再次触发查询", pending, err)
+	}
+}

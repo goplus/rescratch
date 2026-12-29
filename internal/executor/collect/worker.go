@@ -18,6 +18,7 @@ type Catalog interface {
 }
 
 type Worker struct {
+	archiveStats      archiveWindow
 	pg                Postgres
 	archive           Archive
 	catalog           Catalog

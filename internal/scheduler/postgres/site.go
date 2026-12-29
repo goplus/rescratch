@@ -131,8 +131,8 @@ type event struct {
 	result   api.TaskResult // 终态事件与查询共用的结果
 }
 
-func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
-	raw, err := json.Marshal(struct {
+func (e event) payload() ([]byte, error) {
+	return json.Marshal(struct {
 		Status api.TaskStatus `json:"task_status,omitempty"` // 原始任务状态
 		Detail any            `json:"detail,omitempty"`      // 内部派发与节点信息
 		api.TaskResult
@@ -141,18 +141,10 @@ func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
 		Detail:     e.detail,
 		TaskResult: e.result,
 	})
-	if err != nil {
-		return err
-	}
-	// identity 的取号顺序本身不保证提交顺序。所有写入方在事务末尾串行取号，
-	// 确保分页游标不会越过尚未提交的低序号事件。
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock('scheduler.events'::regclass::bigint)`); err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO scheduler.events(task_id,attempt_id,executor_id,event_type,payload,created_at,submitter)
- VALUES(NULLIF($1,'')::uuid,NULLIF($2,'')::uuid,NULLIF($3,''),$4,$5,clock_timestamp(),
- (SELECT submitter FROM scheduler.tasks WHERE id=NULLIF($1,'')::uuid))`, e.task, e.attempt, e.executor, e.kind, string(raw))
-	return err
+}
+
+func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
+	return writeEvents(ctx, tx, []event{e}, nil)
 }
 
 func (s *site) GetTask(ctx context.Context, id string) (api.TaskSnapshot, error) {

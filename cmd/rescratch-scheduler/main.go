@@ -112,7 +112,8 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	handler, err := schedulerhttp.NewHandler(site, siteToken)
+	wake := make(signalQueue, 1)
+	handler, err := schedulerhttp.NewHandler(notifyingSite{site, wake}, siteToken)
 	if err != nil {
 		return err
 	}
@@ -128,117 +129,17 @@ func run(ctx context.Context, args []string) error {
 	group.Go(func() error {
 		return server.ServeListener(ctx, "scheduler", listener, server.WithHealth(handler, db.PingContext))
 	})
-	group.Go(func() error { return dispatch(ctx, core, p, clients, executorIDs) })
+	group.Go(func() error { return dispatch(ctx, core, p, clients, executorIDs, wake) })
 	return group.Wait()
 }
 
-// 每次预留都限定在本轮核验通过的会话中，避免心跳失效前继续向离线节点派发。
-type roundOutbox struct {
-	*schedulerpg.Core
-	sessions map[string]string
-}
-
-func (o roundOutbox) Reserve(ctx context.Context) (*scheduler.Delivery, error) {
-	return o.ReserveOn(ctx, o.sessions)
-}
-
 type executorRuntime struct {
-	client                            executorhttp.Client
-	processSession, session, verified string
-	retryAt                           time.Time
-	delay                             time.Duration
-}
-
-func (n *executorRuntime) retryLater() {
-	n.delay = min(max(n.delay*2, time.Second), 10*time.Second)
-	n.retryAt = time.Now().Add(n.delay)
-}
-
-func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, clients map[string]executorhttp.Client, executorIDs map[string]string) error {
-	nodes := make(map[string]*executorRuntime, len(clients))
-	for endpoint, client := range clients {
-		nodes[endpoint] = &executorRuntime{client: client}
-	}
-	backoff := time.Second
-	for {
-		delivery, err := dispatchRound(ctx, core, p, nodes, executorIDs)
-		if err != nil {
-			if err = waitRetry(ctx, &backoff, err); err != nil {
-				return err
-			}
-			continue
-		}
-		backoff = time.Second
-		if delivery == nil {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(time.Second):
-			}
-		}
-	}
-}
-
-func dispatchRound(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, nodes map[string]*executorRuntime, ids map[string]string) (*scheduler.Delivery, error) {
-	group, pollCtx := errgroup.WithContext(ctx)
-	for endpoint, node := range nodes {
-		node.verified = ""
-		if time.Now().Before(node.retryAt) {
-			continue
-		}
-		group.Go(func() error {
-			call, cancel := context.WithTimeout(pollCtx, 3*time.Second)
-			defer cancel()
-			err := pollExecutor(call, core, p, endpoint, ids[endpoint], node)
-			if err == nil && node.verified == "" {
-				node.retryLater()
-			}
-			return err
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
-	router := executorhttp.Router{Clients: map[string]executorhttp.Client{}, Verified: map[string]string{}}
-	for endpoint, node := range nodes {
-		router.Clients[endpoint] = node.client
-		if node.verified != "" {
-			router.Verified[endpoint] = node.verified
-		}
-	}
-	if err := core.ReconcilePending(ctx, router); err != nil {
-		return nil, err
-	}
-	outbox := roundOutbox{core, map[string]string{}}
-	for endpoint, node := range nodes {
-		if node.verified == "" {
-			continue
-		}
-		if router.Verified[endpoint] == "" {
-			node.retryLater()
-			continue
-		}
-		outbox.sessions[node.verified] = node.session
-	}
-	dispatcher := scheduler.Dispatcher{Outbox: outbox, Adapter: router}
-	delivery, err := dispatcher.DispatchNext(ctx)
-	// 写回失败时 Dispatcher 返回组合错误，须交给外层处理，不能用 errors.As 解包后忽略。
-	_, remoteFailure := err.(*executorhttp.DispatchError)
-	for endpoint := range router.Verified {
-		if !remoteFailure || delivery == nil || schedulerapi.EndpointKey(delivery.Target.Endpoint) != endpoint {
-			nodes[endpoint].delay = 0
-		}
-	}
-	if remoteFailure && delivery != nil {
-		endpoint := schedulerapi.EndpointKey(delivery.Target.Endpoint)
-		nodes[endpoint].retryLater()
-		slog.Warn("派发响应未知，等待原节点对账", "endpoint", endpoint, "dispatch_id", delivery.Dispatch.DispatchID, "error", err)
-		return delivery, nil
-	}
-	return delivery, err
+	client                                executorhttp.Client
+	id, processSession, session, verified string
 }
 
 func pollExecutor(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, endpoint, expectedID string, node *executorRuntime) error {
+	node.verified = ""
 	snapshot, err := node.client.Heartbeat(ctx)
 	if err != nil {
 		slog.Warn("Executor 心跳失败", "endpoint", endpoint, "error", err)
@@ -252,7 +153,7 @@ func pollExecutor(ctx context.Context, core *schedulerpg.Core, p scheduler.Polic
 		slog.Warn("Executor 心跳缺少节点或进程标识", "endpoint", endpoint)
 		return nil
 	}
-	register := node.session == "" || snapshot.SessionID != node.processSession
+	register := node.session == "" || node.id != snapshot.ExecutorID || snapshot.SessionID != node.processSession
 	// 已注册会话必须写入缺测或零执行位的快照，立即覆盖旧的可接单状态。
 	if register && (snapshot.Capacity.Slots == nil || *snapshot.Capacity.Slots < 1 || *snapshot.Capacity.Slots > math.MaxInt32) {
 		slog.Warn("Executor 心跳无可用执行位", "endpoint", endpoint, "executor_id", snapshot.ExecutorID)
@@ -281,7 +182,7 @@ func pollExecutor(ctx context.Context, core *schedulerpg.Core, p scheduler.Polic
 			slog.Warn("Executor 注册失败", "endpoint", endpoint, "error", err)
 			return nil
 		}
-		node.session, node.processSession = registered, snapshot.SessionID
+		node.id, node.session, node.processSession = snapshot.ExecutorID, registered, snapshot.SessionID
 	}
 	snapshot.SessionID = node.session
 	if err := core.Heartbeat(ctx, snapshot); err != nil {
@@ -292,35 +193,115 @@ func pollExecutor(ctx context.Context, core *schedulerpg.Core, p scheduler.Polic
 		return nil
 	}
 	node.verified = snapshot.ExecutorID
-	reports, err := node.client.Reports(ctx)
+	return nil
+}
+
+func (l *loops) reports(ctx context.Context, endpoint, id string) error {
+	client := l.clients[endpoint]
+	fetch, cancel := context.WithTimeout(ctx, 5*time.Second)
+	reports, err := client.Reports(fetch)
+	cancel()
 	if err != nil {
-		slog.Warn("Executor 报告读取失败", "endpoint", endpoint, "error", err)
-		return nil
+		return err
 	}
-	for _, report := range reports {
-		var reportErr error
-		if terminalReport(report.State) {
-			reportErr = core.AcceptFinal(ctx, snapshot.ExecutorID, endpoint, report)
+	// 同一轮先提交全部终态，进度更新和 HTTP 确认都不能拖住后面的终态。
+	finals := make([]schedulerapi.ExecutionReport, 0, len(reports))
+	var progress []schedulerapi.ExecutionReport
+	for _, r := range reports {
+		if terminalReport(r.State) {
+			finals = append(finals, r)
 		} else {
-			reportErr = core.Report(ctx, report)
+			progress = append(progress, r)
 		}
-		if reportErr == nil {
-			reportErr = node.client.Confirm(ctx, report)
-		} else if errors.Is(reportErr, schedulerpg.ErrInvalidReport) || errors.Is(reportErr, schedulerpg.ErrStaleReport) {
-			slog.Error("Core 拒绝报告，申请隔离", "endpoint", endpoint, "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", reportErr)
-			if err := node.client.Quarantine(ctx, report); err != nil {
-				slog.Error("Executor 报告隔离失败", "endpoint", endpoint, "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
-			}
-			continue
+	}
+	var acks []confirmation
+	for batch := range slices.Chunk(finals, schedulerpg.ReportBatchSize) {
+		if err := l.settle(ctx, id, endpoint, batch, true, &acks); err != nil {
+			return err
 		}
-		if errors.Is(reportErr, schedulerpg.ErrFenced) {
-			return reportErr
+	}
+	for _, r := range progress {
+		if err := l.settle(ctx, id, endpoint, []schedulerapi.ExecutionReport{r}, false, &acks); err != nil {
+			return err
 		}
-		if reportErr != nil {
-			slog.Warn("任务报告待对账", "endpoint", endpoint, "dispatch_id", report.DispatchID, "error", reportErr)
+	}
+	return l.confirm(ctx, client, acks)
+}
+
+type confirmation struct {
+	report     schedulerapi.ExecutionReport
+	quarantine bool
+}
+
+func (l *loops) settle(ctx context.Context, id, endpoint string, batch []schedulerapi.ExecutionReport, final bool, acks *[]confirmation) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	save, cancel := context.WithTimeout(ctx, 5*time.Second)
+	start := time.Now()
+	var err error
+	if final {
+		err = l.core.AcceptFinalBatch(save, id, endpoint, batch)
+	} else {
+		err = l.core.Report(save, batch[0])
+	}
+	cancel()
+	l.stats.observe("settle", start)
+	if errors.Is(err, schedulerpg.ErrFenced) {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil && len(batch) > 1 {
+		// 回滚后拆小，避免一个错误回执影响其余任务。连接中断时按原派发编号幂等重试。
+		mid := len(batch) / 2
+		if err := l.settle(ctx, id, endpoint, batch[:mid], true, acks); err != nil {
+			return err
 		}
+		return l.settle(ctx, id, endpoint, batch[mid:], true, acks)
+	}
+	quarantine := errors.Is(err, schedulerpg.ErrInvalidReport) || errors.Is(err, schedulerpg.ErrStaleReport)
+	if err != nil {
+		slog.Warn("报告结算失败", "executor_id", id, "dispatch_id", batch[0].DispatchID, "quarantine", quarantine, "error", err)
+		if !quarantine {
+			return nil
+		}
+	} else if final {
+		l.wake.notify()
+	}
+	for _, report := range batch {
+		*acks = append(*acks, confirmation{report, quarantine})
 	}
 	return nil
+}
+
+// 每节点限制四个确认请求。等待本轮确认结束再拉下一页，避免主动重复领取未确认报告。
+func (l *loops) confirm(ctx context.Context, client executorhttp.Client, acks []confirmation) error {
+	var group errgroup.Group
+	group.SetLimit(4)
+	for _, ack := range acks {
+		if ctx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			call, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			defer l.stats.observe("confirm", time.Now())
+			var err error
+			if ack.quarantine {
+				err = client.Quarantine(call, ack.report)
+			} else {
+				err = client.Confirm(call, ack.report)
+			}
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("任务报告待对账", "endpoint", client.BaseURL, "dispatch_id", ack.report.DispatchID, "sequence", ack.report.Sequence, "error", err)
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return ctx.Err()
 }
 
 func terminalReport(state schedulerapi.AttemptStatus) bool {
