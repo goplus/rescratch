@@ -95,7 +95,7 @@ func dispatch(ctx context.Context, core *pg.Core, p scheduler.Policy, clients ma
 			})
 		})
 		group.Go(func() error {
-			return l.periodic(ctx, "reports", 100*time.Millisecond, 5*time.Second, func(call context.Context) error {
+			return l.periodic(ctx, "reports", 100*time.Millisecond, 0, func(call context.Context) error {
 				l.mu.Lock()
 				id := l.nodes[endpoint].id
 				l.mu.Unlock()
@@ -121,9 +121,15 @@ func (l *loops) periodic(ctx context.Context, stage string, interval, timeout ti
 	var backoff time.Duration
 	for ctx.Err() == nil {
 		start := time.Now()
-		call, cancel := context.WithTimeout(ctx, timeout)
-		err := run(call)
-		cancel()
+		var err error
+		if timeout > 0 {
+			call, cancel := context.WithTimeout(ctx, timeout)
+			err = run(call)
+			cancel()
+		} else {
+			// 报告逐条限时，整轮共享截止时间会截断后半批，反复触发退避。
+			err = run(ctx)
+		}
 		l.stats.observe(stage, start)
 		if err != nil {
 			if err = waitRetry(ctx, &backoff, err); err != nil {

@@ -282,3 +282,41 @@ func TestDispatchStatsWindow(t *testing.T) {
 		t.Fatal(stages, stops, next, reasons)
 	}
 }
+
+// 两张旧进度报告在确认前已被新序号覆盖。409 只影响各自的确认，
+// 不能让下一轮拉取退避。整批读取失败仍须交给循环处理。
+func TestReportFailureIsLocal(t *testing.T) {
+	db, _ := schedulerDatabase(t)
+	p, err := pg.PublishedPolicy(t.Context(), db, 15*time.Second, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, err := pg.NewCore(db, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var confirms atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ea.ReportsPath:
+			if confirms.Load() > 0 {
+				w.WriteHeader(503)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]api.ExecutionReport{{Sequence: 1, State: api.AttemptRunning}, {Sequence: 2, State: api.AttemptSucceeded}})
+		case ea.ConfirmPath:
+			confirms.Add(1)
+			w.WriteHeader(409)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	l := loops{core: core, clients: map[string]eh.Client{srv.URL: {BaseURL: srv.URL, Token: "scheduler-token-123456", HTTP: srv.Client()}}}
+	if err = l.reports(t.Context(), srv.URL, "node"); err != nil || confirms.Load() != 2 {
+		t.Fatal(err, confirms.Load())
+	}
+	if err = l.reports(t.Context(), srv.URL, "node"); err == nil {
+		t.Fatal("读取失败必须退避")
+	}
+}

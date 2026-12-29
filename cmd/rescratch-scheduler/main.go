@@ -198,48 +198,54 @@ func pollExecutor(ctx context.Context, core *schedulerpg.Core, p scheduler.Polic
 
 func (l *loops) reports(ctx context.Context, endpoint, id string) error {
 	client := l.clients[endpoint]
-	core := l.core
-	reports, err := client.Reports(ctx)
+	fetch, cancel := context.WithTimeout(ctx, 5*time.Second)
+	reports, err := client.Reports(fetch)
+	cancel()
 	if err != nil {
 		return err
 	}
-	var failed error
 	for _, report := range reports {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		start := time.Now()
-		var reportErr error
-		if terminalReport(report.State) {
-			reportErr = core.AcceptFinal(ctx, id, endpoint, report)
-		} else {
-			reportErr = core.Report(ctx, report)
+		err = l.applyReport(ctx, client, id, endpoint, report)
+		if errors.Is(err, schedulerpg.ErrFenced) {
+			return err
 		}
-		l.stats.observe("settle", start)
-		if reportErr == nil {
-			if terminalReport(report.State) {
-				l.wake.notify()
-			}
-			start = time.Now()
-			reportErr = client.Confirm(ctx, report)
-			l.stats.observe("confirm", start)
-		} else if errors.Is(reportErr, schedulerpg.ErrInvalidReport) || errors.Is(reportErr, schedulerpg.ErrStaleReport) {
-			slog.Error("Core 拒绝报告，申请隔离", "endpoint", endpoint, "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", reportErr)
-			if err := client.Quarantine(ctx, report); err != nil {
-				failed = err
-				slog.Error("Executor 报告隔离失败", "endpoint", endpoint, "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
-			}
-			continue
-		}
-		if errors.Is(reportErr, schedulerpg.ErrFenced) {
-			return reportErr
-		}
-		if reportErr != nil {
-			failed = reportErr
-			slog.Warn("任务报告待对账", "endpoint", endpoint, "dispatch_id", report.DispatchID, "error", reportErr)
+		// Executor 领取时已为单条报告安排重试。处理中产生新序号也可能使旧确认失效。
+		// 不让一条失败的确认拖住该节点后续的所有终态。
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("任务报告待对账", "endpoint", endpoint, "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
 		}
 	}
-	return failed
+	return ctx.Err()
+}
+
+func (l *loops) applyReport(ctx context.Context, client executorhttp.Client, id, endpoint string, report schedulerapi.ExecutionReport) error {
+	save, cancel := context.WithTimeout(ctx, 5*time.Second)
+	start := time.Now()
+	var err error
+	if terminalReport(report.State) {
+		err = l.core.AcceptFinal(save, id, endpoint, report)
+	} else {
+		err = l.core.Report(save, report)
+	}
+	cancel()
+	l.stats.observe("settle", start)
+	ack, done := context.WithTimeout(ctx, 5*time.Second)
+	defer done()
+	if errors.Is(err, schedulerpg.ErrInvalidReport) || errors.Is(err, schedulerpg.ErrStaleReport) {
+		slog.Error("Core 拒绝报告，申请隔离", "endpoint", endpoint, "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
+		return client.Quarantine(ack, report)
+	}
+	if err != nil {
+		return err
+	}
+	if terminalReport(report.State) {
+		l.wake.notify()
+	}
+	defer l.stats.observe("confirm", time.Now())
+	return client.Confirm(ack, report)
 }
 
 func terminalReport(state schedulerapi.AttemptStatus) bool {
