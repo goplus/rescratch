@@ -588,8 +588,11 @@ func (cfg ExecutorConfig) Validate() error {
 		return err
 	}
 	c := cfg.Collection
-	if c.Workers < 1 || c.Workers > 64 || c.MetadataWorkers < 1 || c.MetadataWorkers > 64 || c.AssetWorkers < 1 || c.AssetWorkers > 64 {
-		return errors.New("collection worker counts must be between 1 and 64")
+	if c.Workers < 1 || c.Workers > 64 || c.MetadataWorkers < 1 || c.MetadataWorkers > 64 {
+		return errors.New("collection.workers and collection.metadata_workers must be between 1 and 64")
+	}
+	if c.AssetWorkers < 1 || c.AssetWorkers > 128 {
+		return errors.New("collection.asset_workers must be between 1 and 128")
 	}
 	minimumOpenConnections := c.Workers + c.MetadataWorkers + c.AssetWorkers + 8
 	if cfg.Database.MaxOpenConns < minimumOpenConnections {

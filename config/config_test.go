@@ -299,3 +299,35 @@ func TestExecutorNodeConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutorAssetWorkerLimit(t *testing.T) {
+	cfg, err := LoadExecutor("rescratch-executor.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Collection.Workers = 64
+	cfg.Collection.MetadataWorkers = 9
+	cfg.Collection.AssetWorkers = 128
+	cfg.Database.MaxOpenConns = 209
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		workers, metadata, assets, connections int
+		field                                  string
+	}{
+		{64, 9, 129, 210, "asset_workers"},
+		{64, 9, 0, 209, "asset_workers"},
+		{65, 9, 128, 210, "collection.workers"},
+		{64, 65, 128, 265, "metadata_workers"},
+		{64, 9, 128, 208, "max_open_conns"},
+	} {
+		cfg.Collection.Workers = tc.workers
+		cfg.Collection.MetadataWorkers = tc.metadata
+		cfg.Collection.AssetWorkers = tc.assets
+		cfg.Database.MaxOpenConns = tc.connections
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), tc.field) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
