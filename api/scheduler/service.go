@@ -2,6 +2,8 @@ package schedulerapi
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 )
 
@@ -74,6 +76,12 @@ type Target struct {
 	SessionID  string `json:"session_id"`  // 派发时的会话，查询时保持不变
 	Endpoint   string `json:"endpoint"`    // 派发时的适配器地址
 }
+
+// EndpointKey 兼容旧命令行保存的根路径尾斜杠，不改变协议、端口或节点身份。
+func EndpointKey(endpoint string) string { return strings.TrimSuffix(endpoint, "/") }
+
+// ErrRecoveryDeferred 表示原节点暂不可核实。保留原预留，下一轮再对账。
+var ErrRecoveryDeferred = errors.New("executor recovery deferred")
 
 type Disposition string
 

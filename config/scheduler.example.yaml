@@ -2,6 +2,14 @@
 # 站点按 task_type 读取单个基准对象的用量，同类型可绑定多个调度组。
 # 派发层用 Go 构造 Policy 的 Capacities、HeartbeatTTL、Weights、MaxPressure，本文件不接收这四项。
 scheduler:
+  # 可选：多执行器部署。省略时继续使用命令行的单节点参数。
+  # executors:
+  #   - id: scratch-main
+  #     endpoint: https://executor-main.example.internal
+  #     token_env: RESCRATCH_EXECUTOR_MAIN_TOKEN
+  #   - id: scratch-secondary
+  #     endpoint: https://executor-secondary.example.internal
+  #     token_env: RESCRATCH_EXECUTOR_SECONDARY_TOKEN
   fairness_window: 24h # 所有组按同一窗口内的执行位毫秒计费
   dispatch_delay_guard_ms: 0 # 计算 Slack 时扣除的派发余量，单位毫秒
   emergency_ratio: 0.05 # 跨组插队占派发次数的目标比例

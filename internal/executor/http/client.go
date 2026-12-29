@@ -121,6 +121,14 @@ func (c Client) Inspect(ctx context.Context, target scheduler.Target, id string)
 	if !errors.Is(err, errNotAccepted) {
 		return scheduler.Unknown, err
 	}
+	// 查无记录时再次核对地址背后的节点，避免向接管该地址的其他节点封存旧任务。
+	h, err := c.Heartbeat(ctx)
+	if err != nil {
+		return scheduler.Unknown, err
+	}
+	if target.ExecutorID == "" || h.ExecutorID != target.ExecutorID || h.SessionID == "" {
+		return scheduler.Unknown, ErrIdentityMismatch
+	}
 	req := api.FenceRequest{DispatchID: id, SessionID: target.SessionID}
 	var outcome api.FenceResult
 	if err = c.call(ctx, api.FencePath, req, &outcome); err != nil {

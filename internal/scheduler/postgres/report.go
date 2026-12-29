@@ -73,7 +73,10 @@ func (c *Core) commitReport(ctx context.Context, r api.ExecutionReport, reconcil
 		return err
 	}
 	d := v.Dispatch
-	if source != nil && v.Target != *source || r.SessionID != v.Target.SessionID || r.LeaseID != d.LeaseID || (reconciled && !terminal(r.State)) {
+	if source != nil && (v.Target.ExecutorID != source.ExecutorID || api.EndpointKey(v.Target.Endpoint) != api.EndpointKey(source.Endpoint)) {
+		return ErrStaleReport
+	}
+	if r.SessionID != v.Target.SessionID || r.LeaseID != d.LeaseID || (reconciled && !terminal(r.State)) {
 		return ErrStaleReport
 	}
 	if v.settled {

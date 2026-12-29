@@ -16,7 +16,12 @@ import (
 
 // 同一调度范围先锁计数行，随后按任务、组、节点、池 ID 顺序复核。
 // 此事务不调用 Executor。任何写入失败都丢弃派生索引，由下轮从已提交行重建。
-func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err error) {
+func (c *Core) Reserve(ctx context.Context) (*scheduler.Delivery, error) {
+	return c.ReserveOn(ctx, nil)
+}
+
+// ReserveOn 在初选和加锁复核时使用同一份可用会话清单。nil 沿用数据库心跳策略。
+func (c *Core) ReserveOn(ctx context.Context, sessions map[string]string) (delivery *scheduler.Delivery, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -40,7 +45,7 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 	if err = c.refresh(ctx, tx); err != nil {
 		return nil, err
 	}
-	r, err := readRound(ctx, tx, state)
+	r, err := readRound(ctx, tx, state, sessions)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +61,7 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 	}
 	var send *event
 	if selection.Choice != nil {
-		delivery, send, err = c.claim(ctx, tx, state, selection.Choice, &expired)
+		delivery, send, err = c.claim(ctx, tx, state, selection.Choice, &expired, sessions)
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +139,7 @@ func lockResources(ctx context.Context, tx *sql.Tx, group, node string, pools []
 	return nil
 }
 
-func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerState, pick *scheduler.Choice, expired *[]string) (*scheduler.Delivery, *event, error) {
+func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerState, pick *scheduler.Choice, expired *[]string, sessions map[string]string) (*scheduler.Delivery, *event, error) {
 	task, err := scanTask(tx.QueryRowContext(ctx, selectTask+` WHERE id=$1 FOR NO KEY UPDATE`, pick.TaskID))
 	if err != nil {
 		return nil, nil, err
@@ -151,7 +156,7 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 	if !c.indexTask(ctx, task, c.forecasts[task.Spec.TaskType]) {
 		return nil, nil, nil
 	}
-	r, err := readRound(ctx, tx, state)
+	r, err := readRound(ctx, tx, state, sessions)
 	if err != nil {
 		return nil, nil, err
 	}

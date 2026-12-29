@@ -155,7 +155,9 @@ func (c *Core) ReconcilePending(ctx context.Context, adapter api.RecoveryAdapter
 				if errors.Is(err, ErrFenced) {
 					return err
 				}
-				failures = append(failures, fmt.Errorf("inspect dispatch %s: %w", v.id, err))
+				if !errors.Is(err, api.ErrRecoveryDeferred) {
+					failures = append(failures, fmt.Errorf("inspect dispatch %s: %w", v.id, err))
+				}
 			}
 			after = v.id
 		}
