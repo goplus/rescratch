@@ -10,9 +10,9 @@ import (
 	"hash"
 	"io"
 	"io/fs"
-	"path"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/goplus/rescratch/api/archivebase"
@@ -31,8 +31,11 @@ var (
 )
 
 type Objects struct {
-	snapshots *Snapshots
-	backend   objectBackend
+	snapshots                  *Snapshots
+	backend                    objectBackend
+	uploads                    sync.RWMutex
+	closed                     bool
+	reservations, publications objectQueue
 }
 
 type objectBackend = archive.Backend
@@ -45,7 +48,15 @@ func (s *Objects) CheckScoped(ctx context.Context, repoID string, queries []Obje
 	return s.checkScoped(ctx, repoID, queries, repos, prefix)
 }
 
-func (s *Objects) Close() error { return s.backend.Close() }
+func (s *Objects) Close() error {
+	s.uploads.Lock()
+	defer s.uploads.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	return s.backend.Close()
+}
 
 type ObjectQuery = archive.ObjectQuery
 type AvailableObject = archive.AvailableObject
@@ -292,6 +303,11 @@ func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, 
 }
 
 func (s *Objects) upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader, kind archivebase.BlobKind) (bool, error) {
+	s.uploads.RLock()
+	defer s.uploads.RUnlock()
+	if s.closed {
+		return false, ErrUnavailable
+	}
 	if !sha256Pattern.MatchString(digest) || (md5Digest != "" && !archive.ValidMD5(md5Digest)) || size < 0 {
 		return false, ErrInvalidArgument
 	}
@@ -399,116 +415,15 @@ func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, si
 }
 
 func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size int64, kind archivebase.BlobKind) (int64, string, bool, error) {
-	algorithm, hash := archivebase.HashAlgorithmSHA256, digest
-
-	key := path.Join(string(kind), hash[:2], hash)
-	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return 0, "", false, err
-	}
-	defer tx.Rollback()
-	var blobID int64
-	var encoding string
-	var indexedSize int64
-	var alreadyVerified bool
-	err = tx.QueryRowContext(ctx, `
-SELECT blob.blob_id, blob.object_key, blob.storage_encoding, blob.byte_size,
-       blob.verification_status = 'verified'
-FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
-WHERE object.repo_id = $1 AND object.sha256 = $2`, repoID, digest).
-		Scan(&blobID, &key, &encoding, &indexedSize, &alreadyVerified)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		blobID, key, err = indexBlob(ctx, tx, kind, algorithm, hash, key, digest, size)
-		if err != nil {
-			return 0, "", false, err
-		}
-	case err != nil:
-		return 0, "", false, err
-	case encoding != "identity":
-		return 0, "", false, ErrUnavailable
-	case indexedSize != size:
-		return 0, "", false, ErrHashMismatch
-	}
-	return blobID, key, alreadyVerified, tx.Commit()
+	r := &objectWrite{ctx: ctx, repo: repoID, sha: digest, size: size, kind: string(kind)}
+	err := s.reservations.submit(r, s.snapshots.db, reserveObjects)
+	return r.id, r.key, r.verified, err
 }
 
 func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID int64, md5Digest string) (bool, error) {
-	tx, err := s.snapshots.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	// 先保护仓库键，再更新 blob。不同素材的引用可并发写入，版本发布仍持排他锁。
-	if _, err := tx.ExecContext(ctx, `SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR KEY SHARE`, repoID); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-UPDATE mirror.blobs SET verification_status = 'verified', last_seen_at = now(),
-    last_verified_at = GREATEST(clock_timestamp(), last_verified_at + interval '1 microsecond')
-WHERE blob_id = $1`, blobID); err != nil {
-		return false, err
-	}
-	result, err := tx.ExecContext(ctx, `
-INSERT INTO mirror.repository_objects (repo_id, sha256, blob_id) VALUES ($1, $2, $3)
-ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, digest, blobID)
-	if err != nil {
-		return false, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if count == 0 {
-		var mappedID int64
-		if err := tx.QueryRowContext(ctx, `
-SELECT blob_id FROM mirror.repository_objects WHERE repo_id = $1 AND sha256 = $2`, repoID, digest).Scan(&mappedID); err != nil {
-			return false, err
-		}
-		// 并发协商或上传可能先登记另一物理键。重试时按已有映射修复。
-		if mappedID != blobID {
-			return false, ErrUnavailable
-		}
-	}
-	if md5Digest != "" {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO mirror.blob_digests (blob_id,algorithm,digest,verified_at) VALUES ($1,'md5',$2,now()) ON CONFLICT DO NOTHING`, blobID, md5Digest); err != nil {
-			return false, err
-		}
-	}
-	return count == 1, tx.Commit()
-}
-
-func indexBlob(ctx context.Context, tx *sql.Tx, kind archivebase.BlobKind, algorithm archivebase.HashAlgorithm, hash, key, digest string, size int64) (int64, string, error) {
-	var blobID, indexedSize int64
-	var indexedEncoding string
-	var reservedDigest sql.NullString
-	err := tx.QueryRowContext(ctx, `
-INSERT INTO mirror.blobs (blob_kind, hash_algorithm, content_hash, object_key, byte_size, storage_sha256, verification_status, first_seen_at, last_seen_at)
-VALUES ($1, $2, $3, $4, $5, $6, 'pending', now(), now())
-ON CONFLICT (blob_kind, hash_algorithm, content_hash) DO NOTHING
-RETURNING blob_id`, kind, algorithm, hash, key, size, digest).Scan(&blobID)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = tx.QueryRowContext(ctx, `
-SELECT blob_id, object_key, byte_size, storage_encoding, storage_sha256 FROM mirror.blobs
-WHERE blob_kind = $1 AND hash_algorithm = $2 AND content_hash = $3 FOR UPDATE`,
-			kind, algorithm, hash).Scan(&blobID, &key, &indexedSize, &indexedEncoding, &reservedDigest)
-		if err != nil {
-			return 0, "", err
-		}
-		if indexedEncoding != "identity" {
-			return 0, "", ErrUnavailable
-		}
-		if indexedSize != size {
-			return 0, "", ErrHashMismatch
-		}
-		if reservedDigest.Valid && reservedDigest.String != digest {
-			return 0, "", ErrHashMismatch
-		}
-
-	} else if err != nil {
-		return 0, "", err
-	}
-	return blobID, key, nil
+	r := &objectWrite{ctx: ctx, repo: repoID, sha: digest, id: blobID, md5: md5Digest}
+	err := s.publications.submit(r, s.snapshots.db, publishObjects)
+	return err == nil && r.created, err
 }
 
 func (s *Objects) OpenObject(ctx context.Context, repoID, digest string) (io.ReadCloser, int64, error) {

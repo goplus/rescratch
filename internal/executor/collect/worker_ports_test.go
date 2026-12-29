@@ -42,6 +42,11 @@ type workerCatalog struct {
 	publish    func(int64, string, json.RawMessage) (archiveapi.Receipt, error)
 }
 
+func (c *workerCatalog) RepoID(ctx context.Context, project int64) (string, error) {
+	state, err := c.State(ctx, project)
+	return state.RepoID, err
+}
+
 func (c *workerCatalog) State(_ context.Context, project int64) (archiveapi.State, error) {
 	c.stateCalls++
 	if project != workerProject {

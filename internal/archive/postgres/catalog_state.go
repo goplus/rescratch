@@ -15,6 +15,23 @@ const RepoPrefix = archive.ProjectRepoPrefix
 
 func RepoID(id int64) string { return archive.ProjectRepoID(id) }
 
+// ProjectRepoID applies the same unpublished-project fallback and binding check as ProjectState.
+func (s *Service) ProjectRepoID(ctx context.Context, id int64) (string, error) {
+	expected := RepoID(id)
+	var repo string
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(repo_id,$2) FROM mirror.projects WHERE project_id=$1`, id, expected).Scan(&repo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return expected, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if repo != expected {
+		return "", ErrInvalidArgument
+	}
+	return repo, nil
+}
+
 func (s *Service) ProjectState(ctx context.Context, id int64) (archive.State, error) {
 	// Catalog facts and Storage refs must all describe the same publication.
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})

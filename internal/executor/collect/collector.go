@@ -24,6 +24,7 @@ import (
 	"github.com/goplus/rescratch/internal/executor/plan"
 	"github.com/goplus/rescratch/internal/executor/upstream"
 	"github.com/goplus/rescratch/internal/source/scratch"
+	"golang.org/x/sync/semaphore"
 )
 
 type Archive interface {
@@ -105,7 +106,9 @@ type Collector struct {
 	// assetJobs 由 RunRound 在单轮内建立，直接调用 Process 时为空并退回作品内并发。
 	assetJobs     chan assetJob
 	checkedAssets map[string]Object // 仅当前作品的已核对摘要，缺失项仍需下载
-	assetSlots    chan struct{}     // 常驻执行器的所有作品和补件任务共用
+	// 常驻执行器上所有作品和补件共享。
+	assetSlots, checkSlots, uploadSlots, bodySlots chan struct{}
+	bodyBytes                                      *semaphore.Weighted
 }
 
 // assetConcurrency 是单个作品内部同时处理的素材数，仅在直接调用 Process 时使用。
@@ -775,6 +778,25 @@ func (c Collector) inlineAssets(ctx context.Context, key upstream.RequestKey, re
 	return outcomes
 }
 
+func takeAssetSlot(ctx context.Context, slots chan struct{}, stage string) error {
+	if err := ctx.Err(); err != nil || slots == nil {
+		return err
+	}
+	defer archiveTimer(ctx, stage)()
+	select {
+	case slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseAssetSlot(slots chan struct{}) {
+	if slots != nil {
+		<-slots
+	}
+}
+
 func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, name string, expected *Object) (Object, archiveapi.MissingAssetReason, error) {
 	digest := name[:32]
 	if expected == nil && c.checkedAssets != nil {
@@ -783,27 +805,36 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 		}
 	}
 	// 按已保存摘要补传时，此次检查与获取属于发布重放；实际写入仍单独计时。
-	if c.assetSlots != nil {
-		stop := archiveTimer(ctx, "asset_wait")
-		select {
-		case c.assetSlots <- struct{}{}:
-			stop()
-			defer func() { <-c.assetSlots }()
-		case <-ctx.Done():
-			stop()
-			return Object{}, "", ctx.Err()
-		}
-	}
 	if expected == nil {
 		var end func()
 		ctx, end = measure(ctx, "assets")
 		defer end()
 	}
 	if c.checkedAssets == nil || expected != nil {
+		if err := takeAssetSlot(ctx, c.checkSlots, "asset_check_wait"); err != nil {
+			return Object{}, "", err
+		}
 		object, ok, err := c.Archive.Check(ctx, repo, "md5", digest)
+		releaseAssetSlot(c.checkSlots)
 		if err != nil || ok && (expected == nil || object == *expected) {
 			return object, "", err
 		}
+	}
+	if err := takeAssetSlot(ctx, c.bodySlots, "asset_buffer_wait"); err != nil {
+		return Object{}, "", err
+	}
+	defer releaseAssetSlot(c.bodySlots)
+	// 下载前一次性预留单个响应的上限，避免多个未知长度的下载互等剩余额度。
+	// 校验通过后只保留实际正文大小，直到上传结束。
+	reserved := c.Scratch.MaxBytes
+	if c.bodyBytes != nil {
+		stop := archiveTimer(ctx, "asset_bytes_wait")
+		err := c.bodyBytes.Acquire(ctx, reserved)
+		stop()
+		if err != nil {
+			return Object{}, "", err
+		}
+		defer func() { c.bodyBytes.Release(reserved) }()
 	}
 	type location struct {
 		kind archiveapi.EndpointKind
@@ -813,6 +844,9 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 	var transient error
 	reason := archiveapi.MissingAssetReasonMissing
 	for _, loc := range []location{{archiveapi.EndpointAsset, c.Scratch.Endpoints.Asset}, {archiveapi.EndpointAssetBackup, c.Scratch.Endpoints.Backup}} {
+		if err := takeAssetSlot(ctx, c.assetSlots, "asset_wait"); err != nil {
+			return Object{}, "", err
+		}
 		stop := archiveTimer(ctx, "asset_download")
 		out, err := c.Scratch.Get(upstream.WithMeasure(ctx, measure), key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) upstream.Verdict {
 			if fmt.Sprintf("%x", md5.Sum(data)) != digest || expected != nil && objectOf(data) != *expected {
@@ -820,6 +854,7 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 			}
 			return ""
 		})
+		releaseAssetSlot(c.assetSlots)
 		stop()
 		if err != nil {
 			return Object{}, "", err
@@ -831,7 +866,15 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 		}
 		switch {
 		case out.OK():
+			if c.bodyBytes != nil {
+				c.bodyBytes.Release(reserved - int64(len(out.Body)))
+				reserved = int64(len(out.Body))
+			}
 			object := objectOf(out.Body)
+			if err := takeAssetSlot(ctx, c.uploadSlots, "asset_put_wait"); err != nil {
+				return Object{}, "", err
+			}
+			defer releaseAssetSlot(c.uploadSlots)
 			return object, "", c.Archive.Put(ctx, repo, object, digest, out.Body)
 		case out.Verdict == upstream.VerdictHashMismatch:
 			confirmed++
@@ -930,7 +973,7 @@ type objectChecker interface {
 	CheckObjects(context.Context, string, []archiveapi.ObjectQuery) (map[archiveapi.ObjectQuery]Object, error)
 }
 
-// 常驻执行器按作品批量核对。每次协商也占一个共享素材位，命中项不再逐个排队。
+// 常驻执行器按作品批量核对。协商仅占查重位，命中项不再逐个排队。
 func (c *Collector) checkAssets(ctx context.Context, repo string, names []string) error {
 	a := c.Archive
 	if measured, ok := a.(measuredArchive); ok {
@@ -951,20 +994,15 @@ func (c *Collector) checkAssets(ctx context.Context, repo string, names []string
 	}
 	c.checkedAssets = map[string]Object{}
 	for chunk := range slices.Chunk(queries, 256) {
-		wait := archiveTimer(ctx, "asset_batch_wait")
-		select {
-		case c.assetSlots <- struct{}{}:
-		case <-ctx.Done():
-			wait()
-			return ctx.Err()
+		if err := takeAssetSlot(ctx, c.checkSlots, "asset_batch_wait"); err != nil {
+			return err
 		}
-		wait()
 		checkCtx, end := measure(ctx, "assets")
 		check := archiveTimer(ctx, "asset_batch_check")
 		found, err := checker.CheckObjects(checkCtx, repo, chunk)
 		check()
 		end()
-		<-c.assetSlots
+		releaseAssetSlot(c.checkSlots)
 		if err != nil {
 			return err
 		}

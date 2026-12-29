@@ -23,6 +23,25 @@ import (
 	"github.com/lib/pq"
 )
 
+func TestRepoIDWithoutStorage(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	h, err := NewHandler(storage.NewCatalog(db, nil), nil, "sync", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", CatalogPrefix+"1/sync-state?view=repo", nil)
+	req.Header.Set("Authorization", "Bearer sync")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &fields); err != nil || len(fields) != 2 || fields["projectId"] != float64(1) || fields["repoId"] != "scratch-1" {
+		t.Fatalf("unexpected repo response: %s", w.Body)
+	}
+}
+
 func TestProjectStateConnectionTimeout(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	db.SetMaxOpenConns(1)
@@ -66,6 +85,7 @@ func TestPrivateRouteAccessBeforeDatabase(t *testing.T) {
 	}{
 		{"GET", CatalogPrefix + "invalid/sync-state", "", "UNAUTHENTICATED", 401},
 		{"GET", CatalogPrefix + "01/sync-state", "sync", "INVALID_ARGUMENT", 400},
+		{"GET", CatalogPrefix + "2/sync-state?view=repo", "import", "PERMISSION_DENIED", 403},
 		{"GET", CatalogPrefix + "2/sync-state", "import", "PERMISSION_DENIED", 403},
 		{"GET", CatalogPrefix + "1/publications/bad.id", "import", "INVALID_ARGUMENT", 400},
 		{"PUT", CatalogPrefix + "1/publications/first", "sync", "INVALID_ARGUMENT", 400},

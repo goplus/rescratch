@@ -14,6 +14,7 @@ type projectService interface {
 	SaveAuthor(context.Context, int64, archiveapi.Author) (archiveapi.AuthorResult, error)
 	SaveCommentPage(context.Context, int64, archiveapi.CommentPage) (archiveapi.PageResult, error)
 	CurrentVersions(context.Context, []int64) ([]archive.State, error)
+	ProjectRepoID(context.Context, int64) (string, error)
 	ProjectState(context.Context, int64) (archive.State, error)
 	ReadMetrics(context.Context, archive.MetricsBatchReadRequest) (archive.MetricsBatchReadResponse, error)
 	Receipt(context.Context, string, string, int64) (archive.PublicationReceipt, error)
@@ -65,6 +66,13 @@ func (h catalogHTTP) handle(timeout time.Duration, endpoint func(http.ResponseWr
 }
 
 func (h catalogHTTP) state(w http.ResponseWriter, r *http.Request, id int64, _ string) error {
+	if r.URL.Query().Get("view") == "repo" {
+		repo, err := h.service.ProjectRepoID(r.Context(), id)
+		if err == nil {
+			WriteJSON(w, http.StatusOK, archiveapi.ProjectRepo{ProjectID: id, RepoID: repo})
+		}
+		return err
+	}
 	state, err := h.service.ProjectState(r.Context(), id)
 	if err == nil {
 		WriteJSON(w, http.StatusOK, stateDTO(state))

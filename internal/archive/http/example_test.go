@@ -93,6 +93,10 @@ func TestExampleArchivePublication(t *testing.T) {
 		t.Fatal("观察回执重放结果改变")
 	}
 	client := archiveapi.Client{Repository: archiveapi.RepositoryClient{BaseURL: archive.URL, Client: archive.Client(), Token: "reader"}}
+	repoID, err := client.RepoID(t.Context(), 84001)
+	if err != nil || repoID != state.RepoID {
+		t.Fatalf("project repository: %q, %v", repoID, err)
+	}
 	saved, err := client.Receipt(t.Context(), 84001, "metadata-2")
 	if err != nil || saved.IndexedNew == nil || *saved.IndexedNew || saved.ObservationID == nil || saved.ObservedModifiedAt == nil || saved.VersionID != nil || saved.CommitID != nil || saved.FilesComplete != nil {
 		t.Fatal(saved, err)

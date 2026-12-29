@@ -33,6 +33,8 @@ publisher() { curl -fsS -H @- "$@" <<<"Authorization: Bearer ${RESCRATCH_STORAGE
 
 ## 查询作品状态并建仓
 
+复访只需要仓库 ID 时，调用 `repoID, err := client.RepoID(ctx, projectID)` 或 `reader "$project/sync-state?view=repo"`。服务返回 `{"projectId":84001,"repoId":"scratch-84001"}`，请直接使用返回的 `repoId`。旧服务忽略该参数，客户端仍能从完整响应读取这两个字段。需要提交快照时，继续按下例获取完整状态和 HEAD。
+
 `sync-state` 即使在作品首次发布前也返回 200。保留 `repoId` 和 `headCommitId`，首次发布时后者为 `null`。对象上传前用返回的仓库名建仓，首次返回 201，仓库已存在返回 200。
 
 ```bash
