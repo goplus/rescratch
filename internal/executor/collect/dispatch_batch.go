@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,9 +13,10 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
+	"golang.org/x/sync/errgroup"
 )
 
-// 每张任务沿用节点分配的一个执行位。逐项持久化，重启仅复用同一输入的已完成项。
+// 逐项持久化，重启仅复用同一输入的已完成项。
 func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.BatchItem, p executor.Progress) (executor.Result, error) {
 	run, err := uuid.Parse(p.DispatchID)
 	if err != nil || p.Save == nil {
@@ -52,21 +54,26 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 		}
 		var pending error
 		gaps := map[int]d.ItemResult{}
-		for i, item := range items {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+		var mu sync.Mutex
+		err = runMembers(ctx, kind, len(items), func(ctx context.Context, i int) error {
+			item := items[i]
 			if !saved[i+1] {
-				x.member = item.Key
-				result, err := x.executeMember(ctx, item)
+				// 每项独立计量，避免同时运行的评论页重复计费。
+				child := &execution{w: w, run: x.run, source: x.source, kind: kind, progress: p, member: item.Key}
+				result, err := child.executeMember(context.WithValue(ctx, meterKey{}, &child.meter), item)
+				x.meter.requests.Add(child.meter.requests.Load())
+				x.meter.download.Add(child.meter.download.Load())
+				x.meter.upload.Add(child.meter.upload.Load())
+				x.meter.workers.Add(child.meter.workers.Load())
 				if err != nil {
-					// 已冻结的成员等待原单重试，其余成员仍可独立完成。
 					var retry *executor.Failure
 					if errors.As(err, &retry) && retry.Code == "PUBLICATION_PENDING" {
+						mu.Lock()
 						pending = err
 						result.ErrorCode = retry.Code
 						gaps[i+1] = result
-						continue
+						mu.Unlock()
+						return nil
 					}
 					return err
 				}
@@ -78,12 +85,16 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 					return err
 				}
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			x.done++
 			if x.done == 1 || x.done%16 == 0 || x.done == len(items) || time.Since(x.started) > time.Minute && x.done%4 == 0 {
-				if err = x.save(ctx); err != nil {
-					return err
-				}
+				return x.save(ctx)
 			}
+			return nil
+		}, &x.meter)
+		if err != nil {
+			return err
 		}
 		if pending != nil {
 			// 冻结本次缺口。已落库成员不可变，后续尝试成功也不能修改旧引用返回的结果。
@@ -237,4 +248,51 @@ func (w *Worker) batchPage(ctx context.Context, page d.ResultPage, source string
 		return page, executor.ErrInvalidResult
 	}
 	return page, nil
+}
+
+// 评论批内作品互异。每轮最多借七个位，执行完一页就归还，满载时沿用原派发位。
+func runMembers(ctx context.Context, kind api.TaskType, n int, run func(context.Context, int) error, m *meter) error {
+	for i := 0; i < n; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if kind != api.CommentsPage || n-i == 1 {
+			if err := run(ctx, i); err != nil {
+				return err
+			}
+			i++
+			continue
+		}
+		group, child := errgroup.WithContext(ctx)
+		first := i
+		for i < n && i-first < 8 {
+			pos := i
+			var release func()
+			if pos != first {
+				var ok bool
+				release, ok = executor.BorrowWorker(child)
+				if !ok {
+					break
+				}
+			}
+			i++
+			group.Go(func() (err error) {
+				if release != nil {
+					defer release()
+					start := time.Now()
+					defer func() { m.workers.Add(int64(time.Since(start))) }()
+				}
+				defer func() {
+					if recover() != nil {
+						err = executor.ErrInvalidResult
+					}
+				}()
+				return run(child, pos)
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

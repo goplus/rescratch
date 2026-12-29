@@ -153,15 +153,7 @@ func (s *Store) ApplyCollections(ctx context.Context, events []d.InboxEvent, res
 	}
 	if g == d.GroupArchive {
 		var n int
-		err = tx.QueryRowContext(ctx, `WITH v AS (SELECT * FROM jsonb_to_recordset($1) x("Project" bigint,"Version" text,"At" timestamptz)),
- versions AS (INSERT INTO discovery.targets AS t(project_id,task_type,item_key,applied_version_id,status,last_success_at,last_observed_at)
- SELECT "Project",$2,'sha256:'||"Version","Version",'done',"At","At" FROM v
- ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status='done',applied_version_id=excluded.applied_version_id,
- last_success_at=excluded.last_success_at,last_observed_at=excluded.last_observed_at
- WHERE t.last_observed_at<excluded.last_observed_at RETURNING project_id,applied_version_id), repairs AS (
- UPDATE discovery.targets t SET status='done',next_check_at=NULL,recovery_ref=NULL,retry_round=0,generation=generation+1
- FROM versions v WHERE t.project_id=v.project_id AND t.task_type=$3 AND t.checkpoint->>'Version'=v.applied_version_id
- AND t.checkpoint->>'Asset' IS NOT NULL AND t.status<>'done') SELECT count(*) FROM versions`, string(raw), d.TaskArchive, d.TaskRepair).Scan(&n)
+		err = tx.QueryRowContext(ctx, completeVersionsSQL+` SELECT count(*) FROM versions`, string(raw), d.TaskArchive, d.TaskRepair).Scan(&n)
 		if err != nil {
 			return err
 		}
@@ -205,3 +197,13 @@ SELECT * FROM jsonb_to_recordset($1) x("Event" text,"Task" text,"Target" bigint,
  FROM v JOIN settled ON task_id="Task")
  UPDATE discovery.inbox i SET processed_at=$2,result_at="At",facts=jsonb_set(i.facts,'{collection}',"Facts"),has_confirmed=true,all_resolved=true
  FROM v WHERE i.event_id="Event"`
+
+const completeVersionsSQL = `WITH v AS (SELECT * FROM jsonb_to_recordset($1) x("Target" bigint,"Project" bigint,"Version" text,"At" timestamptz)),
+ versions AS (INSERT INTO discovery.targets AS t(project_id,task_type,item_key,applied_version_id,status,last_success_at,last_observed_at)
+ SELECT "Project",$2,'sha256:'||"Version","Version",'done',"At","At" FROM v
+ ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status='done',applied_version_id=excluded.applied_version_id,
+ last_success_at=excluded.last_success_at,last_observed_at=excluded.last_observed_at
+ WHERE t.last_observed_at<excluded.last_observed_at RETURNING project_id,applied_version_id), repairs AS (
+ UPDATE discovery.targets t SET status='done',next_check_at=NULL,recovery_ref=NULL,retry_round=0,generation=generation+1
+ FROM versions v WHERE t.project_id=v.project_id AND t.task_type=$3 AND t.checkpoint->>'Version'=v.applied_version_id
+ AND t.checkpoint->>'Asset' IS NOT NULL AND t.status<>'done')`

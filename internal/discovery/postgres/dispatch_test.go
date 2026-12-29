@@ -419,3 +419,30 @@ func TestDispatchArchiveBatchedLookups(t *testing.T) {
 		t.Fatal(calls, len(spec.Payload.(d.BatchPayload).Members))
 	}
 }
+
+func TestDispatchArchiveCachedVersions(t *testing.T) {
+	for _, hits := range []int{64, 32} {
+		t.Run(strconv.Itoa(hits), func(t *testing.T) {
+			s, e, now := archiveChecks(t, 64)
+			e.Settings.BatchLimits = map[d.Group]int{d.GroupArchive: 128}
+			if err := s.StartEstimates(t.Context(), now); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Estimates.Close()
+			s.CurrentArchives = func(_ context.Context, modified map[d.ProjectID]time.Time) (map[d.ProjectID]*d.ArchiveResult, error) {
+				out := make(map[d.ProjectID]*d.ArchiveResult)
+				for id := range modified {
+					if int(id) <= hits {
+						out[id] = &d.ArchiveResult{Complete: true, Version: d.VersionID(strings.Repeat("a", 64))}
+					}
+				}
+				return out, nil
+			}
+			steps(t, e, now)
+			var done, versions, submitted int
+			if err := s.DB.QueryRow(`SELECT count(*) FILTER(WHERE item_key='check' AND status='done'),count(*) FILTER(WHERE item_key LIKE 'sha256:%' AND status='done'),(SELECT count(*) FROM discovery.submissions WHERE batch_key IS NOT NULL) FROM discovery.targets`).Scan(&done, &versions, &submitted); err != nil || done != hits || versions != hits || submitted != 64-hits {
+				t.Fatal(done, versions, submitted, err)
+			}
+		})
+	}
+}

@@ -89,10 +89,17 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 		Created        time.Time
 	}
 	var data []member
+	type hit struct {
+		Target  d.TargetID
+		Project d.ProjectID
+		Version d.VersionID
+		At      time.Time
+	}
+	var hits []hit
 	var ids []int64
 	original := map[d.TargetID]collectionTarget{}
-	for _, t := range candidates {
-		if len(data) > 0 && time.Since(preparedAt) >= time.Second {
+	for i, t := range candidates {
+		if i > 0 && time.Since(preparedAt) >= time.Second {
 			break
 		}
 		if g == d.GroupArchive && t.modified != nil && t.recovery == nil {
@@ -104,8 +111,14 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 				}
 				current, lookupErr = s.CurrentArchive(ctx, t.project, *t.modified)
 			}
+			if lookupErr == nil && current != nil && current.Complete && len(current.Missing) == 0 && current.Version.Valid() {
+				hits = append(hits, hit{t.id, t.project, current.Version, now})
+				ids = append(ids, int64(t.id))
+				original[t.id] = t
+				continue
+			}
 			if current != nil || lookupErr != nil {
-				if lookupErr != nil && len(data) > 0 {
+				if lookupErr != nil && len(ids) > 0 {
 					break
 				}
 				local.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) { return current, lookupErr }
@@ -146,10 +159,14 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 		ids = append(ids, int64(t.id))
 		original[t.id] = t
 	}
-	if len(data) == 0 {
+	if len(ids) == 0 {
 		return progress, progress, nil
 	}
 	raw, err := json.Marshal(data)
+	if err != nil {
+		return false, false, err
+	}
+	versions, err := json.Marshal(hits)
 	if err != nil {
 		return false, false, err
 	}
@@ -182,6 +199,24 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 	}
 	if len(original) != 0 {
 		return false, false, d.ErrStaleCandidate
+	}
+	// 只关闭本轮实际写入的版本。遇到更新的观察时沿用单项路径，稍后重查。
+	if len(hits) > 0 {
+		_, err = tx.ExecContext(ctx, completeVersionsSQL+`
+        UPDATE discovery.targets t SET status=CASE WHEN versions.project_id IS NULL THEN 'active' ELSE 'done' END,
+          next_check_at=CASE WHEN versions.project_id IS NULL THEN $4::timestamptz END
+        FROM v LEFT JOIN versions ON versions.project_id=v."Project" AND versions.applied_version_id=v."Version"
+        WHERE t.target_id=v."Target"`, string(versions), d.TaskArchive, d.TaskRepair, now.Add(time.Minute))
+		if err != nil {
+			return false, false, err
+		}
+		progress = true
+		if len(data) == 0 {
+			if err = tx.Commit(); err != nil {
+				return false, false, err
+			}
+			return true, true, nil
+		}
 	}
 	var count int
 	err = tx.QueryRowContext(ctx, `WITH v AS MATERIALIZED (SELECT * FROM jsonb_to_recordset($1) x("Target" bigint,"Key" text,"Spec" jsonb,"Estimate" jsonb,"Created" timestamptz)),
