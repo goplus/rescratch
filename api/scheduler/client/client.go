@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Client 绑定一个站点的提交权限。传输失败时保留原单，只有明确的业务拒绝才结束提交。
@@ -109,6 +111,10 @@ func (c *Client) WatchEvents(ctx context.Context, q api.EventCursor) (v api.Even
 	if err == nil && (v.Events == nil || len(v.Events) > 0 && v.NextCursor == "" || len(v.Events) == 0 && v.NextCursor != q.Cursor) {
 		err = errors.New("invalid scheduler event page")
 	}
+	return
+}
+func (c *Client) GetGroupStatus(ctx context.Context, group string, window time.Duration) (v api.GroupStatus, err error) {
+	err = c.call(ctx, api.GroupPath+"/"+url.PathEscape(group)+"?window_ms="+strconv.FormatInt(window.Milliseconds(), 10), nil, &v)
 	return
 }
 func (c *Client) GetUsageDefaults(ctx context.Context, kind string) (v api.UsageDefaults, err error) {

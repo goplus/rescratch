@@ -13,6 +13,7 @@ import (
 const PhysicalMetrics = 4
 
 type ExecutorState struct {
+	Pending       Bandwidth                 // 未被完整采样窗口覆盖的派发预留
 	Executor                                // 注册信息和最新有效快照
 	Smoothed      *[PhysicalMetrics]float64 // CPU、内存、入站和出站占用率的平滑值，仅参与排序
 	Occupied      int                       // Core 已占位、未结算的尝试数，包含派发结果未知的尝试
@@ -48,8 +49,9 @@ func (w *LoadWeights) normalize() error {
 }
 
 type nodeChoice struct {
-	id   string  // 可接单的节点
-	load float64 // 主导压力占六成，其余资源的加权均值占四成
+	budget *linkBudget
+	id     string  // 可接单的节点
+	load   float64 // 主导压力占六成，其余资源的加权均值占四成
 }
 
 func (p Policy) bestNode(r Round, kind string) nodeChoice {
@@ -72,6 +74,9 @@ func (p Policy) bestNode(r Round, kind string) nodeChoice {
 		load, ok := p.nodeLoad(r.Now, e)
 		if ok && (best.id == "" || load < best.load || (load == best.load && e.ID < best.id)) {
 			best = nodeChoice{id: e.ID, load: load}
+			if p.BandwidthMode == "enforce" {
+				best.budget = newLinkBudget(e)
+			}
 		}
 	}
 	return best
@@ -83,6 +88,9 @@ func (p Policy) nodeLoad(now time.Time, e *ExecutorState) (float64, bool) {
 		s.ExecutorID != e.ID || s.State != api.ExecutorReady || e.SessionID == nil || *e.SessionID == "" || *e.SessionID != s.SessionID ||
 		e.LastHeartbeatAt.After(now) || now.Sub(*e.LastHeartbeatAt) > p.HeartbeatTTL ||
 		s.SampledAt.After(now) || now.Sub(s.SampledAt) > p.HeartbeatTTL || s.SampleWindowMS <= 0 {
+		return 0, false
+	}
+	if p.BandwidthMode == "enforce" && (s.TempDiskUsedPercent >= 95 || s.DatabasePressure) {
 		return 0, false
 	}
 	c, u := s.Capacity, s.Used
@@ -100,6 +108,9 @@ func (p Policy) nodeLoad(now time.Time, e *ExecutorState) (float64, bool) {
 	peak := 0
 	for i, n := range used {
 		ratio := float64(n) / float64(limits[i])
+		if p.BandwidthMode == "enforce" && i < 2 && ratio >= 0.95 {
+			return 0, false
+		}
 		if i < len(used)-1 && p.MaxPressure > 0 && ratio > p.MaxPressure {
 			return 0, false
 		}

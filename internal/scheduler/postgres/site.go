@@ -94,7 +94,7 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 		var retryAt time.Time
 		err = tx.QueryRowContext(ctx, `SELECT count(*) >= $2, statement_timestamp()+interval '1 second'
     FROM scheduler.tasks WHERE group_id=$1 AND status IN ('queued','leased','running') AND id<>$3
-    AND (expires_at IS NULL OR expires_at>statement_timestamp())`, spec.Group, *limit, ref.TaskID).Scan(&full, &retryAt)
+    AND (status<>'queued' OR expires_at IS NULL OR expires_at>statement_timestamp())`, spec.Group, *limit, ref.TaskID).Scan(&full, &retryAt)
 		if err != nil {
 			return zero, err
 		}

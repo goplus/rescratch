@@ -8,12 +8,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 )
 
 // NewHandler 只接受启动时绑定的站点，提交方和订阅范围由 Site 核对。
 func NewHandler(site api.ConfiguredSite, token string) (http.Handler, error) {
+	return NewNotifyingHandler(site, token, nil)
+}
+
+func NewNotifyingHandler(site api.ConfiguredSite, token string, wake chan<- struct{}) (http.Handler, error) {
 	if site == nil || !api.ValidSiteToken(token) {
 		return nil, errors.New("scheduler site and valid site token required")
 	}
@@ -24,6 +30,12 @@ func NewHandler(site api.ConfiguredSite, token string) (http.Handler, error) {
 			return
 		}
 		ref, err := site.SubmitTask(r.Context(), spec)
+		if err == nil && !ref.Reused {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
 		var full *api.QueueFullError
 		var reject *api.PermanentRejectError
 		switch {
@@ -51,6 +63,17 @@ func NewHandler(site api.ConfiguredSite, token string) (http.Handler, error) {
 		}
 		reply(w, page, err)
 	})
+	if groups, ok := site.(api.GroupReader); ok {
+		mux.HandleFunc("GET "+api.GroupPath+"/{group}", func(w http.ResponseWriter, r *http.Request) {
+			ms, err := strconv.Atoi(r.URL.Query().Get("window_ms"))
+			if err != nil || ms < 1 || ms > 60000 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			v, err := groups.GetGroupStatus(r.Context(), r.PathValue("group"), time.Duration(ms)*time.Millisecond)
+			reply(w, v, err)
+		})
+	}
 	mux.HandleFunc("GET "+api.DefaultsPath+"/{kind}", func(w http.ResponseWriter, r *http.Request) {
 		v, err := site.GetUsageDefaults(r.Context(), r.PathValue("kind"))
 		reply(w, v, err)

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -179,12 +180,27 @@ func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState) (sch
 		Unsettled: make(map[string]bool),
 	}
 	occupied := make(map[string]int)
-	err := each(ctx, tx, `SELECT a.task_id,t.group_id,a.executor_id FROM scheduler.task_attempts a
+	type hold struct {
+		session string
+		start   *time.Time
+		demand  scheduler.Bandwidth
+	}
+	pending := map[string][]hold{}
+	err := each(ctx, tx, `SELECT a.task_id,t.group_id,a.executor_id,a.effective_usage,a.effective_duration_ms,
+ coalesce(a.reservation_refs->'target'->>'session_id',''), CASE WHEN a.status='running' THEN a.started_at END FROM scheduler.task_attempts a
  JOIN scheduler.tasks t ON t.id=a.task_id WHERE a.settled_at IS NULL`, func(row scanner) error {
 		var id, group, node string
-		if err := row.Scan(&id, &group, &node); err != nil {
+		var cost scheduler.Estimate
+		var raw []byte
+		var start *time.Time
+		var session string
+		if err := row.Scan(&id, &group, &node, &raw, &cost.DurationMS, &session, &start); err != nil {
 			return err
 		}
+		if err := json.Unmarshal(raw, &cost.Usage); err != nil {
+			return err
+		}
+		pending[node] = append(pending[node], hold{session, start, cost.Demand()})
 		r.Unsettled[id] = true
 		occupied[node]++
 		g := r.Groups[group]
@@ -222,7 +238,14 @@ func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState) (sch
 	err = each(ctx, tx, selectExecutor+` WHERE enabled AND last_heartbeat_at IS NOT NULL`, func(row scanner) error {
 		e, err := scanExecutor(row)
 		if err == nil {
-			r.Executors = append(r.Executors, scheduler.ExecutorState{Executor: e, Occupied: occupied[e.ID], Smoothed: loads[e.ID]})
+			node := scheduler.ExecutorState{Executor: e, Occupied: occupied[e.ID], Smoothed: loads[e.ID]}
+			h := e.LatestSnapshot
+			for _, a := range pending[e.ID] {
+				if h == nil || h.SessionID != a.session || h.Running == 0 || a.start == nil || a.start.After(h.SampledAt.Add(-time.Duration(h.SampleWindowMS)*time.Millisecond)) {
+					node.Pending.Reserve(a.demand)
+				}
+			}
+			r.Executors = append(r.Executors, node)
 		}
 		return err
 	})

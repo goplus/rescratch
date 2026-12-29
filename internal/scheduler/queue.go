@@ -13,13 +13,14 @@ import (
 
 // Policy 在同一队列生命周期内固定。切换参考窗口、容量或任务类型时从等待记录重建。
 type Policy struct {
-	Capacities   map[string]Estimate   // 按组指定同一窗口的评分容量，与当前余额分开
-	Types        map[string]TypePolicy // 完整任务版本及资源池绑定
-	LeaseTTL     time.Duration         // 单次派发租约，省略时沿用心跳时限
-	HeartbeatTTL time.Duration         // 心跳和监控样本允许的最大年龄
-	MaxAttempts  int                   // 允许的执行尝试次数，零使用默认值 3
-	MaxPressure  float64               // 可选的物理资源占用率上限。零表示依赖节点主动拒单
-	Weights      LoadWeights           // 非主导资源的相对权重，省略时等权
+	BandwidthMode string                // 空或 off 保持旧策略，observe 只记录建议，enforce 实际限制
+	Capacities    map[string]Estimate   // 按组指定同一窗口的评分容量，与当前余额分开
+	Types         map[string]TypePolicy // 完整任务版本及资源池绑定
+	LeaseTTL      time.Duration         // 单次派发租约，省略时沿用心跳时限
+	HeartbeatTTL  time.Duration         // 心跳和监控样本允许的最大年龄
+	MaxAttempts   int                   // 允许的执行尝试次数，零使用默认值 3
+	MaxPressure   float64               // 可选的物理资源占用率上限。零表示依赖节点主动拒单
+	Weights       LoadWeights           // 非主导资源的相对权重，省略时等权
 }
 
 // Queue 是单写者维护的派生索引。调用方串行应用提交、终态和派发事务的结果。
@@ -161,6 +162,11 @@ func (h *taskHeap) search(i int, best *entry, accept func(*entry) bool) *entry {
 func NewQueue(p Policy) (*Queue, error) {
 	if p.HeartbeatTTL <= 0 || len(p.Capacities) == 0 || len(p.Types) == 0 {
 		return nil, errors.New("missing scheduler policy")
+	}
+	switch p.BandwidthMode {
+	case "", "off", "observe", "enforce":
+	default:
+		return nil, errors.New("invalid bandwidth mode")
 	}
 	if !(p.MaxPressure >= 0 && p.MaxPressure <= 1) {
 		return nil, errors.New("invalid executor pressure limit")

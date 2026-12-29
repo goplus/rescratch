@@ -350,13 +350,68 @@ func (e Engine) applyPending(ctx context.Context, now time.Time) (bool, error) {
 
 var submissionGroups = [...]Group{GroupDiscovery, GroupRefresh, GroupRescan, GroupArchive, GroupComments, GroupRepair}
 
+type Supply struct {
+	Ready, Dispatched int64
+	Remaining         *int64
+	Paused            bool
+	RetryAt           *time.Time
+}
+type supplyReader interface {
+	Refill(context.Context, Group, time.Duration) (Supply, bool)
+}
+
+// 每组只有一个同步提交者。提交前扣一格，下一次查询以 Core 的实际受理数为准。
+func (s Supply) batch() int64 {
+	low := max(1, s.Dispatched)
+	if s.Paused || s.Ready > low {
+		return 0
+	}
+	n := 2*low - s.Ready
+	if s.Remaining != nil {
+		n = min(n, *s.Remaining)
+	}
+	return n
+}
+
 // RunSubmissions 为每组保留一个提交循环。单组退避不影响收件或其他组。
 func (e Engine) RunSubmissions(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, group := range submissionGroups {
 		wg.Go(func() {
 			delay := time.Second
+			reader, _ := e.Core.(supplyReader)
+			window := time.Second
+			var left int64
+			var started time.Time
 			for ctx.Err() == nil {
+				if reader != nil && e.Settings.Enabled && (left <= 0 || time.Since(started) >= window) {
+					started = time.Now()
+					if supply, ok := reader.Refill(ctx, group, window); ok {
+						left = supply.batch()
+						if left <= 0 {
+							// 确认丢失时原键重提必须能绕过满队列。
+							pending, err := e.Store.WaitingGroup(ctx, group)
+							if err == nil && pending == nil {
+								pause := 100 * time.Millisecond
+								if supply.RetryAt != nil {
+									pause = max(pause, min(time.Second, time.Until(*supply.RetryAt)))
+								}
+								select {
+								case <-ctx.Done():
+									return
+								case <-time.After(pause):
+									continue
+								}
+							}
+						}
+					} else {
+						left = 1
+					}
+				}
+				if left > 0 {
+					left--
+				}
+
 				progress, err := e.submitGroup(ctx, time.Now().UTC().Truncate(time.Microsecond), group)
 				if ctx.Err() != nil {
 					return
@@ -367,6 +422,9 @@ func (e Engine) RunSubmissions(ctx context.Context) {
 				} else {
 					delay = time.Second
 					if progress {
+						if left == 0 && !started.IsZero() {
+							window = min(time.Minute, 100*time.Millisecond+time.Since(started))
+						}
 						continue
 					}
 				}
@@ -374,6 +432,7 @@ func (e Engine) RunSubmissions(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-time.After(delay):
+					left = 0
 				}
 			}
 		})

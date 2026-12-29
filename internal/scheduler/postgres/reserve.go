@@ -49,6 +49,15 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 		return nil, err
 	}
 	logMissing(ctx, selection)
+	if c.policy.BandwidthMode == "observe" {
+		suggestion, err := c.queue.Suggest(r)
+		if err != nil {
+			return nil, err
+		}
+		if selection.Choice != nil || suggestion.Choice != nil || suggestion.Oversize != "" {
+			slog.InfoContext(ctx, "bandwidth recommendation", "current", choiceID(selection.Choice), "suggested", choiceID(suggestion.Choice), "oversize", suggestion.Oversize)
+		}
+	}
 	// 先锁定过期记录，再在事务末尾按提交顺序写事件。
 	expired, err := expireTasks(ctx, tx, selection.Expired)
 	if err != nil {
@@ -85,7 +94,17 @@ func (c *Core) Reserve(ctx context.Context) (delivery *scheduler.Delivery, err e
 	return delivery, nil
 }
 
+func choiceID(c *scheduler.Choice) string {
+	if c == nil {
+		return ""
+	}
+	return c.TaskID
+}
+
 func logMissing(ctx context.Context, s scheduler.Selection) {
+	if s.Oversize != "" {
+		slog.WarnContext(ctx, "task exceeds bandwidth capacity", "task", s.Oversize)
+	}
 	if len(s.Missing) > 0 {
 		slog.WarnContext(ctx, "scheduler window usage missing", "tasks", s.Missing, "truncated", s.MissingTruncated)
 	}
@@ -215,6 +234,7 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 	if err = insertAttempt(ctx, tx, ch, &d, ref, c.policy.LeaseTTL); err != nil {
 		return nil, nil, err
 	}
+	demand := ch.Effective.Demand()
 	audit := event{
 		task:     task.ID,
 		attempt:  d.AttemptID,
@@ -222,7 +242,8 @@ func (c *Core) claim(ctx context.Context, tx *sql.Tx, state scheduler.SchedulerS
 		kind:     "attempt_dispatched",
 		status:   api.TaskLeased,
 		detail: map[string]any{"dispatch_id": d.DispatchID, "tier": ch.Tier, "jump": ch.Jump,
-			"heartbeat_sequence": node.LatestSnapshot.Sequence, "load": ch.Load, "slot_ms": ch.Effective.DurationMS},
+			"rx_bytes_per_sec": demand.RX, "tx_bytes_per_sec": demand.TX,
+			"bandwidth_mode": c.policy.BandwidthMode, "heartbeat_sequence": node.LatestSnapshot.Sequence, "load": ch.Load, "slot_ms": ch.Effective.DurationMS},
 	}
 	return &scheduler.Delivery{Target: ref.Target, Dispatch: d, State: api.Unknown}, &audit, nil
 }

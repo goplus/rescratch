@@ -42,6 +42,7 @@ func run(ctx context.Context, args []string) error {
 		args = args[2:]
 	}
 	fs := flag.NewFlagSet("rescratch-scheduler", flag.ContinueOnError)
+	mode := fs.String("bandwidth-mode", "off", "off, observe or enforce")
 	path := fs.String("config", "", "Scheduler Core YAML configuration")
 	listen := fs.String("listen", "127.0.0.1:8093", "loopback address for Discovery submissions")
 	endpoint := fs.String("executor-url", "", "Executor private URL")
@@ -75,6 +76,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	p.BandwidthMode = *mode
 	core, err := schedulerpg.NewCore(db, p)
 	if err != nil {
 		return err
@@ -95,7 +97,8 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	handler, err := schedulerhttp.NewHandler(site, siteToken)
+	wake := make(chan struct{}, 1)
+	handler, err := schedulerhttp.NewNotifyingHandler(site, siteToken, wake)
 	if err != nil {
 		return err
 	}
@@ -111,11 +114,13 @@ func run(ctx context.Context, args []string) error {
 	group.Go(func() error {
 		return server.ServeListener(ctx, "scheduler", listener, server.WithHealth(handler, db.PingContext))
 	})
-	group.Go(func() error { return dispatch(ctx, core, p, adapter) })
+	nodes := make(chan string, 1)
+	group.Go(func() error { return settle(ctx, core, adapter, nodes, wake) })
+	group.Go(func() error { return dispatch(ctx, core, p, adapter, nodes, wake) })
 	return group.Wait()
 }
 
-func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, adapter executorhttp.Client) error {
+func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, adapter executorhttp.Client, nodes chan<- string, wake <-chan struct{}) error {
 	endpoint := adapter.BaseURL
 	dispatcher := scheduler.Dispatcher{Outbox: core, Adapter: adapter}
 	var session, processSession string
@@ -167,6 +172,52 @@ func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, a
 			}
 			continue
 		}
+		select {
+		case nodes <- snapshot.ExecutorID:
+		default:
+		}
+		if err := core.ReconcilePending(ctx, adapter); err != nil {
+			if err = waitRetry(ctx, &backoff, err); err != nil {
+				return err
+			}
+			continue
+		}
+		// 在同一份心跳上连续占位。定期重采样，不能让长队列饿死心跳。
+		until := time.Now().Add(100 * time.Millisecond)
+		for {
+			delivery, err := dispatcher.DispatchNext(ctx)
+			if err != nil {
+				if err = waitRetry(ctx, &backoff, err); err != nil {
+					return err
+				}
+				break
+			}
+			backoff = time.Second
+			if delivery == nil {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-wake:
+				case <-time.After(75 * time.Millisecond):
+				}
+				break
+			}
+			if time.Now().After(until) {
+				break
+			}
+		}
+	}
+}
+
+func settle(ctx context.Context, core *schedulerpg.Core, adapter executorhttp.Client, nodes <-chan string, wake chan<- struct{}) error {
+	backoff := time.Second
+	for {
+		var node string
+		select {
+		case <-ctx.Done():
+			return nil
+		case node = <-nodes:
+		}
 		reports, err := adapter.Reports(ctx)
 		if err != nil {
 			if err = waitRetry(ctx, &backoff, err); err != nil {
@@ -176,12 +227,18 @@ func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, a
 		}
 		for _, report := range reports {
 			if terminalReport(report.State) {
-				err = core.AcceptFinal(ctx, snapshot.ExecutorID, endpoint, report)
+				err = core.AcceptFinal(ctx, node, adapter.BaseURL, report)
 			} else {
 				err = core.Report(ctx, report)
 			}
 			// 新进度可能已经覆盖旧序号。单条确认失败不能拖住其他任务的续租和对账。
 			if err == nil {
+				if terminalReport(report.State) {
+					select {
+					case wake <- struct{}{}:
+					default:
+					}
+				}
 				err = adapter.Confirm(ctx, report)
 			} else if errors.Is(err, schedulerpg.ErrInvalidReport) || errors.Is(err, schedulerpg.ErrStaleReport) {
 				slog.Error("Core 拒绝报告，申请隔离", "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
@@ -194,27 +251,8 @@ func dispatch(ctx context.Context, core *schedulerpg.Core, p scheduler.Policy, a
 				slog.Warn("任务报告待对账", "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
 			}
 		}
-		if err := core.ReconcilePending(ctx, adapter); err != nil {
-			if err = waitRetry(ctx, &backoff, err); err != nil {
-				return err
-			}
-			continue
-		}
-		delivery, err := dispatcher.DispatchNext(ctx)
-		if err != nil {
-			if err = waitRetry(ctx, &backoff, err); err != nil {
-				return err
-			}
-			continue
-		}
+
 		backoff = time.Second
-		if delivery == nil {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(time.Second):
-			}
-		}
 	}
 }
 

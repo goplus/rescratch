@@ -6,6 +6,7 @@ import (
 )
 
 const (
+	GroupPath    = "/internal/v1/scheduler/groups"
 	TasksPath    = "/internal/v1/scheduler/tasks"
 	EventsPath   = "/internal/v1/scheduler/events"
 	DefaultsPath = "/internal/v1/scheduler/usage-defaults"

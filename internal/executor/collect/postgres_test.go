@@ -26,8 +26,11 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 		Reason: "UPSTREAM_HTTP_429", PreviousRPS: 1, NewRPS: 0.5}); err != nil {
 		t.Fatal(err)
 	}
+	if err := p.RecordThrottle(ctx, run, upstream.ControlEvent{At: time.Now(), Action: archiveapi.ControlActionResume, Reason: "UPSTREAM_RATE_RECOVERY", PreviousRPS: 5, NewRPS: 10}); err != nil {
+		t.Fatal(err)
+	}
 	var throttles, events int
-	if err := db.QueryRowContext(ctx, "SELECT throttle_count,jsonb_array_length(control_events) FROM sync.collection_runs WHERE run_id=$1", run).Scan(&throttles, &events); err != nil || throttles != 1 || events != 1 {
+	if err := db.QueryRowContext(ctx, "SELECT throttle_count,jsonb_array_length(control_events) FROM sync.collection_runs WHERE run_id=$1", run).Scan(&throttles, &events); err != nil || throttles != 1 || events != 2 {
 		t.Fatalf("throttle audit = %d, events = %d, error = %v", throttles, events, err)
 	}
 	tasks, err := p.Claim(ctx, run, 1)

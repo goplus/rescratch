@@ -2,7 +2,11 @@ package executor
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"math"
+	"net"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -10,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/mem"
 	gnet "github.com/shirou/gopsutil/v4/net"
 )
@@ -21,28 +26,44 @@ type Monitor struct {
 	slots, rx, tx int64
 	sequence      int64
 	last          counters
+	stats         func() sql.DBStats
+	waits         int64
 }
 
 type counters struct {
 	at                           time.Time
 	total, busy                  float64
 	memory, used, received, sent uint64
+	loopRX, loopTX               uint64
 	valid                        bool
 }
 
 func readCounters(ctx context.Context) counters {
 	c, ce := cpu.TimesWithContext(ctx, false)
 	m, me := mem.VirtualMemoryWithContext(ctx)
-	n, ne := gnet.IOCountersWithContext(ctx, false)
+	n, ne := gnet.IOCountersWithContext(ctx, true)
+	interfaces, ie := net.Interfaces()
 	v := counters{at: time.Now()}
-	if ce != nil || me != nil || ne != nil || len(c) != 1 || m == nil || len(n) != 1 {
+	if ce != nil || me != nil || ne != nil || len(c) != 1 || m == nil || len(n) == 0 || ie != nil {
 		return v
 	}
 	// Linux 的 guest 时间包含在 user/nice 中，不能重复计费。
 	v.total = c[0].User + c[0].System + c[0].Nice + c[0].Idle + c[0].Iowait + c[0].Irq + c[0].Softirq + c[0].Steal
 	v.busy = v.total - c[0].Idle - c[0].Iowait
 	v.memory, v.used = m.Total, m.Used
-	v.received, v.sent = n[0].BytesRecv, n[0].BytesSent
+	loop := map[string]bool{}
+	for _, i := range interfaces {
+		loop[i.Name] = i.Flags&net.FlagLoopback != 0
+	}
+	for _, nic := range n {
+		if loop[nic.Name] {
+			v.loopRX += nic.BytesRecv
+			v.loopTX += nic.BytesSent
+			continue
+		}
+		v.received += nic.BytesRecv
+		v.sent += nic.BytesSent
+	}
 	v.valid = true
 	return v
 }
@@ -51,11 +72,27 @@ func NewMonitor(ctx context.Context, id string, slots int, rx, tx int64) *Monito
 	return &Monitor{id: id, process: uuid.NewString(), slots: int64(slots), rx: rx, tx: tx, last: readCounters(ctx)}
 }
 
+// WithDatabase 在启动前绑定本进程的连接池统计。
+func (m *Monitor) WithDatabase(db *sql.DB) *Monitor {
+	m.stats = db.Stats
+	m.waits = db.Stats().WaitCount
+	return m
+}
+
 // Snapshot 仅在采样完整时允许派发。缺测或计数器重置不会被解释成空闲。
 func (m *Monitor) Snapshot(ctx context.Context, active int) api.ExecutorSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.sample(readCounters(ctx), active)
+	h := m.sample(readCounters(ctx), active)
+	if d, err := disk.UsageWithContext(ctx, os.TempDir()); err == nil {
+		h.TempDiskUsedPercent = d.UsedPercent
+	}
+	if m.stats != nil {
+		stats := m.stats()
+		h.DatabasePressure = stats.MaxOpenConnections > 0 && stats.InUse >= stats.MaxOpenConnections && stats.WaitCount > m.waits
+		m.waits = stats.WaitCount
+	}
+	return h
 }
 
 func (m *Monitor) sample(v counters, active int) api.ExecutorSnapshot {
@@ -77,6 +114,9 @@ func (m *Monitor) sample(v counters, active int) api.ExecutorSnapshot {
 	tx := float64(v.sent-prev.sent) / window.Seconds()
 	if math.IsNaN(pressure) || math.IsInf(pressure, 0) || rx >= math.MaxInt64 || tx >= math.MaxInt64 {
 		return h
+	}
+	if v.loopRX >= prev.loopRX && v.loopTX >= prev.loopTX {
+		h.Metrics, _ = json.Marshal(map[string]float64{"loopback_rx_bytes_per_sec": float64(v.loopRX-prev.loopRX) / window.Seconds(), "loopback_tx_bytes_per_sec": float64(v.loopTX-prev.loopTX) / window.Seconds()})
 	}
 	h.Capacity.MemoryBytes = new(int64(v.memory))
 	h.Used.MemoryBytes = new(int64(v.used))

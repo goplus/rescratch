@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -57,5 +58,21 @@ func TestMonitorInvalidWindows(t *testing.T) {
 		if h.State != api.ExecutorUnhealthy || h.Used.Complete() {
 			t.Fatalf("invalid window accepted: %+v", h)
 		}
+	}
+}
+
+func TestMonitorSeparatesLoopback(t *testing.T) {
+	v := counters{at: time.Unix(1, 0), memory: 100, valid: true}
+	m := Monitor{last: v, rx: 100, tx: 100, slots: 2}
+	v.total = 1
+	v.at = v.at.Add(time.Second)
+	v.received = 10
+	v.sent = 20
+	v.loopRX = 200
+	v.loopTX = 100
+	h := m.sample(v, 0)
+	var metrics map[string]float64
+	if json.Unmarshal(h.Metrics, &metrics) != nil || metrics["loopback_rx_bytes_per_sec"] != 200 || metrics["loopback_tx_bytes_per_sec"] != 100 || *h.Used.RxBytesPerSec != 10 || *h.Used.TxBytesPerSec != 20 {
+		t.Fatal(h)
 	}
 }

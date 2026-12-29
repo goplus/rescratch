@@ -50,17 +50,19 @@ type ExecutorResources struct {
 }
 
 type ExecutorSnapshot struct {
-	ExecutorID     string            `json:"executor_id"`       // 执行器编号
-	SessionID      string            `json:"session_id"`        // 注册代次
-	Sequence       int64             `json:"sequence"`          // 同一会话内的心跳序号
-	State          ExecutorStatus    `json:"state"`             // ready、busy、draining、unhealthy
-	Capacity       ExecutorResources `json:"capacity"`          // 节点资源上限
-	Used           ExecutorResources `json:"used"`              // 同一窗口的实测值，占位仅用于对账
-	Running        int               `json:"running"`           // 正在执行的任务数
-	QueueSize      int               `json:"queue_size"`        // 本地等待的已受理任务数
-	Metrics        json.RawMessage   `json:"metrics,omitempty"` // 可选的延迟和错误率等
-	SampledAt      time.Time         `json:"sampled_at"`        // 采样结束时间
-	SampleWindowMS int64             `json:"sample_window_ms"`  // 统计窗口毫秒数
+	TempDiskUsedPercent float64           `json:"temp_disk_used_percent,omitempty"` // 临时文件系统使用率
+	DatabasePressure    bool              `json:"database_pressure,omitempty"`      // 连接池已满且本窗口新增等待
+	ExecutorID          string            `json:"executor_id"`                      // 执行器编号
+	SessionID           string            `json:"session_id"`                       // 注册代次
+	Sequence            int64             `json:"sequence"`                         // 同一会话内的心跳序号
+	State               ExecutorStatus    `json:"state"`                            // ready、busy、draining、unhealthy
+	Capacity            ExecutorResources `json:"capacity"`                         // 节点资源上限
+	Used                ExecutorResources `json:"used"`                             // 同一窗口的实测值，占位仅用于对账
+	Running             int               `json:"running"`                          // 正在执行的任务数
+	QueueSize           int               `json:"queue_size"`                       // 本地等待的已受理任务数
+	Metrics             json.RawMessage   `json:"metrics,omitempty"`                // 可选的延迟和错误率等
+	SampledAt           time.Time         `json:"sampled_at"`                       // 采样结束时间
+	SampleWindowMS      int64             `json:"sample_window_ms"`                 // 统计窗口毫秒数
 }
 
 // Complete 区分零负载和缺测。缺测快照可留作监控，不能用来调度或校准。

@@ -91,7 +91,10 @@ func (g *RateGate) Observe(attempt upstream.RequestAttempt, retryAfter time.Dura
 	}
 	// 每次 429 都延后恢复，包括已达到最大退让间隔的情况。忽略限流前发出的迟到成功。
 	if *attempt.HTTPStatus == http.StatusTooManyRequests {
-		g.recoverAfter = now.Add(max(0, g.blockedUntil.Sub(now)) + 30*time.Second)
+		g.recoverAfter = now.Add(30 * time.Second)
+		if g.blockedUntil.After(now) {
+			g.recoverAfter = g.blockedUntil.Add(30 * time.Second)
+		}
 	} else if *attempt.HTTPStatus >= 200 && *attempt.HTTPStatus < 300 && g.interval > g.startup &&
 		!attempt.RequestedAt.Before(g.recoverAfter) && !now.Before(g.blockedUntil) {
 		previous := g.interval

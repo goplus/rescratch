@@ -23,6 +23,18 @@ type Client struct {
 	Results ResultClient
 }
 
+func (c Client) Refill(ctx context.Context, g d.Group, window time.Duration) (d.Supply, bool) {
+	reader, ok := c.Site.(schedulerapi.GroupReader)
+	if !ok {
+		return d.Supply{}, false
+	}
+	v, err := reader.GetGroupStatus(ctx, string(g), window)
+	if err != nil {
+		return d.Supply{}, false
+	}
+	return d.Supply{Ready: v.Selectable, Remaining: v.Remaining, Dispatched: v.Dispatched, Paused: v.Paused != "", RetryAt: v.RetryAt}, true
+}
+
 func (c Client) SubmitTask(ctx context.Context, s d.TaskSpec) (d.Feedback, error) {
 	if c.Site == nil {
 		return d.Feedback{}, errors.New("missing scheduler site")

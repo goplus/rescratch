@@ -3,11 +3,14 @@ package postgres
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
+	client "github.com/goplus/rescratch/api/scheduler/client"
 	"github.com/goplus/rescratch/internal/scheduler"
+	sitehttp "github.com/goplus/rescratch/internal/scheduler/http"
 )
 
 func TestObsoleteTaskDoesNotBlockOrLoseExpiry(t *testing.T) {
@@ -167,5 +170,170 @@ func TestMissingPoolUsageAndScoring(t *testing.T) {
 	spec.EstimatedUsage[api.UploadBytes] = 0
 	if _, err = s.SubmitTask(ctx, spec); err == nil {
 		t.Fatal("accepted zero cost")
+	}
+}
+
+func TestPendingBandwidthRestored(t *testing.T) {
+	c, s := fixture(t)
+	ctx := t.Context()
+	c.policy.BandwidthMode = "enforce"
+	h := ready(t, c)
+	if _, err := c.db.ExecContext(ctx, "UPDATE scheduler.executors SET max_concurrency=4"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"one", "two"} {
+		spec := specFor(id)
+		spec.EstimatedUsage[api.DownloadBytes] = 300000
+		if _, err := s.SubmitTask(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := c.Reserve(ctx)
+	if err != nil || d == nil {
+		t.Fatal(d, err)
+	}
+	if _, err = c.Record(ctx, d.Dispatch.DispatchID, api.Unknown); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := NewCore(c.db, c.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Sequence++
+	h.SampledAt = dbNow(t, c)
+	if err = newer.Heartbeat(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := newer.Reserve(ctx); err != nil || v != nil {
+		t.Fatal(v, err)
+	}
+	if err = newer.Report(ctx, reportFor(d, api.AttemptRunning, 1, 1, 100)); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := newer.Reserve(ctx); err != nil || v != nil {
+		t.Fatal("uncovered", v, err)
+	}
+	h.Sequence++
+	h.Running = 1
+	h.Used.Slots = new(int64(1))
+	h.Used.RxBytesPerSec = new(int64(300000))
+	h.SampleWindowMS = 1
+	time.Sleep(2 * time.Millisecond)
+	h.SampledAt = dbNow(t, c)
+	if err = newer.Heartbeat(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if err = newer.Heartbeat(ctx, h); !errors.Is(err, ErrStaleHeartbeat) {
+		t.Fatal(err)
+	}
+	if v, err := newer.Reserve(ctx); err != nil || v == nil {
+		t.Fatal(v, err)
+	}
+}
+
+func TestRefillHTTPAndDailyWindow(t *testing.T) {
+	db, cfg := seeded(t)
+	ctx := t.Context()
+	if err := ApplySiteConfig(ctx, db, cfg); err != nil {
+		t.Fatal(err)
+	}
+	p, err := PublishedPolicy(ctx, db, time.Minute, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewCore(db, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready(t, c)
+	site, err := OpenSite(ctx, c.db, "site", "updates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wake := make(chan struct{}, 1)
+	const token = "test-group-token-123"
+	h, err := sitehttp.NewNotifyingHandler(site, token, wake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(h)
+	defer server.Close()
+	cl, err := client.NewClient(server.URL, token, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func() api.GroupStatus {
+		v, err := cl.GetGroupStatus(ctx, "scratch-discovery", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	future := specFor("future")
+	future.EligibleAt = time.Now().Add(time.Hour)
+	if _, err = cl.SubmitTask(ctx, future); err != nil {
+		t.Fatal(err)
+	}
+	submit(t, cl, "one")
+	if len(wake) != 1 {
+		t.Fatal("missing wakeup")
+	}
+	if v := status(); v.Selectable != 1 || v.Remaining == nil || *v.Remaining != 998 {
+		t.Fatal(v)
+	}
+	d := reserveOne(t, c)
+	if v := status(); v.Selectable != 0 || v.Dispatched != 1 || *v.Remaining != 998 {
+		t.Fatal(v)
+	}
+	if err = c.AcceptFinal(ctx, d.Target.ExecutorID, d.Target.Endpoint, reportFor(d, api.AttemptSucceeded, 1, 1000001, 500)); err != nil {
+		t.Fatal(err)
+	}
+	submit(t, cl, "next")
+	if v := status(); v.Selectable != 1 || v.Paused != "" {
+		t.Fatal(v)
+	}
+	reserveOne(t, c)
+	if _, err = c.db.ExecContext(ctx, "UPDATE scheduler.resource_pools SET cooldown_until=now()+interval '10 seconds'"); err != nil {
+		t.Fatal(err)
+	}
+	if v := status(); v.Selectable != 0 || v.Paused != "pool" || v.RetryAt == nil {
+		t.Fatal(v)
+	}
+}
+
+func TestBandwidthRollbackPreservesInFlightAndQueue(t *testing.T) {
+	c, s := fixture(t)
+	ctx := t.Context()
+	c.policy.BandwidthMode = "enforce"
+	ready(t, c)
+	submit(t, s, "running")
+	d := reserveOne(t, c)
+	if err := c.Report(ctx, reportFor(d, api.AttemptRunning, 1, 3, 100)); err != nil {
+		t.Fatal(err)
+	}
+	next := submit(t, s, "waiting")
+	policy := c.policy
+	policy.BandwidthMode = "off"
+	old, err := NewCore(c.db, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = old.Takeover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ready(t, old)
+	expectBalance(t, old, 4, 3, 1, 0)
+	if got, err := old.Reserve(ctx); err != nil || got != nil {
+		t.Fatal(got, err)
+	}
+	final := reportFor(d, api.AttemptSucceeded, 2, 7, 500)
+	for range 2 {
+		if err = old.AcceptFinal(ctx, d.Target.ExecutorID, d.Target.Endpoint, final); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectBalance(t, old, 0, 7, 0, 500)
+	if got := reserveOne(t, old); got.Dispatch.TaskID != next.TaskID {
+		t.Fatal(got)
 	}
 }

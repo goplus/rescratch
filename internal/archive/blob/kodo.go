@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/goplus/rescratch/internal/archive"
@@ -33,6 +35,7 @@ type KodoConfig struct {
 }
 
 type kodoBackend struct {
+	pending     atomic.Int64
 	config      KodoConfig
 	credentials *auth.Credentials
 	upload      func(context.Context, string, *uploader.ObjectOptions, any) error
@@ -80,8 +83,8 @@ func (b *kodoBackend) objectKey(key string) (string, error) {
 	return b.config.Prefix + "/" + key, nil
 }
 
-func (b *kodoBackend) Put(ctx context.Context, key, stagedFile string) error {
-	key, err := b.objectKey(key)
+func (b *kodoBackend) Put(ctx context.Context, key, stagedFile string) (err error) {
+	key, err = b.objectKey(key)
 	if err != nil {
 		return err
 	}
@@ -89,6 +92,20 @@ func (b *kodoBackend) Put(ctx context.Context, key, stagedFile string) error {
 	policy, err := uptoken.NewPutPolicyWithKey(b.config.Bucket, key, time.Now().Add(time.Hour))
 	if err != nil {
 		return err
+	}
+	if info, statErr := os.Stat(stagedFile); statErr == nil {
+		size := info.Size()
+		b.pending.Add(size)
+		start := time.Now()
+		defer func() {
+			elapsed := time.Since(start)
+			left := b.pending.Add(-size)
+			var rate float64
+			if err == nil && elapsed > 0 {
+				rate = float64(size) / elapsed.Seconds()
+			}
+			slog.InfoContext(ctx, "kodo upload", "bytes", size, "elapsed_ms", elapsed.Milliseconds(), "bytes_per_sec", rate, "pending_bytes", left, "success", err == nil)
+		}()
 	}
 	var receipt kodo.PutRet
 	err = b.upload(ctx, stagedFile, &uploader.ObjectOptions{

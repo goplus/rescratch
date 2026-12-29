@@ -44,7 +44,7 @@ func runExecutor(parent context.Context, cfg Config, db *sql.DB, worker *collect
 	defer release()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	monitor := executor.NewMonitor(ctx, node.ID, cfg.Collection.Workers, node.RxBytesPerSec, node.TxBytesPerSec)
+	monitor := executor.NewMonitor(ctx, node.ID, cfg.Collection.Workers, node.RxBytesPerSec, node.TxBytesPerSec).WithDatabase(db)
 	engine := &executor.Runtime{Store: store, Handlers: handler.Registry(worker.Operations()), PauseOnShutdown: true, ProgressInterval: time.Minute}
 	historyService := &history.Service{DB: db}
 	h, err := executorhttp.NewHandler(ctx, executorhttp.Service{Runtime: engine, ScheduleToken: scheduleToken, ReaderToken: readToken, Workers: cfg.Collection.Workers, History: historyService,

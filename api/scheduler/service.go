@@ -12,6 +12,18 @@ type Site interface {
 	WatchEvents(context.Context, EventCursor) (EventPage, error)
 }
 
+// GroupReader 是可选能力，缺失时提交方继续按 QueueFull 退避。
+type GroupReader interface {
+	GetGroupStatus(context.Context, string, time.Duration) (GroupStatus, error)
+}
+type GroupStatus struct {
+	Selectable int64      `json:"selectable"`
+	Remaining  *int64     `json:"remaining"`
+	Paused     string     `json:"paused,omitempty"`
+	RetryAt    *time.Time `json:"retry_at,omitempty"`
+	Dispatched int64      `json:"dispatched"`
+}
+
 // ConfiguredSite 提供提交和估算所需的只读信息，不暴露调度参数。
 type ConfiguredSite interface {
 	Site

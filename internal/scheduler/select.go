@@ -46,6 +46,7 @@ type Choice struct {
 }
 
 type Selection struct {
+	Oversize         string              // 首张超过单机带宽上限的任务
 	Choice           *Choice             // 暂无可执行任务时为空
 	Expired          []string            // 本轮从索引移除的过期任务，交由调用方确认终态
 	Missing          map[string][]string // 本轮检查时发现的缺失用量样本，按任务 ID 返回
@@ -221,6 +222,14 @@ func (g *groupQueue) candidates(now, guarded, urgentBefore time.Time, age time.D
 	return g.benefit.first(accept), timed, TierNormal
 }
 
+// Suggest 在同一组索引上评估新策略，不改变实际派发策略。调用方先执行 Next 推进时间。
+func (q *Queue) Suggest(r Round) (Selection, error) {
+	mode := q.policy.BandwidthMode
+	defer func() { q.policy.BandwidthMode = mode }()
+	q.policy.BandwidthMode = "enforce"
+	return q.Next(r)
+}
+
 // Next 只推荐一条任务。除推进时间索引、移除过期任务外，不消费队列或更改输入快照。
 // 占位失败可在同一时刻重选。成功后调用 Remove，并在下一轮使用已提交的进度。
 func (q *Queue) Next(r Round) (Selection, error) {
@@ -246,6 +255,10 @@ func (q *Queue) Next(r Round) (Selection, error) {
 	full := canJump && s.EmergencyCredit == s.EmergencyCreditLimit
 	q.round++
 	gates := make(map[string]admission)
+	var held map[string]Bandwidth
+	if q.policy.BandwidthMode == "enforce" {
+		held = q.drain(r, gates)
+	}
 	var chosen, earliest *entry
 	var tier Tier
 	for key, g := range q.groups {
@@ -265,7 +278,7 @@ func (q *Queue) Next(r Round) (Selection, error) {
 			if e.rejected == q.round {
 				return false
 			}
-			if r.Unsettled[e.id] || !gate.fits(e, &result) {
+			if r.Unsettled[e.id] || !gate.fits(e, &result) || !gate.node.allows(e, held[gate.node.id], &result) {
 				e.rejected = q.round
 				return false
 			}
