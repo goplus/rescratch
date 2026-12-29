@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -298,5 +299,51 @@ func TestExecutorNodeConfig(t *testing.T) {
 		if _, err := LoadExecutor(writeConfig(t, t.TempDir(), "bad.yaml", bad)); err == nil {
 			t.Fatal(bad)
 		}
+	}
+}
+
+func TestExecutorDeployedConcurrency(t *testing.T) {
+	path := writeConfig(t, t.TempDir(), "executor.yaml", `
+collection: {workers: 96, metadata_workers: 9, asset_workers: 64}
+database: {max_open_conns: 177}
+`)
+	cfg, err := LoadExecutor(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.Collection
+	if c.Workers != 96 || c.MetadataWorkers != 9 || c.AssetWorkers != 64 || cfg.Database.MaxOpenConns != 177 {
+		t.Fatal(c, cfg.Database.MaxOpenConns)
+	}
+}
+
+func TestExecutorConfiguredConcurrency(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		tasks, metadata, assets, connections int
+		want                                 string
+	}{
+		{"all above 64", 128, 80, 96, 312, ""},
+		{"one connection short", 96, 9, 64, 176, "at least 177"},
+		{"zero tasks", 0, 9, 64, 177, "collection.workers"},
+		{"negative metadata", 96, -1, 64, 177, "collection.metadata_workers"},
+		{"zero assets", 96, 9, 0, 177, "collection.asset_workers"},
+		{"connection count overflow", 96, 9, math.MaxInt, 177, "max_open_conns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultExecutor()
+			cfg.Collection.Workers = tc.tasks
+			cfg.Collection.MetadataWorkers = tc.metadata
+			cfg.Collection.AssetWorkers = tc.assets
+			cfg.Database.MaxOpenConns = tc.connections
+			err := cfg.Validate()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

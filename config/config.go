@@ -588,10 +588,26 @@ func (cfg ExecutorConfig) Validate() error {
 		return err
 	}
 	c := cfg.Collection
-	if c.Workers < 1 || c.Workers > 64 || c.MetadataWorkers < 1 || c.MetadataWorkers > 64 || c.AssetWorkers < 1 || c.AssetWorkers > 64 {
-		return errors.New("collection worker counts must be between 1 and 64")
+	if c.Workers > math.MaxInt32 {
+		return errors.New("collection.workers must be a positive 32-bit integer for scheduler registration")
 	}
-	minimumOpenConnections := c.Workers + c.MetadataWorkers + c.AssetWorkers + 8
+	minimumOpenConnections := 8
+	for _, field := range []struct {
+		name  string
+		count int
+	}{
+		{"workers", c.Workers},
+		{"metadata_workers", c.MetadataWorkers},
+		{"asset_workers", c.AssetWorkers},
+	} {
+		if field.count < 1 {
+			return fmt.Errorf("collection.%s must be positive", field.name)
+		}
+		if field.count > math.MaxInt-minimumOpenConnections {
+			return errors.New("required database.max_open_conns exceeds integer range")
+		}
+		minimumOpenConnections += field.count
+	}
 	if cfg.Database.MaxOpenConns < minimumOpenConnections {
 		return fmt.Errorf("database.max_open_conns must be at least %d for the configured collection workers", minimumOpenConnections)
 	}
