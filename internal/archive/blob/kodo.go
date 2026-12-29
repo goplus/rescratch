@@ -28,9 +28,10 @@ var (
 )
 
 type KodoConfig struct {
-	Bucket string
-	Region string
-	Prefix string
+	HashDomain string
+	Bucket     string
+	Region     string
+	Prefix     string
 }
 
 type kodoBackend struct {
@@ -45,7 +46,7 @@ type kodoBackend struct {
 
 func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, error) {
 	region, known := kodo.GetRegionByID(kodo.RegionID(cfg.Region))
-	if !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
+	if cfg.HashDomain != "" && !validDomain(cfg.HashDomain) || !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
 		strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" {
 		return nil, errors.New("Kodo requires a valid bucket, region, prefix and credentials")
 	}

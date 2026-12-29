@@ -141,6 +141,8 @@ func (h *storageHTTP) routes() http.Handler {
 	mux := http.NewServeMux()
 	const repo = InternalPrefix + "{repoId}"
 	mux.HandleFunc("PUT "+repo, h.handleJSON(ArchiveOperation, h.create))
+	mux.HandleFunc("POST "+repo+"/objects/prepare", h.handle(ArchiveOperation, h.prepare))
+	mux.HandleFunc("POST "+repo+"/objects/complete", h.handle(ArchiveOperation, h.complete))
 	mux.HandleFunc("POST "+repo+"/objects/check", h.handleJSON(ArchiveOperation, h.check))
 	mux.HandleFunc("PUT "+repo+"/objects/{sha256}", h.handle(ArchiveOperation, h.upload))
 	mux.HandleFunc("GET "+repo+"/objects/{sha256}", h.handle(ArchiveOperation, h.object))

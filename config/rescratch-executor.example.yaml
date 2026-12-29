@@ -72,6 +72,8 @@ collection:
   asset_upload_workers: 0
   # 可选的在途素材字节预算。0 仅限制份数，非零至少 67108864（64 MiB）。
   asset_buffer_bytes: 0
+  # 素材和源码直传阈值（字节），0 关闭。需先配置 Archive 的 hash_domain。
+  direct_upload_min_bytes: 0
   # 发往 Scratch 的合计每秒请求上限，必须大于 0。
   requests_per_second: 1
   # 0s 表示不限制单个作品的采集时间。

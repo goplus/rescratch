@@ -41,12 +41,13 @@ type Scratch struct {
 }
 
 type Collection struct {
-	Workers            int
-	MetadataWorkers    int
-	AssetWorkers       int
-	AssetCheckWorkers  int
-	AssetUploadWorkers int
-	AssetBufferBytes   int64
-	RequestsPerSecond  float64
-	ProjectTimeBudget  time.Duration
+	Workers              int
+	MetadataWorkers      int
+	AssetWorkers         int
+	AssetCheckWorkers    int
+	AssetUploadWorkers   int
+	DirectUploadMinBytes int64
+	AssetBufferBytes     int64
+	RequestsPerSecond    float64
+	ProjectTimeBudget    time.Duration
 }

@@ -53,6 +53,10 @@ storage:
     dir: data/objects
   # 七牛 Kodo 存储配置；driver 为 kodo 时生效。
   kodo:
+    # 私有 HTTPS 域名（不带路径），需支持 qhash 且与 bucket 对应。留空关闭直传。
+    hash_domain: ""
+    # 同时核验的直传对象数。0 使用默认值 32。
+    verify_workers: 0
     # Kodo 空间名称。
     bucket: ""
     # Kodo 空间所在区域。

@@ -31,6 +31,7 @@ var (
 )
 
 type Objects struct {
+	directSlots                chan struct{}
 	snapshots                  *Snapshots
 	backend                    objectBackend
 	uploads                    sync.RWMutex
@@ -41,7 +42,13 @@ type Objects struct {
 type objectBackend = archive.Backend
 
 func NewObjects(snapshots *Snapshots, backend archive.Backend) *Objects {
-	return &Objects{snapshots: snapshots, backend: backend}
+	return NewObjectsWithVerifyWorkers(snapshots, backend, 0)
+}
+func NewObjectsWithVerifyWorkers(snapshots *Snapshots, backend archive.Backend, workers int) *Objects {
+	if workers <= 0 {
+		workers = 32
+	}
+	return &Objects{snapshots: snapshots, backend: backend, directSlots: make(chan struct{}, workers)}
 }
 func (s *Objects) Snapshots() archive.RepositorySnapshots { return s.snapshots }
 func (s *Objects) CheckScoped(ctx context.Context, repoID string, queries []ObjectQuery, repos []string, prefix string) (ObjectCheck, error) {

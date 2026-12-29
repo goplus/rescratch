@@ -48,6 +48,8 @@ storage:
 | --- | --- |
 | `PUT /internal/v1/repos/{repoId}` | 首次创建返回 `201`，已存在返回 `200`，响应含 `repoId` |
 | `POST .../objects/check` | 提交最多 256 项的 `objects` 数组，按 `sha256` 或 `md5` 查询，返回 `available` 和 `missing`。更多对象需拆批，超限返回 `400 INVALID_ARGUMENT` |
+| `POST .../objects/prepare` | [申请直传](archive-integration.md#素材与源码直传)，返回复用结果、单键凭证或原路径指示 |
+| `POST .../objects/complete` | 按上传编号确认，逐项核验和登记，重复确认不重复发布 |
 | `PUT .../objects/{sha256}` | 使用 `application/octet-stream` 和已知长度上传原字节，可用 `X-Content-MD5` 指定素材摘要。首次登记返回 `201`，重复上传及同摘要修复返回 `204` |
 | `GET .../objects/{sha256}` | 流式返回该仓库的原始对象 |
 | `GET .../refs/heads/main` | 返回当前 `commitId`，空引用返回 `null` |

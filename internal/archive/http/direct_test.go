@@ -1,0 +1,195 @@
+package archivehttp_test
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"fmt"
+	"io/fs"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	api "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive"
+	"github.com/goplus/rescratch/internal/archive/blob"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
+	"github.com/goplus/rescratch/internal/testpostgres"
+)
+
+type stagedStore struct {
+	archive.Backend
+	staged             sync.Map
+	mu                 sync.Mutex
+	copies             int
+	interruptAfterCopy bool
+}
+
+func (*stagedStore) DirectEnabled() bool { return true }
+func (*stagedStore) Grant(_ context.Context, key string, _ int64, _ time.Time) (api.UploadGrant, error) {
+	return api.UploadGrant{Key: key, Token: "test"}, nil
+}
+func (s *stagedStore) VerifyDirect(_ context.Context, key string, in api.UploadIntent) error {
+	v, ok := s.staged.Load(key)
+	if !ok {
+		return fs.ErrNotExist
+	}
+	data := v.([]byte)
+	if int64(len(data)) != in.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != in.SHA256 || in.MD5 != "" && fmt.Sprintf("%x", md5.Sum(data)) != in.MD5 {
+		return archive.ErrHashMismatch
+	}
+	return nil
+}
+func (s *stagedStore) Promote(ctx context.Context, stage, key string, in api.UploadIntent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Check(ctx, key, in.Size) == nil {
+		return nil
+	}
+	f, cleanup, err := s.Stage()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	v, _ := s.staged.Load(stage)
+	_, err = f.Write(v.([]byte))
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	s.copies++
+	if err = s.Put(ctx, key, f.Name()); err != nil {
+		return err
+	}
+	if s.interruptAfterCopy {
+		s.interruptAfterCopy = false
+		return archive.ErrUnavailable
+	}
+	return nil
+}
+func (s *stagedStore) Discard(_ context.Context, keys []string) error {
+	for _, key := range keys {
+		s.staged.Delete(key)
+	}
+	return nil
+}
+
+func TestExampleDirectUpload(t *testing.T) {
+	ctx := t.Context()
+	db := testpostgres.New(t, "../../../migrations")
+	local, err := blob.OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &stagedStore{Backend: local}
+	objects := storage.NewObjects(storage.NewSnapshots(db), b)
+	defer objects.Close()
+	h, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects, "publisher", "", "reader", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	c := api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "publisher", MaxObjectBytes: 64 << 20}
+	const repo = "scratch-41"
+	for _, r := range []string{repo, "scratch-42"} {
+		if err = c.EnsureRepo(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := []byte("hello")
+	in := api.UploadIntent{Kind: "asset", Member: "asset.svg", Size: 5, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), MD5: fmt.Sprintf("%x", md5.Sum(data))}
+	reader := c
+	reader.Token = "reader"
+	if _, err = reader.PrepareUpload(ctx, repo, []api.UploadIntent{in}); err == nil {
+		t.Fatal("reader received grant")
+	}
+	prepare := func(repo string) api.UploadGrant {
+		g, e := c.PrepareUpload(ctx, repo, []api.UploadIntent{in})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return g[0]
+	}
+	g := prepare(repo)
+	if g.State != "upload" || g.ID == "" || prepare(repo).ID != g.ID {
+		t.Fatal("missing stable grant")
+	}
+	confirm := []api.UploadConfirmation{{ID: g.ID}}
+	if r, e := c.CompleteUpload(ctx, "scratch-42", confirm); e != nil || r[0].State != "rejected" {
+		t.Fatal(r, e)
+	}
+	b.staged.Store(g.Key, []byte("wrong"))
+	if r, e := c.CompleteUpload(ctx, repo, confirm); e != nil || r[0].State != "rejected" {
+		t.Fatal(r, e)
+	}
+	if _, ok, e := c.Check(ctx, repo, "sha256", in.SHA256); ok || e != nil {
+		t.Fatal(ok, e)
+	}
+	previous := g.ID
+	g = prepare(repo)
+	if g.ID == previous || g.State != "upload" {
+		t.Fatal("bad content must retire its temporary key")
+	}
+	confirm[0].ID = g.ID
+	b.staged.Store(g.Key, data)
+	b.interruptAfterCopy = true
+	if r, e := c.CompleteUpload(ctx, repo, confirm); e != nil || r[0].State != "retry" {
+		t.Fatal(r, e)
+	}
+	if _, ok, e := c.Check(ctx, repo, "sha256", in.SHA256); ok || e != nil {
+		t.Fatal("unregistered object visible", e)
+	}
+	// Simulate a worker disappearing after upload. A new attempt can confirm by content.
+	in.Member = "different-attempt"
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			r, e := c.PrepareUpload(ctx, repo, []api.UploadIntent{in})
+			if e != nil || r[0].State != "ready" {
+				t.Error(r, e)
+			}
+		})
+	}
+	wg.Wait()
+	if b.copies != 1 {
+		t.Fatal(b.copies)
+	}
+	if r, e := c.CompleteUpload(ctx, repo, append(confirm, api.UploadConfirmation{ID: "invalid"})); e != nil || r[0].State != "ready" || r[1].State != "rejected" {
+		t.Fatal(r, e)
+	}
+	if obj, ok, e := c.Check(ctx, repo, "md5", in.MD5); !ok || e != nil || obj.SHA256 != in.SHA256 {
+		t.Fatal(obj, ok, e)
+	}
+	if hit := prepare(repo); hit.State != "ready" {
+		t.Fatal("verified content not reused", hit.State)
+	}
+	// A legacy writer and a direct writer can converge on the same physical key.
+	other := prepare("scratch-42")
+	if other.State != "upload" {
+		t.Fatal(other.State)
+	}
+	b.staged.Store(other.Key, data)
+	if err = c.Put(ctx, "scratch-42", api.Object{SHA256: in.SHA256, Size: 5}, in.MD5, data); err != nil {
+		t.Fatal(err)
+	}
+	if r, e := c.CompleteUpload(ctx, "scratch-42", []api.UploadConfirmation{{ID: other.ID}}); e != nil || r[0].State != "ready" {
+		t.Fatal(r, e)
+	}
+	if _, err = db.Exec("UPDATE mirror.direct_uploads SET expires_at=now()-interval '2 days'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = objects.CleanUploads(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.staged.Load(g.Key); ok {
+		t.Fatal("stale object")
+	}
+	if body, ok, e := c.Read(ctx, repo, in.SHA256); !ok || e != nil || string(body) != "hello" {
+		t.Fatal(ok, e)
+	}
+}

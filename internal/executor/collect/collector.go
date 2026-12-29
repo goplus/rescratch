@@ -91,6 +91,7 @@ type Publisher interface {
 }
 
 type Collector struct {
+	directMin   int64
 	Scratch     upstream.Scratch
 	Archive     Archive
 	Planner     Planner
@@ -463,6 +464,11 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 	}
 	downloadCtx, endDownload := measure(ctx, "downloading")
 	defer endDownload()
+	releaseSource, err := c.sourceBudget(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseSource()
 	data, source, assets, err := c.source(downloadCtx, key, metadata, state, r)
 	if err != nil || r.Status != "" {
 		return err
@@ -514,11 +520,21 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 			return err
 		}
 		if !available || object != source.Object {
-			if err = c.Archive.Put(ctx, r.RepoID, source.Object, "", data); err != nil {
+			if c.directMin > 0 {
+				if err = takeAssetSlot(ctx, c.uploadSlots, "asset_put_wait"); err != nil {
+					return err
+				}
+			}
+			err = c.putFile(ctx, r.RepoID, source.Path, source.Object, "", data)
+			if c.directMin > 0 {
+				releaseAssetSlot(c.uploadSlots)
+			}
+			if err != nil {
 				return err
 			}
 		}
 	}
+	releaseSource()
 	r.Source = source
 	r.Files = []File{source}
 	r.Assets = assets
@@ -875,7 +891,7 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 				return Object{}, "", err
 			}
 			defer releaseAssetSlot(c.uploadSlots)
-			return object, "", c.Archive.Put(ctx, repo, object, digest, out.Body)
+			return object, "", c.putFile(ctx, repo, name, object, digest, out.Body)
 		case out.Verdict == upstream.VerdictHashMismatch:
 			confirmed++
 			reason = archiveapi.MissingAssetReasonBadHash
