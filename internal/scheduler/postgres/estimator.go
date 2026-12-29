@@ -12,38 +12,61 @@ import (
 
 const durationMetric = "estimated_duration_ms"
 
-// 完整任务的资源和耗时修正系数从 1 开始。
-func sampleTask(ctx context.Context, tx *sql.Tx, id, metric string, value, alpha float64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO scheduler.estimator_states AS s
-    (scope_type,scope_id,metric,estimate,alpha,sample_count,model_version)
-    VALUES('task_type',$1,$2,1-$4::float8+$4*$3::float8,$4,1,'v1')
-    ON CONFLICT(scope_type,scope_id,metric,model_version) DO UPDATE SET
-    estimate=(1-excluded.alpha)*s.estimate+excluded.alpha*$3,
-    sample_count=s.sample_count+1, alpha=excluded.alpha,updated_at=clock_timestamp()`,
-		id, metric, value, alpha)
-	return err
+type sampleKey struct{ kind, metric string }
+type correction struct {
+	factor, offset float64
+	count          int64
 }
 
-// 只从成功执行的完整读数学习。分母始终取提交值，不能再次校准派发估计。
-func calibrate(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState, spec api.TaskSpec, r api.ExecutionReport) error {
-	update := func(metric string, measured, original int64) error {
+// 顺序合成 EWMA 的线性变换，保留逐条校准的样本顺序和次数，每批只写一次。
+func (b *settlement) sample(spec api.TaskSpec, r api.ExecutionReport) {
+	s := b.state
+	update := func(metric string, measured, original int64) {
 		if original <= 0 {
-			return nil
+			return
 		}
-		ratio := float64(measured) / float64(original)
-		return sampleTask(ctx, tx, spec.TaskType, metric, min(s.RatioMax, max(s.RatioMin, ratio)), s.EstimatorAlpha)
+		k := sampleKey{spec.TaskType, metric}
+		v := b.samples[k]
+		if v.count == 0 {
+			v.factor = 1
+		}
+		ratio := min(s.RatioMax, max(s.RatioMin, float64(measured)/float64(original)))
+		v.factor *= 1 - s.EstimatorAlpha
+		v.offset = (1-s.EstimatorAlpha)*v.offset + s.EstimatorAlpha*ratio
+		v.count++
+		b.samples[k] = v
 	}
 	if spec.EstimatedDurationMS != nil && r.DurationMS != nil {
-		if err := update(durationMetric, *r.DurationMS, *spec.EstimatedDurationMS); err != nil {
-			return err
-		}
+		update(durationMetric, *r.DurationMS, *spec.EstimatedDurationMS)
 	}
 	for k, v := range r.ActualUsage {
-		if err := update(k, v, spec.EstimatedUsage[k]); err != nil {
-			return err
-		}
+		update(k, v, spec.EstimatedUsage[k])
 	}
-	return nil
+}
+
+func (b *settlement) flushSamples(ctx context.Context, tx *sql.Tx) error {
+	if len(b.samples) == 0 {
+		return nil
+	}
+	var kinds, metrics []string
+	var factors, offsets []float64
+	var counts []int64
+	for k, v := range b.samples {
+		kinds = append(kinds, k.kind)
+		metrics = append(metrics, k.metric)
+		factors = append(factors, v.factor)
+		offsets = append(offsets, v.offset)
+		counts = append(counts, v.count)
+	}
+	_, err := tx.ExecContext(ctx, `WITH samples AS (
+ SELECT * FROM unnest($1::text[],$2::text[],$3::float8[],$4::float8[],$5::bigint[]) AS x(kind,metric,factor,bias,n))
+ INSERT INTO scheduler.estimator_states AS s(scope_type,scope_id,metric,estimate,alpha,sample_count,model_version)
+ SELECT 'task_type',kind,metric,factor+bias,$6,n,'v1' FROM samples ORDER BY kind,metric
+ ON CONFLICT(scope_type,scope_id,metric,model_version) DO UPDATE SET
+ estimate=(SELECT factor*s.estimate+bias FROM samples WHERE kind=s.scope_id AND samples.metric=s.metric),
+ sample_count=s.sample_count+excluded.sample_count,alpha=excluded.alpha,updated_at=clock_timestamp()`,
+		pq.Array(kinds), pq.Array(metrics), pq.Array(factors), pq.Array(offsets), pq.Array(counts), b.state.EstimatorAlpha)
+	return err
 }
 
 func readForecasts(ctx context.Context, tx *sql.Tx, old map[string]scheduler.Forecast) (map[string]scheduler.Forecast, []string, error) {

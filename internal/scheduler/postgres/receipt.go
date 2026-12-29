@@ -22,11 +22,13 @@ type dispatchRecord struct {
 	holds    []poolHold // 按原池和窗口释放
 }
 
-const selectDispatch = `SELECT a.id,a.task_id,a.dispatch_id,a.lease_id,a.lease_expires_at,t.task_type,t.payload,t.expires_at,
+const dispatchRows = `SELECT a.id,a.task_id,a.dispatch_id,a.lease_id,a.lease_expires_at,t.task_type,t.payload,t.expires_at,
  a.effective_usage,a.reserved_usage,a.reservation_refs,t.group_id,a.effective_duration_ms,a.status,a.error_code,a.checkpoint,a.checkpoint_version,
  a.settled_at IS NOT NULL, EXISTS(SELECT 1 FROM scheduler.task_attempts prev
  WHERE prev.task_id=a.task_id AND prev.attempt_no=a.attempt_no-1 AND prev.checkpoint IS NOT NULL)
- FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id WHERE a.dispatch_id=$1`
+ FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id WHERE `
+
+const selectDispatch = dispatchRows + `a.dispatch_id=$1`
 
 func readDispatch(row scanner) (dispatchRecord, error) {
 	var v dispatchRecord

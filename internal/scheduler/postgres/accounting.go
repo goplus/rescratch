@@ -6,9 +6,24 @@ import (
 	"fmt"
 
 	api "github.com/goplus/rescratch/api/scheduler"
-	"github.com/goplus/rescratch/internal/scheduler"
 	"github.com/lib/pq"
 )
+
+// 派发和回执在触及任务前检查窗口。跨窗时所有组必须使用同一个窗口起点。
+func windowsDue(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var due bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM scheduler.scheduling_groups WHERE fairness_window_started_at+fairness_window_ms*interval '1 millisecond'<=statement_timestamp())
+ OR EXISTS(SELECT FROM scheduler.resource_pools WHERE mode='window' AND window_ends_at<=statement_timestamp())`).Scan(&due)
+	return due, err
+}
+
+// 仅换窗时排斥共享代次锁。接管方已持有独占锁，直接调用 advanceWindows。
+func rollWindows(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `SELECT scope_id FROM scheduler.scheduler_state WHERE scope_id='default' FOR UPDATE`); err != nil {
+		return err
+	}
+	return advanceWindows(ctx, tx)
+}
 
 // 已结算部分按窗口重开，在途预留跨窗保留。每笔增量归入 Core 确认它的窗口。
 func advanceWindows(ctx context.Context, tx *sql.Tx) error {
@@ -22,19 +37,9 @@ func advanceWindows(ctx context.Context, tx *sql.Tx) error {
 }
 
 // 同一读数只收新增量，先抵未结预留，再记超额。共享并发直至终态才释放。
-func chargePools(ctx context.Context, tx *sql.Tx, v dispatchRecord, previous api.ResourceVector, r api.ExecutionReport) error {
-	pools := make(map[string]scheduler.ResourcePool, len(v.holds))
-	if err := each(ctx, tx, selectPool+` WHERE id=ANY($1)`, func(row scanner) error {
-		p, err := scanPool(row)
-		if err == nil {
-			pools[p.ID] = p
-		}
-		return err
-	}, pq.Array(v.Dispatch.ResourcePoolIDs)); err != nil {
-		return err
-	}
+func (b *settlement) chargePools(ctx context.Context, tx *sql.Tx, v dispatchRecord, previous api.ResourceVector, r api.ExecutionReport) error {
 	for _, h := range v.holds {
-		p, ok := pools[h.ID]
+		p, ok := b.pools[h.ID]
 		if !ok {
 			return fmt.Errorf("%w: missing pool %q", ErrInvalidReport, h.ID)
 		}
@@ -66,11 +71,7 @@ func chargePools(ctx context.Context, tx *sql.Tx, v dispatchRecord, previous api
 		if release == 0 && delta == 0 {
 			continue
 		}
-		if err := requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.resource_pools SET
-            reserved=reserved-$2,consumed=LEAST(consumed::numeric+$3,9223372036854775807)::bigint,updated_at=clock_timestamp()
-            WHERE id=$1 AND reserved>=$2`, h.ID, release, delta)); err != nil {
-			return err
-		}
+		b.charges.add(h.ID, release, delta)
 	}
 	if r.ErrorCode == "RATE_LIMITED" {
 		// 只能冷却本次派发绑定过的作用域。RUN_ACTIVE 不影响其他节点。

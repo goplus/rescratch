@@ -131,8 +131,8 @@ type event struct {
 	result   api.TaskResult // 终态事件与查询共用的结果
 }
 
-func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
-	raw, err := json.Marshal(struct {
+func (e event) payload() ([]byte, error) {
+	return json.Marshal(struct {
 		Status api.TaskStatus `json:"task_status,omitempty"` // 原始任务状态
 		Detail any            `json:"detail,omitempty"`      // 内部派发与节点信息
 		api.TaskResult
@@ -141,6 +141,10 @@ func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
 		Detail:     e.detail,
 		TaskResult: e.result,
 	})
+}
+
+func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
+	raw, err := e.payload()
 	if err != nil {
 		return err
 	}

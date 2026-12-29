@@ -320,3 +320,74 @@ func TestReportFailureIsLocal(t *testing.T) {
 		t.Fatal("读取失败必须退避")
 	}
 }
+
+// 同一页混入坏终态和进度。确认被拦住时，两个有效终态都应已提交，且新任务能复用执行位。
+func TestBatchReleasesBeforeConfirm(t *testing.T) {
+	node := &testNode{id: "A", slots: new(int64(2))}
+	gate := make(chan struct{})
+	confirmed := make(chan ea.Confirmation, 4)
+	var page atomic.Bool
+	var dispatched atomic.Int32
+	third := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ea.DispatchPath:
+			if dispatched.Add(1) == 3 {
+				close(third)
+			}
+		case ea.ReportsPath:
+			node.Lock()
+			if len(node.runs) == 2 && page.CompareAndSwap(false, true) {
+				reports := []api.ExecutionReport{{State: api.AttemptRunning, Sequence: 1}}
+				for _, run := range node.runs {
+					run.State = executor.RunSucceeded
+					run.Sequence = 2
+					run.Result.ActualUsage = api.ResourceVector{api.HTTPRequests: 1}
+					reports = append(reports, run.Report())
+				}
+				node.Unlock()
+				reports = append(reports, api.ExecutionReport{Sequence: 1, State: api.AttemptFailed})
+				_ = json.NewEncoder(w).Encode(reports)
+				return
+			}
+			node.Unlock()
+		case ea.ConfirmPath:
+			var ack ea.Confirmation
+			if err := json.NewDecoder(r.Body).Decode(&ack); err != nil {
+				t.Error(err)
+				return
+			}
+			confirmed <- ack
+			<-gate
+			_ = json.NewEncoder(w).Encode(ack)
+			return
+		}
+		node.ServeHTTP(w, r)
+	})
+	db, site := startLoops(t, map[string]http.Handler{"A": handler})
+	defer close(gate)
+	for i := range 3 {
+		submitOne(t, site, i)
+	}
+	timeout := time.After(4 * time.Second)
+	quarantined := 0
+	for range 4 {
+		select {
+		case ack := <-confirmed:
+			if ack.Quarantine {
+				quarantined++
+			}
+		case <-timeout:
+			t.Fatal("确认被串行阻塞")
+		}
+	}
+	select {
+	case <-third:
+	case <-timeout:
+		t.Fatal("已完成任务未及时释放执行位")
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM scheduler.events WHERE event_type='task_succeeded'").Scan(&n); err != nil || n != 2 || quarantined != 2 {
+		t.Fatal(n, quarantined, err)
+	}
+}

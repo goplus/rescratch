@@ -204,48 +204,104 @@ func (l *loops) reports(ctx context.Context, endpoint, id string) error {
 	if err != nil {
 		return err
 	}
-	for _, report := range reports {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		err = l.applyReport(ctx, client, id, endpoint, report)
-		if errors.Is(err, schedulerpg.ErrFenced) {
-			return err
-		}
-		// Executor 领取时已为单条报告安排重试。处理中产生新序号也可能使旧确认失效。
-		// 不让一条失败的确认拖住该节点后续的所有终态。
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("任务报告待对账", "endpoint", endpoint, "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
+	// 同一轮先提交全部终态，进度更新和 HTTP 确认都不能拖住后面的终态。
+	finals := make([]schedulerapi.ExecutionReport, 0, len(reports))
+	var progress []schedulerapi.ExecutionReport
+	for _, r := range reports {
+		if terminalReport(r.State) {
+			finals = append(finals, r)
+		} else {
+			progress = append(progress, r)
 		}
 	}
-	return ctx.Err()
+	var acks []confirmation
+	for batch := range slices.Chunk(finals, schedulerpg.ReportBatchSize) {
+		if err := l.settle(ctx, id, endpoint, batch, true, &acks); err != nil {
+			return err
+		}
+	}
+	for _, r := range progress {
+		if err := l.settle(ctx, id, endpoint, []schedulerapi.ExecutionReport{r}, false, &acks); err != nil {
+			return err
+		}
+	}
+	return l.confirm(ctx, client, acks)
 }
 
-func (l *loops) applyReport(ctx context.Context, client executorhttp.Client, id, endpoint string, report schedulerapi.ExecutionReport) error {
+type confirmation struct {
+	report     schedulerapi.ExecutionReport
+	quarantine bool
+}
+
+func (l *loops) settle(ctx context.Context, id, endpoint string, batch []schedulerapi.ExecutionReport, final bool, acks *[]confirmation) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	save, cancel := context.WithTimeout(ctx, 5*time.Second)
 	start := time.Now()
 	var err error
-	if terminalReport(report.State) {
-		err = l.core.AcceptFinal(save, id, endpoint, report)
+	if final {
+		err = l.core.AcceptFinalBatch(save, id, endpoint, batch)
 	} else {
-		err = l.core.Report(save, report)
+		err = l.core.Report(save, batch[0])
 	}
 	cancel()
 	l.stats.observe("settle", start)
-	ack, done := context.WithTimeout(ctx, 5*time.Second)
-	defer done()
-	if errors.Is(err, schedulerpg.ErrInvalidReport) || errors.Is(err, schedulerpg.ErrStaleReport) {
-		slog.Error("Core 拒绝报告，申请隔离", "endpoint", endpoint, "dispatch_id", report.DispatchID, "sequence", report.Sequence, "error", err)
-		return client.Quarantine(ack, report)
-	}
-	if err != nil {
+	if errors.Is(err, schedulerpg.ErrFenced) {
 		return err
 	}
-	if terminalReport(report.State) {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil && len(batch) > 1 {
+		// 回滚后拆小，避免一个错误回执影响其余任务。连接中断时按原派发编号幂等重试。
+		mid := len(batch) / 2
+		if err := l.settle(ctx, id, endpoint, batch[:mid], true, acks); err != nil {
+			return err
+		}
+		return l.settle(ctx, id, endpoint, batch[mid:], true, acks)
+	}
+	quarantine := errors.Is(err, schedulerpg.ErrInvalidReport) || errors.Is(err, schedulerpg.ErrStaleReport)
+	if err != nil {
+		slog.Warn("报告结算失败", "executor_id", id, "dispatch_id", batch[0].DispatchID, "quarantine", quarantine, "error", err)
+		if !quarantine {
+			return nil
+		}
+	} else if final {
 		l.wake.notify()
 	}
-	defer l.stats.observe("confirm", time.Now())
-	return client.Confirm(ack, report)
+	for _, report := range batch {
+		*acks = append(*acks, confirmation{report, quarantine})
+	}
+	return nil
+}
+
+// 每节点限制四个确认请求。等待本轮确认结束再拉下一页，避免主动重复领取未确认报告。
+func (l *loops) confirm(ctx context.Context, client executorhttp.Client, acks []confirmation) error {
+	var group errgroup.Group
+	group.SetLimit(4)
+	for _, ack := range acks {
+		if ctx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			call, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			defer l.stats.observe("confirm", time.Now())
+			var err error
+			if ack.quarantine {
+				err = client.Quarantine(call, ack.report)
+			} else {
+				err = client.Confirm(call, ack.report)
+			}
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("任务报告待对账", "endpoint", client.BaseURL, "dispatch_id", ack.report.DispatchID, "sequence", ack.report.Sequence, "error", err)
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return ctx.Err()
 }
 
 func terminalReport(state schedulerapi.AttemptStatus) bool {

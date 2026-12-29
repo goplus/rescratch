@@ -42,8 +42,14 @@ func (c *Core) ReserveTimed(ctx context.Context, sessions map[string]string, obs
 	if err != nil {
 		return nil, err
 	}
-	if err = advanceWindows(ctx, tx); err != nil {
+	due, err := windowsDue(ctx, tx)
+	if err != nil {
 		return nil, err
+	}
+	if due {
+		if err = rollWindows(ctx, tx); err != nil {
+			return nil, err
+		}
 	}
 	// 从更新派生索引起才需要在失败时重建，等待状态锁失败不影响缓存。
 	defer func() {

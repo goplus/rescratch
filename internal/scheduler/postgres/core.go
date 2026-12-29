@@ -160,15 +160,14 @@ func (c *Core) lockState(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerSt
 }
 
 // KEY SHARE 允许心跳、普通回执与派发并行。接管用 FOR UPDATE 等待所有旧代次事务结束。
-func (c *Core) guardEpoch(ctx context.Context, tx *sql.Tx) (float64, error) {
-	var epoch int64
-	var alpha float64
-	err := tx.QueryRowContext(ctx, `SELECT leader_epoch,estimator_alpha FROM scheduler.scheduler_state
-    WHERE scope_id='default' FOR KEY SHARE`).Scan(&epoch, &alpha)
-	if err == nil && epoch != c.epoch.Load() {
-		return 0, ErrFenced
+func (c *Core) guardEpoch(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerState, error) {
+	var s scheduler.SchedulerState
+	err := tx.QueryRowContext(ctx, `SELECT leader_epoch,estimator_alpha,ratio_min,ratio_max FROM scheduler.scheduler_state
+ WHERE scope_id='default' FOR KEY SHARE`).Scan(&s.LeaderEpoch, &s.EstimatorAlpha, &s.RatioMin, &s.RatioMax)
+	if err == nil && s.LeaderEpoch != c.epoch.Load() {
+		return s, ErrFenced
 	}
-	return alpha, err
+	return s, err
 }
 
 func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState, sessions map[string]string) (scheduler.Round, error) {
