@@ -44,7 +44,7 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 	})
 }
 
-// 每个派发保留原执行位，额外执行位只从节点共享池非阻塞借用。
+// 每个派发保留原执行位，独立从节点共享池借用额外执行位。
 func (x *execution) runMetadata(ctx context.Context, count int, parallel bool, run func(context.Context, int, *meter) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -79,51 +79,72 @@ func (x *execution) runMetadata(ctx context.Context, count int, parallel bool, r
 		return nil
 	}
 
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	work := func(extra bool) {
+	work := func(i int, extra bool) {
 		defer func() {
 			if recover() != nil {
 				cancel(executor.ErrInvalidResult)
 			}
 		}()
-		for ctx.Err() == nil {
-			i := int(next.Add(1) - 1)
-			if i >= count {
-				return
-			}
-			start := time.Now()
-			var m meter
-			err := run(context.WithValue(ctx, meterKey{}, &m), i, &m)
-			x.meter.requests.Add(m.requests.Load())
-			x.meter.download.Add(m.download.Load())
-			x.meter.upload.Add(m.upload.Load())
-			if extra {
-				x.meter.workers.Add(int64(time.Since(start)))
-			}
-			if err != nil {
-				cancel(err)
-				return
-			}
-			if err := complete(); err != nil {
-				cancel(err)
-				return
-			}
+		start := time.Now()
+		var m meter
+		err := run(context.WithValue(ctx, meterKey{}, &m), i, &m)
+		x.meter.requests.Add(m.requests.Load())
+		x.meter.download.Add(m.download.Load())
+		x.meter.upload.Add(m.upload.Load())
+		if extra {
+			x.meter.workers.Add(int64(time.Since(start)))
+		}
+		if err != nil {
+			cancel(err)
+			return
+		}
+		if err := complete(); err != nil {
+			cancel(err)
 		}
 	}
-borrow:
-	for range min(count-1, cap(x.w.refreshSlots)) {
-		select {
-		case x.w.refreshSlots <- struct{}{}:
+
+	// 自身执行位从第 0 项开始。最后一项被领取后唤醒仍在等位的借用者。
+	var next atomic.Int64
+	drained := make(chan struct{})
+	claim := func() int {
+		i := int(next.Add(1))
+		if i == count-1 {
+			close(drained)
+		}
+		return i
+	}
+	// 每个列表只排一个借位请求，每个额外位只处理一项。
+	var wg sync.WaitGroup
+	slots := x.w.refreshSlots
+	// 已借满整个池时不提前排队，归还后再与其他列表竞争。
+	inFlight := make(chan struct{}, cap(slots))
+	wg.Go(func() {
+		for {
+			inFlight <- struct{}{}
+			select {
+			case <-ctx.Done():
+				return
+			case <-drained:
+				return
+			case slots <- struct{}{}:
+			}
+			i := claim()
+			if i >= count || ctx.Err() != nil {
+				<-slots
+				return
+			}
 			wg.Go(func() {
-				defer func() { <-x.w.refreshSlots }()
-				work(true)
+				defer func() {
+					<-slots
+					<-inFlight
+				}()
+				work(i, true)
 			})
-		default:
-			break borrow
 		}
+	})
+	for i := 0; i < count && ctx.Err() == nil; i = claim() {
+		work(i, false)
 	}
-	work(false)
 	wg.Wait()
 	return context.Cause(ctx)
 }
@@ -251,11 +272,11 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 	operation := fmt.Sprintf("meta-%s-%d", source, id)
 	out.ObservationRef = new(d.ObservationRef(operation))
 	out.ObservedAt = &observation.Sampled
-	state, err := x.w.catalog.State(ctx, int64(id))
+	repo, err := x.w.catalog.RepoID(ctx, int64(id))
 	if err != nil {
 		return out, err
 	}
-	pub := api.Publication{ObservedAt: observation.Sampled, RepoID: state.RepoID, Result: "gone", Status: observation.Status,
+	pub := api.Publication{ObservedAt: observation.Sampled, RepoID: repo, Result: "gone", Status: observation.Status,
 		Provenance: &api.Provenance{RunID: &source, TaskID: task}}
 	if m := observation.Metadata; m != nil {
 		pub.Result = "metadata"
@@ -265,16 +286,16 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 		if err != nil {
 			return out, err
 		}
-		if err = x.w.archive.EnsureRepo(ctx, state.RepoID); err != nil {
+		if err = x.w.archive.EnsureRepo(ctx, repo); err != nil {
 			return out, err
 		}
 		obj := objectOf(data)
-		prev, found, err := x.w.archive.Check(ctx, state.RepoID, "sha256", obj.SHA256)
+		prev, found, err := x.w.archive.Check(ctx, repo, "sha256", obj.SHA256)
 		if err != nil {
 			return out, err
 		}
 		if !found || prev != obj {
-			if err = x.w.archive.Put(ctx, state.RepoID, obj, "", data); err != nil {
+			if err = x.w.archive.Put(ctx, repo, obj, "", data); err != nil {
 				return out, err
 			}
 		}
@@ -288,7 +309,7 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 	if err != nil {
 		return out, err
 	}
-	if r.ProjectID != int64(id) || r.PublicationID != operation || r.RepoID != state.RepoID || r.Status != observation.Status ||
+	if r.ProjectID != int64(id) || r.PublicationID != operation || r.RepoID != repo || r.Status != observation.Status ||
 		r.VersionID != nil || r.CommitID != nil || r.FilesComplete != nil || len(r.MissingAssets) > 0 {
 		return out, failure("INVALID_METADATA_RECEIPT")
 	}

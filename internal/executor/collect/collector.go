@@ -24,6 +24,7 @@ import (
 	"github.com/goplus/rescratch/internal/executor/plan"
 	"github.com/goplus/rescratch/internal/executor/upstream"
 	"github.com/goplus/rescratch/internal/source/scratch"
+	"golang.org/x/sync/semaphore"
 )
 
 type Archive interface {
@@ -107,6 +108,7 @@ type Collector struct {
 	checkedAssets map[string]Object // 仅当前作品的已核对摘要，缺失项仍需下载
 	// 常驻执行器上所有作品和补件共享。
 	assetSlots, checkSlots, uploadSlots, bodySlots chan struct{}
+	bodyBytes                                      *semaphore.Weighted
 }
 
 // assetConcurrency 是单个作品内部同时处理的素材数，仅在直接调用 Process 时使用。
@@ -822,6 +824,18 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 		return Object{}, "", err
 	}
 	defer releaseAssetSlot(c.bodySlots)
+	// 下载前一次性预留单个响应的上限，避免多个未知长度的下载互等剩余额度。
+	// 校验通过后只保留实际正文大小，直到上传结束。
+	reserved := c.Scratch.MaxBytes
+	if c.bodyBytes != nil {
+		stop := archiveTimer(ctx, "asset_bytes_wait")
+		err := c.bodyBytes.Acquire(ctx, reserved)
+		stop()
+		if err != nil {
+			return Object{}, "", err
+		}
+		defer func() { c.bodyBytes.Release(reserved) }()
+	}
 	type location struct {
 		kind archiveapi.EndpointKind
 		base string
@@ -852,6 +866,10 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 		}
 		switch {
 		case out.OK():
+			if c.bodyBytes != nil {
+				c.bodyBytes.Release(reserved - int64(len(out.Body)))
+				reserved = int64(len(out.Body))
+			}
 			object := objectOf(out.Body)
 			if err := takeAssetSlot(ctx, c.uploadSlots, "asset_put_wait"); err != nil {
 				return Object{}, "", err

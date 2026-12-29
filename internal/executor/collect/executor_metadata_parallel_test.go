@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	d "github.com/goplus/rescratch/api/executor"
@@ -17,6 +18,58 @@ import (
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
 )
+
+func TestRefreshSlotHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w := &Worker{Checkers: 1}
+		w.ApplyExecutorLimits(time.Minute, 1)
+		release := make(chan struct{})
+		start := func() *atomic.Int32 {
+			var calls atomic.Int32
+			go func() {
+				x := &execution{w: w}
+				err := x.runMetadata(ctx, 10, true, func(ctx context.Context, i int, _ *meter) error {
+					calls.Add(1)
+					if i != 0 {
+						select {
+						case <-release:
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				})
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("unexpected result %v", err)
+				}
+			}()
+			synctest.Wait()
+			return &calls
+		}
+		first, second := start(), start()
+		check := func(a, b int32) {
+			t.Helper()
+			synctest.Wait()
+			if first.Load() != a || second.Load() != b {
+				t.Fatalf("started (%d, %d), want (%d, %d)", first.Load(), second.Load(), a, b)
+			}
+		}
+		check(2, 1)
+		release <- struct{}{}
+		check(2, 2)
+		release <- struct{}{}
+		check(3, 2)
+		cancel()
+		synctest.Wait()
+		if len(w.refreshSlots) != 0 {
+			t.Fatal("leaked slot")
+		}
+	})
+}
 
 func TestRefreshSharedSlots(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

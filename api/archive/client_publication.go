@@ -109,6 +109,18 @@ func (c Client) callEndpoint(ctx context.Context, method, endpoint string, body 
 	return nil
 }
 
+// RepoID reads only the project mapping, including from older full-state responses.
+func (c Client) RepoID(ctx context.Context, project int64) (string, error) {
+	var repo ProjectRepo
+	if err := c.call(ctx, http.MethodGet, project, "/sync-state?view=repo", nil, &repo); err != nil {
+		return "", err
+	}
+	if repo.ProjectID != project || repo.RepoID == "" {
+		return "", &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("invalid project repository mapping")}
+	}
+	return repo.RepoID, nil
+}
+
 func (c Client) State(ctx context.Context, project int64) (State, error) {
 	var state State
 	err := c.call(ctx, http.MethodGet, project, "/sync-state", nil, &state)

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -358,6 +359,22 @@ func TestAssetStageLimits(t *testing.T) {
 				}
 			} else if err == nil {
 				t.Fatal(key, v)
+			}
+		}
+	}
+}
+
+func TestAssetBufferBytes(t *testing.T) {
+	for _, v := range []string{"-1", "67108863", "1.5", "0", "67108864", "4294967296"} {
+		cfg, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {asset_buffer_bytes: "+v+"}"))
+		switch v {
+		case "0", "67108864", "4294967296":
+			if err != nil || fmt.Sprint(cfg.Collection.AssetBufferBytes) != v {
+				t.Fatal(v, err)
+			}
+		default:
+			if err == nil {
+				t.Fatal(v)
 			}
 		}
 	}

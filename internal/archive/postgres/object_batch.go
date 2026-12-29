@@ -3,7 +3,12 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/lib/pq"
 )
@@ -16,29 +21,47 @@ type objectWrite struct {
 	done                      chan error
 }
 
+const objectWorkers = 4
+
+type objectShard struct {
+	repo string
+	lane byte
+}
+
+// 每仓库按摘要分两路，同一对象始终串行。一个仓库最多占用一半执行位。
+func (r *objectWrite) shard() objectShard {
+	key := objectShard{repo: r.repo}
+	if r.sha != "" {
+		key.lane = r.sha[0] & 1
+	}
+	return key
+}
+
 type objectQueue struct {
 	mu      sync.Mutex
-	running bool
+	running map[objectShard]bool
 	pending []*objectWrite
 }
 
 type objectStatement func(context.Context, *sql.Tx, []*objectWrite) error
 
-// 空闲时直接发起事务，只合并上一次事务期间积累的请求。没有常驻协程或定时窗口。
 func (q *objectQueue) submit(r *objectWrite, db *sql.DB, write objectStatement) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
 	r.done = make(chan error, 1)
 	q.mu.Lock()
-	if q.running {
-		q.pending = append(q.pending, r)
-		q.mu.Unlock()
-	} else {
-		q.running = true
-		q.mu.Unlock()
-		q.run([]*objectWrite{r}, db, write)
+	if q.running == nil {
+		q.running = make(map[objectShard]bool)
 	}
+	key := r.shard()
+	if len(q.running) < objectWorkers && !q.running[key] {
+		q.running[key] = true
+		go q.run(key, []*objectWrite{r}, db, write)
+	} else {
+		q.pending = append(q.pending, r)
+	}
+	q.mu.Unlock()
 	select {
 	case err := <-r.done:
 		return err
@@ -47,7 +70,7 @@ func (q *objectQueue) submit(r *objectWrite, db *sql.DB, write objectStatement) 
 		q.mu.Lock()
 		for i, p := range q.pending {
 			if p == r {
-				q.pending = append(q.pending[:i], q.pending[i+1:]...)
+				q.pending = slices.Delete(q.pending, i, i+1)
 				q.mu.Unlock()
 				return r.ctx.Err()
 			}
@@ -57,19 +80,43 @@ func (q *objectQueue) submit(r *objectWrite, db *sql.DB, write objectStatement) 
 	}
 }
 
-func (q *objectQueue) run(batch []*objectWrite, db *sql.DB, write objectStatement) {
-	executeObjects(db, write, batch)
+func (q *objectQueue) run(key objectShard, batch []*objectWrite, db *sql.DB, write objectStatement) {
+	for len(batch) > 0 {
+		executeObjects(db, write, batch)
+		key, batch = q.next(key)
+	}
+}
+
+// 先选最早可执行的分片，只合并该分片的请求。没有常驻协程或定时窗口。
+func (q *objectQueue) next(previous objectShard) (key objectShard, batch []*objectWrite) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	n := min(64, len(q.pending))
-	if n == 0 {
-		q.running = false
-		q.pending = nil
-		return
+	delete(q.running, previous)
+	q.pending = slices.DeleteFunc(q.pending, func(r *objectWrite) bool {
+		if len(batch) == 0 {
+			key = r.shard()
+			if q.running[key] {
+				return false
+			}
+			q.running[key] = true
+		}
+		if len(batch) == 64 || r.shard() != key {
+			return false
+		}
+		batch = append(batch, r)
+		return true
+	})
+	return key, batch
+}
+
+var errObjectConflict = fmt.Errorf("object mapping conflict: %w", ErrUnavailable)
+
+func splittableObjectError(err error) bool {
+	if errors.Is(err, ErrHashMismatch) || errors.Is(err, errObjectConflict) || errors.Is(err, sql.ErrNoRows) {
+		return true
 	}
-	next := q.pending[:n:n]
-	q.pending = q.pending[n:]
-	go q.run(next, db, write)
+	var pg *pq.Error
+	return errors.As(err, &pg) && (pg.Code.Class() == "22" || pg.Code.Class() == "23")
 }
 
 func executeObjects(db *sql.DB, write objectStatement, batch []*objectWrite) {
@@ -84,50 +131,60 @@ func executeObjects(db *sql.DB, write objectStatement, batch []*objectWrite) {
 	if len(active) == 0 {
 		return
 	}
-	ctx, cancel := context.WithCancel(active[0].ctx)
-	defer cancel()
-	for _, r := range active[1:] {
-		stop := context.AfterFunc(r.ctx, cancel)
-		defer stop()
-	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil && ctx.Err() == nil {
-		// 连接或事务启动失败与单项数据无关，避免拆批放大故障。
-		for _, r := range active {
-			r.done <- err
-		}
-		return
-	}
-	if err == nil {
-		err = write(ctx, tx, active)
-		if err == nil {
-			for _, r := range active {
-				if err = r.ctx.Err(); err != nil {
-					break
-				}
-			}
-		}
-		if err == nil {
-			// COMMIT 失败时结果可能未知，不能重放并把首次创建误报为已存在。
-			err = tx.Commit()
-			for _, r := range active {
-				r.done <- err
-			}
+	err, split := objectTransaction(db, write, active)
+	if split && len(active) > 1 {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// 已回滚，过滤取消项后其余请求仍合为一批。
+			executeObjects(db, write, active)
 			return
 		}
-		_ = tx.Rollback()
-	}
-	// 仅在没有提交时拆分，单个冲突或取消不影响同批其他上传。
-	if len(active) > 1 {
 		mid := len(active) / 2
 		executeObjects(db, write, active[:mid])
 		executeObjects(db, write, active[mid:])
 		return
 	}
-	if cause := active[0].ctx.Err(); cause != nil {
-		err = cause
+	for _, r := range active {
+		r.done <- err
 	}
-	active[0].done <- err
+}
+
+func objectTransaction(db *sql.DB, write objectStatement, batch []*objectWrite) (error, bool) {
+	ctx := batch[0].ctx
+	if len(batch) > 1 {
+		// 单个取消不能中断其他请求的 SQL。全部取消时仍能打断锁等待。
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+		var remaining atomic.Int32
+		remaining.Store(int32(len(batch)))
+		for _, r := range batch {
+			stop := context.AfterFunc(r.ctx, func() {
+				if remaining.Add(-1) == 0 {
+					cancel()
+				}
+			})
+			defer stop()
+		}
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err, false
+	}
+	if err = write(ctx, tx, batch); err != nil {
+		_ = tx.Rollback()
+		if ctx.Err() != nil {
+			return ctx.Err(), false
+		}
+		return err, splittableObjectError(err)
+	}
+	for _, r := range batch {
+		if err := r.ctx.Err(); err != nil {
+			_ = tx.Rollback()
+			return err, true
+		}
+	}
+	// COMMIT 结果可能未知，任何错误均原样返回，不重放。
+	return tx.Commit(), false
 }
 
 func reserveObjects(ctx context.Context, tx *sql.Tx, batch []*objectWrite) error {
@@ -209,7 +266,7 @@ func scanReservations(rows *sql.Rows, batch []*objectWrite) error {
 		}
 		r := batch[n-1]
 		if encoding != "identity" {
-			return ErrUnavailable
+			return errObjectConflict
 		}
 		if size != r.size || digest.Valid && digest.String != r.sha {
 			return ErrHashMismatch
@@ -277,7 +334,7 @@ JOIN mirror.repository_objects o ON (o.repo_id,o.sha256,o.blob_id)=(i.repo,i.sha
 		return err
 	}
 	if matched != len(batch) {
-		return ErrUnavailable
+		return errObjectConflict
 	}
 	return nil
 }

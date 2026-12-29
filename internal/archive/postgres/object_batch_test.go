@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 func TestObjectBatchReservationAndPublication(t *testing.T) {
@@ -145,5 +147,152 @@ func TestObjectQueueCoalescesAndCancels(t *testing.T) {
 	}
 	if _, err = objects.Upload(ctx, "a", strings.Repeat("a", 64), "", 0, strings.NewReader("")); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("after close: %v", err)
+	}
+}
+
+func TestObjectQueueRepositoryLock(t *testing.T) {
+	db := newSnapshotTestDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var q objectQueue
+	// 两个仓库使用相同的分片编号。
+	a := &objectWrite{ctx: ctx, repo: "a", sha: strings.Repeat("a", 64)}
+	b := &objectWrite{ctx: ctx, repo: "b", sha: strings.Repeat("c", 64)}
+	for _, r := range []*objectWrite{a, b} {
+		if _, err := NewSnapshots(db).CreateRepository(ctx, r.repo); err != nil {
+			t.Fatal(err)
+		}
+		r.kind = "repository"
+		if err := q.submit(r, db, reserveObjects); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if _, err = lock.ExecContext(ctx, "SELECT repo_id FROM mirror.repositories WHERE repo_id='a' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	write := func(ctx context.Context, tx *sql.Tx, batch []*objectWrite) error {
+		if batch[0] == a {
+			close(started)
+		}
+		return publishObjects(ctx, tx, batch)
+	}
+	done := make(chan error, 1)
+	go func() { done <- q.submit(a, db, write) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	err = q.submit(b, db, write)
+	if err != nil || !b.created {
+		t.Errorf("b before unlock: %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("a finished while locked: %v", err)
+	default:
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || !a.created {
+		t.Fatalf("a after unlock: %v", err)
+	}
+}
+
+func TestObjectBatchFailureIsolation(t *testing.T) {
+	db := newSnapshotTestDB(t)
+	ctx := t.Context()
+	request := func(ctx context.Context) *objectWrite { return &objectWrite{ctx: ctx, done: make(chan error, 1)} }
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	first, second, third := request(canceled), request(ctx), request(ctx)
+	calls := 0
+	executeObjects(db, func(ctx context.Context, tx *sql.Tx, batch []*objectWrite) error {
+		calls++
+		cancel()
+		if ctx.Err() != nil || len(batch) != 4-calls {
+			t.Fatalf("call %d size %d ctx %v", calls, len(batch), ctx.Err())
+		}
+		return nil
+	}, []*objectWrite{first, second, third})
+	if !errors.Is(<-first.done, context.Canceled) || <-second.done != nil || <-third.done != nil || calls != 2 {
+		t.Fatal("cancellation affected survivors")
+	}
+
+	for _, fault := range []error{errors.New("connection lost"), ErrUnavailable, &pq.Error{Code: "40P01"}, &pq.Error{Code: "57014"}} {
+		calls = 0
+		a, b := request(ctx), request(ctx)
+		executeObjects(db, func(context.Context, *sql.Tx, []*objectWrite) error { calls++; return fault }, []*objectWrite{a, b})
+		if <-a.done != fault || <-b.done != fault || calls != 1 {
+			t.Fatalf("%v: %d attempts", fault, calls)
+		}
+	}
+
+	// 同样的唯一约束错误发生在 COMMIT 时，禁止拆批重放。
+	calls = 0
+	a, b := request(ctx), request(ctx)
+	executeObjects(db, func(ctx context.Context, tx *sql.Tx, _ []*objectWrite) error {
+		calls++
+		_, err := tx.ExecContext(ctx, "CREATE TEMP TABLE deferred_test (id int UNIQUE DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP; INSERT INTO deferred_test VALUES (1),(1)")
+		return err
+	}, []*objectWrite{a, b})
+	var pg *pq.Error
+	if err := <-a.done; !errors.As(err, &pg) || pg.Code != "23505" || <-b.done != err || calls != 1 {
+		t.Fatalf("commit: %v attempts %d", err, calls)
+	}
+}
+
+func TestObjectQueueWorkerLimit(t *testing.T) {
+	db := newSnapshotTestDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var q objectQueue
+	started := make(chan struct{}, objectWorkers+1)
+	release := make(chan struct{})
+	done := make(chan error, objectWorkers+1)
+	write := func(ctx context.Context, _ *sql.Tx, _ []*objectWrite) error {
+		started <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	// 第一对在同仓库的不同对象分片，其余请求各用独立仓库。
+	for _, key := range []string{"aa", "ab", "ba", "ca", "da"} {
+		go func() { done <- q.submit(&objectWrite{ctx: ctx, repo: key[:1], sha: key[1:]}, db, write) }()
+	}
+	for range objectWorkers {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	for {
+		q.mu.Lock()
+		running, queued := len(q.running), len(q.pending)
+		q.mu.Unlock()
+		if running > objectWorkers || ctx.Err() != nil {
+			t.Fatalf("running=%d queued=%d", running, queued)
+		}
+		if queued == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	for range objectWorkers + 1 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

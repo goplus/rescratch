@@ -62,13 +62,16 @@ scratch:
 collection:
   # 节点任务执行位数，填正整数。调整并发时同步检查上面的 max_open_conns。
   workers: 2
-  # 复访和复扫列表共享的额外执行位，也用于旧版轮次的元数据检查。
+  # 复访和复扫列表共享的额外执行位，也用于旧版轮次的元数据检查，填正整数。
   metadata_workers: 2
   # 节点共享的素材下载并发数，填正整数。
   asset_workers: 8
-  # 查重和上传分别限流。0 表示沿用 asset_workers，可单独调低。
+  # 查重和上传分别填 0 到 asset_workers。0 表示沿用下载上限。
   asset_check_workers: 0
+  # 显式指定正数时，在途正文数量上限额外增加相应份数。
   asset_upload_workers: 0
+  # 可选的在途素材字节预算。0 仅限制份数，非零至少 67108864（64 MiB）。
+  asset_buffer_bytes: 0
   # 发往 Scratch 的合计每秒请求上限，必须大于 0。
   requests_per_second: 1
   # 0s 表示不限制单个作品的采集时间。

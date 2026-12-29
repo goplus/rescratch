@@ -61,3 +61,62 @@ func TestAssetStagesIndependent(t *testing.T) {
 		t.Fatal(obj, err)
 	}
 }
+
+func TestAssetBufferBudget(t *testing.T) {
+	up := newParallelUpstream(t, 2, 0)
+	srv := httptest.NewTLSServer(up.handler(t))
+	defer srv.Close()
+	a := &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}
+	const budget = 1 << 20
+	w := Worker{collector: up.collector(srv, a, nil), AssetBufferBytes: budget}
+	w.ApplyExecutorLimits(0, 2)
+	c := w.collector
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for range cap(c.uploadSlots) {
+		c.uploadSlots <- struct{}{}
+	}
+	done := make(chan error, 2)
+	start := func(name string) {
+		go func() {
+			_, _, err := c.asset(ctx, upstream.RequestKey{Project: parallelProject}, "repo", name, nil)
+			done <- err
+		}()
+	}
+	start(up.names[0])
+	for up.hit(up.names[0]) == 0 || len(c.assetSlots) > 0 {
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// 第一份正文等待上传时只占实际大小，下一份仍须预留完整下载预算。
+	spare := int64(budget - len(up.data[up.names[0]]))
+	if err := c.bodyBytes.Acquire(ctx, spare); err != nil {
+		t.Fatal(err)
+	}
+	if c.bodyBytes.TryAcquire(1) {
+		t.Fatal("upload body not accounted for")
+	}
+	c.bodyBytes.Release(spare)
+	start(up.names[1])
+	for len(c.bodySlots) != 2 {
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if up.hit(up.names[1]) != 0 {
+		t.Fatal("download bypassed byte limit")
+	}
+	cancel()
+	for range 2 {
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+	if !c.bodyBytes.TryAcquire(budget) {
+		t.Fatal("leaked byte budget")
+	}
+	c.bodyBytes.Release(budget)
+}

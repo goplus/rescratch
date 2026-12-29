@@ -124,6 +124,7 @@ type Collection struct {
 	AssetWorkers       int           `yaml:"asset_workers"`
 	AssetCheckWorkers  int           `yaml:"asset_check_workers"`
 	AssetUploadWorkers int           `yaml:"asset_upload_workers"`
+	AssetBufferBytes   int64         `yaml:"asset_buffer_bytes"`
 	RequestsPerSecond  float64       `yaml:"requests_per_second"`
 	ProjectTimeBudget  time.Duration `yaml:"project_time_budget"`
 }
@@ -350,7 +351,8 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 		"collection.workers": true, "collection.metadata_workers": true,
 		"executor.rx_bytes_per_sec": true, "executor.tx_bytes_per_sec": true,
 		"collection.asset_workers": true, "collection.asset_check_workers": true, "collection.asset_upload_workers": true,
-		"discovery.start_id": true, "discovery.end_id": true, "discovery.batch_size": true,
+		"collection.asset_buffer_bytes": true,
+		"discovery.start_id":            true, "discovery.end_id": true, "discovery.batch_size": true,
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
@@ -615,6 +617,9 @@ func (cfg ExecutorConfig) Validate() error {
 	}
 	if c.AssetUploadWorkers < 0 || c.AssetUploadWorkers > c.AssetWorkers {
 		return errors.New("collection.asset_upload_workers must be between 0 and asset_workers")
+	}
+	if c.AssetBufferBytes != 0 && c.AssetBufferBytes < 64<<20 {
+		return errors.New("collection.asset_buffer_bytes must be zero or at least 67108864")
 	}
 	if cfg.Database.MaxOpenConns < minimumOpenConnections {
 		return fmt.Errorf("database.max_open_conns must be at least %d for the configured collection workers", minimumOpenConnections)

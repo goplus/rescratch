@@ -84,6 +84,12 @@ type Receipt struct {
 	SourceObservedAt   *time.Time             `json:"sourceObservedAt"`
 	SourceModifiedAt   *time.Time             `json:"sourceModifiedAt"`
 }
+
+type ProjectRepo struct {
+	ProjectID int64  `json:"projectId"`
+	RepoID    string `json:"repoId"`
+}
+
 type State struct {
 	ProjectID         int64      `json:"projectId"`
 	Exists            bool       `json:"exists"`

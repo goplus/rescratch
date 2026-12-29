@@ -10,9 +10,11 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/executor/upstream"
+	"golang.org/x/sync/semaphore"
 )
 
 type Catalog interface {
+	RepoID(context.Context, int64) (string, error)
 	State(context.Context, int64) (archiveapi.State, error)
 	Publish(context.Context, int64, string, json.RawMessage) (archiveapi.Receipt, error)
 }
@@ -29,11 +31,13 @@ type Worker struct {
 	discussionBatch   *discussionBatch
 	// ProjectBudget 是单个作品的时间上限，由 collection.project_time_budget 决定。
 	ProjectBudget time.Duration
-	// Checkers 与 AssetWorkers 分别是元数据检查和共享素材池的并发数。
+	// Checkers 限制旧轮次检查并发和常驻节点共享的额外元数据位。
+	// AssetWorkers 限制节点下载并发，也是查重和上传的默认值。
 	Checkers     int
 	AssetWorkers int
 	// 两个阶段独立限流。零值沿用 AssetWorkers。
 	AssetCheckWorkers, AssetUploadWorkers int
+	AssetBufferBytes                      int64
 }
 
 // ApplyExecutorLimits 将常驻执行器配置同步到采集器。
@@ -54,7 +58,15 @@ func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers i
 	w.collector.checkSlots = slots(w.AssetCheckWorkers)
 	w.collector.uploadSlots = slots(w.AssetUploadWorkers)
 	// 从发起下载到上传结束都持有名额，防止慢上传导致正文无限堆积。
-	w.collector.bodySlots = slots(n + cap(w.collector.uploadSlots))
+	bodies := n
+	if w.AssetUploadWorkers > 0 {
+		bodies += cap(w.collector.uploadSlots)
+	}
+	w.collector.bodySlots = slots(bodies)
+	w.collector.bodyBytes = nil
+	if w.AssetBufferBytes > 0 {
+		w.collector.bodyBytes = semaphore.NewWeighted(w.AssetBufferBytes)
+	}
 }
 
 func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {

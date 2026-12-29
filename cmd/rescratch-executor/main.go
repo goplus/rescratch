@@ -46,6 +46,7 @@ func serviceConfig(cfg config.ExecutorConfig) syncservice.Config {
 		Scratch: syncservice.Scratch{FixtureURL: cfg.Scratch.FixtureURL},
 		Collection: syncservice.Collection{
 			Workers: cfg.Collection.Workers, MetadataWorkers: cfg.Collection.MetadataWorkers,
+			AssetBufferBytes:  cfg.Collection.AssetBufferBytes,
 			AssetCheckWorkers: cfg.Collection.AssetCheckWorkers, AssetUploadWorkers: cfg.Collection.AssetUploadWorkers,
 			AssetWorkers: cfg.Collection.AssetWorkers, RequestsPerSecond: cfg.Collection.RequestsPerSecond,
 			ProjectTimeBudget: cfg.Collection.ProjectTimeBudget,

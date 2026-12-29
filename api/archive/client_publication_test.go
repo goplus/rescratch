@@ -14,6 +14,28 @@ type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestRepoIDLegacyResponse(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"projectId":1,"repoId":"from-server","exists":true,"currentVersion":null,"headCommitId":null}`, "from-server"},
+		{`{"projectId":2,"repoId":"wrong"}`, ""},
+		{`{"projectId":1}`, ""},
+	} {
+		c := Client{Repository: RepositoryClient{
+			BaseURL: "http://localhost", Token: "test",
+			Client: &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != "GET" || r.URL.RequestURI() != "/internal/v1/catalog/projects/1/sync-state?view=repo" {
+					t.Fatal(r.Method, r.URL)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})},
+		}}
+		got, err := c.RepoID(t.Context(), 1)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%s: got %q, %v", tc.body, got, err)
+		}
+	}
+}
+
 func TestPublishClassifiesFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

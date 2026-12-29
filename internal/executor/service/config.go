@@ -46,6 +46,7 @@ type Collection struct {
 	AssetWorkers       int
 	AssetCheckWorkers  int
 	AssetUploadWorkers int
+	AssetBufferBytes   int64
 	RequestsPerSecond  float64
 	ProjectTimeBudget  time.Duration
 }

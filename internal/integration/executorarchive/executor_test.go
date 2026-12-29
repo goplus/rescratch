@@ -384,6 +384,8 @@ func TestExecutorOperations(t *testing.T) {
 
 func TestExecutorPartialSaveAndHiddenPage(t *testing.T) {
 	f := newExecutionFixture(t)
+	f.worker.Checkers = 2
+	f.worker.ApplyExecutorLimits(time.Minute, 8)
 	f.failMiddle.Store(true)
 	r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{101, 102, 103}}), executor.RunSucceeded)
 	items := f.result(t, r, 0, 3).Items
