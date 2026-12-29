@@ -34,7 +34,14 @@ func TestDiscoveryConfiguration(t *testing.T) {
 	if !*cfg.Discovery.Enabled || cfg.Discovery.ColdStart.InitialHitRate != .2 || cfg.Discovery.ColdStart.Comments.SaveRate != .9 {
 		t.Fatalf("defaults: %+v", cfg.Discovery)
 	}
+	batched, err := LoadDiscovery(writeConfig(t, t.TempDir(), "batch.yaml", strings.Replace(good, "batch_size: 1000", "batch_size: 2000, batches: {rescan: 2000, refresh: 1000, comments: 500, archive: 128, repair: 64}", 1)))
+	if err != nil || batched.Discovery.Batches != (DiscoveryBatches{2000, 1000, 500, 128, 64}) {
+		t.Fatal(batched, err)
+	}
 	for _, tc := range []struct{ old, new string }{
+		{"batch_size: 1000", "batch_size: 1000, batches: {archive: 513}"},
+		{"batch_size: 1000", "batch_size: 1000, batches: {refresh: 1.5}"},
+		{"batch_size: 1000", "batch_size: 1000, batches: {comments: -1}"},
 		{"http://127.0.0.1:8091", "http://user@localhost:8091"},
 		{"http://127.0.0.1:8092", "/relative"},
 		{"ARCHIVE_TOKEN", "''"},

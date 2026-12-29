@@ -357,7 +357,7 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 		}
 		fieldPath := append(append([]string{}, path...), key.Value)
 		name := strings.Join(fieldPath, ".")
-		if integer[name] && value.ShortTag() != "!!int" {
+		if (integer[name] || strings.HasPrefix(name, "discovery.batches.")) && value.ShortTag() != "!!int" {
 			return fmt.Errorf("%s must be an integer", name)
 		}
 		if err := validateNodes(value, fieldPath, schedulerConfig); err != nil {

@@ -206,6 +206,7 @@ type Repository interface {
 }
 
 type Settings struct {
+	BatchLimits map[Group]int      // 按组覆盖；首扫和未指定的复扫使用 BatchSize
 	Collection  CollectionDefaults // 归档、评论和修复冷启动参数
 	Refresh     Probability        // 无可比记录时的元数据变化率
 	Rescan      Probability        // 无确认记录时的恢复公开率
@@ -640,7 +641,11 @@ func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Gr
 		e.recordStage(StageCandidate, group, started, err)
 	} else {
 		started := time.Now().UTC()
-		candidate, err = e.Store.FollowCandidate(ctx, group, e.Settings.BatchSize, now, slices.Contains(e.Settings.Track, TaskMetadata))
+		limit := e.Settings.BatchSize
+		if group == GroupRescan && e.Settings.BatchLimits[group] > 0 {
+			limit = e.Settings.BatchLimits[group]
+		}
+		candidate, err = e.Store.FollowCandidate(ctx, group, limit, now, slices.Contains(e.Settings.Track, TaskMetadata))
 		e.recordStage(StageCandidate, group, started, err)
 	}
 	if err != nil || candidate == nil {

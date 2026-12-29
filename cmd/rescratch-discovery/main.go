@@ -123,7 +123,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		},
 		Enabled: *cfg.Discovery.Enabled,
 		Refresh: d.Probability(cfg.Discovery.ColdStart.Refresh), Rescan: d.Probability(cfg.Discovery.ColdStart.Rescan),
-		Bounds:    d.IDRange{Low: d.ProjectID(cfg.Discovery.StartID), High: d.ProjectID(cfg.Discovery.EndID)},
+		Bounds: d.IDRange{Low: d.ProjectID(cfg.Discovery.StartID), High: d.ProjectID(cfg.Discovery.EndID)},
+		BatchLimits: map[d.Group]int{
+			d.GroupRescan: cfg.Discovery.Batches.Rescan, d.GroupRefresh: cfg.Discovery.Batches.Refresh,
+			d.GroupComments: cfg.Discovery.Batches.Comments, d.GroupArchive: cfg.Discovery.Batches.Archive, d.GroupRepair: cfg.Discovery.Batches.Repair,
+		},
 		BatchSize: int(cfg.Discovery.BatchSize), ColdStart: d.Probability(cfg.Discovery.ColdStart.InitialHitRate),
 	}
 	for _, task := range cfg.Discovery.TrackTaskTypes {

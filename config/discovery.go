@@ -26,7 +26,18 @@ type DiscoveryEndpoint struct {
 	TokenEnv string `yaml:"token_env"`
 }
 
+// DiscoveryBatches 为各任务组独立设置每张派发单的业务项上限。
+// 老配置未指定时，复扫沿用 batch_size，其他跟踪任务仍按单项派发。
+type DiscoveryBatches struct {
+	Rescan   int `yaml:"rescan"`
+	Refresh  int `yaml:"refresh"`
+	Comments int `yaml:"comments"`
+	Archive  int `yaml:"archive"`
+	Repair   int `yaml:"repair"`
+}
+
 type Discovery struct {
+	Batches        DiscoveryBatches   `yaml:"batches"`
 	Enabled        *bool              `yaml:"enabled"`          // 是否允许新领取和重提已确认未受理的原单，必须显式设置
 	StartID        int64              `yaml:"start_id"`         // 扫描范围下界，包含该作品 ID
 	EndID          int64              `yaml:"end_id"`           // 扫描范围上界，包含该作品 ID
@@ -104,6 +115,14 @@ func (c DiscoveryConfig) Validate() error {
 	}
 	if p.BatchSize < 1 || p.BatchSize > discoveryMaxBatchSize {
 		return fmt.Errorf("discovery.batch_size must be between 1 and %d", discoveryMaxBatchSize)
+	}
+	for name, b := range map[string]struct{ size, limit int }{
+		"rescan": {p.Batches.Rescan, 10000}, "refresh": {p.Batches.Refresh, 5000},
+		"comments": {p.Batches.Comments, 2000}, "archive": {p.Batches.Archive, 512}, "repair": {p.Batches.Repair, 256},
+	} {
+		if b.size < 0 || b.size > b.limit {
+			return fmt.Errorf("discovery.batches.%s must be between 0 and %d", name, b.limit)
+		}
 	}
 	seen := map[string]bool{}
 	for _, task := range p.TrackTaskTypes {
