@@ -18,7 +18,7 @@ func TestPayloadOutPreservesAllTaskPayloads(t *testing.T) {
 		in   d.Payload
 		want any
 	}{
-		{"metadata range", d.MetadataPayload{Range: &d.IDRange{Low: 10, High: 20}, RecoveryRef: &recovery}, executorapi.MetadataPayload{Range: &executorapi.IDRange{Low: 10, High: 20}, RecoveryRef: ptrConvert(executorapi.RecoveryRef("recovery-1"))}},
+		{"metadata range", d.MetadataPayload{CollectAvatar: true, Range: &d.IDRange{Low: 10, High: 20}, RecoveryRef: &recovery}, executorapi.MetadataPayload{CollectAvatar: true, Range: &executorapi.IDRange{Low: 10, High: 20}, RecoveryRef: ptrConvert(executorapi.RecoveryRef("recovery-1"))}},
 		{"metadata ids", d.MetadataPayload{ProjectIDs: []d.ProjectID{1, 3, 5}}, executorapi.MetadataPayload{ProjectIDs: []executorapi.ProjectID{1, 3, 5}}},
 		{"archive", d.ArchivePayload{ProjectID: 7, VersionKey: "version-1", RecoveryRef: &recovery}, executorapi.ArchivePayload{ProjectID: 7, VersionKey: "version-1", RecoveryRef: ptrConvert(executorapi.RecoveryRef("recovery-1"))}},
 		{"comments", d.CommentsPayload{ProjectID: 8, Stream: d.RootComments, Cursor: &cursor, PageSize: 40, StopAtCommentID: &commentID, RecoveryRef: &recovery}, executorapi.CommentsPayload{ProjectID: 8, Stream: executorapi.RootComments, Cursor: ptrConvert(executorapi.Cursor("cursor-1")), PageSize: 40, StopAtCommentID: ptrConvert(executorapi.CommentID(42)), RecoveryRef: ptrConvert(executorapi.RecoveryRef("recovery-1"))}},
@@ -80,6 +80,38 @@ func TestResultPageInPreservesNestedResultsAndNilValues(t *testing.T) {
 	}
 	if resultPageIn(executorapi.ResultPage{}).Collection != nil || resultPageIn(executorapi.ResultPage{}).NextCursor != nil {
 		t.Fatal("nil result page fields must remain nil")
+	}
+}
+
+func TestAvatarResultConversion(t *testing.T) {
+	item := executorapi.MetadataResult{
+		ProjectID: 7, Outcome: executorapi.OutcomeSaved, ObservedAt: new(time.Now()),
+		ObservationRef: new(executorapi.ObservationRef("obs")), ReceiptRef: new(executorapi.ReceiptRef("saved")), IndexedNew: new(true),
+	}
+	for _, tc := range []struct {
+		avatar executorapi.AvatarPayload
+		valid  bool
+	}{
+		{executorapi.AvatarPayload{ProjectID: 7, UserID: 22, Username: "creator"}, true},
+		{executorapi.AvatarPayload{ProjectID: 8, UserID: 22, Username: "creator"}, false},
+		{executorapi.AvatarPayload{ProjectID: 7, UserID: 0, Username: "creator"}, false},
+		{executorapi.AvatarPayload{ProjectID: 7, UserID: 22, Username: " "}, false},
+	} {
+		a := tc.avatar
+		item.Avatar = &a
+		got := metadataResultIn(item)
+		if got.Avatar == nil || *got.Avatar != (d.AvatarPayload{ProjectID: d.ProjectID(a.ProjectID), UserID: a.UserID, Username: a.Username}) {
+			t.Fatalf("avatar changed during conversion: %+v -> %+v", a, got.Avatar)
+		}
+		apiErr := executorapi.ValidateResults([]executorapi.ProjectID{7}, []executorapi.MetadataResult{item})
+		discoveryErr := d.ValidateResults([]d.ProjectID{7}, []d.MetadataResult{got})
+		if (apiErr == nil) != tc.valid || (discoveryErr == nil) != tc.valid {
+			t.Fatalf("avatar %+v: executor=%v discovery=%v", a, apiErr, discoveryErr)
+		}
+	}
+	result := collectionResultIn(&executorapi.CollectionResult{ProjectID: 7, AvatarUserID: 22, Receipt: new(executorapi.ReceiptRef("avatar:22"))})
+	if result.AvatarUserID != 22 || result.Receipt == nil || *result.Receipt != "avatar:22" {
+		t.Fatal(result)
 	}
 }
 

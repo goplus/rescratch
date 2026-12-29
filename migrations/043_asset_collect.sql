@@ -17,9 +17,9 @@ CREATE UNIQUE INDEX targets_avatar_user_idx ON discovery.targets(item_key)
 
 DROP INDEX discovery.targets_repair_owner_idx, discovery.targets_repair_version_idx;
 CREATE INDEX targets_repair_owner_idx ON discovery.targets((checkpoint->>'Asset'), target_id)
-    WHERE task_type = 'scratch.asset.collect.v2' AND status <> 'done';
+    WHERE task_type = 'scratch.asset.collect.v2' AND status <> 'done' AND checkpoint ? 'Asset';
 CREATE INDEX targets_repair_version_idx ON discovery.targets(project_id, (checkpoint->>'Version'))
-    WHERE task_type = 'scratch.asset.collect.v2';
+    WHERE task_type = 'scratch.asset.collect.v2' AND checkpoint ? 'Version';
 
 ALTER TABLE discovery.submissions DROP CONSTRAINT submissions_spec;
 ALTER TABLE discovery.submissions ADD CONSTRAINT submissions_spec CHECK ((

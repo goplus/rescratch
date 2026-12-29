@@ -339,7 +339,7 @@ func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveRes
 		return false, err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE discovery.targets SET status='done',next_check_at=NULL,recovery_ref=NULL,retry_round=0,generation=generation+1
- WHERE project_id=$1 AND task_type=$2 AND checkpoint->>'Version'=$3 AND status<>'done'
+ WHERE project_id=$1 AND task_type=$2 AND checkpoint ? 'Version' AND checkpoint->>'Version'=$3 AND status<>'done'
  AND NOT ($4::jsonb ? (checkpoint->>'Asset'))`, id, d.TaskRepair, a.Version, string(missing))
 	if err != nil {
 		return false, err
@@ -391,7 +391,7 @@ func referenceChecksFromResult(ctx context.Context, tx *sql.Tx, result *d.Repair
 		return nil, false
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT target_id,generation,project_id,checkpoint->>'Version'
- FROM discovery.targets WHERE task_type=$1 AND checkpoint->>'Asset'=$2 AND status<>'done'`, d.TaskRepair, result.Asset)
+ FROM discovery.targets WHERE task_type=$1 AND checkpoint ? 'Asset' AND checkpoint->>'Asset'=$2 AND status<>'done'`, d.TaskRepair, result.Asset)
 	if err != nil {
 		return nil, false
 	}
@@ -435,7 +435,7 @@ func (s *Store) checkReferences(ctx context.Context, asset d.AssetMD5Ext, receip
 		AssetReference
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT target_id,generation,project_id,checkpoint->>'Version' FROM discovery.targets
- WHERE task_type=$1 AND checkpoint->>'Asset'=$2 AND status<>'done'`, d.TaskRepair, asset)
+ WHERE task_type=$1 AND checkpoint ? 'Asset' AND checkpoint->>'Asset'=$2 AND status<>'done'`, d.TaskRepair, asset)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +483,7 @@ func finishRepair(ctx context.Context, tx *sql.Tx, asset d.AssetMD5Ext, at time.
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE discovery.targets v SET status='done',last_success_at=$1,last_observed_at=greatest(v.last_observed_at,$1),applied_version_id=substring(v.item_key FROM 8)
  WHERE v.task_type=$2 AND v.status='blocked' AND v.item_key LIKE 'sha256:%'
- AND EXISTS (SELECT 1 FROM discovery.targets r WHERE r.project_id=v.project_id AND r.task_type=$3 AND r.checkpoint->>'Version'=substring(v.item_key FROM 8) AND r.checkpoint->>'Asset'=$4)
- AND NOT EXISTS (SELECT 1 FROM discovery.targets r WHERE r.project_id=v.project_id AND r.task_type=$3 AND r.checkpoint->>'Version'=substring(v.item_key FROM 8) AND r.status<>'done')`, at, d.TaskArchive, d.TaskRepair, asset)
+ AND EXISTS (SELECT 1 FROM discovery.targets r WHERE r.project_id=v.project_id AND r.task_type=$3 AND r.checkpoint ? 'Version' AND r.checkpoint->>'Version'=substring(v.item_key FROM 8) AND r.checkpoint->>'Asset'=$4)
+ AND NOT EXISTS (SELECT 1 FROM discovery.targets r WHERE r.project_id=v.project_id AND r.task_type=$3 AND r.checkpoint ? 'Version' AND r.checkpoint->>'Version'=substring(v.item_key FROM 8) AND r.status<>'done')`, at, d.TaskArchive, d.TaskRepair, asset)
 	return err
 }

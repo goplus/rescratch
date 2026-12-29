@@ -45,7 +45,7 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
  AND (t.task_type<>'scratch.comments.page.v1' OR t.recovery_ref IS NOT NULL OR NOT EXISTS (
  SELECT 1 FROM discovery.pending_ids p WHERE p.inaccessible_since IS NOT NULL AND p.members @> t.project_id))
  AND (task_type<>'scratch.project.archive.v1' OR item_key='check')
- AND (t.task_type<>'scratch.asset.collect.v2' OR NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE owner.task_type='scratch.asset.collect.v2' AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
+ AND (t.task_type<>'scratch.asset.collect.v2' OR NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE owner.task_type='scratch.asset.collect.v2' AND owner.checkpoint ? 'Asset' AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
  AND owner.target_id<t.target_id AND owner.status <> 'done' AND owner.next_check_at IS NOT NULL))
  AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL AND
  (s.target_id=t.target_id OR (s.task_id IS NULL AND s.spec->>'group'=$3 AND s.spec->>'submitter'='scratch')

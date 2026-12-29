@@ -9,6 +9,17 @@ import (
 	"github.com/goplus/rescratch/internal/discovery"
 )
 
+func TestAvatarItemKey(t *testing.T) {
+	if !discovery.ItemKey("avatar:22").ValidFor(discovery.TaskRepair) {
+		t.Fatal("valid avatar key rejected")
+	}
+	for _, key := range []discovery.ItemKey{"avatar:0", "avatar:-1", "avatar:022", "avatar:+22", "avatar:"} {
+		if key.ValidFor(discovery.TaskRepair) {
+			t.Errorf("accepted invalid avatar key %q", key)
+		}
+	}
+}
+
 func TestTaskBindings(t *testing.T) {
 	bindings := map[discovery.Group]discovery.TaskType{
 		discovery.GroupDiscovery: discovery.TaskMetadata,

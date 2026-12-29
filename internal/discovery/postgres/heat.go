@@ -297,9 +297,12 @@ func (p heatPlan) writeTargets(ctx context.Context, tx *sql.Tx, items []d.Metada
  FROM jsonb_to_recordset($1) AS x("ID" bigint,"Avatar" jsonb,"At" timestamptz)
  WHERE "Avatar" IS NOT NULL ORDER BY "Avatar"->>'UserID',"At" DESC,"ID"
  ON CONFLICT(item_key) WHERE item_key LIKE 'avatar:%' AND task_type='scratch.asset.collect.v2'
- DO UPDATE SET status='active',project_id=excluded.project_id,checkpoint=excluded.checkpoint,
- next_check_at=excluded.next_check_at,last_observed_at=excluded.last_observed_at,retry_round=0
- WHERE t.next_check_at IS NULL AND excluded.last_observed_at>greatest(t.last_success_at,t.last_observed_at)
+ DO UPDATE SET project_id=excluded.project_id,checkpoint=excluded.checkpoint,last_observed_at=excluded.last_observed_at,
+ status=CASE WHEN t.next_check_at IS NULL THEN 'active' ELSE t.status END,
+ next_check_at=coalesce(t.next_check_at,excluded.next_check_at),
+ retry_round=CASE WHEN t.next_check_at IS NULL THEN 0 ELSE t.retry_round END
+ WHERE (t.next_check_at IS NULL OR t.checkpoint->'Avatar' IS DISTINCT FROM excluded.checkpoint->'Avatar')
+ AND excluded.last_observed_at>greatest(t.last_success_at,t.last_observed_at)
  AND NOT EXISTS(SELECT 1 FROM discovery.submissions s WHERE s.target_id=t.target_id AND s.applied_at IS NULL)`, string(data), d.TaskRepair, now)
 			if err != nil {
 				return nil, err

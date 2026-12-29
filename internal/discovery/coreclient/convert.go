@@ -11,7 +11,7 @@ import (
 func payloadOut(p d.Payload) (any, error) {
 	switch p := p.(type) {
 	case d.MetadataPayload:
-		out := executorapi.MetadataPayload{ProjectIDs: projectIDsOut(p.ProjectIDs), RecoveryRef: recoveryOut(p.RecoveryRef)}
+		out := executorapi.MetadataPayload{CollectAvatar: p.CollectAvatar, ProjectIDs: projectIDsOut(p.ProjectIDs), RecoveryRef: recoveryOut(p.RecoveryRef)}
 		if p.Range != nil {
 			out.Range = &executorapi.IDRange{Low: executorapi.ProjectID(p.Range.Low), High: executorapi.ProjectID(p.Range.High)}
 		}

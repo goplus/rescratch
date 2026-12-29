@@ -39,7 +39,8 @@ type executionFixture struct {
 	worker                                     *collect.Worker
 	reader                                     archiveapi.Client
 	noModified, hidden, failMiddle, failSource atomic.Bool
-	available, failAuthor                      atomic.Bool
+	available                                  atomic.Bool
+	authorStatus, authorCalls                  atomic.Int32
 	modified                                   atomic.Bool
 	dropPublish                                atomic.Bool
 	dropPage                                   atomic.Bool
@@ -61,9 +62,12 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 		t.Fatal(err)
 	}
 	archive := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if f.failAuthor.Load() && strings.HasSuffix(r.URL.Path, "/author") {
-			http.Error(w, "unavailable", 503)
-			return
+		if strings.HasSuffix(r.URL.Path, "/author") {
+			f.authorCalls.Add(1)
+			if status := f.authorStatus.Load(); status != 0 {
+				http.Error(w, "author error", int(status))
+				return
+			}
 		}
 		if f.failMiddle.Load() && r.Method == "PUT" && strings.Contains(r.URL.Path, "/publications/") && strings.HasSuffix(r.URL.Path, "-102") {
 			http.Error(w, "unavailable", 503)
@@ -205,8 +209,8 @@ func attempt(request api.Dispatch, prev executor.Run) api.Dispatch {
 
 func TestAvatarMaterial(t *testing.T) {
 	f := newExecutionFixture(t)
-	metadata := func() *d.AvatarPayload {
-		r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{101}}), executor.RunSucceeded)
+	metadata := func(enabled bool) *d.AvatarPayload {
+		r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{CollectAvatar: enabled, ProjectIDs: []d.ProjectID{101}}), executor.RunSucceeded)
 		if r.Result.ActualUsage[api.HTTPRequests] != 1 {
 			t.Fatal("metadata downloaded avatar")
 		}
@@ -216,9 +220,16 @@ func TestAvatarMaterial(t *testing.T) {
 		}
 		return item.Avatar
 	}
-	f.failAuthor.Store(true)
-	a := metadata()
-	f.failAuthor.Store(false)
+	if metadata(false) != nil || f.authorCalls.Load() != 0 {
+		t.Fatal("author request without archive tracking")
+	}
+	f.authorStatus.Store(http.StatusBadRequest)
+	if metadata(true) != nil || f.authorCalls.Load() != 1 {
+		t.Fatal("permanent error scheduled an avatar")
+	}
+	f.authorStatus.Store(http.StatusServiceUnavailable)
+	a := metadata(true)
+	f.authorStatus.Store(0)
 	if a == nil || a.UserID != 22 || a.ProjectID != 101 || a.Username != "creator" {
 		t.Fatal(a)
 	}
@@ -243,10 +254,16 @@ func TestAvatarMaterial(t *testing.T) {
 			}
 		}
 	}
-	if observed := metadata(); observed == nil || *observed != *a {
+	if observed := metadata(true); observed == nil || *observed != *a {
 		t.Fatal(observed)
 	}
 	checkBackfill(1)
+	f.authorStatus.Store(http.StatusBadRequest)
+	failed := f.execute(t, operationDispatch(api.AssetCollect, d.AssetCollectPayload{Kind: d.AssetAvatar, Avatar: a}), executor.RunFailed)
+	if failed.Result.ActualUsage[api.HTTPRequests] != 0 || failed.Result.ResultRef != "" {
+		t.Fatal("failed author lookup downloaded an avatar or published a result", failed.Result)
+	}
+	f.authorStatus.Store(0)
 	for _, want := range []int64{1, 0} {
 		r := f.execute(t, operationDispatch(api.AssetCollect, d.AssetCollectPayload{Kind: d.AssetAvatar, Avatar: a}), executor.RunSucceeded)
 		result := f.result(t, r, 0, 1).Collection
@@ -255,7 +272,7 @@ func TestAvatarMaterial(t *testing.T) {
 		}
 	}
 	checkBackfill(0)
-	if metadata() != nil {
+	if metadata(true) != nil {
 		t.Fatal("already stored avatar requested again")
 	}
 }
@@ -409,7 +426,7 @@ func TestMetadataSaveOnlyAfterLostReceipt(t *testing.T) {
 	f := newExecutionFixture(t)
 	f.dropPublish.Store(true)
 	submit := func(id d.ProjectID, ref *d.RecoveryRef) d.MetadataResult {
-		r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{id}, RecoveryRef: ref}), executor.RunSucceeded)
+		r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{CollectAvatar: true, ProjectIDs: []d.ProjectID{id}, RecoveryRef: ref}), executor.RunSucceeded)
 		return f.result(t, r, 0, 1).Items[0]
 	}
 	first := submit(101, nil)
@@ -425,6 +442,9 @@ func TestMetadataSaveOnlyAfterLostReceipt(t *testing.T) {
 	first.RecoveryRef = new(d.RecoveryRef("opaque-recovery-reference"))
 	before := f.requests.Load()
 	recovered := submit(101, first.RecoveryRef)
+	if recovered.Avatar == nil || *recovered.Avatar != (d.AvatarPayload{ProjectID: 101, UserID: 22, Username: "creator"}) {
+		t.Fatal("missing avatar after recovery", recovered.Avatar)
+	}
 	if recovered.Outcome != d.OutcomeSaved || recovered.RecoveryRef != nil || !recovered.ObservedAt.Equal(*first.ObservedAt) || *recovered.ObservationRef != *first.ObservationRef || f.requests.Load() != before {
 		t.Fatal(recovered, f.requests.Load()-before)
 	}

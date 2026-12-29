@@ -11,9 +11,48 @@ import (
 	pg "github.com/goplus/rescratch/internal/discovery/postgres"
 )
 
+func TestMetadataOnlySkipsAvatar(t *testing.T) {
+	_, core, engine := setup(t, 1)
+	steps(t, engine, clock)
+	p, ok := core.tasks["index:v1:1-1:1"].Payload.(d.MetadataPayload)
+	if !ok || p.CollectAvatar {
+		t.Fatal("metadata-only task must skip avatar checks", p)
+	}
+}
+
+func TestAvatarRefreshPreservesBackoff(t *testing.T) {
+	store, core, engine := setup(t, 1)
+	engine.Settings.Track = []d.TaskType{d.TaskArchive}
+	steps(t, engine, clock)
+	const key = "index:v1:1-1:1"
+	sub, err := store.SubmissionForTask(t.Context(), key)
+	if err != nil || sub == nil || !sub.Spec.Payload.(d.MetadataPayload).CollectAvatar {
+		t.Fatal(sub, err)
+	}
+	due := clock.Add(time.Hour)
+	_, err = store.DB.Exec(`INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at,last_observed_at,retry_round,checkpoint)
+ VALUES(2,$1,'avatar:22','blocked',$2,$3,2,'{"Avatar":{"ProjectID":2,"UserID":22,"Username":"old"}}')`, d.TaskRepair, due, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := saved(1, clock.Add(time.Second))
+	item.Avatar = &d.AvatarPayload{ProjectID: 1, UserID: 22, Username: "new"}
+	complete(core, key, []d.MetadataResult{item})
+	engine.Settings.Enabled = false
+	steps(t, engine, clock.Add(time.Minute))
+	var ok bool
+	err = store.DB.QueryRow(`SELECT status='blocked' AND retry_round=2 AND next_check_at=$1 AND project_id=1
+ AND checkpoint->'Avatar'='{"ProjectID":1,"UserID":22,"Username":"new"}'::jsonb
+ FROM discovery.targets WHERE item_key='avatar:22'`, due).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatal("stale author or lost backoff", err)
+	}
+}
+
 func TestAvatarDedupAndRetry(t *testing.T) {
 	store, core, engine := setup(t, 2)
 	ctx := t.Context()
+	engine.Settings.Track = []d.TaskType{d.TaskArchive}
 	steps(t, engine, clock)
 	items := []d.MetadataResult{saved(1, clock), saved(2, clock)}
 	for i := range items {
@@ -76,6 +115,18 @@ func TestAvatarDedupAndRetry(t *testing.T) {
 			result = &d.CollectionResult{ProjectID: a.ProjectID, AvatarUserID: 22, Receipt: ptr(d.ReceiptRef("avatar:22"))}
 		}
 		receive(event)
+		if result != nil {
+			for _, invalid := range []d.CollectionResult{
+				{ProjectID: a.ProjectID, AvatarUserID: 23, Receipt: result.Receipt},
+				{ProjectID: a.ProjectID, AvatarUserID: 22, Receipt: ptr(d.ReceiptRef("avatar:23"))},
+				{ProjectID: a.ProjectID, AvatarUserID: 22, Receipt: result.Receipt, Repair: &d.RepairResult{}},
+				{ProjectID: a.ProjectID, AvatarUserID: 22, Recovery: ptr(d.RecoveryRef("repair"))},
+			} {
+				if err := store.ApplyCollection(ctx, event, &invalid, now); !errors.Is(err, d.ErrConflict) {
+					t.Fatalf("invalid avatar result %+v: %v", invalid, err)
+				}
+			}
+		}
 		if err = store.ApplyCollection(ctx, event, result, now); err != nil {
 			t.Fatal(err)
 		}

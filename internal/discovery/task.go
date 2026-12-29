@@ -48,9 +48,10 @@ type TaskSpec struct {
 type Payload interface{ taskType() TaskType }
 
 type MetadataPayload struct {
-	Range       *IDRange     // 与 ProjectIDs 二选一；只有批量任务使用范围。
-	ProjectIDs  []ProjectID  // 按升序去重的作品 ID，复访时仅含一个作品
-	RecoveryRef *RecoveryRef // 仅补存时复用的结果引用，重新获取时为空
+	CollectAvatar bool         `json:",omitempty"`
+	Range         *IDRange     // 与 ProjectIDs 二选一；只有批量任务使用范围。
+	ProjectIDs    []ProjectID  // 按升序去重的作品 ID，复访时仅含一个作品
+	RecoveryRef   *RecoveryRef // 仅补存时复用的结果引用，重新获取时为空
 }
 
 func (MetadataPayload) taskType() TaskType { return TaskMetadata }

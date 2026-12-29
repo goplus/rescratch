@@ -99,9 +99,10 @@ const RootComments CommentStream = "roots"
 // 四类任务的参数。字段名和类型与既有 JSON 传输格式保持一致。
 
 type MetadataPayload struct {
-	Range       *IDRange     // 与 ProjectIDs 二选一；只有批量任务使用范围。
-	ProjectIDs  []ProjectID  // 按升序去重的作品 ID，复访时仅含一个作品
-	RecoveryRef *RecoveryRef // 仅补存时复用的结果引用，重新获取时为空
+	CollectAvatar bool         `json:",omitempty"`
+	Range         *IDRange     // 与 ProjectIDs 二选一；只有批量任务使用范围。
+	ProjectIDs    []ProjectID  // 按升序去重的作品 ID，复访时仅含一个作品
+	RecoveryRef   *RecoveryRef // 仅补存时复用的结果引用，重新获取时为空
 }
 
 type ArchivePayload struct {

@@ -369,9 +369,10 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 		TaskType:  TaskMetadata,
 		Group:     group,
 		Payload: MetadataPayload{
-			Range:       candidate.Bounds,
-			ProjectIDs:  candidate.IDs,
-			RecoveryRef: candidate.RecoveryRef,
+			CollectAvatar: slices.Contains(e.Settings.Track, TaskArchive),
+			Range:         candidate.Bounds,
+			ProjectIDs:    candidate.IDs,
+			RecoveryRef:   candidate.RecoveryRef,
 		},
 		ExpectedValue:       estimate.Value,
 		EstimatedUsage:      estimate.Usage,
