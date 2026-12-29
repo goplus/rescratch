@@ -98,8 +98,9 @@ func (x *execution) avatar(ctx context.Context, a d.AvatarPayload) (d.Collection
 
 type meterKey struct{}
 type meter struct {
-	upload  atomic.Int64 // 发往归档服务的请求体字节数，包含重传
-	workers atomic.Int64 // 并行素材处理的累计纳秒
+	requests, download atomic.Int64
+	upload             atomic.Int64 // 发往归档服务的请求体字节数，包含重传
+	workers            atomic.Int64 // 并行素材处理的累计纳秒
 }
 
 // ArchiveTransport 只包裹 Archive 客户端，不将上游下载或节点心跳计入上传量。
@@ -375,4 +376,16 @@ func (w *Worker) ResultPage(ctx context.Context, run executor.Run, after int64, 
 		return page, fmt.Errorf("%w: empty result page", executor.ErrInvalidResult)
 	}
 	return page, nil
+}
+
+// 批内成员在同一执行位串行推进，计量差值只用于单项历史估算。
+func (x *execution) measureItem() func() *d.ItemUsage {
+	start := time.Now()
+	m := &x.meter
+	r, down, up, work := m.requests.Load(), m.download.Load(), m.upload.Load(), m.workers.Load()
+	return func() *d.ItemUsage {
+		ms := time.Since(start).Milliseconds()
+		return &d.ItemUsage{Requests: m.requests.Load() - r, Download: m.download.Load() - down, Upload: m.upload.Load() - up,
+			WorkerMS: ms + time.Duration(m.workers.Load()-work).Milliseconds(), DurationMS: ms}
+	}
 }

@@ -3,7 +3,6 @@ package discovery
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -35,6 +34,7 @@ type BatchStore interface {
 	SealBatch(context.Context, *DispatchBatch) error
 	BindBatch(context.Context, Feedback, time.Time) error
 	DispatchMembers(context.Context, WorkKey) ([]Submission, error)
+	ApplyMembers(context.Context, []InboxEvent, []MetadataResult, []*CollectionResult, []TaskType, time.Time) error
 	FinishDispatch(context.Context, InboxEvent, time.Time) error
 }
 
@@ -169,12 +169,18 @@ func (e Engine) applyDispatch(ctx context.Context, event InboxEvent, now time.Ti
 	if err != nil {
 		return false, err
 	}
+	if len(members) == 0 {
+		return false, ErrConflict
+	}
 	meta := map[ProjectID]MetadataResult{}
 	results := map[WorkKey]ItemResult{}
 	if event.ResultRef != nil {
 		var cursor *Cursor
+		seen := map[Cursor]bool{}
 		for {
+			start := time.Now()
 			page, err := e.Results.ReadResult(ctx, *event.ResultRef, cursor, 100)
+			e.recordStage(StageReadResult, event.Group, start, err)
 			if err != nil {
 				return false, err
 			}
@@ -182,13 +188,13 @@ func (e Engine) applyDispatch(ctx context.Context, event InboxEvent, now time.Ti
 				return false, ErrConflict
 			}
 			for _, r := range page.Items {
-				if _, ok := meta[r.ProjectID]; ok {
+				if _, ok := meta[r.ProjectID]; ok || !r.Measured.valid() {
 					return false, ErrConflict
 				}
 				meta[r.ProjectID] = r
 			}
 			for _, r := range page.Results {
-				if _, ok := results[r.Key]; ok {
+				if _, ok := results[r.Key]; ok || !r.Measured.valid() {
 					return false, ErrConflict
 				}
 				results[r.Key] = r
@@ -199,6 +205,10 @@ func (e Engine) applyDispatch(ctx context.Context, event InboxEvent, now time.Ti
 			if page.NextCursor == nil {
 				break
 			}
+			if *page.NextCursor == "" || seen[*page.NextCursor] {
+				return false, ErrConflict
+			}
+			seen[*page.NextCursor] = true
 			cursor = page.NextCursor
 		}
 		if len(meta)+len(results) != len(members) {
@@ -232,6 +242,26 @@ func (e Engine) applyDispatch(ctx context.Context, event InboxEvent, now time.Ti
 		}
 	}
 	var failures error
+	for part := range slices.Chunk(members, 100) {
+		started := time.Now()
+		err = e.applyMembers(ctx, store, event, part, meta, results, now)
+		e.recordStage(StageWriteResult, event.Group, started, err)
+		failures = errors.Join(failures, err)
+	}
+	if failures != nil {
+		return false, failures
+	}
+	return true, store.FinishDispatch(ctx, event, now)
+}
+
+func (u *ItemUsage) valid() bool {
+	return u == nil || u.Duration >= 0 && u.Usage.Complete() && u.Usage.Validate() == nil
+}
+
+func (e Engine) applyMembers(ctx context.Context, store BatchStore, event InboxEvent, members []Submission, meta map[ProjectID]MetadataResult, results map[WorkKey]ItemResult, now time.Time) error {
+	var events []InboxEvent
+	var items []MetadataResult
+	var detail []*CollectionResult
 	for _, s := range members {
 		if s.AppliedAt != nil {
 			continue
@@ -250,27 +280,24 @@ func (e Engine) applyDispatch(ctx context.Context, event InboxEvent, now time.Ti
 			child.ResultRef = nil
 			child.Facts.ErrorCode = &result.ErrorCode
 		}
-		if err = e.Store.Recover(ctx, child, now); err != nil {
-			return false, err
-		}
 		if p, ok := s.Spec.Payload.(MetadataPayload); ok {
 			id := p.ProjectIDs[0]
 			item := meta[id]
 			if event.ResultRef == nil {
 				item = MetadataResult{ProjectID: id, Outcome: OutcomeUnknown, ErrorCode: event.Facts.ErrorCode}
 			}
-			err = e.Store.Apply(ctx, child, []MetadataResult{item}, e.Settings.Track, now)
+			child.Measured = item.Measured
+			items = append(items, item)
 		} else {
-			err = e.Store.ApplyCollection(ctx, child, result.Result, now)
+			child.Measured = result.Measured
+			detail = append(detail, result.Result)
 		}
-		if err != nil {
-			failures = errors.Join(failures, fmt.Errorf("member %s: %w", s.WorkKey, err))
-		}
+		events = append(events, child)
 	}
-	if failures != nil {
-		return false, failures
+	if len(events) == 0 {
+		return nil
 	}
-	return true, store.FinishDispatch(ctx, event, now)
+	return store.ApplyMembers(ctx, events, items, detail, e.Settings.Track, now)
 }
 
 func memberProject(p Payload) ProjectID {

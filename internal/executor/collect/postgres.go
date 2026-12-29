@@ -250,6 +250,12 @@ func (p Postgres) Audit(ctx context.Context, a upstream.RequestAttempt) error {
 			first_byte_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, a.RunID, a.ProjectID, a.EndpointKind, a.TargetIdentifier,
 		a.RequestedAt, a.FirstByteMS, a.DurationMS, a.HTTPStatus, a.ResponseBytes, a.RetryNumber, a.ErrorCode, a.CacheStatus, a.Succeeded)
+	if m, _ := ctx.Value(meterKey{}).(*meter); err == nil && m != nil {
+		m.requests.Add(1)
+		if a.ResponseBytes != nil {
+			m.download.Add(*a.ResponseBytes)
+		}
+	}
 	return err
 }
 

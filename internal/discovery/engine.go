@@ -128,7 +128,12 @@ type AvatarPayload struct {
 	Username  string
 }
 
+type ItemUsage struct {
+	Usage    Usage
+	Duration Milliseconds
+}
 type MetadataResult struct {
+	Measured       *ItemUsage      `json:",omitempty"`
 	Avatar         *AvatarPayload  `json:",omitempty"`
 	ModifiedAt     *time.Time      // 本次元数据的上游修改时间，未取得时为空
 	Snapshot       *Observation    // 已保存的指标快照，仅保存索引时为空
@@ -146,6 +151,7 @@ type MetadataResult struct {
 }
 
 type ItemResult struct {
+	Measured  *ItemUsage
 	Key       WorkKey
 	ProjectID ProjectID
 	Result    *CollectionResult

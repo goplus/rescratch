@@ -477,3 +477,34 @@ func commentPageIn(p d.CommentPage) discovery.CommentPage {
 	}
 	return out
 }
+
+func TestDispatchPublicationAndPageRecovery(t *testing.T) {
+	f := newExecutionFixture(t)
+	r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{101, 102}}), executor.RunSucceeded)
+	meta := f.result(t, r, 0, 2).Items
+	if meta[0].Usage == nil || meta[0].Usage.Requests != 1 {
+		t.Fatal(meta)
+	}
+	a := operationDispatch(api.ProjectArchive, d.BatchPayload{Batch: []d.BatchItem{
+		{Key: "gone", Archive: &d.ArchivePayload{ProjectID: 102, VersionKey: "obs:unavailable"}},
+		{Key: "ok", Archive: &d.ArchivePayload{ProjectID: 101, VersionKey: d.VersionKey("obs:" + *meta[0].ObservationRef)}},
+	}})
+	f.dropPublish.Store(true)
+	fail := f.execute(t, a, executor.RunFailed)
+	saved := f.execute(t, attempt(a, fail), executor.RunSucceeded)
+	page := f.result(t, saved, 0, 2)
+	if len(page.Results) != 2 || page.Results[0].ErrorCode == "" || page.Results[1].Result == nil || page.Results[1].Result.Archive == nil || f.downloads.Load() != 1 {
+		t.Fatal(page, f.downloads.Load())
+	}
+	comments := operationDispatch(api.CommentsPage, d.BatchPayload{Batch: []d.BatchItem{
+		{Key: "one", Comments: &d.CommentsPayload{ProjectID: 101, PageSize: 40, Stream: d.RootComments}},
+		{Key: "two", Comments: &d.CommentsPayload{ProjectID: 102, PageSize: 40, Stream: d.RootComments}},
+	}})
+	f.dropPage.Store(true)
+	fail = f.execute(t, comments, executor.RunFailed)
+	saved = f.execute(t, attempt(comments, fail), executor.RunSucceeded)
+	page = f.result(t, saved, 0, 2)
+	if len(page.Results) != 2 || page.Results[0].Result == nil || page.Results[0].Result.Comments.Added != 40 || page.Results[0].Result.Comments.Next == nil || page.Results[1].ErrorCode == "" || saved.Result.ActualUsage[api.HTTPRequests] != 1 {
+		t.Fatal(page, saved.Result)
+	}
+}

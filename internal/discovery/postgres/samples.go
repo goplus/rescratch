@@ -12,6 +12,10 @@ func recordUsageSample(ctx context.Context, tx *sql.Tx, sub d.Submission, event 
 	if outcomeSuperseded(sub.Outcome) {
 		return nil
 	}
+	if event.Measured != nil {
+		event.Facts.ActualUsage = &event.Measured.Usage
+		event.Facts.ActualDurationMS = &event.Measured.Duration
+	}
 	if event.Facts.ActualUsage == nil || event.Facts.OccurredAt.IsZero() {
 		return nil
 	}

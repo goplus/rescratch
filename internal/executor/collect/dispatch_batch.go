@@ -44,6 +44,12 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 		if err = rows.Err(); err != nil {
 			return err
 		}
+		// 发布或保存首项时也可能丢失响应，先保存恢复源。
+		if p.Previous.Checkpoint == nil {
+			if err = x.save(ctx); err != nil {
+				return err
+			}
+		}
 		for i, item := range items {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -116,14 +122,19 @@ func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemRes
 		}
 		if saved {
 			var raw []byte
-			if err = x.w.pg.DB.QueryRowContext(ctx, `SELECT result_detail FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, x.source, out.ProjectID).Scan(&raw); err != nil {
+			if err = x.w.pg.DB.QueryRowContext(ctx, `SELECT result_detail,coalesce(result_detail->>'ErrorCode','') FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, x.source, out.ProjectID).Scan(&raw, &out.ErrorCode); err != nil {
 				return out, err
+			}
+			if out.ErrorCode != "" {
+				return out, nil
 			}
 			err = json.Unmarshal(raw, &out.Result)
 			return out, err
 		}
 	}
+	measured := x.measureItem()
 	result, err := collect()
+	out.Usage = measured()
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}
@@ -136,6 +147,17 @@ func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemRes
 		}
 		if out.ErrorCode == "UPSTREAM_PAUSED" {
 			return out, err
+		}
+		if b.Asset == nil {
+			// 已冻结评论页或有待确认的发布计划时续跑原单，不能换身份重采。
+			var pending bool
+			if checkErr := x.w.pg.DB.QueryRowContext(ctx, `SELECT stage_input IS NOT NULL OR EXISTS(SELECT FROM sync.sync_commit_plans WHERE run_id=$1 AND project_id=$2 AND r.error_code IS NULL) FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, x.source, out.ProjectID).Scan(&pending); checkErr != nil {
+				return out, checkErr
+			}
+			if pending && f != nil && f.RetryAt != nil {
+				return out, err
+			}
+			return out, x.finishItem(ctx, out.ProjectID, "failed", d.OutcomeUnknown, nil, out)
 		}
 		return out, nil
 	}

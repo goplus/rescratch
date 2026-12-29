@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -36,4 +37,33 @@ func TestRanksStrictTiesAndDayBoundary(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestRanksSharedAcrossConnections(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(0)
+	day := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	if _, err := db.Exec(`CREATE SEQUENCE rank_builds;
+ CREATE FUNCTION count_rank_build() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('rank_builds'); RETURN NULL; END $$;
+ CREATE TRIGGER built AFTER INSERT ON discovery.heat_ranks FOR EACH STATEMENT EXECUTE FUNCTION count_rank_build()`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			store := Store{DB: db}
+			ref, err := store.reference(t.Context(), day, []threshold{{0, 1}})
+			if err != nil || len(ref) != 1 {
+				t.Error(ref, err)
+			}
+		})
+	}
+	wg.Wait()
+	var n int
+	if err := db.QueryRow("SELECT last_value FROM rank_builds").Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	t.Logf("8 个并发连接，同日排名构建 %d 次，耗时 %v", n, time.Since(start))
 }

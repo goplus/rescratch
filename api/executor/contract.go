@@ -165,6 +165,7 @@ type AvatarPayload struct {
 }
 
 type MetadataResult struct {
+	Usage          *ItemUsage      `json:",omitempty"`
 	Avatar         *AvatarPayload  `json:",omitempty"`
 	ModifiedAt     *time.Time      // 本次元数据的上游修改时间，未取得时为空
 	Snapshot       *Observation    // 已保存的指标快照，仅保存索引时为空
@@ -189,7 +190,13 @@ type BatchItem struct {
 	Asset    *AssetCollectPayload `json:",omitempty"`
 }
 type BatchPayload struct{ Batch []BatchItem }
+
+// ItemUsage 供 Discovery 更新单项估值。Core 仅使用整张任务的实际消耗结算。
+type ItemUsage struct {
+	Requests, Download, Upload, WorkerMS, DurationMS int64
+}
 type ItemResult struct {
+	Usage     *ItemUsage `json:",omitempty"`
 	Key       string
 	ProjectID ProjectID
 	Result    *CollectionResult

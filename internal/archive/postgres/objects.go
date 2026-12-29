@@ -81,6 +81,9 @@ func (s *Objects) checkScoped(ctx context.Context, repoID string, queries []Obje
 		numberedRegex = "^" + regexp.QuoteMeta(numericRepoPrefix) + "([1-9][0-9]{0,18})$"
 	}
 	numberedEnabled := numberedRegex != ""
+	if len(queries) > 1 && !slices.ContainsFunc(queries, func(q ObjectQuery) bool { return q.Algorithm != archivebase.HashAlgorithmMD5 }) {
+		return s.checkAssets(ctx, repoID, queries, readableRepos, numberedEnabled, numberedRegex)
+	}
 	for _, query := range queries {
 		candidate, err := s.reuse(ctx, repoID, query, readableRepos, numberedEnabled, numberedRegex)
 		if err != nil {
@@ -421,7 +424,8 @@ func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE`, repoID); err != nil {
+	// 先保护仓库键，再更新 blob。不同素材的引用可并发写入，版本发布仍持排他锁。
+	if _, err := tx.ExecContext(ctx, `SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR KEY SHARE`, repoID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `

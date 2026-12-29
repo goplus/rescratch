@@ -103,8 +103,9 @@ type Collector struct {
 	Checkers     int
 	AssetWorkers int
 	// assetJobs 由 RunRound 在单轮内建立，直接调用 Process 时为空并退回作品内并发。
-	assetJobs  chan assetJob
-	assetSlots chan struct{} // 常驻执行器的所有作品和补件任务共用
+	assetJobs     chan assetJob
+	checkedAssets map[string]Object // 仅当前作品的已核对摘要，缺失项仍需下载
+	assetSlots    chan struct{}     // 常驻执行器的所有作品和补件任务共用
 }
 
 // assetConcurrency 是单个作品内部同时处理的素材数，仅在直接调用 Process 时使用。
@@ -693,6 +694,11 @@ func (c Collector) assets(ctx context.Context, key upstream.RequestKey, repo str
 	if c.assetJobs != nil {
 		return c.sharedAssets(ctx, key, repo, names)
 	}
+	if len(names) > 1 && c.assetSlots != nil {
+		if err := c.checkAssets(ctx, repo, names); err != nil {
+			return nil, err
+		}
+	}
 	return c.inlineAssets(ctx, key, repo, names), nil
 }
 
@@ -756,10 +762,18 @@ func (c Collector) inlineAssets(ctx context.Context, key upstream.RequestKey, re
 }
 
 func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, name string, expected *Object) (Object, archiveapi.MissingAssetReason, error) {
+	digest := name[:32]
+	if expected == nil && c.checkedAssets != nil {
+		if object, found := c.checkedAssets[digest]; found {
+			return object, "", nil
+		}
+	}
 	// 按已保存摘要补传时，此次检查与获取属于发布重放；实际写入仍单独计时。
 	if c.assetSlots != nil {
+		start := time.Now()
 		select {
 		case c.assetSlots <- struct{}{}:
+			statsFrom(ctx).add("waitAssetQueue", time.Since(start))
 			defer func() { <-c.assetSlots }()
 		case <-ctx.Done():
 			return Object{}, "", ctx.Err()
@@ -770,10 +784,11 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 		ctx, end = measure(ctx, "assets")
 		defer end()
 	}
-	digest := name[:32]
-	object, ok, err := c.Archive.Check(ctx, repo, "md5", digest)
-	if err != nil || ok && (expected == nil || object == *expected) {
-		return object, "", err
+	if c.checkedAssets == nil || expected != nil {
+		object, ok, err := c.Archive.Check(ctx, repo, "md5", digest)
+		if err != nil || ok && (expected == nil || object == *expected) {
+			return object, "", err
+		}
 	}
 	type location struct {
 		kind archiveapi.EndpointKind
@@ -799,7 +814,7 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 		}
 		switch {
 		case out.OK():
-			object = objectOf(out.Body)
+			object := objectOf(out.Body)
 			return object, "", c.Archive.Put(ctx, repo, object, digest, out.Body)
 		case out.Verdict == upstream.VerdictHashMismatch:
 			confirmed++
@@ -892,4 +907,50 @@ func (t scratch2Target) assetNames(names []string) []string {
 		}
 	}
 	return names
+}
+
+type objectChecker interface {
+	CheckObjects(context.Context, string, []archiveapi.ObjectQuery) (map[archiveapi.ObjectQuery]Object, error)
+}
+
+// 常驻执行器按作品批量核对。每次协商也占一个共享素材位，命中项不再逐个排队。
+func (c *Collector) checkAssets(ctx context.Context, repo string, names []string) error {
+	a := c.Archive
+	if measured, ok := a.(measuredArchive); ok {
+		a = measured.Archive
+	}
+	checker, ok := a.(objectChecker)
+	if !ok {
+		return nil
+	}
+	seen := map[string]bool{}
+	var queries []archiveapi.ObjectQuery
+	for _, name := range names {
+		digest := name[:32]
+		if !seen[digest] {
+			queries = append(queries, archiveapi.ObjectQuery{Algorithm: archivebase.HashAlgorithmMD5, Digest: digest})
+			seen[digest] = true
+		}
+	}
+	c.checkedAssets = map[string]Object{}
+	for chunk := range slices.Chunk(queries, 256) {
+		start := time.Now()
+		select {
+		case c.assetSlots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		statsFrom(ctx).add("waitAssetQueue", time.Since(start))
+		checkCtx, end := measure(ctx, "assets")
+		found, err := checker.CheckObjects(checkCtx, repo, chunk)
+		end()
+		<-c.assetSlots
+		if err != nil {
+			return err
+		}
+		for query, object := range found {
+			c.checkedAssets[query.Digest] = object
+		}
+	}
+	return nil
 }

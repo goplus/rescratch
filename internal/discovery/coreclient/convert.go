@@ -89,7 +89,7 @@ func commentIDOut(id *d.CommentID) *executorapi.CommentID {
 func resultPageIn(page executorapi.ResultPage) d.ResultPage {
 	out := d.ResultPage{Version: d.FactsVersion(page.Version), TaskID: d.TaskID(page.TaskID), NextCursor: cursorInPage(page.NextCursor), Collection: collectionResultIn(page.Collection)}
 	for _, r := range page.Results {
-		out.Results = append(out.Results, d.ItemResult{Key: d.WorkKey(r.Key), ProjectID: d.ProjectID(r.ProjectID), Result: collectionResultIn(r.Result), ErrorCode: d.ErrorCode(r.ErrorCode)})
+		out.Results = append(out.Results, d.ItemResult{Measured: itemUsageIn(r.Usage), Key: d.WorkKey(r.Key), ProjectID: d.ProjectID(r.ProjectID), Result: collectionResultIn(r.Result), ErrorCode: d.ErrorCode(r.ErrorCode)})
 	}
 	for _, item := range page.Items {
 		out.Items = append(out.Items, metadataResultIn(item))
@@ -98,7 +98,7 @@ func resultPageIn(page executorapi.ResultPage) d.ResultPage {
 }
 
 func metadataResultIn(item executorapi.MetadataResult) d.MetadataResult {
-	out := d.MetadataResult{
+	out := d.MetadataResult{Measured: itemUsageIn(item.Usage),
 		ModifiedAt: item.ModifiedAt, SharedAt: item.SharedAt, ProjectID: d.ProjectID(item.ProjectID),
 		ObservedAt: item.ObservedAt, Outcome: d.Outcome(item.Outcome), IndexedNew: item.IndexedNew,
 		Changed: item.Changed, RetryAt: item.RetryAt,
@@ -200,4 +200,11 @@ func cursorInPage(cursor *executorapi.Cursor) *d.Cursor {
 	}
 	v := d.Cursor(*cursor)
 	return &v
+}
+
+func itemUsageIn(v *executorapi.ItemUsage) *d.ItemUsage {
+	if v == nil {
+		return nil
+	}
+	return &d.ItemUsage{Usage: d.Usage{HTTPRequests: new(d.RequestCount(v.Requests)), DownloadBytes: new(d.ByteCount(v.Download)), UploadBytes: new(d.ByteCount(v.Upload)), WorkerMS: new(d.Milliseconds(v.WorkerMS))}, Duration: d.Milliseconds(v.DurationMS)}
 }

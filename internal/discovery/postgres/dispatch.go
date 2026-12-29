@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -197,4 +198,48 @@ func (s *Store) FinishDispatch(ctx context.Context, event d.InboxEvent, now time
 		return err
 	}
 	return tx.Commit()
+}
+
+// 每段先整体收件。成功复访走集合写入，补存、不可访问和冲突沿用单目标校验与补偿。
+func (s *Store) ApplyMembers(ctx context.Context, events []d.InboxEvent, items []d.MetadataResult, detail []*d.CollectionResult, track []d.TaskType, now time.Time) error {
+	if err := s.receive(ctx, nil, d.EventPage{Events: events}, now); err != nil {
+		return err
+	}
+	if len(items) > 1 {
+		var accepted []d.InboxEvent
+		var saved []d.MetadataResult
+		var retry []int
+		for i, item := range items {
+			if events[i].TaskStatus == d.TaskSucceeded && (item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged) {
+				accepted = append(accepted, events[i])
+				saved = append(saved, item)
+			} else {
+				retry = append(retry, i)
+			}
+		}
+		if len(saved) > 0 {
+			if err := s.applySaved(ctx, accepted, saved, track, now); err == nil {
+				var failures error
+				for _, i := range retry {
+					failures = errors.Join(failures, s.Apply(ctx, events[i], items[i:i+1], track, now))
+				}
+				return failures
+			} else if !errors.Is(err, d.ErrStaleCandidate) {
+				return err
+			}
+		}
+	}
+	var failures error
+	for i, event := range events {
+		var err error
+		if len(items) > 0 {
+			err = s.Apply(ctx, event, items[i:i+1], track, now)
+		} else {
+			err = s.ApplyCollection(ctx, event, detail[i], now)
+		}
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("member %s: %w", event.ID, err))
+		}
+	}
+	return failures
 }
