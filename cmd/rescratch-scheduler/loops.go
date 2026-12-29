@@ -148,11 +148,11 @@ func (l *loops) periodic(ctx context.Context, stage string, interval, timeout ti
 }
 
 // 每个调用方独占 Verified。对账路由会摘除失败的节点，不能与发送协程共用。
-func (l *loops) snapshot() (eh.Router, map[string]string, int) {
+func (l *loops) snapshot() (eh.Router, pg.ReserveOptions, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	router := eh.Router{Clients: l.clients, Verified: map[string]string{}}
-	sessions := map[string]string{}
+	opt := pg.ReserveOptions{Sessions: map[string]string{}, Remaining: map[string]int{}, Observe: l.stats.observe}
 	total := 0
 	for endpoint, n := range l.nodes {
 		total += n.sending
@@ -161,10 +161,12 @@ func (l *loops) snapshot() (eh.Router, map[string]string, int) {
 		}
 		router.Verified[endpoint] = n.id
 		if n.sending < perNode {
-			sessions[n.id] = n.session
+			opt.Sessions[n.id] = n.session
+			opt.Remaining[n.id] = perNode - n.sending
 		}
 	}
-	return router, sessions, total
+	opt.Limit = maxSending - total
+	return router, opt, total
 }
 
 type recovery struct {
@@ -206,20 +208,28 @@ func (l *loops) reconcile(ctx context.Context, endpoint string) error {
 	return err
 }
 
-func (l *loops) reserve(ctx context.Context, sessions map[string]string) (*scheduler.Delivery, error) {
+func (l *loops) reserve(ctx context.Context, opt pg.ReserveOptions) ([]*scheduler.Delivery, error) {
 	l.guard.Lock()
 	defer l.guard.Unlock()
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	defer l.stats.observe("reserve", time.Now())
-	d, err := l.core.ReserveTimed(call, sessions, l.stats.observe)
-	if err == nil && d != nil {
-		l.active[d.Dispatch.DispatchID] = true
+	start := time.Now()
+	ds, err := l.core.ReserveBatch(call, opt)
+	l.stats.observe("reserve", start)
+	if err != nil {
+		return nil, err
+	}
+	if len(ds) > 0 {
+		l.stats.reserved(len(ds), start)
+		// 整批登记后才放开对账，避免刚提交的派发被抢先封存。
 		l.mu.Lock()
-		l.nodes[api.EndpointKey(d.Target.Endpoint)].sending++
+		for _, d := range ds {
+			l.active[d.Dispatch.DispatchID] = true
+			l.nodes[api.EndpointKey(d.Target.Endpoint)].sending++
+		}
 		l.mu.Unlock()
 	}
-	return d, err
+	return ds, nil
 }
 
 // 只有这个循环增加发送计数，发送协程只归还名额。预留前检查容量即可，无需额外排队。
@@ -228,14 +238,14 @@ func (l *loops) decide(ctx context.Context) error {
 	defer workers.Wait()
 	var backoff time.Duration
 	for ctx.Err() == nil {
-		router, sessions, total := l.snapshot()
+		router, opt, total := l.snapshot()
 		switch {
 		case total >= maxSending:
 			l.stats.stop("global_limit")
-		case len(sessions) == 0:
+		case len(opt.Sessions) == 0:
 			l.stats.stop("no_available_node")
 		default:
-			d, err := l.reserve(ctx, sessions)
+			ds, err := l.reserve(ctx, opt)
 			if err != nil {
 				if err = waitRetry(ctx, &backoff, err); err != nil {
 					return err
@@ -243,9 +253,11 @@ func (l *loops) decide(ctx context.Context) error {
 				continue
 			}
 			backoff = 0
-			if d != nil {
+			if len(ds) > 0 {
 				queued := time.Now()
-				workers.Go(func() { l.send(ctx, router, d, queued) })
+				for _, d := range ds {
+					workers.Go(func() { l.send(ctx, router, d, queued) })
+				}
 				continue
 			}
 			l.stats.stop("no_eligible_task")

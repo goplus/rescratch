@@ -273,10 +273,15 @@ func TestDispatchStatsWindow(t *testing.T) {
 	var c counters
 	c.observe("reserve", time.Now().Add(-time.Millisecond))
 	c.observe("reserve", time.Now().Add(-2*time.Millisecond))
+	c.reserved(4, time.Now().Add(-4*time.Millisecond))
 	c.stop("global_limit")
 	stages, stops := c.drain()
 	c.stop("no_eligible_task")
 	next, reasons := c.drain()
+	batch, task := stages["reserve_batch"], stages["reserve_task"]
+	if batch.Count != 1 || task.Count != 4 || batch.TotalUS != task.TotalUS || task.MaxUS != batch.MaxUS/4 {
+		t.Fatal(stages)
+	}
 	s := stages["reserve"]
 	if s.Count != 2 || s.TotalUS < s.MaxUS || s.MaxUS < 2000 || stops["global_limit"] != 1 || len(stops) != 1 || len(next) != 0 || reasons["no_eligible_task"] != 1 {
 		t.Fatal(stages, stops, next, reasons)

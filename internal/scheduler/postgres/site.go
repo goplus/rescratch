@@ -144,19 +144,7 @@ func (e event) payload() ([]byte, error) {
 }
 
 func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
-	raw, err := e.payload()
-	if err != nil {
-		return err
-	}
-	// identity 的取号顺序本身不保证提交顺序。所有写入方在事务末尾串行取号，
-	// 确保分页游标不会越过尚未提交的低序号事件。
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock('scheduler.events'::regclass::bigint)`); err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO scheduler.events(task_id,attempt_id,executor_id,event_type,payload,created_at,submitter)
- VALUES(NULLIF($1,'')::uuid,NULLIF($2,'')::uuid,NULLIF($3,''),$4,$5,clock_timestamp(),
- (SELECT submitter FROM scheduler.tasks WHERE id=NULLIF($1,'')::uuid))`, e.task, e.attempt, e.executor, e.kind, string(raw))
-	return err
+	return writeEvents(ctx, tx, []event{e}, nil)
 }
 
 func (s *site) GetTask(ctx context.Context, id string) (api.TaskSnapshot, error) {

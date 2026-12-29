@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
@@ -212,13 +213,29 @@ func (b *settlement) flush(ctx context.Context, tx *sql.Tx) error {
 	return b.appendEvents(ctx, tx)
 }
 
-// 同一批事件只在最后取一次事件锁，按输入顺序生成序号，跨事务沿用原来的提交顺序。
 func (b *settlement) appendEvents(ctx context.Context, tx *sql.Tx) error {
 	if len(b.events) == 0 {
 		return nil
 	}
-	var tasks, attempts, executors, kinds, payloads []string
+	var tasks, attempts []string
 	for _, e := range b.events {
+		tasks = append(tasks, e.task)
+		attempts = append(attempts, e.attempt)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE scheduler.events SET published_at=clock_timestamp()
+ WHERE task_id=ANY($1::uuid[]) AND attempt_id=ANY($2::uuid[]) AND event_type='attempt_dispatched' AND published_at IS NULL`, pq.Array(tasks), pq.Array(attempts)); err != nil {
+		return err
+	}
+	return writeEvents(ctx, tx, b.events, nil)
+}
+
+// 事务末尾才取事件锁，保证分页游标不会越过迟提交的低序号事件。
+func writeEvents(ctx context.Context, tx *sql.Tx, events []event, o observer) error {
+	if len(events) == 0 {
+		return nil
+	}
+	var tasks, attempts, executors, kinds, payloads []string
+	for _, e := range events {
 		raw, err := e.payload()
 		if err != nil {
 			return err
@@ -229,16 +246,16 @@ func (b *settlement) appendEvents(ctx context.Context, tx *sql.Tx) error {
 		kinds = append(kinds, e.kind)
 		payloads = append(payloads, string(raw))
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE scheduler.events SET published_at=clock_timestamp()
- WHERE task_id=ANY($1::uuid[]) AND attempt_id=ANY($2::uuid[]) AND event_type='attempt_dispatched' AND published_at IS NULL`, pq.Array(tasks), pq.Array(attempts)); err != nil {
-		return err
-	}
+	start := time.Now()
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock('scheduler.events'::regclass::bigint)`); err != nil {
 		return err
 	}
+	o.mark("lock_event", start)
+	start = time.Now()
+	defer o.mark("write_event", start)
 	_, err := tx.ExecContext(ctx, `INSERT INTO scheduler.events(task_id,attempt_id,executor_id,event_type,payload,created_at,submitter)
- SELECT e.task,e.attempt,e.node,e.kind,e.body::jsonb,clock_timestamp(),t.submitter
- FROM unnest($1::uuid[],$2::uuid[],$3::text[],$4::text[],$5::text[]) WITH ORDINALITY AS e(task,attempt,node,kind,body,ord)
- JOIN scheduler.tasks t ON t.id=e.task ORDER BY e.ord`, pq.Array(tasks), pq.Array(attempts), pq.Array(executors), pq.Array(kinds), pq.Array(payloads))
+ SELECT NULLIF(e.task,'')::uuid,NULLIF(e.attempt,'')::uuid,NULLIF(e.node,''),e.kind,e.body::jsonb,clock_timestamp(),t.submitter
+ FROM unnest($1::text[],$2::text[],$3::text[],$4::text[],$5::text[]) WITH ORDINALITY AS e(task,attempt,node,kind,body,ord)
+ LEFT JOIN scheduler.tasks t ON t.id=NULLIF(e.task,'')::uuid ORDER BY e.ord`, pq.Array(tasks), pq.Array(attempts), pq.Array(executors), pq.Array(kinds), pq.Array(payloads))
 	return err
 }

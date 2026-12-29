@@ -34,6 +34,7 @@ const (
 )
 
 type Choice struct {
+	TaskType   string         // 批内模拟预留时查找该类型的共享资源池
 	TaskID     string         // 建议领取的任务
 	GroupID    string         // 公平计费归属
 	ExecutorID string         // 建议占用一个执行位的节点
@@ -297,6 +298,7 @@ func (q *Queue) Next(r Round) (Selection, error) {
 	node := gates[chosen.kind].node
 	result.Choice = &Choice{
 		TaskID:     chosen.id,
+		TaskType:   chosen.kind,
 		GroupID:    chosen.group,
 		ExecutorID: node.id,
 		Load:       node.load,

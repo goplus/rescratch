@@ -122,11 +122,14 @@ func TestDispatchFailoverAndLegacySettlement(t *testing.T) {
 				return nil, err
 			}
 		}
-		router, sessions, _ := l.snapshot()
-		d, err := l.reserve(ctx, sessions)
-		if err == nil && d != nil {
-			l.send(ctx, router, d, time.Now())
+		router, opt, _ := l.snapshot()
+		opt.Limit = 1
+		ds, err := l.reserve(ctx, opt)
+		if err != nil || len(ds) == 0 {
+			return nil, err
 		}
+		d := ds[0]
+		l.send(ctx, router, d, time.Now())
 		return d, err
 	}
 	add := func(n *testNode) string {

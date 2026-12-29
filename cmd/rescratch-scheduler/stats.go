@@ -28,13 +28,26 @@ func (c *counters) observe(stage string, start time.Time) {
 	us := time.Since(start).Microseconds()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.addLocked(stage, 1, us, us)
+}
+
+// 成功批次与任务数共用同一时间样本，空转与失败只计入 reserve。
+func (c *counters) reserved(n int, start time.Time) {
+	us := time.Since(start).Microseconds()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.addLocked("reserve_batch", 1, us, us)
+	c.addLocked("reserve_task", int64(n), us, us/int64(n))
+}
+
+func (c *counters) addLocked(stage string, count, us, peak int64) {
 	if c.stages == nil {
 		c.stages = map[string]sample{}
 	}
 	s := c.stages[stage]
-	s.Count++
+	s.Count += count
 	s.TotalUS += us
-	s.MaxUS = max(s.MaxUS, us)
+	s.MaxUS = max(s.MaxUS, peak)
 	c.stages[stage] = s
 }
 
