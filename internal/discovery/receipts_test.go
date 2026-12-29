@@ -145,3 +145,43 @@ func TestNonTerminalPageAdvancesWithoutReconcile(t *testing.T) {
 		}
 	}
 }
+
+type queuedArchives struct {
+	Repository
+	started chan Group
+	release chan struct{}
+}
+
+func (q *queuedArchives) ApplyCollection(ctx context.Context, ev InboxEvent, _ *CollectionResult, _ time.Time) error {
+	q.started <- ev.Group
+	if ev.Group == GroupArchive {
+		<-q.release
+	}
+	return nil
+}
+
+func TestReceiptGroupsShareApplySlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &queuedArchives{started: make(chan Group, 9), release: make(chan struct{})}
+		e := Engine{Store: q}
+		var events []InboxEvent
+		for _, id := range []TaskID{"1", "2", "3", "4", "5", "6", "7", "8"} {
+			events = append(events, InboxEvent{TaskID: id, Group: GroupArchive})
+		}
+		events = append(events, InboxEvent{TaskID: "9", Group: GroupComments})
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.applyPage(t.Context(), events, time.Now(), map[receiptGroup]bool{})
+			done <- err
+		}()
+		synctest.Wait()
+		n := len(q.started)
+		close(q.release)
+		if n != 5 {
+			t.Fatalf("wanted one comment and four blocked archive receipts, got %d", n)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}

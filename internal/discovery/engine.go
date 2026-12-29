@@ -511,8 +511,27 @@ func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Ti
 		groups[key].events = append(groups[key].events, event)
 	}
 	jobs := make(chan *batch, len(ordered))
+	// 一页中的大批次可能来自同一组。按组轮流进入原有的四个应用位，
+	// 避免排在页尾的复访等待整页归档。目标内部顺序和修复屏障保持不变。
+	lanes := make(map[Group][]*batch)
+	var order []Group
 	for _, b := range ordered {
-		jobs <- b
+		g := b.events[0].Group
+		if len(lanes[g]) == 0 {
+			order = append(order, g)
+		}
+		lanes[g] = append(lanes[g], b)
+	}
+	for len(order) > 0 {
+		next := order[:0]
+		for _, g := range order {
+			jobs <- lanes[g][0]
+			lanes[g] = lanes[g][1:]
+			if len(lanes[g]) > 0 {
+				next = append(next, g)
+			}
+		}
+		order = next
 	}
 	close(jobs)
 	var wg sync.WaitGroup
