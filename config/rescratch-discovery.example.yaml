@@ -29,7 +29,14 @@ discovery:
   enabled: true # 必填；关闭后停止新领取和重提已确认未受理的原单，仍处理在途结果
   start_id: 1453069437 # 从最新作品向前 100 万的下界，包含该 ID
   end_id: 1454069436 # 当前最新作品 ID，上界包含该 ID，重启后只可扩大上界
-  batch_size: 1000 # 必填；每批最多领取的作品数，范围 1 到 1000000
+  batch_size: 2000 # 首扫；未指定 rescan 时复扫沿用此值
+  # 全部执行器升级并应用 048 和 049 后按组启用。未指定的跟踪组保持单项派发。
+  batches:
+    rescan: 2000
+    refresh: 1000
+    comments: 500
+    archive: 128
+    repair: 64
   track_task_types: # 可选；省略时不新增跟踪目标
     - scratch.project.metadata.v1 # 元数据复访
     - scratch.project.archive.v1 # 作品归档，缺件触发素材修复

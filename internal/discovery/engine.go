@@ -145,7 +145,14 @@ type MetadataResult struct {
 	RetryAt        *time.Time      // 该作品允许重试的最早时间，空表示无额外冷却
 }
 
+type ItemResult struct {
+	Key       WorkKey
+	ProjectID ProjectID
+	Result    *CollectionResult
+	ErrorCode ErrorCode
+}
 type ResultPage struct {
+	Results    []ItemResult
 	Collection *CollectionResult // 归档、主评论或文件修复的单目标结果
 	Version    FactsVersion      // 逐项结果格式版本
 	TaskID     TaskID            // 整页结果所属的 Core 任务 ID
@@ -595,6 +602,14 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 }
 
 func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Group) (bool, error) {
+	if store, ok := e.Store.(BatchStore); ok && group != GroupDiscovery && group != GroupRescan {
+		if handled, progress, err := e.submitBatch(ctx, store, group, now); handled || err != nil {
+			return progress, err
+		}
+	}
+	return e.submitOne(ctx, now, group)
+}
+func (e Engine) submitOne(ctx context.Context, now time.Time, group Group) (bool, error) {
 	waiting, err := e.Store.WaitingGroup(ctx, group)
 	if err != nil {
 		return false, err
@@ -657,48 +672,8 @@ func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Gr
 	if err != nil {
 		return false, err
 	}
-	input.ColdStart = e.Settings.ColdStart
-	switch group {
-	case GroupRefresh:
-		input.ColdStart = e.Settings.Refresh
-	case GroupRescan:
-		input.ColdStart = e.Settings.Rescan
-	}
-	input.Concurrency = e.Settings.Concurrency
-	estimate, err := EstimateScan(input, UsageDefault{})
-	var missing *MissingUsageError
-	if errors.As(err, &missing) {
-		defaults, defaultErr := e.Defaults.Defaults(ctx, TaskMetadata, candidate.Mode())
-		if defaultErr != nil {
-			return false, defaultErr
-		}
-		estimate, err = EstimateScan(input, defaults)
-	}
+	spec, snapshot, err := e.scanSpec(ctx, group, candidate, input)
 	if err != nil {
-		return false, err
-	}
-	spec := TaskSpec{
-		Submitter: "scratch",
-		WorkKey:   candidate.Key(),
-		TaskType:  TaskMetadata,
-		Group:     group,
-		Payload: MetadataPayload{
-			CollectAvatar: slices.Contains(e.Settings.Track, TaskArchive),
-			Range:         candidate.Bounds,
-			ProjectIDs:    candidate.IDs,
-			RecoveryRef:   candidate.RecoveryRef,
-		},
-		ExpectedValue:       estimate.Value,
-		EstimatedUsage:      estimate.Usage,
-		EstimatedDurationMS: estimate.DurationMS,
-		EligibleAt:          candidate.EligibleAt,
-	}
-	snapshot := estimate.Snapshot
-	inputs := snapshot.Inputs.(ScanEstimateInputs)
-	inputs.OriginKey = candidate.OriginKey
-	inputs.RetryRound = candidate.RetryRound
-	snapshot.Inputs = inputs
-	if err = spec.Validate(); err != nil {
 		return false, err
 	}
 	started = time.Now().UTC()
@@ -778,6 +753,9 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 		if reused, err := e.Store.ReuseReceipt(ctx, event.ID, now); err != nil || reused {
 			return reused, err
 		}
+	}
+	if event.BatchKey != "" {
+		return e.applyDispatch(ctx, event, now)
 	}
 	payload := event.MetadataPayload
 	if payload == nil {
@@ -909,4 +887,52 @@ func ValidateResults(ids []ProjectID, items []MetadataResult) error {
 		}
 	}
 	return nil
+}
+
+func (e Engine) scanSpec(ctx context.Context, group Group, candidate *Candidate, input ScanInput) (TaskSpec, Estimate, error) {
+	input.ColdStart = e.Settings.ColdStart
+	switch group {
+	case GroupRefresh:
+		input.ColdStart = e.Settings.Refresh
+	case GroupRescan:
+		input.ColdStart = e.Settings.Rescan
+	}
+	input.Concurrency = e.Settings.Concurrency
+	estimate, err := EstimateScan(input, UsageDefault{})
+	var missing *MissingUsageError
+	if errors.As(err, &missing) {
+		defaults, defaultErr := e.Defaults.Defaults(ctx, TaskMetadata, candidate.Mode())
+		if defaultErr != nil {
+			return TaskSpec{}, Estimate{}, defaultErr
+		}
+		estimate, err = EstimateScan(input, defaults)
+	}
+	if err != nil {
+		return TaskSpec{}, Estimate{}, err
+	}
+	spec := TaskSpec{
+		Submitter: "scratch",
+		WorkKey:   candidate.Key(),
+		TaskType:  TaskMetadata,
+		Group:     group,
+		Payload: MetadataPayload{
+			CollectAvatar: slices.Contains(e.Settings.Track, TaskArchive),
+			Range:         candidate.Bounds,
+			ProjectIDs:    candidate.IDs,
+			RecoveryRef:   candidate.RecoveryRef,
+		},
+		ExpectedValue:       estimate.Value,
+		EstimatedUsage:      estimate.Usage,
+		EstimatedDurationMS: estimate.DurationMS,
+		EligibleAt:          candidate.EligibleAt,
+	}
+	snapshot := estimate.Snapshot
+	inputs := snapshot.Inputs.(ScanEstimateInputs)
+	inputs.OriginKey = candidate.OriginKey
+	inputs.RetryRound = candidate.RetryRound
+	snapshot.Inputs = inputs
+	if err = spec.Validate(); err != nil {
+		return TaskSpec{}, Estimate{}, err
+	}
+	return spec, snapshot, nil
 }

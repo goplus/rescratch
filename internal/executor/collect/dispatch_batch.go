@@ -1,0 +1,184 @@
+package collect
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	d "github.com/goplus/rescratch/api/executor"
+	api "github.com/goplus/rescratch/api/scheduler"
+	"github.com/goplus/rescratch/internal/executor"
+	"github.com/goplus/rescratch/internal/executor/handler"
+)
+
+// 每张任务沿用节点分配的一个执行位。逐项持久化，重启仅复用同一输入的已完成项。
+func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.BatchItem, p executor.Progress) (executor.Result, error) {
+	run, err := uuid.Parse(p.DispatchID)
+	if err != nil || p.Save == nil {
+		return executor.Result{}, executor.ErrInvalidDispatch
+	}
+	return w.runItems(ctx, p, kind, nil, func(ctx context.Context, x *execution) error {
+		if _, err := w.pg.DB.ExecContext(ctx, `UPDATE sync.collection_runs SET configured_project_count=$2 WHERE dispatch_id=$1`, run, len(items)); err != nil {
+			return err
+		}
+		rows, err := w.pg.DB.QueryContext(ctx, `SELECT position,member_key FROM sync.dispatch_item_results WHERE run_id=$1`, x.source)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		saved := make(map[int]bool)
+		for rows.Next() {
+			var pos int
+			var key string
+			if err = rows.Scan(&pos, &key); err != nil {
+				return err
+			}
+			if pos < 1 || pos > len(items) || items[pos-1].Key != key {
+				return executor.ErrInvalidResult
+			}
+			saved[pos] = true
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		for i, item := range items {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !saved[i+1] {
+				x.member = item.Key
+				result, err := x.executeMember(ctx, item)
+				if err != nil {
+					return err
+				}
+				raw, err := json.Marshal(result)
+				if err != nil {
+					return err
+				}
+				if _, err = w.pg.DB.ExecContext(ctx, `INSERT INTO sync.dispatch_item_results(run_id,position,member_key,detail) VALUES($1,$2,$3,$4)`, x.source, i+1, item.Key, string(raw)); err != nil {
+					return err
+				}
+			}
+			x.done++
+			if x.done == 1 || x.done%16 == 0 || x.done == len(items) || time.Since(x.started) > time.Minute && x.done%4 == 0 {
+				if err = x.save(ctx); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}, run, true)
+}
+
+func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemResult, error) {
+	out := d.ItemResult{Key: b.Key}
+	itemCtx := ctx
+	if x.w.ProjectBudget > 0 {
+		var cancel context.CancelFunc
+		itemCtx, cancel = withBudget(ctx, x.w.collector.projectDeadline())
+		defer cancel()
+	}
+	var collect func() (d.CollectionResult, error)
+	switch {
+	case b.Archive != nil:
+		out.ProjectID = b.Archive.ProjectID
+		collect = func() (d.CollectionResult, error) {
+			return x.archive(itemCtx, handler.ProjectArchivePayload(*b.Archive))
+		}
+	case b.Comments != nil:
+		p := handler.CommentsPagePayload(*b.Comments)
+		out.ProjectID = p.ProjectID
+		collect = func() (d.CollectionResult, error) {
+			offset, err := pageOffset(p)
+			if err != nil {
+				return d.CollectionResult{}, err
+			}
+			return x.comments(itemCtx, p, offset)
+		}
+	case b.Asset != nil && b.Asset.Project != nil:
+		p := handler.AssetRepairPayload(*b.Asset.Project)
+		out.ProjectID = p.ProjectID
+		collect = func() (d.CollectionResult, error) { return x.repair(itemCtx, p) }
+	case b.Asset != nil && b.Asset.Avatar != nil:
+		out.ProjectID = b.Asset.Avatar.ProjectID
+		collect = func() (d.CollectionResult, error) { return x.avatar(itemCtx, *b.Asset.Avatar) }
+	default:
+		return out, executor.ErrInvalidDispatch
+	}
+	// 归档发布计划、评论冻结输入仍走旧的按作品存储。素材可有多个同作品成员。
+	if b.Asset == nil {
+		saved, _, err := x.beginItem(ctx, out.ProjectID, b.Key)
+		if err != nil {
+			return out, err
+		}
+		if saved {
+			var raw []byte
+			if err = x.w.pg.DB.QueryRowContext(ctx, `SELECT result_detail FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, x.source, out.ProjectID).Scan(&raw); err != nil {
+				return out, err
+			}
+			err = json.Unmarshal(raw, &out.Result)
+			return out, err
+		}
+	}
+	result, err := collect()
+	if ctx.Err() != nil {
+		return out, ctx.Err()
+	}
+	if err != nil {
+		var f *executor.Failure
+		if errors.As(classifyExecution(err), &f) {
+			out.ErrorCode = f.Code
+		} else {
+			out.ErrorCode = "COLLECTION_UNAVAILABLE"
+		}
+		if out.ErrorCode == "UPSTREAM_PAUSED" {
+			return out, err
+		}
+		return out, nil
+	}
+	if result.ProjectID != out.ProjectID {
+		return out, executor.ErrInvalidResult
+	}
+	out.Result = &result
+	if b.Asset == nil {
+		err = x.finishItem(ctx, out.ProjectID, "complete", d.OutcomeSaved, result.Receipt, result)
+	}
+	return out, err
+}
+
+func (w *Worker) batchPage(ctx context.Context, page d.ResultPage, source string, after int64, limit int) (d.ResultPage, error) {
+	rows, err := w.pg.DB.QueryContext(ctx, `SELECT position,detail FROM sync.dispatch_item_results WHERE run_id=$1 AND position>$2 ORDER BY position LIMIT $3`, source, after, limit+1)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pos int64
+		var raw []byte
+		if err = rows.Scan(&pos, &raw); err != nil {
+			return page, err
+		}
+		if pos != after+int64(len(page.Results))+1 {
+			return page, executor.ErrInvalidResult
+		}
+		if len(page.Results) == limit {
+			page.NextCursor = new(d.Cursor(strconv.FormatInt(pos-1, 10)))
+			break
+		}
+		var r d.ItemResult
+		if json.Unmarshal(raw, &r) != nil || r.Key == "" || r.ProjectID <= 0 || (r.Result == nil) == (r.ErrorCode == "") {
+			return page, executor.ErrInvalidResult
+		}
+		page.Results = append(page.Results, r)
+	}
+	if err = rows.Err(); err != nil {
+		return page, err
+	}
+	if len(page.Results) == 0 {
+		return page, executor.ErrInvalidResult
+	}
+	return page, nil
+}

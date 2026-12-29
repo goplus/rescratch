@@ -1,0 +1,200 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	d "github.com/goplus/rescratch/internal/discovery"
+)
+
+var _ d.BatchStore = (*Store)(nil)
+
+func (s *Store) StageBatch(b *d.DispatchBatch) d.Repository {
+	local := *s
+	local.batch = b
+	return &local
+}
+
+// 与领取同一事务核验封批状态。竞争者不能在 Core 已看到任务后继续添加成员。
+func (s *Store) checkBatch(ctx context.Context, tx *sql.Tx, g d.Group) error {
+	var key d.WorkKey
+	var sealed bool
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT work_key,sealed,member_count FROM discovery.dispatch_batches WHERE group_name=$1 AND task_id IS NULL AND NOT rejected FOR UPDATE`, g).Scan(&key, &sealed, &count)
+	if errors.Is(err, sql.ErrNoRows) && s.batch == nil {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if errors.Is(err, sql.ErrNoRows) || s.batch == nil || key != s.batch.Key || sealed || count != len(s.batch.Members) {
+		return d.ErrStaleCandidate
+	}
+	return nil
+}
+
+func (s *Store) OpenBatch(ctx context.Context, g d.Group, create bool) (*d.DispatchBatch, error) {
+	if create {
+		_, err := s.DB.ExecContext(ctx, `INSERT INTO discovery.dispatch_batches(work_key,group_name)
+ SELECT $1,$2 WHERE NOT EXISTS(SELECT FROM discovery.submissions WHERE task_id IS NULL AND applied_at IS NULL AND batch_key IS NULL AND spec->>'group'=$2)
+ ON CONFLICT DO NOTHING`, "batch/"+uuid.NewString(), g)
+		if err != nil {
+			return nil, err
+		}
+	}
+	b := new(d.DispatchBatch)
+	err := s.DB.QueryRowContext(ctx, `SELECT work_key,sealed,retry_at FROM discovery.dispatch_batches WHERE group_name=$1 AND task_id IS NULL AND NOT rejected`, g).Scan(&b.Key, &b.Sealed, &b.RetryAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	b.Members, err = s.DispatchMembers(ctx, b.Key)
+	return b, err
+}
+
+func (s *Store) DispatchMembers(ctx context.Context, key d.WorkKey) ([]d.Submission, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE batch_key=$1 ORDER BY work_key`, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var members []d.Submission
+	for rows.Next() {
+		sub, err := readSubmission(rows)
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, sub)
+	}
+	return members, rows.Err()
+}
+
+func (s *Store) SealBatch(ctx context.Context, b *d.DispatchBatch) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var g d.Group
+	err = tx.QueryRowContext(ctx, `UPDATE discovery.dispatch_batches SET sealed=true WHERE work_key=$1 AND NOT sealed RETURNING group_name`, b.Key).Scan(&g)
+	if err != nil {
+		return err
+	}
+	var n int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM discovery.submissions WHERE batch_key=$1`, b.Key).Scan(&n); err != nil {
+		return err
+	}
+	if n != len(b.Members) {
+		return d.ErrStaleCandidate
+	}
+	if n == 0 {
+		_, err = tx.ExecContext(ctx, `DELETE FROM discovery.dispatch_batches WHERE work_key=$1`, b.Key)
+	} else {
+		// 头记录只参与 Core 受理、订阅和缺口恢复；业务进度属于成员记录。
+		spec, errSpec := b.Spec()
+		if errSpec != nil {
+			return errSpec
+		}
+		raw, errSpec := encodeSpec(spec)
+		if errSpec != nil {
+			return errSpec
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO discovery.submissions(work_key,dispatch_key,spec,estimate,created_at)
+ SELECT $1,$1,$2, jsonb_build_object('formula','batch.v1','as_of',min(created_at),'inputs',jsonb_build_object('Objects',count(*))),min(created_at) FROM discovery.submissions WHERE batch_key=$1`, b.Key, string(raw))
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) BindBatch(ctx context.Context, f d.Feedback, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var task *d.TaskID
+	var rejected bool
+	if err = tx.QueryRowContext(ctx, `SELECT task_id,rejected FROM discovery.dispatch_batches WHERE work_key=$1 AND sealed FOR UPDATE`, f.WorkKey).Scan(&task, &rejected); err != nil {
+		return err
+	}
+	if task != nil || rejected {
+		if task != nil && *task == f.TaskID || rejected && f.Kind == d.Rejected {
+			return nil
+		}
+		return d.ErrConflict
+	}
+	switch f.Kind {
+	case d.Accepted:
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET task_id=CASE WHEN work_key=$1 THEN $2 ELSE 'member/'||work_key END WHERE work_key=$1 OR batch_key=$1`, f.WorkKey, f.TaskID)
+	case d.Rejected:
+		_, err = tx.ExecContext(ctx, `WITH blocked AS (UPDATE discovery.submissions SET outcome='rejected',applied_at=$2,rejection_reason=$3 WHERE batch_key=$1 AND applied_at IS NULL RETURNING target_id,generation)
+ UPDATE discovery.targets t SET next_check_at=NULL,status='blocked' FROM blocked b WHERE t.target_id=b.target_id AND t.generation=b.generation`, f.WorkKey, now, f.Reason)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `UPDATE discovery.submissions SET rejection_reason=$2,applied_at=$3 WHERE work_key=$1`, f.WorkKey, f.Reason, now)
+		}
+	case d.QueueFull:
+	default:
+		return d.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE discovery.dispatch_batches SET task_id=nullif($2,''),retry_at=$3,rejected=$4 WHERE work_key=$1`, f.WorkKey, f.TaskID, f.RetryAt, f.Kind == d.Rejected)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) FinishDispatch(ctx context.Context, event d.InboxEvent, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var applied bool
+	if err = tx.QueryRowContext(ctx, `SELECT applied_at IS NOT NULL FROM discovery.submissions WHERE dispatch_key=$1 AND task_id=$2 FOR UPDATE`, event.BatchKey, event.TaskID).Scan(&applied); err != nil {
+		return err
+	}
+	if applied {
+		prior, _, err := readEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE task_id=$1 AND processed_at IS NOT NULL AND result_at IS NOT NULL LIMIT 1`, event.TaskID))
+		if err != nil {
+			return err
+		}
+		if !sameEvent(prior, event) {
+			return d.ErrConflict
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET processed_at=coalesce(processed_at,$2) WHERE event_id=$1`, event.ID, now); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	var usage any
+	if event.Facts.ActualUsage != nil {
+		raw, err := json.Marshal(usageOut(*event.Facts.ActualUsage))
+		if err != nil {
+			return err
+		}
+		usage = string(raw)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE discovery.submissions SET applied_at=coalesce(applied_at,$3),actual_usage=$4,actual_duration_ms=$5 WHERE work_key=$1 AND task_id=$2 AND NOT EXISTS(SELECT FROM discovery.submissions WHERE batch_key=$1 AND applied_at IS NULL)`, event.BatchKey, event.TaskID, now, usage, event.Facts.ActualDurationMS)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return d.ErrConflict
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET processed_at=$2,result_at=$3 WHERE event_id=$1`, event.ID, now, event.Facts.OccurredAt)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

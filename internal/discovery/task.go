@@ -113,8 +113,17 @@ func (s TaskSpec) Validate() error {
 				return fmt.Errorf("project IDs must be positive, below MaxInt64, sorted and unique")
 			}
 		}
-		if s.Group == GroupRefresh && (p.Range != nil || len(p.ProjectIDs) != 1) {
-			return fmt.Errorf("refresh requires one project ID")
+		if s.Group == GroupRefresh && (p.Range != nil || len(p.ProjectIDs) > 5000 || len(p.ProjectIDs) > 1 && (p.RecoveryRef != nil || !strings.HasPrefix(string(s.WorkKey), "batch/"))) {
+			return fmt.Errorf("invalid refresh membership")
+		}
+	case BatchPayload:
+		if !strings.HasPrefix(string(s.WorkKey), "batch/") || len(p.Members) == 0 {
+			return ErrConflict
+		}
+		for _, m := range p.Members {
+			if _, nested := m.Payload.(BatchPayload); nested || m.Group != s.Group || m.Validate() != nil {
+				return ErrConflict
+			}
 		}
 	case ArchivePayload:
 		if p.ProjectID <= 0 || p.VersionKey == "" {

@@ -10,6 +10,27 @@ import (
 // payloadOut 将发现侧领域参数转换为 Executor 的中性契约类型。
 func payloadOut(p d.Payload) (any, error) {
 	switch p := p.(type) {
+	case d.BatchPayload:
+		out := executorapi.BatchPayload{}
+		for _, member := range p.Members {
+			item := executorapi.BatchItem{Key: string(member.WorkKey)}
+			raw, err := payloadOut(member.Payload)
+			if err != nil {
+				return nil, err
+			}
+			switch v := raw.(type) {
+			case executorapi.ArchivePayload:
+				item.Archive = &v
+			case executorapi.CommentsPayload:
+				item.Comments = &v
+			case executorapi.AssetCollectPayload:
+				item.Asset = &v
+			default:
+				return nil, d.ErrConflict
+			}
+			out.Batch = append(out.Batch, item)
+		}
+		return out, nil
 	case d.MetadataPayload:
 		out := executorapi.MetadataPayload{CollectAvatar: p.CollectAvatar, ProjectIDs: projectIDsOut(p.ProjectIDs), RecoveryRef: recoveryOut(p.RecoveryRef)}
 		if p.Range != nil {
@@ -67,6 +88,9 @@ func commentIDOut(id *d.CommentID) *executorapi.CommentID {
 
 func resultPageIn(page executorapi.ResultPage) d.ResultPage {
 	out := d.ResultPage{Version: d.FactsVersion(page.Version), TaskID: d.TaskID(page.TaskID), NextCursor: cursorInPage(page.NextCursor), Collection: collectionResultIn(page.Collection)}
+	for _, r := range page.Results {
+		out.Results = append(out.Results, d.ItemResult{Key: d.WorkKey(r.Key), ProjectID: d.ProjectID(r.ProjectID), Result: collectionResultIn(r.Result), ErrorCode: d.ErrorCode(r.ErrorCode)})
+	}
 	for _, item := range page.Items {
 		out.Items = append(out.Items, metadataResultIn(item))
 	}

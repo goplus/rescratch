@@ -129,6 +129,7 @@ type PendingIDs struct {
 }
 
 type InboxEvent struct {
+	BatchKey        WorkKey          // 仅 Core 批次回执，成员沿用单项应用路径
 	CheckDuplicate  bool             // 原单已应用或本页已有同任务回执，需核验是否重复
 	MetadataPayload *MetadataPayload // 读取待处理事件时批量关联原单，只用于核验结果范围
 	PageIndex       int              // 同一收件时间内按原页顺序处理

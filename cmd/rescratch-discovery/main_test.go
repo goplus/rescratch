@@ -151,7 +151,7 @@ discovery:%s`, srv.URL, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv,
 		t.Fatal(weight, limit, err)
 	}
 	var upload int64
-	if err := db.QueryRow("SELECT (estimated_usage->>'upload_bytes')::bigint FROM scheduler.tasks WHERE group_id='scratch-discovery' LIMIT 1").Scan(&upload); err != nil || upload != 3277000 {
+	if err := db.QueryRow("SELECT (estimated_usage->>'upload_bytes')::bigint FROM scheduler.tasks WHERE group_id='scratch-discovery' LIMIT 1").Scan(&upload); err != nil || upload != 2000*3277 {
 		t.Fatal(upload, err)
 	}
 }

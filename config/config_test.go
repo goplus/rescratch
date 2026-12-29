@@ -45,7 +45,8 @@ func TestExampleConfigs(t *testing.T) {
   enabled: true
   start_id: 1453069437
   end_id: 1454069436
-  batch_size: 1000
+  batch_size: 2000
+  batches: {rescan: 2000, refresh: 1000, comments: 500, archive: 128, repair: 64}
   track_task_types: [scratch.project.metadata.v1, scratch.project.archive.v1, scratch.comments.page.v1]
 `))
 	if err != nil {

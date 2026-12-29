@@ -33,6 +33,7 @@ func (u usageJSON) domain() d.Usage {
 }
 
 type payloadJSON struct {
+	BatchSize     int             `json:"batch_size,omitempty"`
 	CollectAvatar bool            `json:"collect_avatar,omitempty"`
 	AvatarUserID  int64           `json:"avatar_user_id,omitempty"`
 	Username      string          `json:"username,omitempty"`
@@ -67,6 +68,8 @@ type specJSON struct {
 func encodeSpec(s d.TaskSpec) ([]byte, error) {
 	var payload payloadJSON
 	switch p := s.Payload.(type) {
+	case d.BatchPayload:
+		payload.BatchSize = len(p.Members)
 	case d.MetadataPayload:
 		payload.CollectAvatar = p.CollectAvatar
 		payload.ProjectIDs = p.ProjectIDs
@@ -144,6 +147,10 @@ func decodeSpec(raw []byte) (d.TaskSpec, error) {
 		ExpiresAt:           w.ExpiresAt,
 	}
 	v := w.Payload
+	if v.BatchSize > 0 {
+		s.Payload = d.BatchPayload{}
+		return s, nil
+	}
 	switch w.TaskType {
 	case d.TaskArchive:
 		s.Payload = d.ArchivePayload{

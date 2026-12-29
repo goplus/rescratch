@@ -25,6 +25,7 @@ import (
 // Operations 复用旧采集组件，不启动整轮编排，也不从一类操作直接触发下一类。
 func (w *Worker) Operations() handler.Operations {
 	return handler.Operations{
+		Batch: w.executeBatch,
 		Metadata: func(ctx context.Context, p handler.ProjectMetadataPayload, progress executor.Progress) (executor.Result, error) {
 			return w.execute(ctx, progress, api.ProjectMetadata, p.RecoveryRef, func(ctx context.Context, x *execution) error {
 				return x.metadata(ctx, p)
@@ -126,6 +127,7 @@ func (t ArchiveTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 type execution struct {
+	member   string
 	w        *Worker           // 只使用无状态采集操作
 	run      uuid.UUID         // 本尝试的上游请求记账编号
 	source   uuid.UUID         // 持久化逐项结果及发布计划的首个派发
@@ -148,6 +150,11 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 	if err != nil || p.Save == nil {
 		return executor.Result{}, executor.ErrInvalidDispatch
 	}
+	return w.runItems(ctx, p, kind, recovery, fn, run, false)
+}
+
+func (w *Worker) runItems(ctx context.Context, p executor.Progress, kind api.TaskType, recovery *d.RecoveryRef, fn func(context.Context, *execution) error, run uuid.UUID, batch bool) (executor.Result, error) {
+	var err error
 	x := &execution{w: w, run: run, source: run, kind: kind, progress: p, step: p.Previous.CheckpointVersion, started: time.Now()}
 	if p.Previous.Checkpoint != nil {
 		var cp executionCheckpoint
@@ -174,7 +181,7 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 	}
 	ctx = context.WithValue(ctx, meterKey{}, &x.meter)
 	parent := ctx
-	if w.ProjectBudget > 0 && kind != api.ProjectMetadata {
+	if !batch && w.ProjectBudget > 0 && kind != api.ProjectMetadata {
 		var cancel context.CancelFunc
 		ctx, cancel = withBudget(ctx, w.collector.projectDeadline())
 		defer cancel()
@@ -191,6 +198,9 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 		return result, classifyExecution(err)
 	}
 	result.ResultRef = x.ref()
+	if batch {
+		result.ResultRef = "batch/" + x.source.String()
+	}
 	result.Facts, _ = json.Marshal(struct {
 		Version int `json:"version"`
 		Count   int `json:"count"`
@@ -326,6 +336,9 @@ func (w *Worker) ResultPage(ctx context.Context, run executor.Run, after int64, 
 	page := d.ResultPage{Version: 1, TaskID: d.TaskID(run.TaskID)}
 	if run.Result.ResultRef == "" || after < 0 || limit < 1 || limit > 1000 {
 		return page, executor.ErrInvalidResult
+	}
+	if source, ok := strings.CutPrefix(run.Result.ResultRef, "batch/"); ok {
+		return w.batchPage(ctx, page, source, after, limit)
 	}
 	rows, err := w.pg.DB.QueryContext(ctx, `SELECT project_id,result_detail FROM sync.collection_run_results
 		WHERE result_ref=$1 AND project_id>$2 AND result_version=1 ORDER BY project_id LIMIT $3`, run.Result.ResultRef, after, limit+1)

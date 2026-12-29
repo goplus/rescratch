@@ -242,3 +242,32 @@ func TestExecutorFrozenMetadataAndReceipt(t *testing.T) {
 		t.Fatal("未保留错误分类")
 	}
 }
+
+func TestDispatchAssetMembers(t *testing.T) {
+	db, run, cfg, a, c := workerWithPorts(t)
+	w := newTestWorker(db, cfg, a, c)
+	obj := objectOf([]byte("saved"))
+	w.catalog = executorCatalog{workerCatalog: &workerCatalog{}, assetObject: &obj}
+	var items []d.BatchItem
+	for _, v := range []string{"a", "b"} {
+		items = append(items, d.BatchItem{Key: v, Asset: &d.AssetCollectPayload{Kind: d.AssetProject, Project: &d.RepairPayload{ProjectID: 1, VersionKey: d.VersionKey(strings.Repeat("a", 64)), AssetMD5Ext: d.AssetMD5Ext(strings.Repeat(v, 32) + ".svg"), RecoveryRef: new(d.RecoveryRef("frozen"))}}})
+	}
+	payload, _ := json.Marshal(d.BatchPayload{Batch: items})
+	op := handler.Registry(w.Operations())[api.AssetCollect]
+	p := executor.Progress{DispatchID: run.String(), TaskID: uuid.NewString(), Save: func(executor.Result) error { return nil }}
+	dispatch := api.Dispatch{Payload: payload}
+	result, err := op.Execute(t.Context(), dispatch, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Previous = result
+	if _, err = op.Execute(t.Context(), dispatch, p); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range []string{"a", "b"} {
+		page, err := w.ResultPage(t.Context(), executor.Run{TaskID: p.TaskID, Result: result}, int64(i), 1)
+		if err != nil || len(page.Results) != 1 || page.Results[0].Key != v || page.Results[0].Result == nil || (page.NextCursor != nil) != (i == 0) {
+			t.Fatal(page, err)
+		}
+	}
+}

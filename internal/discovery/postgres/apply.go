@@ -223,14 +223,7 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 	base := pendingHistory{origin: origin}
 	follow := followCounts{}
 	counts := d.MetadataFacts{}
-	type pendingKey struct {
-		history  *pendingHistory // 保留每个来源集合的复扫轮次及时间
-		reason   d.PendingReason // 同一待办集合的失败原因
-		observed time.Time       // 本次不可访问的观察时间
-		retry    d.RetryRound    // 共享的补查轮次
-		next     time.Time       // 下次可领取时间，零值表示停止自动排期
-	}
-	sets := map[pendingKey][]d.ProjectID{}
+	sets := make(pendingSets)
 	retry := in.RetryRound
 	retry, next, err := s.retryTime(retry, event.Facts.OccurredAt)
 	if err != nil {
@@ -323,49 +316,13 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 		default:
 			continue
 		}
-		key := pendingKey{
-			history: h,
-			reason:  reason,
-			retry:   retry,
-		}
-		if reason == d.PendingInaccessible {
-			key.observed = *item.ObservedAt
-			key.retry = 0
-			round := h.round
-			if h.last != nil {
-				round++
-			}
-			key.next = item.ObservedAt.Add(d.RescanDelay(round))
-		} else if next != nil && !isPermanentError(item.ErrorCode) {
-			key.next = *next
-			if item.RetryAt != nil && item.RetryAt.After(key.next) {
-				key.next = *item.RetryAt
-			}
-		}
-		sets[key] = append(sets[key], item.ProjectID)
+		sets.add(*h, reason, retry, next, item)
 	}
 	if event.Facts.Metadata != nil && !reflect.DeepEqual(*event.Facts.Metadata, counts) {
 		return fmt.Errorf("event summary disagrees with item results")
 	}
-	for key, ids := range sets {
-		var due *time.Time
-		if !key.next.IsZero() {
-			due = &key.next
-		}
-		first, recent, rescanRound := key.history.since, key.history.last, key.history.round
-		if key.reason == d.PendingInaccessible {
-			if recent != nil {
-				rescanRound++
-			}
-			if first == nil {
-				first = &key.observed
-			}
-			recent = &key.observed
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key) VALUES($1,$2,$3::int8multirange,$4,$5,$6,$7,$8,$9)`, key.history.origin, key.reason, members(ids), first, recent, rescanRound, key.retry, due, sub.WorkKey)
-		if err != nil {
-			return err
-		}
+	if err := sets.write(ctx, tx, sub.WorkKey); err != nil {
+		return err
 	}
 	var usage any
 	if event.Facts.ActualUsage != nil {
@@ -429,6 +386,11 @@ func (s *Store) EstimateInput(ctx context.Context, c d.Candidate, asOf time.Time
 		}
 		s.Estimates.snapshot(ctx, asOf, func(x *index) {
 			g := c.Group()
+			if g == d.GroupRefresh {
+				out = refreshInput(x, c)
+				ready = true
+				return
+			}
 			if g == d.GroupDiscovery {
 				if x.asOf.Before(x.batchTime) {
 					return

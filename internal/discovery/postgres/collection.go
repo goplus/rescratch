@@ -41,7 +41,7 @@ func collectionCandidate(g d.Group) string {
 	const base = `SELECT target_id,project_id,generation,retry_round,recovery_ref,next_check_at,coalesce(checkpoint,'{}'),observed_modified_at,coalesce(last_observed_at,next_check_at)
  FROM discovery.targets t WHERE task_type=$1 AND next_check_at<=$2 AND status IN ('active','blocked')
  AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL AND s.target_id=t.target_id)
- AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL AND s.task_id IS NULL
+ AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL AND s.task_id IS NULL AND s.dispatch_key IS NULL AND s.batch_key IS NULL
  AND s.spec->>'group'=$3 AND s.spec->>'submitter'='scratch')`
 	switch g {
 	case d.GroupArchive:
@@ -166,6 +166,10 @@ func (s *Store) claimCandidate(ctx context.Context, g d.Group, now time.Time, co
 			return nil, err
 		}
 		recordLock = record
+		if err = s.checkBatch(ctx, tx, g); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
 		latest, err := readTarget(tx.QueryRowContext(ctx, collectionCandidate(g)+" AND t.target_id=$4 FOR UPDATE", task, now, g, original.id))
 		if err == nil && reflect.DeepEqual(latest, original) {
 			return tx, nil
@@ -336,6 +340,9 @@ func (s *Store) claimCandidate(ctx context.Context, g d.Group, now time.Time, co
 		AsOf:    now,
 		Inputs:  in,
 	}
+	if s.batch != nil && !s.batch.CanAppend(spec, estimate) {
+		return nil, false, d.ErrStaleCandidate
+	}
 	wire, err := encodeSpec(spec)
 	if err != nil {
 		return nil, false, err
@@ -353,10 +360,19 @@ func (s *Store) claimCandidate(ctx context.Context, g d.Group, now time.Time, co
 	if err != nil {
 		return nil, false, err
 	}
-	sub, err := readSubmission(tx.QueryRowContext(ctx, `INSERT INTO discovery.submissions(work_key,target_id,generation,spec,estimate,created_at)
- VALUES($1,$2,$3,$4,$5,$6) RETURNING `+submissionColumns, spec.WorkKey, t.id, t.generation, string(wire), string(snapshot), now))
+	var key any
+	if s.batch != nil {
+		key = s.batch.Key
+	}
+	sub, err := readSubmission(tx.QueryRowContext(ctx, `INSERT INTO discovery.submissions(work_key,target_id,generation,spec,estimate,created_at,batch_key)
+ VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+submissionColumns, spec.WorkKey, t.id, t.generation, string(wire), string(snapshot), now, key))
 	if err != nil {
 		return nil, false, err
+	}
+	if s.batch != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE discovery.dispatch_batches SET member_count=member_count+1 WHERE work_key=$1`, key); err != nil {
+			return nil, false, err
+		}
 	}
 	return &sub, false, tx.Commit()
 }
