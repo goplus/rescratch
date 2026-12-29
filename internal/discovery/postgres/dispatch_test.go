@@ -18,6 +18,11 @@ func (r memberReader) ReadResult(_ context.Context, ref d.ResultRef, _ *d.Cursor
 }
 
 func TestDispatchCommentsRecovery(t *testing.T) {
+	for _, status := range []d.TerminalStatus{d.TaskSucceeded, d.TaskFailed} {
+		t.Run(string(status), func(t *testing.T) { checkCommentsRecovery(t, status) })
+	}
+}
+func checkCommentsRecovery(t *testing.T, status d.TerminalStatus) {
 	store, core, e := setup(t, 1)
 	steps(t, e, clock)
 	_, err := store.DB.Exec(`INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at) SELECT id,'scratch.comments.page.v1','roots','active',$1 FROM generate_series(1,3) id`, clock)
@@ -68,6 +73,10 @@ func TestDispatchCommentsRecovery(t *testing.T) {
 		reader.results = append(reader.results, item)
 	}
 	complete(core, spec.WorkKey, nil)
+	core.events[len(core.events)-1].TaskStatus = status
+	if status == d.TaskFailed {
+		core.events[len(core.events)-1].Facts.ErrorCode = ptr(d.ErrorCode("PUBLICATION_PENDING"))
+	}
 	e.Results = reader
 	e.Settings.Enabled = false
 	steps(t, e, clock.Add(time.Minute))
@@ -78,6 +87,10 @@ func TestDispatchCommentsRecovery(t *testing.T) {
 	var saved, failed int
 	if err = store.DB.QueryRow(`SELECT count(*) filter(where outcome='saved'),count(*) filter(where outcome='unknown') FROM discovery.submissions WHERE batch_key IS NOT NULL`).Scan(&saved, &failed); err != nil || saved != 2 || failed != 1 {
 		t.Fatal(saved, failed, err)
+	}
+	var successes int
+	if err = store.DB.QueryRow("SELECT count(*) FROM discovery.collection_facts WHERE succeeded").Scan(&successes); err != nil || successes != 2 {
+		t.Fatal(successes, err)
 	}
 }
 
@@ -382,5 +395,27 @@ func TestDispatchCompleteArchive(t *testing.T) {
 	if err := s.DB.QueryRow(`SELECT count(*) FROM discovery.collection_facts f JOIN discovery.usage_samples u USING(task_id) JOIN discovery.submissions s USING(task_id)
  JOIN discovery.targets t ON t.project_id=f.project_id AND t.item_key LIKE 'sha256:%' WHERE t.status='done' AND f.succeeded AND u.download_bytes=13 AND u.duration_ms=5 AND s.actual_usage IS NULL`).Scan(&n); err != nil || n != 3 {
 		t.Fatal(n, err)
+	}
+}
+
+func TestDispatchArchiveBatchedLookups(t *testing.T) {
+	s, e, now := archiveChecks(t, 128)
+	e.Settings.BatchLimits = map[d.Group]int{d.GroupArchive: 128}
+	if err := s.StartEstimates(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Estimates.Close()
+	var calls int
+	s.CurrentArchives = func(ctx context.Context, modified map[d.ProjectID]time.Time) (map[d.ProjectID]*d.ArchiveResult, error) {
+		calls++
+		if len(modified) != 64 {
+			t.Errorf("lookup size %d", len(modified))
+		}
+		return map[d.ProjectID]*d.ArchiveResult{}, nil
+	}
+	steps(t, e, now)
+	spec := outstanding(t, e.Core.(*fakeCore), d.GroupArchive)
+	if calls != 2 || len(spec.Payload.(d.BatchPayload).Members) != 128 {
+		t.Fatal(calls, len(spec.Payload.(d.BatchPayload).Members))
 	}
 }

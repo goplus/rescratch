@@ -25,15 +25,16 @@ type collectionState struct {
 }
 
 type collectionTarget struct {
-	modified   *time.Time      // 上游修改时间
-	observed   time.Time       // 本次观察时间
-	id         d.TargetID      // 待领取目标
-	project    d.ProjectID     // 所属作品
-	generation d.Generation    // 当前代次
-	retry      d.RetryRound    // 已安排的补查轮次
-	recovery   *d.RecoveryRef  // 仅补存时的结果引用
-	due        time.Time       // 最早允许执行时间
-	state      collectionState // 当前进度
+	incremental *bool           // 组批预读的历史归档标记
+	modified    *time.Time      // 上游修改时间
+	observed    time.Time       // 本次观察时间
+	id          d.TargetID      // 待领取目标
+	project     d.ProjectID     // 所属作品
+	generation  d.Generation    // 当前代次
+	retry       d.RetryRound    // 已安排的补查轮次
+	recovery    *d.RecoveryRef  // 仅补存时的结果引用
+	due         time.Time       // 最早允许执行时间
+	state       collectionState // 当前进度
 }
 
 // 分开判断目标占用、组内待确认原单和文件去重，避免逐个候选遍历全部未应用提交。
@@ -437,9 +438,13 @@ func (s *Store) prepareCollection(ctx context.Context, g d.Group, t collectionTa
 			VersionKey:  d.VersionKey("obs:" + t.state.Observation),
 			RecoveryRef: t.recovery,
 		}
-		err = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.targets WHERE project_id=$1 AND task_type=$2 AND item_key<>'check' AND last_success_at IS NOT NULL)`, t.project, task).Scan(&in.Incremental)
-		if err != nil {
-			return nil, err
+		if t.incremental != nil {
+			in.Incremental = *t.incremental
+		} else {
+			err = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.targets WHERE project_id=$1 AND task_type=$2 AND item_key<>'check' AND last_success_at IS NOT NULL)`, t.project, task).Scan(&in.Incremental)
+			if err != nil {
+				return nil, err
+			}
 		}
 	case d.GroupComments:
 		unit = "root_comment"

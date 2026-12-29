@@ -271,3 +271,32 @@ func TestDispatchAssetMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataCheckpointAudit(t *testing.T) {
+	db, run, cfg, a, c := workerWithPorts(t)
+	w := newTestWorker(db, cfg, a, c)
+	p := executor.Progress{DispatchID: run.String(), Save: func(r executor.Result) error {
+		if r.ActualUsage[api.HTTPRequests] != 1 || r.ActualUsage[api.DownloadBytes] != 17 {
+			t.Fatal(r.ActualUsage)
+		}
+		return nil
+	}}
+	attempt := upstream.RequestAttempt{RunID: run, ProjectID: workerProject, EndpointKind: archive.EndpointMetadata, TargetIdentifier: "metadata", RequestedAt: time.Now(), ResponseBytes: new(int64(17)), HTTPStatus: new(int16(200)), Succeeded: true}
+	if err := w.pg.Audit(t.Context(), attempt); err != nil {
+		t.Fatal(err)
+	}
+	result, err := w.execute(t.Context(), p, api.ProjectMetadata, nil, func(ctx context.Context, x *execution) error {
+		if x.baseline == nil {
+			t.Fatal("missing audit baseline")
+		}
+		for range 20 {
+			if err := x.save(ctx); err != nil {
+				return err
+			}
+		}
+		return w.pg.Audit(ctx, attempt)
+	})
+	if err != nil || result.ActualUsage[api.HTTPRequests] != 2 || result.ActualUsage[api.DownloadBytes] != 34 {
+		t.Fatal(result, err)
+	}
+}

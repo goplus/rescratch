@@ -57,18 +57,9 @@ func (s *Objects) checkAssets(ctx context.Context, repo string, queries []Object
 		}
 		first = append(first, archive.ObjectCheckTarget{Key: list[0].key, Size: list[0].size})
 	}
-	checked := map[archive.ObjectCheckTarget]error{}
-	if backend, ok := s.backend.(archive.BatchChecker); ok && len(first) > 1 {
-		errs, err := backend.CheckBatch(ctx, first)
-		if err != nil {
-			return ObjectCheck{}, err
-		}
-		if len(errs) != len(first) {
-			return ObjectCheck{}, ErrUnavailable
-		}
-		for i, t := range first {
-			checked[t] = errs[i]
-		}
+	checked, err := s.checkFirst(ctx, first)
+	if err != nil {
+		return ObjectCheck{}, err
 	}
 	hits := map[string]assetCandidate{}
 	var hashes []string
@@ -146,4 +137,21 @@ func (s *Objects) checkAssets(ctx context.Context, repo string, queries []Object
 		out.Available = append(out.Available, item)
 	}
 	return out, nil
+}
+
+func (s *Objects) checkFirst(ctx context.Context, first []archive.ObjectCheckTarget) (map[archive.ObjectCheckTarget]error, error) {
+	checked := map[archive.ObjectCheckTarget]error{}
+	if backend, ok := s.backend.(archive.BatchChecker); ok && len(first) > 1 {
+		errs, err := backend.CheckBatch(ctx, first)
+		if err != nil {
+			return nil, err
+		}
+		if len(errs) != len(first) {
+			return nil, ErrUnavailable
+		}
+		for i, t := range first {
+			checked[t] = errs[i]
+		}
+	}
+	return checked, nil
 }

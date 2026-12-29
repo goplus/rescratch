@@ -42,6 +42,8 @@ Core 仍只派发一张任务。Discovery 决定成员，Executor 在同一个�
 
 `run_id` 必须是规范的小写 UUID。`limit` 范围为 1 到 200，默认 50。marker 是服务端生成的不透明值，必须原样回传并与原查询条件一致。非法参数和非法 marker 返回 `400`，不存在的轮次返回 `404 COLLECTION_RUN_NOT_FOUND`，存储不可用返回 `503 EXECUTOR_STORE_UNAVAILABLE`。所有错误响应都包含 `code`、`message` 和 `requestId`。
 
+批量归档或评论有成员等待发布确认时，Executor 在失败报告中返回本次尝试的 `partial/` 结果引用。Core 仍按原任务重试。重试耗尽后，Discovery 分页读取已完成成员和本次未确认的成员，只补偿失败项。后续尝试不会改写旧引用的结果。
+
 ## 对账控制
 
 - `GET /internal/v1/executor/heartbeat` 返回节点容量、实时用量、执行位和采样窗口。

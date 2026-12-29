@@ -333,6 +333,11 @@ func TestCatalogPublicationHTTP(t *testing.T) {
 	if err = json.Unmarshal(send("GET", base+"/sync-state", "sync-token", nil, "", 200), &state); err != nil || !state.Exists || state.Current == nil || state.Head == nil || state.Current.CommitID != *state.Head || state.Current.Source.RepositoryFile != file {
 		t.Fatalf("published state: %+v %v", state, err)
 	}
+	versionIDs, _ := json.Marshal([]int64{state.ProjectID, state.ProjectID + 1})
+	var versions []archiveapi.State
+	if err = json.Unmarshal(send("POST", archiveapi.CurrentVersionsPath, "sync-token", versionIDs, "application/json", 200), &versions); err != nil || len(versions) != 2 || versions[0].Current == nil || versions[0].Current.Source.SHA256 != file.SHA256 || versions[1].Current != nil {
+		t.Fatal(versions, err)
+	}
 	p.ObservedAt = p.ObservedAt.Add(time.Second)
 	p.Snapshot = &archiveapi.Snapshot{Kind: "reuse", CommitID: *state.Head}
 	body, err = json.Marshal(p)

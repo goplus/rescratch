@@ -42,6 +42,45 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 	}
 	local := *s
 	local.batch = b
+	var currentByID map[d.ProjectID]*d.ArchiveResult
+	incremental := map[d.ProjectID]bool{}
+	if g == d.GroupArchive {
+		var projects []int64
+		modified := map[d.ProjectID]time.Time{}
+		for _, t := range candidates {
+			projects = append(projects, int64(t.project))
+			if t.modified != nil && t.recovery == nil {
+				modified[t.project] = *t.modified
+			}
+		}
+		if len(modified) > 0 && s.CurrentArchives != nil {
+			currentByID, err = s.CurrentArchives(ctx, modified)
+			if err != nil {
+				if ctx.Err() != nil {
+					return false, false, ctx.Err()
+				}
+				// 旧 Archive 或单个异常对象不能阻塞本段其他目标。
+				currentByID = nil
+			}
+		}
+		previous, err := s.DB.QueryContext(ctx, `SELECT DISTINCT project_id FROM discovery.targets WHERE project_id=ANY($1) AND task_type=$2 AND item_key<>'check' AND last_success_at IS NOT NULL`, pq.Array(projects), task)
+		if err != nil {
+			return false, false, err
+		}
+		defer previous.Close()
+		for previous.Next() {
+			var id d.ProjectID
+			if err = previous.Scan(&id); err != nil {
+				return false, false, err
+			}
+			incremental[id] = true
+		}
+		if err = previous.Err(); err != nil {
+			return false, false, err
+		}
+	}
+	progress := false
+	preparedAt := time.Now()
 	draft := *b
 	type member struct {
 		Target         d.TargetID
@@ -53,28 +92,40 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 	var ids []int64
 	original := map[d.TargetID]collectionTarget{}
 	for _, t := range candidates {
-		if len(data) > 0 && time.Since(started) >= time.Second {
+		if len(data) > 0 && time.Since(preparedAt) >= time.Second {
 			break
 		}
 		if g == d.GroupArchive && t.modified != nil && t.recovery == nil {
-			if s.CurrentArchive == nil {
-				return false, false, d.ErrConflict
+			current := currentByID[t.project]
+			var lookupErr error
+			if currentByID == nil {
+				if s.CurrentArchive == nil {
+					return false, false, d.ErrConflict
+				}
+				current, lookupErr = s.CurrentArchive(ctx, t.project, *t.modified)
 			}
-			current, lookupErr := s.CurrentArchive(ctx, t.project, *t.modified)
 			if current != nil || lookupErr != nil {
-				if len(data) > 0 {
+				if lookupErr != nil && len(data) > 0 {
 					break
 				}
 				local.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) { return current, lookupErr }
-				_, progress, err := local.claimTarget(ctx, g, now, cold, provider, t)
+				_, done, err := local.claimTarget(ctx, g, now, cold, provider, t)
 				if errors.Is(err, errPrefetchChanged) {
-					err = d.ErrStaleCandidate
+					continue
 				}
-				return progress, progress, err
+				if err != nil {
+					return false, progress, err
+				}
+				progress = progress || done
+				continue
 			}
 		}
 		before := draft
-		sub, err := s.prepareCollection(ctx, g, t, now, cold, provider, &draft)
+		prepared := t
+		if g == d.GroupArchive {
+			prepared.incremental = new(incremental[t.project])
+		}
+		sub, err := s.prepareCollection(ctx, g, prepared, now, cold, provider, &draft)
 		if errors.Is(err, d.ErrStaleCandidate) && len(data) > 0 {
 			draft = before
 			break
@@ -94,6 +145,9 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 		draft.Members = append(draft.Members, *sub)
 		ids = append(ids, int64(t.id))
 		original[t.id] = t
+	}
+	if len(data) == 0 {
+		return progress, progress, nil
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -145,5 +199,5 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 		return false, false, err
 	}
 	*b = draft
-	return true, false, nil
+	return true, progress, nil
 }

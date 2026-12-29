@@ -51,6 +51,7 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 			}
 		}
 		var pending error
+		gaps := map[int]d.ItemResult{}
 		for i, item := range items {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -63,6 +64,8 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 					var retry *executor.Failure
 					if errors.As(err, &retry) && retry.Code == "PUBLICATION_PENDING" {
 						pending = err
+						result.ErrorCode = retry.Code
+						gaps[i+1] = result
 						continue
 					}
 					return err
@@ -81,6 +84,18 @@ func (w *Worker) executeBatch(ctx context.Context, kind api.TaskType, items []d.
 					return err
 				}
 			}
+		}
+		if pending != nil {
+			// 冻结本次缺口。已落库成员不可变，后续尝试成功也不能修改旧引用返回的结果。
+			raw, err := json.Marshal(gaps)
+			if err != nil {
+				return err
+			}
+			if _, err = w.pg.DB.ExecContext(ctx, `INSERT INTO sync.dispatch_pending_results(run_id,source_id,gaps) VALUES($1,$2,$3)
+             ON CONFLICT(run_id) DO UPDATE SET gaps=excluded.gaps`, run, x.source, string(raw)); err != nil {
+				return err
+			}
+			x.partial = true
 		}
 		return pending
 	}, run, true)
@@ -182,8 +197,16 @@ func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemRes
 	return out, err
 }
 
-func (w *Worker) batchPage(ctx context.Context, page d.ResultPage, source string, after int64, limit int) (d.ResultPage, error) {
-	rows, err := w.pg.DB.QueryContext(ctx, `SELECT position,detail FROM sync.dispatch_item_results WHERE run_id=$1 AND position>$2 ORDER BY position LIMIT $3`, source, after, limit+1)
+func (w *Worker) batchPage(ctx context.Context, page d.ResultPage, source string, after int64, limit int, partial bool) (d.ResultPage, error) {
+	query := `SELECT position,detail FROM sync.dispatch_item_results WHERE run_id=$1 AND position>$2 ORDER BY position LIMIT $3`
+	if partial {
+		query = `WITH snapshot AS (SELECT source_id,gaps FROM sync.dispatch_pending_results WHERE run_id=$1)
+        SELECT position,detail FROM sync.dispatch_item_results r JOIN snapshot s ON r.run_id=s.source_id
+        WHERE position>$2 AND NOT (s.gaps ? position::text)
+        UNION ALL SELECT key::int AS position,value FROM snapshot,LATERAL jsonb_each(gaps) WHERE key::int>$2
+        ORDER BY position LIMIT $3`
+	}
+	rows, err := w.pg.DB.QueryContext(ctx, query, source, after, limit+1)
 	if err != nil {
 		return page, err
 	}

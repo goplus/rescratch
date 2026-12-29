@@ -89,6 +89,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	archiveReader := history.ArchiveReader{Client: archive}
 	repo.History = historyClient
 	repo.CurrentArchive = archiveReader.CurrentArchive
+	repo.CurrentArchives = archiveReader.CurrentArchives
 	repo.VerifyReferences = func(ctx context.Context, refs []store.AssetReference, assetName d.AssetMD5Ext, _ d.ReceiptRef) (map[store.AssetReference]bool, error) {
 		out := make(map[store.AssetReference]bool, len(refs))
 		for _, ref := range refs {

@@ -133,6 +133,7 @@ func (t ArchiveTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 type execution struct {
+	partial  bool
 	member   string
 	baseline *[2]int64
 	w        *Worker           // 只使用无状态采集操作
@@ -186,7 +187,7 @@ func (w *Worker) runItems(ctx context.Context, p executor.Progress, kind api.Tas
 			return executor.Result{}, failure("INVALID_CHECKPOINT")
 		}
 	}
-	if batch {
+	if batch || kind == api.ProjectMetadata {
 		x.baseline = new([2]int64)
 		if err = x.loadRequests(ctx, &x.baseline[0], &x.baseline[1]); err != nil {
 			return executor.Result{}, err
@@ -209,6 +210,9 @@ func (w *Worker) runItems(ctx context.Context, p executor.Progress, kind api.Tas
 		return executor.Result{}, usageErr
 	}
 	if err != nil {
+		if batch && x.partial {
+			result.ResultRef = "partial/" + x.run.String()
+		}
 		return result, classifyExecution(err)
 	}
 	result.ResultRef = x.ref()
@@ -357,8 +361,11 @@ func (w *Worker) ResultPage(ctx context.Context, run executor.Run, after int64, 
 	if run.Result.ResultRef == "" || after < 0 || limit < 1 || limit > 1000 {
 		return page, executor.ErrInvalidResult
 	}
+	if attempt, ok := strings.CutPrefix(run.Result.ResultRef, "partial/"); ok {
+		return w.batchPage(ctx, page, attempt, after, limit, true)
+	}
 	if source, ok := strings.CutPrefix(run.Result.ResultRef, "batch/"); ok {
-		return w.batchPage(ctx, page, source, after, limit)
+		return w.batchPage(ctx, page, source, after, limit, false)
 	}
 	rows, err := w.pg.DB.QueryContext(ctx, `SELECT project_id,result_detail FROM sync.collection_run_results
 		WHERE result_ref=$1 AND project_id>$2 AND result_version=1 ORDER BY project_id LIMIT $3`, run.Result.ResultRef, after, limit+1)

@@ -364,6 +364,10 @@ func (e Engine) applyMembers(ctx context.Context, store BatchStore, event InboxE
 			child.Measured = item.Measured
 			items = append(items, item)
 		} else {
+			if result.Result != nil && event.TaskStatus == TaskFailed && event.ResultRef != nil {
+				child.TaskStatus = TaskSucceeded
+				child.Facts.ErrorCode = nil
+			}
 			child.Measured = result.Measured
 			detail = append(detail, result.Result)
 		}

@@ -50,6 +50,35 @@ func (e *ResponseError) classified() error {
 
 func (c Client) call(ctx context.Context, method string, project int64, path string, body []byte, result any) error {
 	endpoint := "/internal/v1/catalog/projects/" + strconv.FormatInt(project, 10) + path
+	return c.callEndpoint(ctx, method, endpoint, body, result)
+}
+
+const CurrentVersionsPath = "/internal/v1/catalog/current-versions/batch-read"
+
+// CurrentVersions 只返回当前版本的源码凭证和缺件，不传输完整文件树。
+func (c Client) CurrentVersions(ctx context.Context, ids []int64) ([]State, error) {
+	if len(ids) == 0 || len(ids) > 64 {
+		return nil, errors.New("invalid version batch")
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	var states []State
+	if err = c.callEndpoint(ctx, http.MethodPost, CurrentVersionsPath, raw, &states); err != nil {
+		return nil, err
+	}
+	if len(states) != len(ids) {
+		return nil, ErrUnavailable
+	}
+	for i, s := range states {
+		if s.ProjectID != ids[i] || s.RepoID == "" {
+			return nil, ErrUnavailable
+		}
+	}
+	return states, nil
+}
+func (c Client) callEndpoint(ctx context.Context, method, endpoint string, body []byte, result any) error {
 	resp, err := c.Repository.ServiceRequest(ctx, method, endpoint, "application/json", "", body)
 	if err != nil {
 		return err

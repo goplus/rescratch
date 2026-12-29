@@ -13,6 +13,7 @@ import (
 type projectService interface {
 	SaveAuthor(context.Context, int64, archiveapi.Author) (archiveapi.AuthorResult, error)
 	SaveCommentPage(context.Context, int64, archiveapi.CommentPage) (archiveapi.PageResult, error)
+	CurrentVersions(context.Context, []int64) ([]archive.State, error)
 	ProjectState(context.Context, int64) (archive.State, error)
 	ReadMetrics(context.Context, archive.MetricsBatchReadRequest) (archive.MetricsBatchReadResponse, error)
 	Receipt(context.Context, string, string, int64) (archive.PublicationReceipt, error)
@@ -128,4 +129,39 @@ func (h catalogHTTP) asset(w http.ResponseWriter, r *http.Request, id int64, cal
 		WriteJSON(w, http.StatusOK, out)
 	}
 	return err
+}
+
+func (h catalogHTTP) currentVersions(w http.ResponseWriter, r *http.Request) {
+	caller := h.access.Authenticate(w, r)
+	if caller == "" {
+		return
+	}
+	if caller != "reader" && caller != "sync" {
+		Error(w, http.StatusForbidden, "PERMISSION_DENIED", "reader credentials required", nil)
+		return
+	}
+	var ids []int64
+	if !ReadJSON(w, r, &ids) || len(ids) == 0 || len(ids) > 64 {
+		writeErr(w, archive.ErrInvalidArgument)
+		return
+	}
+	seen := map[int64]bool{}
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			writeErr(w, archive.ErrInvalidArgument)
+			return
+		}
+		seen[id] = true
+		if !h.access.Allow(w, r, archive.ProjectRepoID(id), caller, ArchiveOperation) {
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	states, err := h.service.CurrentVersions(ctx, ids)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, mapValues(states, stateDTO))
 }
