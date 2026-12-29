@@ -39,7 +39,7 @@ func TestReserveBatchRecheckAndLimits(t *testing.T) {
 		t.Fatal(ds, err)
 	}
 	checkHolds(t, c.db, 2)
-	for _, stage := range []string{"lock_state", "lock_task", "lock_group", "lock_executor", "lock_pool", "write_reservation", "lock_event", "write_event", "commit"} {
+	for _, stage := range []string{"lock_state", "lock_task", "lock_group", "lock_executor", "lock_pool", "write_reservation", "write_events", "commit"} {
 		if stages[stage] != 1 {
 			t.Fatal(stage, stages)
 		}

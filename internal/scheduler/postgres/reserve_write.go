@@ -102,41 +102,40 @@ func (c *Core) writeReservations(ctx context.Context, tx *sql.Tx, r scheduler.Ro
 	return ds, events, nil
 }
 
+// 相关行已按固定顺序锁定，各更新不再相互依赖，一次往返完成并校验行数。
 func applyHolds(ctx context.Context, tx *sql.Tx, groups, pools map[string]int64, r scheduler.Round, s scheduler.SchedulerState) error {
-	for _, v := range []struct {
-		amounts map[string]int64
-		query   string
-		window  bool
-	}{
-		{groups, `UPDATE scheduler.scheduling_groups g SET fairness_reserved_usage=g.fairness_reserved_usage+x.amount,updated_at=clock_timestamp()
- FROM unnest($1::text[],$2::bigint[]) x(id,amount) WHERE g.id=x.id`, false},
-		{pools, `UPDATE scheduler.resource_pools p SET reserved=p.reserved+x.amount,
- window_started_at=CASE WHEN mode='window' THEN COALESCE(window_started_at,$3::timestamptz) END,
- window_ends_at=CASE WHEN mode='window' THEN COALESCE(window_ends_at,$3::timestamptz+window_ms*interval '1 millisecond') END,
- updated_at=clock_timestamp() FROM unnest($1::text[],$2::bigint[]) x(id,amount) WHERE p.id=x.id`, true},
-	} {
-		if len(v.amounts) == 0 {
-			continue
-		}
+	arrays := func(m map[string]int64) ([]string, []int64) {
 		var ids []string
 		var amounts []int64
-		for id, n := range v.amounts {
+		for id, n := range m {
 			ids = append(ids, id)
 			amounts = append(amounts, n)
 		}
-		args := []any{pq.Array(ids), pq.Array(amounts)}
-		if v.window {
-			args = append(args, r.Now)
-		}
-		res, err := tx.ExecContext(ctx, v.query, args...)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || int(n) != len(ids) {
-			return errors.New("scheduler reservation mismatch")
-		}
+		return ids, amounts
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE scheduler.scheduler_state SET normal_dispatch_count=$1,emergency_credit=$2,
- updated_at=clock_timestamp() WHERE scope_id='default'`, s.NormalDispatchCount, s.EmergencyCredit)
-	return err
+	gids, gs := arrays(groups)
+	pids, ps := arrays(pools)
+	var ok bool
+	err := tx.QueryRowContext(ctx, `WITH g AS (
+ UPDATE scheduler.scheduling_groups g SET fairness_reserved_usage=g.fairness_reserved_usage+x.amount,updated_at=clock_timestamp()
+ FROM unnest($1::text[],$2::bigint[]) x(id,amount) WHERE g.id=x.id RETURNING g.id
+ ), p AS (
+ UPDATE scheduler.resource_pools p SET reserved=p.reserved+x.amount,
+ window_started_at=CASE WHEN mode='window' THEN COALESCE(window_started_at,$5::timestamptz) END,
+ window_ends_at=CASE WHEN mode='window' THEN COALESCE(window_ends_at,$5::timestamptz+window_ms*interval '1 millisecond') END,
+ updated_at=clock_timestamp() FROM unnest($3::text[],$4::bigint[]) x(id,amount) WHERE p.id=x.id RETURNING p.id
+ ), state AS (
+ UPDATE scheduler.scheduler_state SET normal_dispatch_count=$6,emergency_credit=$7,
+ updated_at=clock_timestamp() WHERE scope_id='default' RETURNING scope_id
+ )
+ SELECT (SELECT count(*) FROM g)=coalesce(cardinality($1),0)
+ AND (SELECT count(*) FROM p)=coalesce(cardinality($3),0) AND EXISTS(SELECT FROM state)`,
+		pq.Array(gids), pq.Array(gs), pq.Array(pids), pq.Array(ps), r.Now, s.NormalDispatchCount, s.EmergencyCredit).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("scheduler reservation mismatch")
+	}
+	return nil
 }

@@ -125,6 +125,11 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 	}
 	b := settlement{state: state, pools: map[string]scheduler.ResourcePool{}, groups: deltas{}, charges: deltas{}, samples: map[sampleKey]correction{}}
 	records := map[string]dispatchRecord{}
+	// 只有终态会变更组公平计费。进度报告只需保护会话和资源池。
+	terminalIDs := make(map[string]bool, len(reports))
+	for i, r := range reports {
+		terminalIDs[ids[i]] = terminal(r.State)
+	}
 	var groups, nodes, scopes []string
 	pools := []string{}
 	err = each(ctx, tx, dispatchRows+`a.dispatch_id=ANY($1::uuid[]) ORDER BY t.id,a.id FOR NO KEY UPDATE OF t,a`, func(row scanner) error {
@@ -134,7 +139,9 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 		}
 		records[v.Dispatch.DispatchID] = v
 		if !v.settled {
-			groups = append(groups, v.group)
+			if terminalIDs[v.Dispatch.DispatchID] {
+				groups = append(groups, v.group)
+			}
 			if !reconciled {
 				nodes = append(nodes, v.Target.ExecutorID)
 			}
@@ -150,7 +157,7 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 			scopes = append(scopes, r.ScopeID)
 		}
 	}
-	if len(groups) > 0 {
+	if len(groups)+len(nodes)+len(pools) > 0 {
 		if err = b.lock(ctx, tx, groups, nodes, pools, scopes); err != nil {
 			return err
 		}
@@ -174,24 +181,24 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 // 固定顺序锁定本批涉及的组、节点及池。可信终态按派发身份验证，不阻塞当前节点心跳。
 // 限速可能影响同作用域的其他池，也要预先排序加锁。
 func (b *settlement) lock(ctx context.Context, tx *sql.Tx, groups, nodes, pools, scopes []string) error {
-	if _, err := tx.ExecContext(ctx, `SELECT id FROM scheduler.scheduling_groups WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE`, pq.Array(groups)); err != nil {
-		return err
+	if len(groups) > 0 {
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM scheduler.scheduling_groups WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE`, pq.Array(groups)); err != nil {
+			return err
+		}
 	}
 	if len(nodes) > 0 {
 		if _, err := tx.ExecContext(ctx, `SELECT id FROM scheduler.executors WHERE id=ANY($1) ORDER BY id FOR SHARE`, pq.Array(nodes)); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT id FROM scheduler.resource_pools WHERE id=ANY($1) OR scope_id=ANY($2) ORDER BY id FOR NO KEY UPDATE`, pq.Array(pools), pq.Array(scopes)); err != nil {
-		return err
-	}
-	return each(ctx, tx, selectPool+` WHERE id=ANY($1)`, func(row scanner) error {
+	// 锁定并读取同一批资源行，避免持锁后再次往返。冷却可能涉及同作用域的额外资源。
+	return each(ctx, tx, selectPool+` WHERE id=ANY($1) OR scope_id=ANY($2) ORDER BY id FOR NO KEY UPDATE`, func(row scanner) error {
 		p, err := scanPool(row)
 		if err == nil {
 			b.pools[p.ID] = p
 		}
 		return err
-	}, pq.Array(pools))
+	}, pq.Array(pools), pq.Array(scopes))
 }
 
 func (b *settlement) flush(ctx context.Context, tx *sql.Tx) error {
@@ -246,16 +253,20 @@ func writeEvents(ctx context.Context, tx *sql.Tx, events []event, o observer) er
 		kinds = append(kinds, e.kind)
 		payloads = append(payloads, string(raw))
 	}
+	// 输入先解析并补齐提交方。写入必须依赖锁行，保证 identity 取号发生在取锁之后。
+	// 同一语句内完成，避免拿着事件锁等待客户端发下一条 SQL。
 	start := time.Now()
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock('scheduler.events'::regclass::bigint)`); err != nil {
-		return err
-	}
-	o.mark("lock_event", start)
-	start = time.Now()
-	defer o.mark("write_event", start)
-	_, err := tx.ExecContext(ctx, `INSERT INTO scheduler.events(task_id,attempt_id,executor_id,event_type,payload,created_at,submitter)
- SELECT NULLIF(e.task,'')::uuid,NULLIF(e.attempt,'')::uuid,NULLIF(e.node,''),e.kind,e.body::jsonb,clock_timestamp(),t.submitter
+	defer o.mark("write_events", start)
+	_, err := tx.ExecContext(ctx, `WITH input AS MATERIALIZED (
+ SELECT NULLIF(e.task,'')::uuid AS task,NULLIF(e.attempt,'')::uuid AS attempt,NULLIF(e.node,'') AS node,
+ e.kind,e.body::jsonb AS body,t.submitter,e.ord
  FROM unnest($1::text[],$2::text[],$3::text[],$4::text[],$5::text[]) WITH ORDINALITY AS e(task,attempt,node,kind,body,ord)
- LEFT JOIN scheduler.tasks t ON t.id=NULLIF(e.task,'')::uuid ORDER BY e.ord`, pq.Array(tasks), pq.Array(attempts), pq.Array(executors), pq.Array(kinds), pq.Array(payloads))
+ LEFT JOIN scheduler.tasks t ON t.id=NULLIF(e.task,'')::uuid
+ ), gate AS MATERIALIZED (
+ SELECT pg_advisory_xact_lock('scheduler.events'::regclass::bigint) FROM (SELECT count(*) FROM input) prepared
+ )
+ INSERT INTO scheduler.events(task_id,attempt_id,executor_id,event_type,payload,created_at,submitter)
+ SELECT task,attempt,node,kind,body,clock_timestamp(),submitter FROM input CROSS JOIN gate ORDER BY ord`,
+		pq.Array(tasks), pq.Array(attempts), pq.Array(executors), pq.Array(kinds), pq.Array(payloads))
 	return err
 }

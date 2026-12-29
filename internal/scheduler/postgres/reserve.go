@@ -158,6 +158,7 @@ func (c *Core) ReserveBatch(ctx context.Context, opt ReserveOptions) (deliveries
 	}
 	for _, d := range deliveries {
 		c.queue.Remove(d.Dispatch.TaskID)
+		c.pricing.remove(d.Dispatch.TaskID)
 	}
 	return deliveries, nil
 }
@@ -234,6 +235,9 @@ func (c *Core) plan(ctx context.Context, r scheduler.Round, opt ReserveOptions, 
 		}
 		if len(picks) == 0 {
 			logMissing(ctx, s)
+		}
+		for _, id := range s.Expired {
+			c.pricing.remove(id)
 		}
 		expired = append(expired, s.Expired...)
 		ch := s.Choice
@@ -330,7 +334,7 @@ func (c *Core) lockBatch(ctx context.Context, tx *sql.Tx, picks []*scheduler.Cho
 		ids          []string
 	}{
 		{"lock_group", "SELECT id FROM scheduler.scheduling_groups WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE", groups},
-		{"lock_executor", "SELECT id FROM scheduler.executors WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE", nodes},
+		{"lock_executor", "SELECT id FROM scheduler.executors WHERE id=ANY($1) ORDER BY id FOR SHARE", nodes},
 		{"lock_pool", "SELECT id FROM scheduler.resource_pools WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE", pools},
 	} {
 		start = time.Now()
