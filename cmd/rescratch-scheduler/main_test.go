@@ -2,24 +2,27 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	executorapi "github.com/goplus/rescratch/api/executor"
 	schedulerapi "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/config"
+	executorhttp "github.com/goplus/rescratch/internal/executor/http"
 	schedulerpg "github.com/goplus/rescratch/internal/scheduler/postgres"
 	"github.com/goplus/rescratch/internal/scheduler/siteconfig"
 	"github.com/goplus/rescratch/internal/testpostgres"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
 )
 
 func TestRunRequiresConfiguration(t *testing.T) {
@@ -86,7 +89,8 @@ func TestTerminalReportAndRetryCancellation(t *testing.T) {
 	}
 }
 
-func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
+func schedulerDatabase(t *testing.T) (*sql.DB, string) {
+	t.Helper()
 	cfgPath := filepath.Join("..", "..", "config", "scheduler.example.yaml")
 	cfg, err := config.LoadScheduler(cfgPath)
 	if err != nil {
@@ -111,8 +115,13 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 	if err = run(t.Context(), []string{"config", "apply", "-config", cfgPath}); err != nil {
 		t.Fatal(err)
 	}
+	return db, cfgPath
+}
+
+func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
+	db, cfgPath := schedulerDatabase(t)
 	// 让新进程的首次注册失败，下一次心跳必须重新注册，才能接受从 1 开始的序号。
-	if _, err = db.Exec(`CREATE SEQUENCE registration_count;
+	if _, err := db.Exec(`CREATE SEQUENCE registration_count;
  CREATE FUNCTION fail_second_registration() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
  IF nextval('registration_count')=2 THEN RAISE EXCEPTION 'temporary registration failure'; END IF;
@@ -170,7 +179,7 @@ func TestRunPerformsHeartbeatRegistrationAndStops(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("RESCRATCH_SCHEDULER_SITE_TOKEN", "private-site-test-token")
-	err = run(ctx, []string{"-config", cfgPath, "-listen", "127.0.0.1:0", "-executor-url", server.URL, "-executor-token", "scheduler-token-123456"})
+	err := run(ctx, []string{"-config", cfgPath, "-listen", "127.0.0.1:0", "-executor-url", server.URL, "-executor-token", "scheduler-token-123456"})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
@@ -200,5 +209,123 @@ func TestRetryStopsOnLostLeadershipAndShutdown(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://invalid.invalid:bad/db")
 	if err := run(t.Context(), []string{"-config", "../../config/scheduler.example.yaml"}); err == nil || !strings.Contains(err.Error(), "database") {
 		t.Fatal(err)
+	}
+}
+
+func TestRunMultipleExecutors(t *testing.T) {
+	db, path := schedulerDatabase(t)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	var ready atomic.Int32
+	var nodes strings.Builder
+	nodes.WriteString("scheduler:\n  executors:\n")
+	for _, id := range []string{"A", "B"} {
+		token := "scheduler-node-test-" + id
+		env := "TEST_EXECUTOR_" + id
+		t.Setenv(env, token)
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				t.Errorf("节点 %s 令牌错误", id)
+			}
+			switch r.URL.Path {
+			case executorapi.HeartbeatPath:
+				n := calls.Add(1)
+				node := id
+				if n == 1 && id == "A" {
+					node = "unexpected"
+				}
+				slots := int64(2)
+				h := schedulerapi.ExecutorSnapshot{ExecutorID: node, SessionID: "process-" + id, Sequence: int64(n), State: schedulerapi.ExecutorReady, SampledAt: time.Now().UTC().Add(-time.Second), SampleWindowMS: 1000}
+				if n != 1 || id != "B" {
+					h.Capacity.Slots = &slots
+				}
+				_ = json.NewEncoder(w).Encode(h)
+			case executorapi.ReportsPath:
+				if calls.Load() == 1 {
+					t.Error("无效心跳触发了报告读取")
+				}
+				if id == "A" {
+					http.Error(w, "暂时不可用", 503)
+				} else {
+					_, _ = w.Write([]byte("[]"))
+				}
+				if ready.Add(1) == 2 {
+					cancel()
+				}
+			default:
+				t.Errorf("未预期的路径 %s", r.URL.Path)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		fmt.Fprintf(&nodes, "    - {id: %s, endpoint: %s/, token_env: %s}\n", id, srv.URL, env)
+	}
+	cfg := filepath.Join(t.TempDir(), "multi.yaml")
+	if err := os.WriteFile(cfg, []byte(strings.Replace(string(raw), "scheduler:\n", nodes.String(), 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-config", cfg, "-listen", "127.0.0.1:0"}
+	t.Run("缺少第二个节点令牌", func(t *testing.T) {
+		t.Setenv("TEST_EXECUTOR_B", "")
+		if err := run(ctx, args); err == nil || !strings.Contains(err.Error(), "executor client") {
+			t.Fatal(err)
+		}
+	})
+	t.Setenv("RESCRATCH_SCHEDULER_SITE_TOKEN", os.Getenv("TEST_EXECUTOR_B"))
+	if err := run(ctx, args); err == nil || !strings.Contains(err.Error(), "distinct") {
+		t.Fatal("未拒绝与第二个节点共用的站点令牌", err)
+	}
+	t.Setenv("RESCRATCH_SCHEDULER_SITE_TOKEN", "private-site-test-token")
+	if err := run(ctx, args); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	var total, active int
+	if err := db.QueryRow("SELECT count(*),count(*) FILTER (WHERE id IN ('A','B') AND last_heartbeat_at IS NOT NULL) FROM scheduler.executors").Scan(&total, &active); err != nil || total != 2 || active != 2 || ready.Load() != 2 {
+		t.Fatal(total, active, ready.Load(), err)
+	}
+}
+
+func TestPollStopsAfterTakeover(t *testing.T) {
+	db, _ := schedulerDatabase(t)
+	ctx := t.Context()
+	p, err := schedulerpg.PublishedPolicy(ctx, db, 15*time.Second, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, err := schedulerpg.NewCore(db, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = core.Takeover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != executorapi.HeartbeatPath {
+			t.Error("失去主权后仍读取报告")
+		}
+		slots := int64(1)
+		_ = json.NewEncoder(w).Encode(schedulerapi.ExecutorSnapshot{ExecutorID: "node", SessionID: "proc", Sequence: 1, State: schedulerapi.ExecutorReady, Capacity: schedulerapi.ExecutorResources{Slots: &slots}, SampledAt: time.Now().UTC(), SampleWindowMS: 1000})
+	}))
+	defer srv.Close()
+	next, err := schedulerpg.NewCore(db, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = next.Takeover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client := executorhttp.Client{BaseURL: srv.URL, Token: "scheduler-token-123456", HTTP: srv.Client()}
+	node := executorRuntime{client: client, session: "old", processSession: "proc"}
+	if err := pollExecutor(ctx, core, p, srv.URL, "node", &node); !errors.Is(err, schedulerpg.ErrFenced) {
+		t.Fatal("旧会话心跳", err)
+	}
+	timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := dispatch(timeout, core, p, map[string]executorhttp.Client{srv.URL: client}, map[string]string{srv.URL: "node"}); !errors.Is(err, schedulerpg.ErrFenced) {
+		t.Fatal("旧主节点注册", err)
 	}
 }

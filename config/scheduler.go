@@ -121,10 +121,6 @@ func LoadScheduler(path string) (SchedulerConfig, error) {
 			g.AgingAfter = &d
 		}
 	}
-	for i := range doc.Scheduler.Executors {
-		u, _ := executorapi.ServiceURL(strings.TrimSpace(doc.Scheduler.Executors[i].Endpoint))
-		doc.Scheduler.Executors[i].Endpoint = u.Scheme + "://" + u.Host
-	}
 	for i := range doc.Scheduler.ResourcePools {
 		p := &doc.Scheduler.ResourcePools[i]
 		if p.Name == "" {
@@ -134,26 +130,37 @@ func LoadScheduler(path string) (SchedulerConfig, error) {
 	if err := doc.Scheduler.Validate(); err != nil {
 		return SchedulerConfig{}, err
 	}
+	for i := range doc.Scheduler.Executors {
+		e := &doc.Scheduler.Executors[i]
+		e.Endpoint, _ = executorOrigin(e.Endpoint) // Validate 已校验地址。
+	}
 	return doc.Scheduler, nil
 }
 
+func executorOrigin(raw string) (string, error) {
+	u, err := executorapi.ServiceURL(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
 func (c SchedulerConfig) Validate() error {
+	endpoints := make(map[string]bool)
 	ids := make(map[string]bool)
 	for i, e := range c.Executors {
 		if strings.TrimSpace(e.ID) == "" || strings.TrimSpace(e.Endpoint) == "" || strings.TrimSpace(e.TokenEnv) == "" || ids[e.ID] {
 			return fmt.Errorf("invalid scheduler.executors[%d]", i)
 		}
-		u, err := executorapi.ServiceURL(strings.TrimSpace(e.Endpoint))
+		normalized, err := executorOrigin(e.Endpoint)
 		if err != nil {
 			return fmt.Errorf("invalid scheduler.executors[%d] endpoint", i)
 		}
-		normalized := u.Scheme + "://" + u.Host
-		for _, existing := range c.Executors[:i] {
-			eu, _ := executorapi.ServiceURL(strings.TrimSpace(existing.Endpoint))
-			if eu != nil && eu.Scheme+"://"+eu.Host == normalized {
-				return fmt.Errorf("duplicate scheduler executor endpoint %q", normalized)
-			}
+		key := strings.ToLower(normalized)
+		if endpoints[key] {
+			return fmt.Errorf("duplicate scheduler executor endpoint %q", normalized)
 		}
+		endpoints[key] = true
 		ids[e.ID] = true
 	}
 	if c.FairnessWindow <= 0 || c.FairnessWindow%time.Millisecond != 0 || c.DispatchDelayGuardMS < 0 ||

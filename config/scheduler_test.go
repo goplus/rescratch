@@ -88,14 +88,27 @@ func TestSchedulerRejectsMergeKeys(t *testing.T) {
 	}
 }
 
-func TestSchedulerExecutorEndpointsAreNormalizedAndUnique(t *testing.T) {
-	doc := `scheduler:
+func TestSchedulerExecutorEndpoints(t *testing.T) {
+	const doc = `scheduler:
   executors:
-    - {id: a, endpoint: https://executor.example/ , token_env: A}
-    - {id: b, endpoint: https://executor.example, token_env: B}
+    - {id: a, endpoint: https://Executor.example/, token_env: A}
+    - {id: b, endpoint: https://other.example, token_env: B}
   scheduling_groups: [{id: g, weight: 1, max_concurrency: 1}]
 `
-	if _, err := LoadScheduler(writeConfig(t, t.TempDir(), "duplicate.yaml", doc)); err == nil {
-		t.Fatal("accepted duplicate normalized executor endpoint")
+	load := func(raw string) (SchedulerConfig, error) {
+		return LoadScheduler(writeConfig(t, t.TempDir(), "nodes.yaml", raw))
+	}
+	cfg, err := load(doc)
+	if err != nil || len(cfg.Executors) != 2 || cfg.Executors[0].Endpoint != "https://Executor.example" {
+		t.Fatal(cfg.Executors, err)
+	}
+	for _, tc := range [][2]string{
+		{"id: b", "id: a"}, {"token_env: B", "token_env: ''"},
+		{"other.example", "executor.example"}, {"other.example", "other.example/path"},
+		{"https://other.example", "'http://['"},
+	} {
+		if _, err := load(strings.Replace(doc, tc[0], tc[1], 1)); err == nil || !strings.Contains(err.Error(), "executor") {
+			t.Errorf("无效节点配置 %q 返回 %v", tc[1], err)
+		}
 	}
 }
