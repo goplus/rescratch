@@ -49,8 +49,8 @@ type Payload interface{ taskType() TaskType }
 
 type MetadataPayload struct {
 	CollectAvatar bool         `json:",omitempty"`
-	Range         *IDRange     // 与 ProjectIDs 二选一；只有批量任务使用范围。
-	ProjectIDs    []ProjectID  // 按升序去重的作品 ID，复访时仅含一个作品
+	Range         *IDRange     // 与 ProjectIDs 二选一，首扫使用连续范围。
+	ProjectIDs    []ProjectID  // 按升序去重的作品 ID，复访按同档作品组批
 	RecoveryRef   *RecoveryRef // 仅补存时复用的结果引用，重新获取时为空
 }
 
@@ -113,8 +113,15 @@ func (s TaskSpec) Validate() error {
 				return fmt.Errorf("project IDs must be positive, below MaxInt64, sorted and unique")
 			}
 		}
-		if s.Group == GroupRefresh && (p.Range != nil || len(p.ProjectIDs) != 1) {
-			return fmt.Errorf("refresh requires one project ID")
+		if s.Group == GroupRefresh && (p.Range != nil || len(p.ProjectIDs) > 5000 || len(p.ProjectIDs) > 1 && (p.RecoveryRef != nil || !strings.HasPrefix(string(s.WorkKey), "batch/"))) {
+			return fmt.Errorf("invalid refresh membership")
+		}
+	case BatchPayload:
+		if !strings.HasPrefix(string(s.WorkKey), "batch/") || len(p.Members) == 0 {
+			return ErrConflict
+		}
+		if err := p.validate(s); err != nil {
+			return err
 		}
 	case ArchivePayload:
 		if p.ProjectID <= 0 || p.VersionKey == "" {

@@ -191,7 +191,7 @@ func (c Client) ReadResult(ctx context.Context, ref api.ResultRef, cursor *api.C
 		q.Set("cursor", string(*cursor))
 	}
 	err := c.call(ctx, api.ResultPath+"/"+url.PathEscape(string(ref))+"?"+q.Encode(), nil, &page)
-	if err == nil && (page.TaskID == "" || page.Version != 1 || len(page.Items) > limit || page.Collection != nil && (len(page.Items) > 0 || page.NextCursor != nil)) {
+	if err == nil && (page.TaskID == "" || page.Version != 1 || len(page.Items) > limit || len(page.Results) > limit || len(page.Results) > 0 && (len(page.Items) > 0 || page.Collection != nil) || page.Collection != nil && (len(page.Items) > 0 || page.NextCursor != nil)) {
 		return api.ResultPage{}, executor.ErrInvalidResult
 	}
 	return page, err

@@ -25,6 +25,7 @@ import (
 // Operations 复用旧采集组件，不启动整轮编排，也不从一类操作直接触发下一类。
 func (w *Worker) Operations() handler.Operations {
 	return handler.Operations{
+		Batch: w.executeBatch,
 		Metadata: func(ctx context.Context, p handler.ProjectMetadataPayload, progress executor.Progress) (executor.Result, error) {
 			return w.execute(ctx, progress, api.ProjectMetadata, p.RecoveryRef, func(ctx context.Context, x *execution) error {
 				return x.metadata(ctx, p)
@@ -102,8 +103,9 @@ func (x *execution) avatar(ctx context.Context, a d.AvatarPayload) (d.Collection
 
 type meterKey struct{}
 type meter struct {
-	upload  atomic.Int64 // 发往归档服务的请求体字节数，包含重传
-	workers atomic.Int64 // 并行素材处理的累计纳秒
+	requests, download atomic.Int64
+	upload             atomic.Int64 // 发往归档服务的请求体字节数，包含重传
+	workers            atomic.Int64 // 并行素材处理的累计纳秒
 }
 
 // ArchiveTransport 只包裹 Archive 客户端，不将上游下载或节点心跳计入上传量。
@@ -131,6 +133,9 @@ func (t ArchiveTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 type execution struct {
+	partial  bool
+	member   string
+	baseline *[2]int64
 	w        *Worker           // 只使用无状态采集操作
 	run      uuid.UUID         // 本尝试的上游请求记账编号
 	source   uuid.UUID         // 持久化逐项结果及发布计划的首个派发
@@ -153,6 +158,11 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 	if err != nil || p.Save == nil {
 		return executor.Result{}, executor.ErrInvalidDispatch
 	}
+	return w.runItems(ctx, p, kind, recovery, fn, run, false)
+}
+
+func (w *Worker) runItems(ctx context.Context, p executor.Progress, kind api.TaskType, recovery *d.RecoveryRef, fn func(context.Context, *execution) error, run uuid.UUID, batch bool) (executor.Result, error) {
+	var err error
 	x := &execution{w: w, run: run, source: run, kind: kind, progress: p, step: p.Previous.CheckpointVersion, started: time.Now()}
 	if p.Previous.Checkpoint != nil {
 		var cp executionCheckpoint
@@ -177,9 +187,15 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 			return executor.Result{}, failure("INVALID_CHECKPOINT")
 		}
 	}
+	if batch || kind == api.ProjectMetadata {
+		x.baseline = new([2]int64)
+		if err = x.loadRequests(ctx, &x.baseline[0], &x.baseline[1]); err != nil {
+			return executor.Result{}, err
+		}
+	}
 	ctx = context.WithValue(ctx, meterKey{}, &x.meter)
 	parent := ctx
-	if w.ProjectBudget > 0 && kind != api.ProjectMetadata {
+	if !batch && w.ProjectBudget > 0 && kind != api.ProjectMetadata {
 		var cancel context.CancelFunc
 		ctx, cancel = withBudget(ctx, w.collector.projectDeadline())
 		defer cancel()
@@ -188,14 +204,21 @@ func (w *Worker) execute(ctx context.Context, p executor.Progress, kind api.Task
 	if errors.Is(context.Cause(ctx), errProjectBudgetExceeded) {
 		err = failure("COLLECTION_BUDGET_EXCEEDED")
 	}
+	x.baseline = nil // 终态仍按实际落库的审计完整复核。
 	result, usageErr := x.result(parent)
 	if usageErr != nil {
 		return executor.Result{}, usageErr
 	}
 	if err != nil {
+		if batch && x.partial {
+			result.ResultRef = "partial/" + x.run.String()
+		}
 		return result, classifyExecution(err)
 	}
 	result.ResultRef = x.ref()
+	if batch {
+		result.ResultRef = "batch/" + x.source.String()
+	}
 	result.Facts, _ = json.Marshal(struct {
 		Version int `json:"version"`
 		Count   int `json:"count"`
@@ -229,11 +252,17 @@ func classifyExecution(err error) error {
 
 func (x *execution) ref() string { return "run/" + x.source.String() }
 
+func (x *execution) loadRequests(ctx context.Context, requests, download *int64) error {
+	return x.w.pg.DB.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(response_bytes),0) FROM sync.request_attempts WHERE run_id=$1`, x.run).Scan(requests, download)
+}
+
 // 只结算本派发的用量。重启后请求从审计表恢复，其他累计量从最后一份断点继续。
 func (x *execution) result(ctx context.Context) (executor.Result, error) {
 	var requests, download int64
-	err := x.w.pg.DB.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(response_bytes),0) FROM sync.request_attempts WHERE run_id=$1`, x.run).Scan(&requests, &download)
-	if err != nil {
+	if x.baseline != nil {
+		requests = x.baseline[0] + x.meter.requests.Load()
+		download = x.baseline[1] + x.meter.download.Load()
+	} else if err := x.loadRequests(ctx, &requests, &download); err != nil {
 		return executor.Result{}, err
 	}
 	prev := x.progress.Previous
@@ -332,6 +361,12 @@ func (w *Worker) ResultPage(ctx context.Context, run executor.Run, after int64, 
 	if run.Result.ResultRef == "" || after < 0 || limit < 1 || limit > 1000 {
 		return page, executor.ErrInvalidResult
 	}
+	if attempt, ok := strings.CutPrefix(run.Result.ResultRef, "partial/"); ok {
+		return w.batchPage(ctx, page, attempt, after, limit, true)
+	}
+	if source, ok := strings.CutPrefix(run.Result.ResultRef, "batch/"); ok {
+		return w.batchPage(ctx, page, source, after, limit, false)
+	}
 	rows, err := w.pg.DB.QueryContext(ctx, `SELECT project_id,result_detail FROM sync.collection_run_results
 		WHERE result_ref=$1 AND project_id>$2 AND result_version=1 ORDER BY project_id LIMIT $3`, run.Result.ResultRef, after, limit+1)
 	if err != nil {
@@ -367,4 +402,16 @@ func (w *Worker) ResultPage(ctx context.Context, run executor.Run, after int64, 
 		return page, fmt.Errorf("%w: empty result page", executor.ErrInvalidResult)
 	}
 	return page, nil
+}
+
+// 批内成员在同一执行位串行推进，计量差值只用于单项历史估算。
+func (x *execution) measureItem() func() *d.ItemUsage {
+	start := time.Now()
+	m := &x.meter
+	r, down, up, work := m.requests.Load(), m.download.Load(), m.upload.Load(), m.workers.Load()
+	return func() *d.ItemUsage {
+		ms := time.Since(start).Milliseconds()
+		return &d.ItemUsage{Requests: m.requests.Load() - r, Download: m.download.Load() - down, Upload: m.upload.Load() - up,
+			WorkerMS: ms + time.Duration(m.workers.Load()-work).Milliseconds(), DurationMS: ms}
+	}
 }

@@ -46,6 +46,28 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 		t.Fatalf("unfinished round: %t %v", done, err)
 	}
 	httpStatus := int16(200)
+	t.Run("shared request audit", func(t *testing.T) {
+		writer := Postgres{DB: db, audits: &auditQueue{db: db}}
+		var m meter
+		ctx := context.WithValue(ctx, meterKey{}, &m)
+		size := int64(17)
+		done := make(chan error, 80)
+		for range 80 {
+			go func() {
+				done <- writer.Audit(ctx, upstream.RequestAttempt{RunID: run, ProjectID: 2, EndpointKind: archiveapi.EndpointMetadata,
+					TargetIdentifier: "project:2", RequestedAt: time.Now(), HTTPStatus: &httpStatus, ResponseBytes: &size, Succeeded: true})
+			}()
+		}
+		for range 80 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sync.request_attempts WHERE run_id=$1 AND project_id=2", run).Scan(&n); err != nil || n != 80 || m.requests.Load() != 80 || m.download.Load() != 80*size {
+			t.Fatal(n, err)
+		}
+	})
 	err = p.Audit(ctx, upstream.RequestAttempt{RunID: run, ProjectID: 1, EndpointKind: archiveapi.EndpointMetadata,
 		TargetIdentifier: "project:1", RequestedAt: time.Now(), HTTPStatus: &httpStatus, Succeeded: true})
 	if err != nil {

@@ -14,12 +14,13 @@ var ErrBusy = errors.New("executor is busy")
 
 // Workers 只限制本机同时执行的任务数。相同派发重投不再占用执行位。
 type Workers struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	active  map[string]bool
-	limit   int
-	stopped chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	active   map[string]bool
+	borrowed int
+	limit    int
+	stopped  chan struct{}
 }
 
 // NewWorkers 从服务上下文派生执行上下文，避免客户端断开时中断已受理的任务。
@@ -63,13 +64,13 @@ func (w *Workers) Dispatch(ctx context.Context, r *Runtime, d api.Dispatch) (Run
 func (w *Workers) Active() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return len(w.active)
+	return len(w.active) + w.borrowed
 }
 
 func (w *Workers) claim(id string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.ctx.Err() != nil || w.active[id] || len(w.active) >= w.limit {
+	if w.ctx.Err() != nil || w.active[id] || len(w.active)+w.borrowed >= w.limit {
 		return false
 	}
 	w.active[id] = true
@@ -85,7 +86,7 @@ func (w *Workers) launch(id string, start Start) {
 				slog.Error("executor operation interrupted", "dispatch_id", id)
 			}
 		}()
-		if _, err := start(w.ctx); err != nil {
+		if _, err := start(context.WithValue(w.ctx, workersKey{}, w)); err != nil {
 			slog.Error("executor dispatch requires reconciliation", "dispatch_id", id)
 		}
 	}()
@@ -115,4 +116,21 @@ func (w *Workers) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+type workersKey struct{}
+
+// BorrowWorker 临时占用一个空闲执行位。调用方必须在原派发结束前归还。
+func BorrowWorker(ctx context.Context) (release func(), ok bool) {
+	w, _ := ctx.Value(workersKey{}).(*Workers)
+	if w == nil {
+		return nil, false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if ctx.Err() != nil || len(w.active)+w.borrowed >= w.limit {
+		return nil, false
+	}
+	w.borrowed++
+	return func() { w.mu.Lock(); w.borrowed--; w.mu.Unlock() }, true
 }

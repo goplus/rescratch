@@ -18,6 +18,8 @@ import (
 	"github.com/qiniu/go-sdk/v7/auth"
 	"github.com/qiniu/go-sdk/v7/client"
 	kodo "github.com/qiniu/go-sdk/v7/storage"
+	"github.com/qiniu/go-sdk/v7/storagev2/apis"
+	"github.com/qiniu/go-sdk/v7/storagev2/apis/batch_ops"
 	"github.com/qiniu/go-sdk/v7/storagev2/http_client"
 	"github.com/qiniu/go-sdk/v7/storagev2/objects"
 	"github.com/qiniu/go-sdk/v7/storagev2/uploader"
@@ -221,4 +223,40 @@ type closeTrackingBody struct {
 func (b *closeTrackingBody) Close() error {
 	b.closed = true
 	return nil
+}
+
+func TestKodoCheckBatch(t *testing.T) {
+	store, err := OpenKodo(KodoConfig{Bucket: "xscratch", Region: "na0", Prefix: "sandbox"}, "test-access-key", "test-secret-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := store.(*kodoBackend)
+	targets := make([]archive.ObjectCheckTarget, 5)
+	for i := range targets {
+		targets[i] = archive.ObjectCheckTarget{Key: "repository/aa/object", Size: 12}
+	}
+	reply := &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{
+		{Code: 200, Data: batch_ops.OperationResponseData{Hash: "hash", Size: 12}},
+		{Code: 612}, {Code: 200, Data: batch_ops.OperationResponseData{Hash: "hash", Size: 13}},
+		{Code: 200, Data: batch_ops.OperationResponseData{Hash: "hash", Status: 1, Size: 12}}, {Code: 503},
+	}}
+	b.batch = func(_ context.Context, r *apis.BatchOpsRequest, o *apis.Options) (*apis.BatchOpsResponse, error) {
+		if len(r.Operations) != 5 || !strings.HasPrefix(r.Operations[0], "stat/") || o.OverwrittenBucketName != "xscratch" {
+			t.Fatalf("invalid batch %v", r)
+		}
+		return reply, nil
+	}
+	got, err := b.CheckBatch(t.Context(), targets)
+	if err != nil || len(got) != 5 {
+		t.Fatal(got, err)
+	}
+	for i, want := range []error{nil, fs.ErrNotExist, archive.ErrObjectSize, archive.ErrUnavailable, archive.ErrUnavailable} {
+		if !errors.Is(got[i], want) {
+			t.Fatal(i, got[i])
+		}
+	}
+	reply.OperationResponses = reply.OperationResponses[:1]
+	if _, err = b.CheckBatch(t.Context(), targets); !errors.Is(err, archive.ErrUnavailable) {
+		t.Fatal(err)
+	}
 }

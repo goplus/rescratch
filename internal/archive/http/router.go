@@ -45,8 +45,8 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 		credentials["reader"] = readToken
 	}
 	access := NewAccess(credentials, repos, func(r *http.Request, caller string) string {
-		metricsRead := r.Method == http.MethodPost && r.URL.Path == "/internal/v1/catalog/metrics/batch-read"
-		if caller == "reader" && r.Method != http.MethodGet && r.Method != http.MethodHead && !metricsRead {
+		batchRead := r.Method == http.MethodPost && (r.URL.Path == "/internal/v1/catalog/metrics/batch-read" || r.URL.Path == archiveapi.CurrentVersionsPath)
+		if caller == "reader" && r.Method != http.MethodGet && r.Method != http.MethodHead && !batchRead {
 			return "reader credentials only permit reads"
 		}
 		if caller == importer && r.PathValue("operationId") != "" {
@@ -58,6 +58,7 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 	mux := http.NewServeMux()
 	mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
 	const catalogTimeout = 10 * time.Second
+	mux.HandleFunc("POST "+archiveapi.CurrentVersionsPath, h.currentVersions)
 	const project = CatalogPrefix + "{projectId}"
 	const metrics = "/internal/v1/catalog/metrics/batch-read"
 	mux.HandleFunc("POST "+metrics, func(w http.ResponseWriter, r *http.Request) {

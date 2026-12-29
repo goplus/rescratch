@@ -519,6 +519,10 @@ WHERE o.repo_id = 'origin-b' AND o.sha256 = $2 AND d.blob_id = o.blob_id`, md5A,
 	if len(result.Available) != 0 || len(result.Missing) != 1 {
 		t.Fatalf("ambiguous md5 resolved to a physical object: %+v", result)
 	}
+	q := ObjectQuery{Algorithm: archivebase.HashAlgorithmMD5, Digest: md5A}
+	if result, err = objects.Check(ctx, "target", []ObjectQuery{q, q}, []string{"origin-a", "origin-b"}); err != nil || len(result.Available) != 0 || len(result.Missing) != 2 {
+		t.Fatal(result, err)
+	}
 	var mappings int
 	if err := snapshots.db.QueryRowContext(ctx,
 		`SELECT count(*) FROM mirror.repository_objects WHERE repo_id = 'target' AND sha256 = ANY($1::text[])`,
@@ -595,6 +599,37 @@ ANALYZE mirror.blobs, mirror.repository_objects, mirror.blob_digests;`); err != 
 	}
 }
 
+func TestPopularAssetReusePrefersTarget(t *testing.T) {
+	ctx := t.Context()
+	db := newSnapshotTestDB(t)
+	if _, err := db.ExecContext(ctx, `
+ INSERT INTO mirror.repositories(repo_id) SELECT 'work-'||g FROM generate_series(1,5000) g;
+ INSERT INTO mirror.blobs(blob_kind,hash_algorithm,content_hash,object_key,byte_size,first_seen_at,last_seen_at)
+ VALUES('asset','md5',md5('popular'),'asset/popular',7,now(),now());
+ INSERT INTO mirror.repository_objects(repo_id,sha256,blob_id)
+ SELECT repo_id,encode(sha256('popular'::bytea),'hex'),blob_id FROM mirror.repositories CROSS JOIN mirror.blobs WHERE object_key='asset/popular';
+ ANALYZE mirror.repository_objects;`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ target, want string }{{"work-4999", "work-4999"}, {"absent", "work-1"}} {
+		rows, err := db.QueryContext(ctx, reuseMD5SQL, fmt.Sprintf("%x", md5.Sum([]byte("popular"))), tc.target, pq.Array([]string(nil)), true, "^work-([1-9][0-9]{0,18})$")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for rows.Next() {
+			var repo string
+			if err := rows.Scan(&repo, new(any), new(any), new(any), new(any), new(any)); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, repo)
+		}
+		if rows.Err() != nil || len(got) != 1 || got[0] != tc.want {
+			t.Fatal(got, rows.Err())
+		}
+	}
+}
+
 func OpenLocalObjects(s *Snapshots, dir string) (*Objects, error) {
 	b, err := blob.OpenLocal(dir)
 	if err != nil {
@@ -610,4 +645,81 @@ type checkBackend struct {
 
 func (b checkBackend) Check(ctx context.Context, key string, size int64) error {
 	return b.checkObject(ctx, key, size)
+}
+
+func TestDispatchArchiveBatchReuse(t *testing.T) {
+	ctx := t.Context()
+	s := NewSnapshots(newSnapshotTestDB(t))
+	for _, repo := range []string{"source", "private", "single", "batch", "racing"} {
+		if _, err := s.CreateRepository(ctx, repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	o, err := OpenLocalObjects(s, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	var qs []ObjectQuery
+	var hashes []string
+	for i := range 33 {
+		raw := []byte(fmt.Sprintf("object-%d", i))
+		sha := fmt.Sprintf("%x", sha256.Sum256(raw))
+		md := fmt.Sprintf("%x", md5.Sum(raw))
+		repo := "source"
+		if i == 32 {
+			repo = "private"
+		}
+		if _, err = o.Upload(ctx, repo, sha, md, int64(len(raw)), bytes.NewReader(raw)); err != nil {
+			t.Fatal(err)
+		}
+		qs = append(qs, ObjectQuery{Algorithm: archivebase.HashAlgorithmMD5, Digest: md})
+		hashes = append(hashes, sha)
+	}
+	scope := []string{"source"}
+	start := time.Now()
+	for i, q := range qs[:32] {
+		r, err := o.Check(ctx, "single", []ObjectQuery{q}, scope)
+		if err != nil || len(r.Available) != 1 || r.Available[0].SHA256 != hashes[i] {
+			t.Fatal(i, r, err)
+		}
+	}
+	single := time.Since(start)
+	start = time.Now()
+	r, err := o.Check(ctx, "batch", qs[:32], scope)
+	batch := time.Since(start)
+	if err != nil || len(r.Available) != 32 || len(r.Missing) != 0 {
+		t.Fatal(r, err)
+	}
+	for i, item := range r.Available {
+		if item.SHA256 != hashes[i] {
+			t.Fatal(i, item)
+		}
+	}
+	t.Logf("单调用方、相同 32 份已存在素材，逐项检查并写引用 %v，批量 %v", single, batch)
+	if err = os.Remove(filepath.Join(root, "repository", hashes[1][:2], hashes[1])); err != nil {
+		t.Fatal(err)
+	}
+	r, err = o.Check(ctx, "batch", []ObjectQuery{qs[0], qs[1], qs[32], qs[0]}, scope)
+	if err != nil || len(r.Available) != 2 || r.Available[0].SHA256 != hashes[0] || r.Available[1].SHA256 != hashes[0] || len(r.Missing) != 2 || r.Missing[0] != qs[1] || r.Missing[1] != qs[32] {
+		t.Fatal(r, err)
+	}
+	original := o.backend
+	once := false
+	o.backend = checkBackend{objectBackend: original, checkObject: func(ctx context.Context, key string, size int64) error {
+		if !once {
+			once = true
+			_, err := s.db.ExecContext(ctx, `INSERT INTO mirror.repository_objects(repo_id,sha256,blob_id)
+ SELECT 'racing',sha256,blob_id FROM mirror.repository_objects WHERE repo_id='source' AND sha256=$1`, hashes[0])
+			if err != nil {
+				return err
+			}
+		}
+		return original.Check(ctx, key, size)
+	}}
+	r, err = o.Check(ctx, "racing", []ObjectQuery{qs[0], qs[2]}, scope)
+	if err != nil || len(r.Available) != 2 || r.Available[0].SHA256 != hashes[0] || r.Available[1].SHA256 != hashes[2] {
+		t.Fatal(r, err)
+	}
 }

@@ -23,8 +23,10 @@ type AssetReference struct {
 }
 
 type Store struct {
+	batch            *d.DispatchBatch // 仅组批期间的局部 Store 使用
 	batches          map[d.Group]*targetBatch
-	Estimates        *Estimates                                                                                            // 可选的增量统计，空值沿用历史查询
+	Estimates        *Estimates // 可选的增量统计，空值沿用历史查询
+	CurrentArchives  func(context.Context, map[d.ProjectID]time.Time) (map[d.ProjectID]*d.ArchiveResult, error)
 	CurrentArchive   func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error)                               // 返回同一修改时间下有凭证的当前版本
 	VerifyReferences func(context.Context, []AssetReference, d.AssetMD5Ext, d.ReceiptRef) (map[AssetReference]bool, error) // 事务外按批核对，只有明确通过的引用才可完成
 	History          MetricsReader                                                                                         // 有授权的 Archive 历史只读客户端，模拟模式可为空
@@ -41,6 +43,23 @@ func (s *Store) PruneTimings(ctx context.Context, before time.Time) (bool, error
 	const batchSize = 1000
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
+	// 保留最近 30 天内的日快照，历史重放按原始截止时间重建。
+	// 清理与同日读者互斥。第一批先删完成标记，重放不会读到残缺排名。
+	pruned, err := s.DB.ExecContext(ctx, `WITH oldest AS MATERIALIZED (
+ SELECT cutoff FROM discovery.heat_ranks WHERE cutoff<$1 ORDER BY cutoff LIMIT 1),
+ locked AS MATERIALIZED (SELECT cutoff FROM oldest WHERE
+ pg_try_advisory_xact_lock(139004,(extract(epoch FROM cutoff)/86400)::int))
+ DELETE FROM discovery.heat_ranks WHERE ctid IN (
+ SELECT r.ctid FROM discovery.heat_ranks r JOIN locked USING(cutoff)
+ WHERE metric=0 AND rate='Infinity'
+ UNION ALL (SELECT r.ctid FROM discovery.heat_ranks r JOIN locked USING(cutoff)
+ WHERE NOT (metric=0 AND rate='Infinity') LIMIT $2))`, before, batchSize-1)
+	if err != nil {
+		return false, err
+	}
+	if n, err := pruned.RowsAffected(); err != nil || n >= batchSize-1 {
+		return n >= batchSize-1, err
+	}
 	result, err := s.DB.ExecContext(ctx, `DELETE FROM discovery.task_timings WHERE timing_id IN (
  SELECT timing_id FROM discovery.task_timings WHERE recorded_at < $1
  ORDER BY recorded_at LIMIT $2
@@ -213,7 +232,7 @@ func (s *Store) Waiting(ctx context.Context) (*d.Submission, error) {
 	return s.WaitingGroup(ctx, d.GroupDiscovery)
 }
 func (s *Store) WaitingGroup(ctx context.Context, group d.Group) (*d.Submission, error) {
-	sub, err := readSubmission(s.DB.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE spec->>'submitter'='scratch' AND spec->>'group'=$1 AND task_id IS NULL AND applied_at IS NULL ORDER BY created_at LIMIT 1`, group))
+	sub, err := readSubmission(s.DB.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE spec->>'submitter'='scratch' AND spec->>'group'=$1 AND task_id IS NULL AND applied_at IS NULL AND dispatch_key IS NULL AND batch_key IS NULL ORDER BY created_at LIMIT 1`, group))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -223,6 +242,17 @@ func (s *Store) SubmissionForTask(ctx context.Context, id d.TaskID) (*d.Submissi
 	sub, err := readSubmission(s.DB.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
+	}
+	if _, ok := sub.Spec.Payload.(d.BatchPayload); ok && err == nil {
+		members, err := s.DispatchMembers(ctx, sub.WorkKey)
+		if err != nil {
+			return nil, err
+		}
+		b := d.DispatchBatch{Key: sub.WorkKey, Members: members}
+		sub.Spec, err = b.Spec()
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &sub, err
 }
@@ -237,7 +267,7 @@ func (s *Store) MissingReceipts(ctx context.Context, before time.Time, after *d.
 		key = after.WorkKey
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT created_at,work_key,task_id FROM discovery.submissions s
- WHERE applied_at IS NULL AND task_id IS NOT NULL AND created_at <= $1
+ WHERE batch_key IS NULL AND applied_at IS NULL AND task_id IS NOT NULL AND created_at <= $1
  AND ($2::timestamptz IS NULL OR (created_at,work_key)>($2,$3))
  AND NOT EXISTS (SELECT 1 FROM discovery.inbox i WHERE i.task_id=s.task_id)
  ORDER BY created_at,work_key LIMIT $4`, before, at, key, limit)
@@ -307,8 +337,13 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 	defer recordLock()
 	defer tx.Rollback()
 	var waiting bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.submissions WHERE spec->>'submitter'=$1 AND spec->>'group'=$2 AND task_id IS NULL AND applied_at IS NULL)`, spec.Submitter, spec.Group).Scan(&waiting); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery.submissions WHERE spec->>'submitter'=$1 AND spec->>'group'=$2 AND task_id IS NULL AND applied_at IS NULL AND dispatch_key IS NULL AND batch_key IS NULL)`, spec.Submitter, spec.Group).Scan(&waiting); err != nil {
 		return out, err
+	}
+	if c.Target != nil {
+		if err := s.checkBatch(ctx, tx, spec.Group); err != nil {
+			return out, err
+		}
 	}
 	if waiting {
 		return out, d.ErrStaleCandidate
@@ -450,9 +485,9 @@ func (s *Store) RecordFeedback(ctx context.Context, key d.WorkKey, f d.Feedback,
 		} else {
 			_, err = tx.ExecContext(ctx, `WITH released AS (
  DELETE FROM discovery.pending_ids WHERE claimed_by=$1
- RETURNING origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,last_failure_key
- ) INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,last_failure_key)
- SELECT origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,last_failure_key FROM released`, key)
+ RETURNING origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,observations,last_failure_key
+ ) INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,observations,last_failure_key)
+ SELECT origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,observations,last_failure_key FROM released`, key)
 		}
 	}
 	if err != nil {
@@ -678,9 +713,9 @@ func (s *Store) ReadyEvents(ctx context.Context, limit int, after *d.InboxEvent,
 	if after != nil {
 		receivedAt, eventID, index = &after.ReceivedAt, after.ID, after.PageIndex
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id, page_index, s.spec,s.applied_at IS NOT NULL FROM discovery.inbox
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id, page_index, s.spec,s.applied_at IS NOT NULL,coalesce(s.dispatch_key,'') FROM discovery.inbox
  JOIN discovery.submissions s USING(task_id)
- WHERE processed_at IS NULL AND dead_lettered_at IS NULL
+ WHERE s.batch_key IS NULL AND processed_at IS NULL AND dead_lettered_at IS NULL
  AND (apply_after IS NULL OR apply_after<=$5)
  AND NOT EXISTS (
  SELECT FROM discovery.inbox earlier JOIN discovery.submissions prev ON prev.task_id=earlier.task_id
@@ -699,7 +734,9 @@ func (s *Store) ReadyEvents(ctx context.Context, limit int, after *d.InboxEvent,
 		var raw []byte
 		var pageIndex int
 		var applied bool
-		e, _, err := readEvent(rows, &target, &pageIndex, &raw, &applied)
+		var batch d.WorkKey
+		e, _, err := readEvent(rows, &target, &pageIndex, &raw, &applied, &batch)
+		e.BatchKey = batch
 		e.CheckDuplicate = applied
 		if err != nil {
 			return nil, err
@@ -759,15 +796,18 @@ func claimSets(ctx context.Context, tx *sql.Tx, parts []d.RescanPart, key d.Work
 	}
 	var n int
 	err = tx.QueryRowContext(ctx, `WITH locked AS MATERIALIZED (
- SELECT p.set_id,x."Selected" AS selected,p.members-x."Selected" AS rest
+ SELECT p.set_id,x."Selected" AS selected,p.members-x."Selected" AS rest,
+ CASE WHEN p.members=x."Selected" THEN p.observations ELSE
+ (SELECT jsonb_object_agg(key,value) FROM jsonb_each(p.observations) WHERE x."Selected" @> key::bigint) END AS chosen,
+ (SELECT jsonb_object_agg(key,value) FROM jsonb_each(p.observations) WHERE NOT (x."Selected" @> key::bigint)) AS leftover
  FROM discovery.pending_ids p JOIN jsonb_to_recordset($1) AS x("ID" bigint,"Due" timestamptz,"Selected" int8multirange) ON p.set_id=x."ID"
  WHERE p.claimed_by IS NULL AND p.members @> x."Selected" AND (NOT $3::boolean OR
  (p.reason='inaccessible' AND p.next_check_at=x."Due" AND
  width_bucket(extract(epoch from ($4::timestamptz-p.last_inaccessible_at)),array[604800,2592000,7776000,15552000]::numeric[])=$5))
  ORDER BY p.set_id FOR UPDATE OF p),
- taken AS (UPDATE discovery.pending_ids p SET members=l.selected,claimed_by=$2 FROM locked l WHERE p.set_id=l.set_id RETURNING p.*,l.rest),
- remaining AS (INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key)
- SELECT origin_key,reason,rest,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,last_failure_key FROM taken WHERE NOT isempty(rest))
+ taken AS (UPDATE discovery.pending_ids p SET members=l.selected,observations=l.chosen,claimed_by=$2 FROM locked l WHERE p.set_id=l.set_id RETURNING p.*,l.rest,l.leftover),
+ remaining AS (INSERT INTO discovery.pending_ids(origin_key,reason,members,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,observations,last_failure_key)
+ SELECT origin_key,reason,rest,inaccessible_since,last_inaccessible_at,rescan_round,retry_round,next_check_at,leftover,last_failure_key FROM taken WHERE NOT isempty(rest))
  SELECT count(*) FROM taken`, string(raw), key, rescan, now, band).Scan(&n)
 	if err != nil {
 		return err

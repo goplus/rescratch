@@ -43,7 +43,7 @@ func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers i
 }
 
 func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
-	w := &Worker{pg: Postgres{DB: db, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
+	w := &Worker{pg: Postgres{DB: db, audits: &auditQueue{db: db}, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
 	w.discussionArchive, _ = archive.(discussionArchive)
 	scratch := upstream.New(client, w.pg.Audit)
 	scratch.RecordThrottle = w.pg.RecordThrottle

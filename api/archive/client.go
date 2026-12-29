@@ -143,45 +143,67 @@ func (a RepositoryClient) EnsureRepo(ctx context.Context, repo string) error {
 
 func (a RepositoryClient) Check(ctx context.Context, repo, algorithm, digest string) (Object, bool, error) {
 	want := ObjectQuery{Algorithm: archivebase.HashAlgorithm(algorithm), Digest: digest}
-	body, err := json.Marshal(ObjectCheckRequest{Objects: []ObjectQuery{want}})
+	found, err := a.CheckObjects(ctx, repo, []ObjectQuery{want})
+	obj, ok := found[want]
+	return obj, ok, err
+}
+
+// CheckObjects 使用现有协商端点。只有所有请求都得到唯一、匹配的答复才返回命中集合。
+func (a RepositoryClient) CheckObjects(ctx context.Context, repo string, queries []ObjectQuery) (map[ObjectQuery]Object, error) {
+	pending := make(map[ObjectQuery]bool, len(queries))
+	for _, q := range queries {
+		pending[q] = true
+	}
+	if len(queries) == 0 || len(queries) > 256 || len(pending) != len(queries) {
+		return nil, errors.New("invalid object check batch")
+	}
+	body, err := json.Marshal(ObjectCheckRequest{Objects: queries})
 	if err != nil {
-		return Object{}, false, err
+		return nil, err
 	}
 	resp, err := a.request(ctx, http.MethodPost, repo, "/objects/check", "application/json", "", body)
 	if err != nil {
-		return Object{}, false, err
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer closeSmallResponse(resp.Body)
-		return Object{}, false, storageStatus("object check", resp)
+		return nil, storageStatus("object check", resp)
 	}
 	defer resp.Body.Close()
 	const maxCheckResponseBytes = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckResponseBytes+1))
 	if err != nil {
 		if ctx.Err() != nil {
-			return Object{}, false, ctx.Err()
+			return nil, ctx.Err()
 		}
-		return Object{}, false, fmt.Errorf("%w: read object check response: %w", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: read object check response: %w", ErrUnavailable, err)
 	}
 	if len(data) > maxCheckResponseBytes {
-		return Object{}, false, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Storage object check response exceeds read limit")}
+		return nil, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("Storage object check response exceeds read limit")}
 	}
 	var result ObjectCheckResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return Object{}, false, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("invalid Storage object check response")}
+		return nil, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("invalid Storage object check response")}
 	}
-	if len(result.Available) == 1 && len(result.Missing) == 0 {
-		item := result.Available[0]
-		if item.ObjectQuery == want && objectDigest.MatchString(item.SHA256) && item.Size >= 0 &&
-			(algorithm != "sha256" || item.SHA256 == digest) {
-			return item.Object, true, nil
+	bad := &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected Storage object check result")}
+	found := make(map[ObjectQuery]Object, len(result.Available))
+	for _, item := range result.Available {
+		if !pending[item.ObjectQuery] || !objectDigest.MatchString(item.SHA256) || item.Size < 0 || item.Algorithm == archivebase.HashAlgorithmSHA256 && item.SHA256 != item.Digest {
+			return nil, bad
 		}
+		delete(pending, item.ObjectQuery)
+		found[item.ObjectQuery] = item.Object
 	}
-	if len(result.Available) == 0 && len(result.Missing) == 1 && result.Missing[0] == want {
-		return Object{}, false, nil
+	for _, q := range result.Missing {
+		if !pending[q] {
+			return nil, bad
+		}
+		delete(pending, q)
 	}
-	return Object{}, false, &Error{Kind: Transient, Code: "INVALID_RESPONSE", Cause: errors.New("unexpected Storage object check result")}
+	if len(pending) != 0 {
+		return nil, bad
+	}
+	return found, nil
 }
 
 // OpenObject streams the verified object. The caller owns the body and must

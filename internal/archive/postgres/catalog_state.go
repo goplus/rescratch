@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/goplus/rescratch/internal/archive"
+	"github.com/lib/pq"
 )
 
 const RepoPrefix = archive.ProjectRepoPrefix
@@ -169,4 +170,84 @@ func publicationReceipt(ctx context.Context, q rowQueryer, publisher, key string
 		err = json.Unmarshal(record.Receipt, &receipt)
 	}
 	return record.ProjectID, record.Digest, receipt, err
+}
+
+// CurrentVersions 一次读取版本、仓库对象和缺件，归还数据库连接后再检查物理对象。
+func (s *Service) CurrentVersions(ctx context.Context, ids []int64) ([]archive.State, error) {
+	objects, ok := s.repository.(*Objects)
+	if !ok {
+		return nil, ErrUnavailable
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT p.project_id,v.repo_id,v.version_id,v.complete,
+ (SELECT upstream_modified_at FROM mirror.observations WHERE project_id=p.project_id AND version_id=v.version_id AND result='ok'
+ ORDER BY observed_at DESC,observation_id DESC LIMIT 1),
+ b.blob_id,b.object_key,b.byte_size,b.last_verified_at,
+ (SELECT jsonb_agg(jsonb_build_object('md5ext',md5ext,'status',status) ORDER BY md5ext)
+ FROM mirror.project_version_assets WHERE project_id=p.project_id AND version_id=v.version_id AND status<>'ok')
+ FROM mirror.projects p JOIN mirror.project_versions v ON v.project_id=p.project_id AND v.version_id=p.current_version_id
+ JOIN mirror.repository_commits c ON c.repo_id=v.repo_id AND c.commit_id=v.commit_id
+ JOIN mirror.repository_objects r ON r.repo_id=v.repo_id AND r.sha256=v.version_id
+ JOIN mirror.blobs b ON b.blob_id=r.blob_id AND b.verification_status='verified' AND b.storage_encoding='identity'
+ WHERE p.project_id=ANY($1) AND (p.repo_id IS NULL OR p.repo_id=v.repo_id)
+ AND EXISTS(SELECT FROM jsonb_to_recordset(c.files::jsonb) f(path text,sha256 text,size bigint)
+ WHERE f.path IN ('project.json','project.sb2','project.sb','project.bin') AND f.sha256=v.version_id AND f.size=b.byte_size)`, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	states := make([]archive.State, len(ids))
+	positions := map[int64]int{}
+	for i, id := range ids {
+		positions[id] = i
+		states[i] = archive.State{ProjectID: id, RepoID: RepoID(id)}
+	}
+	var targets []archive.ObjectCheckTarget
+	var indexes []int
+	var refs []indexedObject
+	for rows.Next() {
+		var id int64
+		var repo string
+		var obj indexedObject
+		var v archive.PublishedVersion
+		var missing []byte
+		if err = rows.Scan(&id, &repo, &v.VersionID, &v.Complete, &v.Modified, &obj.id, &obj.key, &obj.size, &obj.verifiedAt, &missing); err != nil {
+			return nil, err
+		}
+		if repo != RepoID(id) {
+			return nil, ErrInvalidArgument
+		}
+		if len(missing) > 0 {
+			if err = json.Unmarshal(missing, &v.Assets); err != nil {
+				return nil, err
+			}
+		}
+		v.Source.SHA256 = v.VersionID
+		v.Source.Size = obj.size
+		i := positions[id]
+		states[i].Current = &v
+		states[i].Exists = true
+		targets = append(targets, archive.ObjectCheckTarget{Key: obj.key, Size: obj.size})
+		refs = append(refs, obj)
+		indexes = append(indexes, i)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	checked, err := objects.checkFirst(ctx, targets)
+	if err != nil {
+		return nil, err
+	}
+	for k, t := range targets {
+		cause, found := checked[t]
+		if !found {
+			cause = objects.backend.Check(ctx, t.Key, t.Size)
+		}
+		if cause != nil {
+			if err = objects.recordObjectFailure(ctx, refs[k], cause); err != nil {
+				return nil, err
+			}
+			states[indexes[k]].Current = nil
+		}
+	}
+	return states, nil
 }

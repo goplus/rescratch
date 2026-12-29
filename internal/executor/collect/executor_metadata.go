@@ -48,6 +48,7 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 			return err
 		}
 		if !saved {
+			measured := x.measureItem()
 			itemCtx, cancel := withBudget(ctx, x.w.collector.projectDeadline())
 			item, err := x.observeMetadata(itemCtx, id, raw, p)
 			if item.Outcome != d.OutcomeSaved && errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
@@ -75,6 +76,9 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 				status = "inaccessible"
 			case d.OutcomeUnknown, d.OutcomeSaveFailed:
 				status = "failed"
+			}
+			if len(p.ProjectIDs) > 0 {
+				item.Usage = measured()
 			}
 			if err = x.finishItem(ctx, id, status, item.Outcome, item.ReceiptRef, item); err != nil {
 				return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"math"
 	"strconv"
 	"strings"
@@ -52,7 +53,7 @@ func (x *execution) comments(ctx context.Context, p handler.CommentsPagePayload,
 	}
 	var input commentInput
 	if len(raw) > 0 {
-		if json.Unmarshal(raw, &input) != nil || input.Comments.OperationID != x.source.String() {
+		if json.Unmarshal(raw, &input) != nil || input.Comments.OperationID != x.commentOperation() {
 			return out, failure("INVALID_SAVED_PAGE")
 		}
 	} else {
@@ -114,5 +115,12 @@ func (x *execution) fetchPage(ctx context.Context, p handler.CommentsPagePayload
 		}
 	}
 	page.Read = d.Count(len(items))
-	return commentInput{Page: page, Comments: api.CommentPage{OperationID: x.source.String(), Items: items}}, nil
+	return commentInput{Page: page, Comments: api.CommentPage{OperationID: x.commentOperation(), Items: items}}, nil
+}
+
+func (x *execution) commentOperation() string {
+	if x.member == "" {
+		return x.source.String()
+	}
+	return uuid.NewSHA1(x.source, []byte(x.member)).String()
 }

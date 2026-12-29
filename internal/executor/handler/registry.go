@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 
+	contract "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
 )
@@ -26,6 +27,7 @@ var (
 // Operations 由站点适配器注入。每次只执行当前操作，后续任务和实际收益由发现侧决定。
 // 操作应响应上下文取消，按阶段保存进度，成功时返回已保存结果的稳定引用。
 type Operations struct {
+	Batch    func(context.Context, api.TaskType, []contract.BatchItem, executor.Progress) (executor.Result, error)
 	Collect  func(context.Context, AssetCollectPayload, executor.Progress) (executor.Result, error)
 	Metadata func(context.Context, ProjectMetadataPayload, executor.Progress) (executor.Result, error) // 按区间或编号列表检查元数据
 	Archive  func(context.Context, ProjectArchivePayload, executor.Progress) (executor.Result, error)  // 归档指定观察或版本对应的内容
@@ -36,11 +38,11 @@ type Operations struct {
 // Registry 按带版本的任务类型注册处理器。缺少操作时保留路由，执行时明确报错。
 func Registry(operations Operations) map[api.TaskType]executor.Handler {
 	return map[api.TaskType]executor.Handler{
-		api.ProjectMetadata: operationHandler[ProjectMetadataPayload]{taskType: api.ProjectMetadata, operation: operations.Metadata},
-		api.ProjectArchive:  operationHandler[ProjectArchivePayload]{taskType: api.ProjectArchive, operation: operations.Archive},
-		api.CommentsPage:    operationHandler[CommentsPagePayload]{taskType: api.CommentsPage, operation: operations.Comments},
-		api.AssetCollect:    operationHandler[AssetCollectPayload]{taskType: api.AssetCollect, operation: operations.Collect},
-		api.AssetRepair:     operationHandler[AssetRepairPayload]{taskType: api.AssetRepair, operation: operations.Repair},
+		api.ProjectMetadata: operationHandler[ProjectMetadataPayload]{taskType: api.ProjectMetadata, batch: operations.Batch, operation: operations.Metadata},
+		api.ProjectArchive:  operationHandler[ProjectArchivePayload]{taskType: api.ProjectArchive, batch: operations.Batch, operation: operations.Archive},
+		api.CommentsPage:    operationHandler[CommentsPagePayload]{taskType: api.CommentsPage, batch: operations.Batch, operation: operations.Comments},
+		api.AssetCollect:    operationHandler[AssetCollectPayload]{taskType: api.AssetCollect, batch: operations.Batch, operation: operations.Collect},
+		api.AssetRepair:     operationHandler[AssetRepairPayload]{taskType: api.AssetRepair, batch: operations.Batch, operation: operations.Repair},
 	}
 }
 
@@ -48,6 +50,7 @@ func Registry(operations Operations) map[api.TaskType]executor.Handler {
 type taskPayload interface{ Validate() error }
 
 type operationHandler[P taskPayload] struct {
+	batch     func(context.Context, api.TaskType, []contract.BatchItem, executor.Progress) (executor.Result, error)
 	taskType  api.TaskType
 	operation func(context.Context, P, executor.Progress) (executor.Result, error)
 }
@@ -71,10 +74,6 @@ func (h operationHandler[P]) Execute(ctx context.Context, dispatch api.Dispatch,
 	if err := ctx.Err(); err != nil {
 		return executor.Result{}, err
 	}
-	var payload P
-	if err := decodePayload(dispatch.Payload, &payload); err != nil {
-		return executor.Result{}, fmt.Errorf("%w for %s: %w", ErrInvalidPayload, h.taskType, err)
-	}
 	// 运行时已填入最近一次保存的进度。直接执行新尝试时，从派发补齐断点，
 	// 保留已有的阶段事实、累计用量和保存回调。
 	if progress.Previous.Checkpoint == nil && dispatch.Checkpoint != nil {
@@ -84,7 +83,23 @@ func (h operationHandler[P]) Execute(ctx context.Context, dispatch api.Dispatch,
 	if err := ctx.Err(); err != nil {
 		return executor.Result{}, err
 	}
+	var envelope struct{ Batch json.RawMessage }
+	if h.batch != nil && json.Unmarshal(dispatch.Payload, &envelope) == nil && envelope.Batch != nil {
+		var p batchPayload
+		if err := decodePayload(dispatch.Payload, &p); err != nil || p.kind() != h.taskType {
+			return executor.Result{}, ErrInvalidPayload
+		}
+		r, err := h.batch(ctx, h.taskType, p.Batch, progress)
+		return checkedResult(ctx, r, err)
+	}
+	var payload P
+	if err := decodePayload(dispatch.Payload, &payload); err != nil {
+		return executor.Result{}, fmt.Errorf("%w for %s: %w", ErrInvalidPayload, h.taskType, err)
+	}
 	result, err := h.operation(ctx, payload, progress)
+	return checkedResult(ctx, result, err)
+}
+func checkedResult(ctx context.Context, result executor.Result, err error) (executor.Result, error) {
 	if err != nil {
 		return result, err
 	}

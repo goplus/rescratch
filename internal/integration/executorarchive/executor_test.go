@@ -477,3 +477,55 @@ func commentPageIn(p d.CommentPage) discovery.CommentPage {
 	}
 	return out
 }
+
+func TestDispatchPublicationAndPageRecovery(t *testing.T) {
+	f := newExecutionFixture(t)
+	r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{101, 102}}), executor.RunSucceeded)
+	meta := f.result(t, r, 0, 2).Items
+	if meta[0].Usage == nil || meta[0].Usage.Requests != 1 {
+		t.Fatal(meta)
+	}
+	a := operationDispatch(api.ProjectArchive, d.BatchPayload{Batch: []d.BatchItem{
+		{Key: "gone", Archive: &d.ArchivePayload{ProjectID: 102, VersionKey: "obs:unavailable"}},
+		{Key: "ok", Archive: &d.ArchivePayload{ProjectID: 101, VersionKey: d.VersionKey("obs:" + *meta[0].ObservationRef)}},
+	}})
+	f.dropPublish.Store(true)
+	fail := f.execute(t, a, executor.RunFailed)
+	saved := f.execute(t, attempt(a, fail), executor.RunSucceeded)
+	states, err := f.reader.CurrentVersions(t.Context(), []int64{101, 102})
+	if err != nil || len(states) != 2 || states[0].Current == nil || states[1].Current != nil {
+		t.Fatal(states, err)
+	}
+	page := f.result(t, saved, 0, 2)
+	if len(page.Results) != 2 || page.Results[0].ErrorCode == "" || page.Results[1].Result == nil || page.Results[1].Result.Archive == nil || f.downloads.Load() != 1 {
+		t.Fatal(page, f.downloads.Load())
+	}
+	comments := operationDispatch(api.CommentsPage, d.BatchPayload{Batch: []d.BatchItem{
+		{Key: "one", Comments: &d.CommentsPayload{ProjectID: 101, PageSize: 40, Stream: d.RootComments}},
+		{Key: "two", Comments: &d.CommentsPayload{ProjectID: 102, PageSize: 40, Stream: d.RootComments}},
+	}})
+	f.dropPage.Store(true)
+	fail = f.execute(t, comments, executor.RunFailed)
+	if fail.Result.ActualUsage[api.HTTPRequests] != 3 {
+		t.Fatal("第一项待确认不应阻塞第二项", fail.Result)
+	}
+	for range 2 {
+		f.dropPage.Store(true)
+		fail = f.execute(t, attempt(comments, fail), executor.RunFailed)
+		if fail.Result.ActualUsage[api.HTTPRequests] != 0 || fail.Report().ResultRef == "" {
+			t.Fatal(fail.Report())
+		}
+	}
+	partial := f.result(t, fail, 0, 1)
+	if len(partial.Results) != 1 || partial.Results[0].ErrorCode != "PUBLICATION_PENDING" || partial.NextCursor == nil {
+		t.Fatal(partial)
+	}
+	saved = f.execute(t, attempt(comments, fail), executor.RunSucceeded)
+	if old := f.result(t, fail, 0, 2); len(old.Results) != 2 || old.Results[0].ErrorCode != "PUBLICATION_PENDING" {
+		t.Fatal(old)
+	}
+	page = f.result(t, saved, 0, 2)
+	if len(page.Results) != 2 || page.Results[0].Result == nil || page.Results[0].Result.Comments.Added != 40 || page.Results[0].Result.Comments.Next == nil || page.Results[1].ErrorCode == "" || saved.Result.ActualUsage[api.HTTPRequests] != 0 {
+		t.Fatal(page, saved.Result)
+	}
+}

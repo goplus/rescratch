@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/executor/upstream"
 )
 
 func TestHTTPArchiveContract(t *testing.T) {
@@ -145,5 +147,44 @@ func TestHTTPArchiveDistinguishesMissingFromUnavailable(t *testing.T) {
 	server.Close()
 	if _, ok, err := a.Check(ctx, "missing", "sha256", digest); ok || !errors.Is(err, errArchiveUnavailable) {
 		t.Fatalf("transport failure = %t, %v", ok, err)
+	}
+}
+
+func TestDispatchCheckAssets(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var in archiveapi.ObjectCheckRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Objects) > 256 {
+			t.Error(in, err)
+		}
+		var result archiveapi.ObjectCheckResponse
+		for _, q := range in.Objects {
+			result.Available = append(result.Available, archiveapi.AvailableObject{ObjectQuery: q, Object: Object{SHA256: q.Digest + q.Digest, Size: 10}})
+		}
+		if r.URL.Path == "/internal/v1/repos/bad/objects/check" {
+			result.Available[0] = result.Available[1]
+		}
+		json.NewEncoder(w).Encode(result)
+	}))
+	defer srv.Close()
+	a := HTTPArchive{Client: srv.Client(), BaseURL: srv.URL, Token: "test-token"}
+	c := Collector{Archive: measuredArchive{a}, assetSlots: make(chan struct{}, 1)}
+	var names []string
+	for i := range 300 {
+		names = append(names, fmt.Sprintf("%032x.png", i))
+	}
+	names = append(names, names[0])
+	results, err := c.assets(t.Context(), upstream.RequestKey{}, "repo", names)
+	if err != nil || len(results) != len(names) || requests.Load() != 2 {
+		t.Fatal(len(results), requests.Load(), err)
+	}
+	for i, r := range results {
+		if r.err != nil || r.name != names[i] || r.object.SHA256 != strings.Repeat(names[i][:32], 2) {
+			t.Fatal(i, r)
+		}
+	}
+	if _, err = c.assets(t.Context(), upstream.RequestKey{}, "bad", names); err == nil {
+		t.Fatal("重复摘要掩盖缺项")
 	}
 }

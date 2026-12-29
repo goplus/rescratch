@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 )
@@ -18,29 +19,37 @@ func (r ranks) Rank(metric int, rate float64) (int64, int64) {
 	return v.lower, v.total
 }
 
-// 在连接内复用当天的累计频数。临时表只保留一个 UTC 日，连接关闭即回收。
+// 同一 UTC 日只由一个事务生成快照。读者等待构建完成后复查，失败回滚可重建。
 // 同分合并后取第一条 >= 本次增速的记录。正无穷哨兵覆盖超过最高增速的查询。
 func (s *Store) reference(ctx context.Context, day time.Time, needed []threshold) (ranks, error) {
 	out := ranks{}
 	if len(needed) == 0 {
 		return out, nil
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS discovery_heat_ranks(
- cutoff timestamptz NOT NULL, metric int NOT NULL, rate float8 NOT NULL,
- smaller bigint NOT NULL,total bigint NOT NULL,PRIMARY KEY(metric,rate))`); err != nil {
+	// 允许同日并发读取，只阻止过期清理在检查和查询之间移除排名。
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(139004,$1::int)`, day.Unix()/86400); err != nil {
 		return nil, err
 	}
+	const exists = `SELECT EXISTS(SELECT FROM discovery.heat_ranks WHERE cutoff=$1 AND metric=0 AND rate='Infinity')`
 	var ready bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_temp.discovery_heat_ranks WHERE metric=0 AND rate='Infinity' AND cutoff=$1)`, day).Scan(&ready); err != nil {
+	if err = tx.QueryRowContext(ctx, exists, day).Scan(&ready); err != nil {
 		return nil, err
 	}
 	if !ready {
-		if _, err = tx.ExecContext(ctx, `TRUNCATE pg_temp.discovery_heat_ranks`); err != nil {
+		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(139003,$1::int)`, day.Unix()/86400); err != nil {
+			return nil, err
+		}
+		if err = tx.QueryRowContext(ctx, exists, day).Scan(&ready); err != nil {
+			return nil, err
+		}
+	}
+	if !ready {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM discovery.heat_ranks WHERE cutoff=$1`, day); err != nil {
 			return nil, err
 		}
 		_, err = tx.ExecContext(ctx, `WITH latest(metric,rate) AS (
@@ -55,7 +64,7 @@ func (s *Store) reference(ctx context.Context, day time.Time, needed []threshold
  freq AS (
  SELECT metric,rate,count(*) AS n FROM latest GROUP BY metric,rate
  UNION ALL SELECT n,'Infinity'::float8,0 FROM generate_series(0,2) n)
- INSERT INTO pg_temp.discovery_heat_ranks
+ INSERT INTO discovery.heat_ranks
  SELECT $1,metric,rate,sum(n) OVER (PARTITION BY metric ORDER BY rate)-n,
  sum(n) OVER (PARTITION BY metric) FROM freq`, day, day.AddDate(0, 0, -30))
 		if err != nil {
@@ -68,8 +77,8 @@ func (s *Store) reference(ctx context.Context, day time.Time, needed []threshold
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT x."Metric",x."Rate",r.smaller,r.total
  FROM (SELECT DISTINCT * FROM jsonb_to_recordset($1) q("Metric" int,"Rate" float8)) x
- CROSS JOIN LATERAL (SELECT smaller,total FROM pg_temp.discovery_heat_ranks
- WHERE metric=x."Metric" AND rate>=x."Rate" ORDER BY rate LIMIT 1) r`, string(raw))
+ CROSS JOIN LATERAL (SELECT smaller,total FROM discovery.heat_ranks
+ WHERE cutoff=$2 AND metric=x."Metric" AND rate>=x."Rate" ORDER BY rate LIMIT 1) r`, string(raw), day)
 	if err != nil {
 		return nil, err
 	}

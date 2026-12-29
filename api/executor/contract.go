@@ -165,6 +165,7 @@ type AvatarPayload struct {
 }
 
 type MetadataResult struct {
+	Usage          *ItemUsage      `json:",omitempty"`
 	Avatar         *AvatarPayload  `json:",omitempty"`
 	ModifiedAt     *time.Time      // 本次元数据的上游修改时间，未取得时为空
 	Snapshot       *Observation    // 已保存的指标快照，仅保存索引时为空
@@ -181,7 +182,28 @@ type MetadataResult struct {
 	RetryAt        *time.Time      // 该作品允许重试的最早时间，空表示无额外冷却
 }
 
+// BatchItem 的标识由领取时的目标代次确定，允许同一作品有多个素材。
+type BatchItem struct {
+	Key      string
+	Archive  *ArchivePayload      `json:",omitempty"`
+	Comments *CommentsPayload     `json:",omitempty"`
+	Asset    *AssetCollectPayload `json:",omitempty"`
+}
+type BatchPayload struct{ Batch []BatchItem }
+
+// ItemUsage 供 Discovery 更新单项估值。Core 仅使用整张任务的实际消耗结算。
+type ItemUsage struct {
+	Requests, Download, Upload, WorkerMS, DurationMS int64
+}
+type ItemResult struct {
+	Usage     *ItemUsage `json:",omitempty"`
+	Key       string
+	ProjectID ProjectID
+	Result    *CollectionResult
+	ErrorCode string `json:",omitempty"`
+}
 type ResultPage struct {
+	Results    []ItemResult      `json:",omitempty"`
 	Collection *CollectionResult // 归档、主评论或文件修复的单目标结果
 	Version    FactsVersion      // 逐项结果格式版本
 	TaskID     TaskID            // 整页结果所属的 Core 任务 ID

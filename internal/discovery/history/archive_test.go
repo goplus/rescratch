@@ -59,3 +59,27 @@ func TestCurrentArchiveRequiresMatchingSource(t *testing.T) {
 		t.Fatal(current, err)
 	}
 }
+
+func TestCurrentArchives(t *testing.T) {
+	now := time.Now().UTC()
+	hash := strings.Repeat("a", 64)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ids []int64
+		if r.URL.Path != archive.CurrentVersionsPath || r.Method != "POST" || json.NewDecoder(r.Body).Decode(&ids) != nil || len(ids) != 2 {
+			t.Error("unexpected request")
+			http.Error(w, "bad request", 400)
+			return
+		}
+		var states []archive.State
+		for _, id := range ids {
+			states = append(states, archive.State{ProjectID: id, RepoID: "repo", Current: &archive.Version{Modified: &now, Complete: true, VersionID: hash, Source: archive.Source{RepositoryFile: archive.RepositoryFile{SHA256: hash}}}})
+		}
+		json.NewEncoder(w).Encode(states)
+	}))
+	defer server.Close()
+	reader := ArchiveReader{Client: archive.Client{Repository: archive.RepositoryClient{BaseURL: server.URL, Client: server.Client(), Token: "test"}}}
+	got, err := reader.CurrentArchives(t.Context(), map[d.ProjectID]time.Time{1: now, 2: now.Add(time.Minute)})
+	if err != nil || len(got) != 1 || got[1] == nil || !got[1].Complete {
+		t.Fatal(got, err)
+	}
+}

@@ -81,6 +81,9 @@ func (s *Objects) checkScoped(ctx context.Context, repoID string, queries []Obje
 		numberedRegex = "^" + regexp.QuoteMeta(numericRepoPrefix) + "([1-9][0-9]{0,18})$"
 	}
 	numberedEnabled := numberedRegex != ""
+	if len(queries) > 1 && !slices.ContainsFunc(queries, func(q ObjectQuery) bool { return q.Algorithm != archivebase.HashAlgorithmMD5 }) {
+		return s.checkAssets(ctx, repoID, queries, readableRepos, numberedEnabled, numberedRegex)
+	}
 	for _, query := range queries {
 		candidate, err := s.reuse(ctx, repoID, query, readableRepos, numberedEnabled, numberedRegex)
 		if err != nil {
@@ -124,7 +127,10 @@ const reuseSHA256SQL = reuseSelect + `
       AND object.sha256 = $1` + reuseScopeAndOrder
 
 // MD5 分别从两处摘要记录取得候选 blob_id，再查仓库引用，避免跨表 OR 导致整表扫描（#75）。
-const reuseMD5SQL = reuseSelect + `
+// 热门素材可被数万个仓库引用。每个候选分别点查目标仓库、按索引顺序
+// 查首个可读来源，避免排序全部引用。保留所有候选以检查 MD5 歧义。
+const reuseMD5SQL = `
+SELECT object.repo_id, object.sha256, blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
     FROM (
         SELECT blob_id FROM mirror.blobs
         WHERE blob_kind = 'asset' AND hash_algorithm = 'md5' AND content_hash = $1
@@ -132,8 +138,20 @@ const reuseMD5SQL = reuseSelect + `
         SELECT blob_id FROM mirror.blob_digests WHERE algorithm = 'md5' AND digest = $1
     ) AS candidate
     JOIN mirror.blobs AS blob USING (blob_id)
-    JOIN mirror.repository_objects AS object USING (blob_id)
-    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'` + reuseScopeAndOrder
+    JOIN LATERAL (
+        (SELECT repo_id, sha256, 0 AS priority FROM mirror.repository_objects
+         WHERE blob_id = blob.blob_id AND repo_id = $2
+         ORDER BY sha256 LIMIT 1)
+        UNION ALL
+        (SELECT repo_id, sha256, 1 AS priority FROM mirror.repository_objects
+         WHERE blob_id = blob.blob_id AND repo_id <> $2
+           AND (repo_id = ANY($3::text[])
+                OR ($4::boolean AND (substring(repo_id FROM $5::text))::numeric <= 9223372036854775807))
+         ORDER BY repo_id, sha256 LIMIT 1)
+        ORDER BY priority LIMIT 1
+    ) AS object ON true
+    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
+    ORDER BY (object.repo_id = $2) DESC, object.repo_id, object.sha256, blob.blob_id`
 
 func reuseStatement(algorithm archivebase.HashAlgorithm) (string, error) {
 	switch algorithm {
@@ -421,7 +439,8 @@ func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE`, repoID); err != nil {
+	// 先保护仓库键，再更新 blob。不同素材的引用可并发写入，版本发布仍持排他锁。
+	if _, err := tx.ExecContext(ctx, `SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR KEY SHARE`, repoID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `

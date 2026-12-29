@@ -286,31 +286,8 @@ func (s *Service) writeVersion(ctx context.Context, id int64, p archive.ProjectP
 	if err != nil {
 		return nil, err
 	}
-	for _, a := range p.Assets {
-		blob, err := s.objectID(ctx, p.RepoID, a.Object, a.MD5Ext[:32])
-		if err != nil {
-			return nil, err
-		}
-		if !improves {
-			continue
-		}
-		var sha *string
-		status := string(a.Status)
-		if blob != nil {
-			sha = &a.SHA256
-			status = "verified"
-		}
-		_, err = s.tx.ExecContext(ctx, `INSERT INTO mirror.assets(md5ext,asset_id,data_format,blob_id,content_sha256,status,first_seen_at,last_seen_at,last_checked_at)
- VALUES($1,split_part($1,'.',1),split_part($1,'.',2),$2,$3,$4,$5,$5,$5) ON CONFLICT(md5ext) DO UPDATE SET
- blob_id=coalesce(excluded.blob_id,assets.blob_id),content_sha256=coalesce(excluded.content_sha256,assets.content_sha256),
- status=CASE WHEN excluded.blob_id IS NULL AND assets.blob_id IS NOT NULL THEN assets.status ELSE excluded.status END,
- last_seen_at=greatest(assets.last_seen_at,excluded.last_seen_at),last_checked_at=greatest(assets.last_checked_at,excluded.last_checked_at)`, a.MD5Ext, blob, sha, status, p.ObservedAt)
-		if err != nil {
-			return nil, err
-		}
-		_, err = s.tx.ExecContext(ctx, `INSERT INTO mirror.project_version_assets(project_id,version_id,md5ext,status,first_seen_at,last_checked_at)
- VALUES($1,$2,$3,$4,$5,$5) ON CONFLICT(project_id,version_id,md5ext) DO UPDATE SET status=excluded.status,last_checked_at=excluded.last_checked_at`, id, version, a.MD5Ext, a.Status, p.ObservedAt)
-		if err != nil {
+	if len(p.Assets) > 0 {
+		if err = s.writeAssets(ctx, id, p, improves); err != nil {
 			return nil, err
 		}
 	}
@@ -377,4 +354,51 @@ func (s *Service) publishSnapshot(ctx context.Context, p archive.ProjectPublicat
 	}
 	commit, err := s.repository.ApplyInTx(ctx, s.tx, p.RepoID, decision, trees)
 	return commit.CommitID, improves, err
+}
+
+// 在发布事务中复核所有对象。即使复用已有版本，也不能跳过仓库、大小及双摘要校验。
+// 先按文件名排序再写共享素材，所有版本保持相同的加锁顺序。
+func (s *Service) writeAssets(ctx context.Context, id int64, p archive.ProjectPublication, improves bool) error {
+	raw, err := json.Marshal(p.Assets)
+	if err != nil {
+		return err
+	}
+	for _, a := range p.Assets {
+		if a.Object != nil && (!sha256Pattern.MatchString(a.SHA256) || a.Size < 0) {
+			return ErrInvalidArgument
+		}
+	}
+	var valid bool
+	err = s.tx.QueryRowContext(ctx, `WITH input AS MATERIALIZED (
+ SELECT * FROM jsonb_to_recordset($1) AS x(md5ext text,status text,sha256 text,size bigint)),
+ checked AS MATERIALIZED (
+ SELECT a.*,b.blob_id
+ FROM input a LEFT JOIN mirror.repository_objects r ON r.repo_id=$2 AND r.sha256=a.sha256
+ LEFT JOIN mirror.blobs b ON b.blob_id=r.blob_id AND b.byte_size=a.size
+ AND b.verification_status='verified' AND b.storage_encoding='identity'
+ AND ((b.blob_kind='asset' AND b.hash_algorithm='md5' AND b.content_hash=left(a.md5ext,32))
+ OR EXISTS (SELECT FROM mirror.blob_digests d WHERE d.blob_id=b.blob_id AND d.algorithm='md5' AND d.digest=left(a.md5ext,32)))),
+ verified AS (SELECT NOT EXISTS(SELECT FROM checked WHERE status='ok' AND blob_id IS NULL) AS ok),
+ upserted AS (
+ INSERT INTO mirror.assets(md5ext,asset_id,data_format,blob_id,content_sha256,status,first_seen_at,last_seen_at,last_checked_at)
+ SELECT md5ext,split_part(md5ext,'.',1),split_part(md5ext,'.',2),blob_id,sha256,
+ CASE WHEN blob_id IS NOT NULL THEN 'verified' ELSE status END,$3,$3,$3
+ FROM checked WHERE $4 AND (SELECT ok FROM verified) ORDER BY md5ext COLLATE "C"
+ ON CONFLICT(md5ext) DO UPDATE SET
+ blob_id=coalesce(excluded.blob_id,assets.blob_id),content_sha256=coalesce(excluded.content_sha256,assets.content_sha256),
+ status=CASE WHEN excluded.blob_id IS NULL AND assets.blob_id IS NOT NULL THEN assets.status ELSE excluded.status END,
+ last_seen_at=greatest(assets.last_seen_at,excluded.last_seen_at),last_checked_at=greatest(assets.last_checked_at,excluded.last_checked_at)
+ RETURNING md5ext),
+ linked AS (
+ INSERT INTO mirror.project_version_assets(project_id,version_id,md5ext,status,first_seen_at,last_checked_at)
+ SELECT $5,$6,md5ext,status,$3,$3 FROM checked JOIN upserted USING(md5ext)
+ ON CONFLICT(project_id,version_id,md5ext) DO UPDATE SET status=excluded.status,last_checked_at=excluded.last_checked_at)
+ SELECT ok FROM verified`, string(raw), p.RepoID, p.ObservedAt, improves, id, p.Source.SHA256).Scan(&valid)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return ErrObjectRequired
+	}
+	return nil
 }

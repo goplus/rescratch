@@ -128,7 +128,12 @@ type AvatarPayload struct {
 	Username  string
 }
 
+type ItemUsage struct {
+	Usage    Usage
+	Duration Milliseconds
+}
 type MetadataResult struct {
+	Measured       *ItemUsage      `json:",omitempty"`
 	Avatar         *AvatarPayload  `json:",omitempty"`
 	ModifiedAt     *time.Time      // 本次元数据的上游修改时间，未取得时为空
 	Snapshot       *Observation    // 已保存的指标快照，仅保存索引时为空
@@ -145,7 +150,15 @@ type MetadataResult struct {
 	RetryAt        *time.Time      // 该作品允许重试的最早时间，空表示无额外冷却
 }
 
+type ItemResult struct {
+	Measured  *ItemUsage
+	Key       WorkKey
+	ProjectID ProjectID
+	Result    *CollectionResult
+	ErrorCode ErrorCode
+}
 type ResultPage struct {
+	Results    []ItemResult
 	Collection *CollectionResult // 归档、主评论或文件修复的单目标结果
 	Version    FactsVersion      // 逐项结果格式版本
 	TaskID     TaskID            // 整页结果所属的 Core 任务 ID
@@ -206,6 +219,7 @@ type Repository interface {
 }
 
 type Settings struct {
+	BatchLimits map[Group]int      // 按组覆盖；首扫和未指定的复扫使用 BatchSize
 	Collection  CollectionDefaults // 归档、评论和修复冷启动参数
 	Refresh     Probability        // 无可比记录时的元数据变化率
 	Rescan      Probability        // 无确认记录时的恢复公开率
@@ -473,8 +487,30 @@ func (e Engine) applyPage(ctx context.Context, events []InboxEvent, now time.Tim
 	return progress, failures
 }
 
+type collectionWriter interface {
+	ApplyCollections(context.Context, []InboxEvent, []*CollectionResult, time.Time) error
+}
+
+func (e Engine) readCollection(ctx context.Context, event InboxEvent) (*CollectionResult, error) {
+	if event.ResultRef == nil {
+		return nil, nil
+	}
+	started := time.Now()
+	page, err := e.Results.ReadResult(ctx, *event.ResultRef, nil, 1)
+	e.recordStage(StageReadResult, event.Group, started, err)
+	if err != nil {
+		return nil, err
+	}
+	if page.TaskID != event.TaskID || page.Version != 1 || page.Collection == nil || len(page.Items) > 0 || page.NextCursor != nil {
+		return nil, ErrConflict
+	}
+	return page.Collection, nil
+}
+
 func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Time, failed map[receiptGroup]bool) (bool, error) {
+	writer, _ := e.Store.(collectionWriter)
 	type batch struct {
+		result   *CollectionResult
 		key      receiptGroup
 		events   []InboxEvent
 		progress bool
@@ -497,8 +533,27 @@ func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Ti
 		groups[key].events = append(groups[key].events, event)
 	}
 	jobs := make(chan *batch, len(ordered))
+	// 一页中的大批次可能来自同一组。按组轮流进入原有的四个应用位，
+	// 避免排在页尾的复访等待整页归档。目标内部顺序和修复屏障保持不变。
+	lanes := make(map[Group][]*batch)
+	var order []Group
 	for _, b := range ordered {
-		jobs <- b
+		g := b.events[0].Group
+		if len(lanes[g]) == 0 {
+			order = append(order, g)
+		}
+		lanes[g] = append(lanes[g], b)
+	}
+	for len(order) > 0 {
+		next := order[:0]
+		for _, g := range order {
+			jobs <- lanes[g][0]
+			lanes[g] = lanes[g][1:]
+			if len(lanes[g]) > 0 {
+				next = append(next, g)
+			}
+		}
+		order = next
 	}
 	close(jobs)
 	var wg sync.WaitGroup
@@ -510,7 +565,13 @@ func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Ti
 						return
 					}
 					started := time.Now()
-					done, err := e.apply(ctx, event, now)
+					var done bool
+					var err error
+					if writer != nil && len(b.events) == 1 && event.TargetID != nil && !event.CheckDuplicate && event.BatchKey == "" && event.MetadataPayload == nil && event.ResultRef != nil && event.TaskStatus == TaskSucceeded && (event.Group == GroupArchive || event.Group == GroupComments) {
+						b.result, err = e.readCollection(ctx, event)
+					} else {
+						done, err = e.apply(ctx, event, now)
+					}
 					if err != nil {
 						if ctx.Err() == nil {
 							if saveErr := e.Store.MarkApplyFailure(ctx, event.ID, err, now.Add(time.Since(started).Truncate(time.Second))); saveErr != nil {
@@ -528,6 +589,49 @@ func (e Engine) applyBatch(ctx context.Context, events []InboxEvent, now time.Ti
 		})
 	}
 	wg.Wait()
+	// 旧单沿用四个读取位。同一目标有多张回执时仍逐条处理。
+	for _, g := range []Group{GroupArchive, GroupComments} {
+		var ready []*batch
+		var pending []InboxEvent
+		var results []*CollectionResult
+		for _, b := range ordered {
+			if b.result != nil && b.events[0].Group == g {
+				ready = append(ready, b)
+				pending = append(pending, b.events[0])
+				results = append(results, b.result)
+			}
+		}
+		if len(ready) == 0 {
+			continue
+		}
+		started := time.Now()
+		var batchErr error
+		if len(ready) > 1 {
+			batchErr = writer.ApplyCollections(ctx, pending, results, now)
+		}
+		var writeErr error
+		for _, b := range ready {
+			if len(ready) > 1 && batchErr == nil {
+				b.progress = true
+				continue
+			}
+			event := b.events[0]
+			if cause := e.Store.ApplyCollection(ctx, event, b.result, now); cause != nil {
+				writeErr = errors.Join(writeErr, cause)
+				b.err = cause
+				if ctx.Err() == nil {
+					saved := e.Store.MarkApplyFailure(ctx, event.ID, cause, now.Add(time.Since(started).Truncate(time.Second)))
+					if saved == nil {
+						saved = errDeferred
+					}
+					b.err = errors.Join(cause, saved)
+				}
+			} else {
+				b.progress = true
+			}
+		}
+		e.recordStage(StageWriteResult, g, started, writeErr)
+	}
 	var progress bool
 	var failures error
 	for _, b := range ordered {
@@ -594,6 +698,14 @@ func (e Engine) submitGroup(ctx context.Context, now time.Time, group Group) (bo
 }
 
 func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Group) (bool, error) {
+	if store, ok := e.Store.(BatchStore); ok && group != GroupDiscovery && group != GroupRescan {
+		if handled, progress, err := e.submitBatch(ctx, store, group, now); handled || err != nil {
+			return progress, err
+		}
+	}
+	return e.submitOne(ctx, now, group)
+}
+func (e Engine) submitOne(ctx context.Context, now time.Time, group Group) (bool, error) {
 	waiting, err := e.Store.WaitingGroup(ctx, group)
 	if err != nil {
 		return false, err
@@ -618,6 +730,10 @@ func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Gr
 	if !e.Settings.Enabled {
 		return false, nil
 	}
+	// 开启组批时这里只处理升级前尚未提交的单项，避免并发到期的目标绕过组批。
+	if _, ok := e.Store.(BatchStore); ok && group != GroupDiscovery && group != GroupRescan && e.Settings.BatchLimits[group] > 1 && (group != GroupRefresh || slices.Contains(e.Settings.Track, TaskMetadata)) {
+		return false, nil
+	}
 	task, _ := group.TaskType()
 	if task != TaskMetadata {
 		track := task
@@ -640,7 +756,11 @@ func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Gr
 		e.recordStage(StageCandidate, group, started, err)
 	} else {
 		started := time.Now().UTC()
-		candidate, err = e.Store.FollowCandidate(ctx, group, e.Settings.BatchSize, now, slices.Contains(e.Settings.Track, TaskMetadata))
+		limit := e.Settings.BatchSize
+		if group == GroupRescan && e.Settings.BatchLimits[group] > 0 {
+			limit = e.Settings.BatchLimits[group]
+		}
+		candidate, err = e.Store.FollowCandidate(ctx, group, limit, now, slices.Contains(e.Settings.Track, TaskMetadata))
 		e.recordStage(StageCandidate, group, started, err)
 	}
 	if err != nil || candidate == nil {
@@ -652,48 +772,8 @@ func (e Engine) submitGroupMeasured(ctx context.Context, now time.Time, group Gr
 	if err != nil {
 		return false, err
 	}
-	input.ColdStart = e.Settings.ColdStart
-	switch group {
-	case GroupRefresh:
-		input.ColdStart = e.Settings.Refresh
-	case GroupRescan:
-		input.ColdStart = e.Settings.Rescan
-	}
-	input.Concurrency = e.Settings.Concurrency
-	estimate, err := EstimateScan(input, UsageDefault{})
-	var missing *MissingUsageError
-	if errors.As(err, &missing) {
-		defaults, defaultErr := e.Defaults.Defaults(ctx, TaskMetadata, candidate.Mode())
-		if defaultErr != nil {
-			return false, defaultErr
-		}
-		estimate, err = EstimateScan(input, defaults)
-	}
+	spec, snapshot, err := e.scanSpec(ctx, group, candidate, input)
 	if err != nil {
-		return false, err
-	}
-	spec := TaskSpec{
-		Submitter: "scratch",
-		WorkKey:   candidate.Key(),
-		TaskType:  TaskMetadata,
-		Group:     group,
-		Payload: MetadataPayload{
-			CollectAvatar: slices.Contains(e.Settings.Track, TaskArchive),
-			Range:         candidate.Bounds,
-			ProjectIDs:    candidate.IDs,
-			RecoveryRef:   candidate.RecoveryRef,
-		},
-		ExpectedValue:       estimate.Value,
-		EstimatedUsage:      estimate.Usage,
-		EstimatedDurationMS: estimate.DurationMS,
-		EligibleAt:          candidate.EligibleAt,
-	}
-	snapshot := estimate.Snapshot
-	inputs := snapshot.Inputs.(ScanEstimateInputs)
-	inputs.OriginKey = candidate.OriginKey
-	inputs.RetryRound = candidate.RetryRound
-	snapshot.Inputs = inputs
-	if err = spec.Validate(); err != nil {
 		return false, err
 	}
 	started = time.Now().UTC()
@@ -774,23 +854,17 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 			return reused, err
 		}
 	}
+	if event.BatchKey != "" {
+		return e.applyDispatch(ctx, event, now)
+	}
 	payload := event.MetadataPayload
 	if payload == nil {
-		var result *CollectionResult
-		if event.ResultRef != nil {
-			started := time.Now()
-			page, err := e.Results.ReadResult(ctx, *event.ResultRef, nil, 1)
-			e.recordStage(StageReadResult, event.Group, started, err)
-			if err != nil {
-				return false, err
-			}
-			if page.TaskID != event.TaskID || page.Version != 1 || page.Collection == nil || len(page.Items) > 0 || page.NextCursor != nil {
-				return false, ErrConflict
-			}
-			result = page.Collection
+		result, err := e.readCollection(ctx, event)
+		if err != nil {
+			return false, err
 		}
 		started := time.Now()
-		err := e.Store.ApplyCollection(ctx, event, result, now)
+		err = e.Store.ApplyCollection(ctx, event, result, now)
 		e.recordStage(StageWriteResult, event.Group, started, err)
 		return err == nil, err
 	}
@@ -904,4 +978,52 @@ func ValidateResults(ids []ProjectID, items []MetadataResult) error {
 		}
 	}
 	return nil
+}
+
+func (e Engine) scanSpec(ctx context.Context, group Group, candidate *Candidate, input ScanInput) (TaskSpec, Estimate, error) {
+	input.ColdStart = e.Settings.ColdStart
+	switch group {
+	case GroupRefresh:
+		input.ColdStart = e.Settings.Refresh
+	case GroupRescan:
+		input.ColdStart = e.Settings.Rescan
+	}
+	input.Concurrency = e.Settings.Concurrency
+	estimate, err := EstimateScan(input, UsageDefault{})
+	var missing *MissingUsageError
+	if errors.As(err, &missing) {
+		defaults, defaultErr := e.Defaults.Defaults(ctx, TaskMetadata, candidate.Mode())
+		if defaultErr != nil {
+			return TaskSpec{}, Estimate{}, defaultErr
+		}
+		estimate, err = EstimateScan(input, defaults)
+	}
+	if err != nil {
+		return TaskSpec{}, Estimate{}, err
+	}
+	spec := TaskSpec{
+		Submitter: "scratch",
+		WorkKey:   candidate.Key(),
+		TaskType:  TaskMetadata,
+		Group:     group,
+		Payload: MetadataPayload{
+			CollectAvatar: slices.Contains(e.Settings.Track, TaskArchive),
+			Range:         candidate.Bounds,
+			ProjectIDs:    candidate.IDs,
+			RecoveryRef:   candidate.RecoveryRef,
+		},
+		ExpectedValue:       estimate.Value,
+		EstimatedUsage:      estimate.Usage,
+		EstimatedDurationMS: estimate.DurationMS,
+		EligibleAt:          candidate.EligibleAt,
+	}
+	snapshot := estimate.Snapshot
+	inputs := snapshot.Inputs.(ScanEstimateInputs)
+	inputs.OriginKey = candidate.OriginKey
+	inputs.RetryRound = candidate.RetryRound
+	snapshot.Inputs = inputs
+	if err = spec.Validate(); err != nil {
+		return TaskSpec{}, Estimate{}, err
+	}
+	return spec, snapshot, nil
 }

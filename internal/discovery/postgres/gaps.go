@@ -15,7 +15,7 @@ func trackGaps(ctx context.Context, tx *sql.Tx, old d.EventCursor, page d.EventP
 	revision := old.Revision + 1
 	if page.CursorReset || unknown || len(invalid) > 0 {
 		_, err := tx.ExecContext(ctx, `UPDATE discovery.submissions s SET repair_revision=$1,repair_after=NULL
- WHERE applied_at IS NULL AND task_id IS NOT NULL AND ($2 OR task_id=ANY($3))
+ WHERE batch_key IS NULL AND applied_at IS NULL AND task_id IS NOT NULL AND ($2 OR task_id=ANY($3))
  AND NOT EXISTS (SELECT FROM discovery.inbox i WHERE i.task_id=s.task_id)`, revision, page.CursorReset || unknown, pq.Array(invalid))
 		if err != nil {
 			return err
