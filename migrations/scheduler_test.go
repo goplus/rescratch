@@ -96,7 +96,7 @@ func TestDropScheduleSubmissionsRequiresReconciliation(t *testing.T) {
 }
 
 func TestAssetCollectionUpgrade(t *testing.T) {
-	db := testpostgres.NewThrough(t, ".", "042_drop_schedule_submissions.sql")
+	db := testpostgres.NewThrough(t, ".", "044_discovery_incremental.sql")
 	ctx := t.Context()
 	if _, err := db.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,generation,checkpoint,next_check_at)
  VALUES (7,'scratch.asset.repair.v1','file','active',1,'{"Round":1}',now());
@@ -105,7 +105,7 @@ func TestAssetCollectionUpgrade(t *testing.T) {
  FROM discovery.targets WHERE project_id=7`); err != nil {
 		t.Fatal(err)
 	}
-	upgrade := migrationSQL(t, "043_asset_collect.sql")
+	upgrade := migrationSQL(t, "045_asset_collect.sql")
 	if _, err := db.ExecContext(ctx, upgrade); err == nil {
 		t.Fatal("upgraded with unsettled repair")
 	}
