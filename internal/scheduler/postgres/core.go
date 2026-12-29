@@ -171,7 +171,7 @@ func (c *Core) guardEpoch(ctx context.Context, tx *sql.Tx) (float64, error) {
 	return alpha, err
 }
 
-func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState) (scheduler.Round, error) {
+func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState, sessions map[string]string) (scheduler.Round, error) {
 	r := scheduler.Round{
 		State:     s,
 		Groups:    make(map[string]scheduler.GroupState),
@@ -221,7 +221,7 @@ func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState) (sch
 	}
 	err = each(ctx, tx, selectExecutor+` WHERE enabled AND last_heartbeat_at IS NOT NULL`, func(row scanner) error {
 		e, err := scanExecutor(row)
-		if err == nil {
+		if err == nil && (sessions == nil || e.SessionID != nil && sessions[e.ID] == *e.SessionID) {
 			r.Executors = append(r.Executors, scheduler.ExecutorState{Executor: e, Occupied: occupied[e.ID], Smoothed: loads[e.ID]})
 		}
 		return err
