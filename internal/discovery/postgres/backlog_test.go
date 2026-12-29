@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -65,7 +66,6 @@ func TestPrefetchRechecksChangedSchedule(t *testing.T) {
 	steps(t, e, now)
 	execCheck(t, s, "UPDATE discovery.targets SET next_check_at=$1 WHERE project_id=2", now.Add(time.Hour))
 	steps(t, e, now)
-	steps(t, e, now)
 	var n int
 	if err := s.DB.QueryRow(`SELECT count(*) FROM discovery.submissions JOIN discovery.targets USING(target_id) WHERE project_id IN (1,3)`).Scan(&n); err != nil || n != 2 {
 		t.Fatal(n, err)
@@ -106,6 +106,13 @@ func TestBlockedReconcileDoesNotBlockReceipts(t *testing.T) {
 	at := time.Now().UTC().Add(-2 * time.Minute)
 	steps(t, e, at)
 	complete(core, "index:v1:1-1:1", []d.MetadataResult{saved(1, clock)})
+	cursor, err := s.Cursor(t.Context(), e.Subscription)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Receive(t.Context(), cursor, d.EventPage{CursorReset: true}, at); err != nil {
+		t.Fatal(err)
+	}
 	e.Core = &blockedReconcile{fakeCore: core, started: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	stopped := make(chan struct{})
@@ -124,5 +131,133 @@ func TestBlockedReconcileDoesNotBlockReceipts(t *testing.T) {
 			t.Fatal("blocked receipt")
 		case <-time.After(25 * time.Millisecond):
 		}
+	}
+}
+
+type unavailableFeed struct{ *fakeCore }
+
+func (c unavailableFeed) WatchEvents(context.Context, d.EventCursor) (d.EventPage, error) {
+	return d.EventPage{}, errLookup
+}
+
+func TestWatchFailureStillAppliesAndSubmits(t *testing.T) {
+	s, core, e := setup(t, 2)
+	e.Settings.BatchSize = 1
+	steps(t, e, clock)
+	complete(core, "index:v1:2-2:1", []d.MetadataResult{saved(2, clock)})
+	if err := s.Recover(t.Context(), core.events[0], clock); err != nil {
+		t.Fatal(err)
+	}
+	e.Core = unavailableFeed{core}
+	progress, err := e.Step(t.Context(), clock.Add(time.Second))
+	if !errors.Is(err, errLookup) || !progress || len(core.tasks) != 2 {
+		t.Fatal(progress, err, len(core.tasks))
+	}
+	sub, err := s.SubmissionForTask(t.Context(), core.events[0].TaskID)
+	if err != nil || sub.AppliedAt == nil {
+		t.Fatal(sub, err)
+	}
+}
+
+func TestGapSurvivesRestartAndConcurrentReset(t *testing.T) {
+	s, core, e := setup(t, 1)
+	ctx := t.Context()
+	steps(t, e, clock)
+	cursor := func() d.EventCursor {
+		c, err := s.Cursor(ctx, e.Subscription)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if cursor().RepairRevision != nil {
+		t.Fatal("healthy subscription requested recovery")
+	}
+	if err := s.Receive(ctx, cursor(), d.EventPage{Events: []d.InboxEvent{{}}}, clock); !errors.Is(err, d.ErrInvalidEvent) {
+		t.Fatal(err)
+	}
+	old := cursor()
+	if old.RepairRevision == nil {
+		t.Fatal("missing repair marker")
+	}
+	if err := s.Receive(ctx, old, d.EventPage{CursorReset: true}, clock); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishRepair(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if cursor().RepairRevision == nil {
+		t.Fatal("lost newer gap")
+	}
+	complete(core, "index:v1:1-1:1", []d.MetadataResult{saved(1, clock)})
+	core.events[0].ID = "scheduler:recovered"
+	e.Core = hiddenFeed{core}
+	steps(t, e, clock.Add(time.Second))
+	sub, err := s.SubmissionForTask(ctx, core.events[0].TaskID)
+	if err != nil || sub.AppliedAt == nil || cursor().RepairRevision != nil {
+		t.Fatal(sub, err)
+	}
+}
+
+type hiddenFeed struct{ *fakeCore }
+
+func (c hiddenFeed) WatchEvents(context.Context, d.EventCursor) (d.EventPage, error) {
+	return d.EventPage{}, nil
+}
+
+func TestCrossSourceReceiptReusesOnlyMatchingFacts(t *testing.T) {
+	s, core, e := setup(t, 1)
+	ctx := t.Context()
+	steps(t, e, clock)
+	complete(core, "index:v1:1-1:1", []d.MetadataResult{saved(1, clock)})
+	steps(t, e, clock.Add(time.Second))
+	copy := core.events[0]
+	copy.ID = "scheduler:duplicate"
+	if err := s.Recover(ctx, copy, clock.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.DB.QueryRow("SELECT count(processed_at) FROM discovery.inbox").Scan(&n); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	copy.ID = "scheduler:changed"
+	copy.Facts.OccurredAt = clock.Add(time.Hour)
+	if err := s.Recover(ctx, copy, clock.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.Events(ctx, 10, nil)
+	if err != nil || len(pending) != 1 || pending[0].ID != copy.ID {
+		t.Fatal(pending, err)
+	}
+}
+
+func TestIsolatedReceiptsStayOutOfReconciliation(t *testing.T) {
+	s, core, e := setup(t, 2)
+	e.Settings.BatchSize = 1
+	steps(t, e, clock)
+	steps(t, e, clock)
+	complete(core, "index:v1:2-2:1", nil)
+	complete(core, "index:v1:1-1:1", nil)
+	ctx := t.Context()
+	cursor, err := s.Cursor(ctx, e.Subscription)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Receive(ctx, cursor, d.EventPage{Events: core.events}, clock); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Events(ctx, 1, nil)
+	if err != nil || len(first) != 1 || first[0].ID != core.events[0].ID {
+		t.Fatal(first, err)
+	}
+	second, err := s.Events(ctx, 1, &first[0])
+	if err != nil || len(second) != 1 || second[0].ID != core.events[1].ID {
+		t.Fatal(second, err)
+	}
+	execCheck(t, s, "UPDATE discovery.inbox SET dead_lettered_at=now() WHERE event_id=$1", first[0].ID)
+	execCheck(t, s, `UPDATE discovery.inbox SET facts=facts || '{"conflict":true}' WHERE event_id=$1`, second[0].ID)
+	missing, err := s.MissingReceipts(ctx, clock, nil, 10)
+	if err != nil || len(missing) != 0 {
+		t.Fatal(missing, err)
 	}
 }

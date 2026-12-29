@@ -13,6 +13,7 @@ import (
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
+	"github.com/lib/pq"
 )
 
 // AssetReference 标识需要独立核对的作品版本。
@@ -219,7 +220,8 @@ func (s *Store) SubmissionForTask(ctx context.Context, id d.TaskID) (*d.Submissi
 	return &sub, err
 }
 
-// MissingReceipts 只补查尚未收到终态的原单，按创建时间和唯一键向后翻页。
+// MissingReceipts 只查 before（含）以前创建且没有任何终态的原单。
+// 已隔离的冲突和死信要保留现场，重复补收无法修复它们。
 func (s *Store) MissingReceipts(ctx context.Context, before time.Time, after *d.ReceiptKey, limit int) ([]d.ReceiptKey, error) {
 	var at *time.Time
 	var key d.WorkKey
@@ -230,7 +232,7 @@ func (s *Store) MissingReceipts(ctx context.Context, before time.Time, after *d.
 	rows, err := s.DB.QueryContext(ctx, `SELECT created_at,work_key,task_id FROM discovery.submissions s
  WHERE applied_at IS NULL AND task_id IS NOT NULL AND created_at <= $1
  AND ($2::timestamptz IS NULL OR (created_at,work_key)>($2,$3))
- AND NOT EXISTS (SELECT 1 FROM discovery.inbox i WHERE i.task_id=s.task_id AND i.processed_at IS NULL AND i.dead_lettered_at IS NULL AND NOT i.conflicting)
+ AND NOT EXISTS (SELECT 1 FROM discovery.inbox i WHERE i.task_id=s.task_id)
  ORDER BY created_at,work_key LIMIT $4`, before, at, key, limit)
 	if err != nil {
 		return nil, err
@@ -460,9 +462,16 @@ func (s *Store) Cursor(ctx context.Context, id d.SubscriptionID) (d.EventCursor,
 	if _, err := s.DB.ExecContext(ctx, `INSERT INTO discovery.event_cursors(subscription_id) VALUES($1) ON CONFLICT DO NOTHING`, id); err != nil {
 		return out, err
 	}
-	err := s.DB.QueryRowContext(ctx, `SELECT next_cursor,revision FROM discovery.event_cursors WHERE subscription_id=$1`, id).Scan(&out.NextCursor, &out.Revision)
+	err := s.DB.QueryRowContext(ctx, `SELECT next_cursor,revision,repair_revision FROM discovery.event_cursors WHERE subscription_id=$1`, id).Scan(&out.NextCursor, &out.Revision, &out.RepairRevision)
 	return out, err
 }
+
+// FinishRepair 仅清除本次已覆盖的缺口。并发出现的新缺口留给下一轮。
+func (s *Store) FinishRepair(ctx context.Context, cursor d.EventCursor) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE discovery.event_cursors SET repair_revision=NULL WHERE subscription_id=$1 AND repair_revision=$2`, cursor.SubscriptionID, cursor.RepairRevision)
+	return err
+}
+
 func validateEvent(e d.InboxEvent) error {
 	if e.Facts.Version != 1 {
 		return fmt.Errorf("unsupported facts version %d", e.Facts.Version)
@@ -533,7 +542,10 @@ func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPag
 		}
 	}
 	var conflict, invalid error
-	for _, e := range page.Events {
+	// 批量写入新事件。相同 ID 的后续投递仍逐条核验，包含页内重复。
+	var ids, tasks, refs, statuses, facts []string
+	var indexes []int64
+	for index, e := range page.Events {
 		switch string(e.TaskStatus) {
 		case "queued", "leased", "running":
 			continue
@@ -546,37 +558,82 @@ func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPag
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `INSERT INTO discovery.inbox(event_id,task_id,result_ref,task_status,facts,received_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(event_id) DO NOTHING`, e.ID, e.TaskID, e.ResultRef, e.TaskStatus, string(raw), now)
+		ref := ""
+		if e.ResultRef != nil {
+			ref = string(*e.ResultRef)
+		}
+		ids = append(ids, string(e.ID))
+		tasks = append(tasks, string(e.TaskID))
+		refs = append(refs, ref)
+		statuses = append(statuses, string(e.TaskStatus))
+		facts = append(facts, string(raw))
+		indexes = append(indexes, int64(index))
+	}
+	var inserted []string
+	fresh := make(map[d.EventID]bool)
+	if len(ids) > 0 {
+		rows, err := tx.QueryContext(ctx, `INSERT INTO discovery.inbox(event_id,task_id,result_ref,task_status,facts,received_at,page_index)
+ SELECT id,task,nullif(ref,''),status,raw::jsonb,$7,idx
+ FROM unnest($1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::int[]) AS batch(id,task,ref,status,raw,idx)
+ ORDER BY idx ON CONFLICT(event_id) DO NOTHING RETURNING event_id`, pq.Array(ids), pq.Array(tasks), pq.Array(refs), pq.Array(statuses), pq.Array(facts), pq.Array(indexes), now)
 		if err != nil {
 			return err
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("event %s rows affected: %w", e.ID, err)
-		}
-		if n == 0 {
-			existing, _, err := readEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE event_id=$1`, e.ID))
-			if err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
 				return err
 			}
-			if !sameEvent(existing, e) {
-				if _, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET facts=jsonb_set(facts,'{conflict}','true') WHERE event_id=$1 AND NOT conflicting`, e.ID); err != nil {
-					return err
-				}
-				if _, err = tx.ExecContext(ctx, `UPDATE discovery.usage_samples SET conflicted=true WHERE task_id=$1`, existing.TaskID); err != nil {
-					return err
-				}
-				if _, err = tx.ExecContext(ctx, `UPDATE discovery.collection_facts SET conflicted=true WHERE task_id=$1`, existing.TaskID); err != nil {
-					return err
-				}
-				if conflict == nil {
-					conflict = fmt.Errorf("event %s (stored task %s, received task %s): %w", e.ID, existing.TaskID, e.TaskID, d.ErrEventConflict)
-				}
+			inserted = append(inserted, id)
+			fresh[d.EventID(id)] = true
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+	}
+	for _, idx := range indexes {
+		e := page.Events[idx]
+		if fresh[e.ID] {
+			delete(fresh, e.ID)
+			continue
+		}
+		existing, _, err := readEvent(tx.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM discovery.inbox WHERE event_id=$1`, e.ID))
+		if err != nil {
+			return err
+		}
+		if !sameEvent(existing, e) {
+			if _, err = tx.ExecContext(ctx, `UPDATE discovery.inbox SET facts=jsonb_set(facts,'{conflict}','true') WHERE event_id=$1 AND NOT conflicting`, e.ID); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE discovery.usage_samples SET conflicted=true WHERE task_id=$1`, existing.TaskID); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE discovery.collection_facts SET conflicted=true WHERE task_id=$1`, existing.TaskID); err != nil {
+				return err
+			}
+			if conflict == nil {
+				conflict = fmt.Errorf("event %s (stored task %s, received task %s): %w", e.ID, existing.TaskID, e.TaskID, d.ErrEventConflict)
 			}
 		}
 	}
+	// 补查和订阅可能先后送达。仅复用另一来源已应用的同一终态，
+	// 保留两个事件 ID，原始事实不一致时仍走完整核验。
+	if len(inserted) > 0 {
+		_, err = tx.ExecContext(ctx, `UPDATE discovery.inbox i SET processed_at=$2
+ WHERE i.event_id=ANY($1) AND i.processed_at IS NULL AND NOT i.conflicting
+ AND EXISTS (SELECT 1 FROM discovery.inbox p
+ WHERE p.task_id=i.task_id AND p.processed_at IS NOT NULL AND p.result_at IS NOT NULL
+ AND NOT p.conflicting AND (p.event_id LIKE 'scheduler:%') <> (i.event_id LIKE 'scheduler:%')
+ AND p.task_status=i.task_status AND p.result_ref IS NOT DISTINCT FROM i.result_ref
+ AND (p.facts - ARRAY['collection','items','heat','follow','recovery_items'])=i.facts)`, pq.Array(inserted), now)
+		if err != nil {
+			return err
+		}
+	}
 	if old != nil && conflict == nil {
-		if _, err = tx.ExecContext(ctx, `UPDATE discovery.event_cursors SET next_cursor=$2,revision=revision+1 WHERE subscription_id=$1`, old.SubscriptionID, page.NextCursor); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE discovery.event_cursors SET next_cursor=$2,revision=revision+1,
+ repair_revision=CASE WHEN $3 THEN revision+1 ELSE repair_revision END WHERE subscription_id=$1`, old.SubscriptionID, page.NextCursor, page.CursorReset || invalid != nil); err != nil {
 			return err
 		}
 	}
@@ -588,14 +645,15 @@ func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPag
 func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
 	var receivedAt *time.Time
 	var eventID d.EventID
+	var index int
 	if after != nil {
-		receivedAt, eventID = &after.ReceivedAt, after.ID
+		receivedAt, eventID, index = &after.ReceivedAt, after.ID, after.PageIndex
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id,coalesce(s.spec->>'group','') FROM discovery.inbox
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id, page_index, s.spec FROM discovery.inbox
  JOIN discovery.submissions s USING(task_id)
  WHERE processed_at IS NULL AND dead_lettered_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
- AND ($2::timestamptz IS NULL OR (received_at,event_id)>($2,$3)) ORDER BY received_at,event_id LIMIT $1`, limit, receivedAt, eventID)
+ AND ($2::timestamptz IS NULL OR (received_at,page_index,event_id)>($2,$3,$4)) ORDER BY received_at,page_index,event_id LIMIT $1`, limit, receivedAt, index, eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -603,11 +661,19 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	var out []d.InboxEvent
 	for rows.Next() {
 		var target *d.TargetID
-		var group d.Group
-		e, _, err := readEvent(rows, &target, &group)
-		e.TargetID, e.Group = target, group
+		var raw []byte
+		var pageIndex int
+		e, _, err := readEvent(rows, &target, &pageIndex, &raw)
 		if err != nil {
 			return nil, err
+		}
+		spec, err := decodeSpec(raw)
+		if err != nil {
+			return nil, err
+		}
+		e.TargetID, e.Group, e.PageIndex = target, spec.Group, pageIndex
+		if payload, ok := spec.Payload.(d.MetadataPayload); ok {
+			e.MetadataPayload = &payload
 		}
 		out = append(out, e)
 	}

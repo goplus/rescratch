@@ -104,7 +104,7 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 		if sub.Spec.Group != d.GroupRepair || t.generation < sub.Target.Generation {
 			return d.ErrConflict
 		}
-		return settleCollection(ctx, tx, event, d.OutcomeSuperseded, collectionFacts{}, now)
+		return settleCollection(ctx, tx, sub, t.project, event, d.OutcomeSuperseded, collectionFacts{}, now)
 	}
 	facts := collectionFacts{Result: result}
 	outcome := d.OutcomeUnknown
@@ -280,10 +280,10 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 	if err != nil {
 		return err
 	}
-	return settleCollection(ctx, tx, event, outcome, facts, now)
+	return settleCollection(ctx, tx, sub, t.project, event, outcome, facts, now)
 }
 
-func settleCollection(ctx context.Context, tx *sql.Tx, event d.InboxEvent, outcome d.Outcome, facts collectionFacts, now time.Time) error {
+func settleCollection(ctx context.Context, tx *sql.Tx, sub d.Submission, project d.ProjectID, event d.InboxEvent, outcome d.Outcome, facts collectionFacts, now time.Time) error {
 	at := event.Facts.OccurredAt
 	var usage any
 	if event.Facts.ActualUsage != nil {
@@ -305,15 +305,11 @@ func settleCollection(ctx context.Context, tx *sql.Tx, event d.InboxEvent, outco
 	if err != nil {
 		return err
 	}
-	var sub d.Submission
-	sub, err = readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1`, event.TaskID))
-	if err != nil {
-		return err
-	}
+	sub.Outcome = &outcome
 	if err = recordUsageSample(ctx, tx, sub, event, now, outcome == d.OutcomeSaved); err != nil {
 		return err
 	}
-	if err = recordCollectionFact(ctx, tx, sub, event, facts, now); err != nil {
+	if err = recordCollectionFact(ctx, tx, sub, project, event, facts, now); err != nil {
 		return err
 	}
 	return tx.Commit()

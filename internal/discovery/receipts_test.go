@@ -91,3 +91,56 @@ func TestSharedRepairWaitsForEarlierArchive(t *testing.T) {
 		}
 	})
 }
+
+func TestPartialProgressBacksOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		calls := 0
+		runLoop(ctx, "test", func(context.Context, time.Time) (bool, error) {
+			calls++
+			if calls == 2 {
+				cancel()
+			}
+			return true, errors.New("transient")
+		})
+		if time.Since(start) < time.Second {
+			t.Fatal("immediate retry despite error")
+		}
+	})
+}
+
+type healthyFeed struct{ SchedulerClient }
+
+func (healthyFeed) WatchEvents(_ context.Context, cur EventCursor) (EventPage, error) {
+	next := Cursor("nonterminal")
+	return EventPage{NextCursor: &next}, nil
+}
+
+type healthyStore struct {
+	Repository
+	cursor EventCursor
+}
+
+func (s *healthyStore) Cursor(context.Context, SubscriptionID) (EventCursor, error) {
+	return s.cursor, nil
+}
+func (s *healthyStore) Receive(_ context.Context, _ EventCursor, p EventPage, _ time.Time) error {
+	s.cursor.NextCursor = p.NextCursor
+	return nil
+}
+
+func TestNonTerminalPageAdvancesWithoutReconcile(t *testing.T) {
+	e := Engine{Store: &healthyStore{}, Core: healthyFeed{}}
+	for _, want := range []bool{true, false} {
+		progress, fatal, err := e.receive(t.Context(), time.Now(), false)
+		if progress != want || fatal || err != nil {
+			t.Fatal(progress, fatal, err)
+		}
+		// 健康订阅没有缺口，不应访问未实现的 MissingReceipts。
+		if err := e.repairGap(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

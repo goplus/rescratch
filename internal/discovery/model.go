@@ -129,15 +129,17 @@ type PendingIDs struct {
 }
 
 type InboxEvent struct {
-	Group       Group          // 读取待处理事件时关联的本地任务组，用于识别跨作品的素材修复
-	TargetID    *TargetID      // 读取待处理事件时关联的本地目标，不属于上游事件内容
-	ID          EventID        // Core 事件 ID，用于识别重复投递
-	TaskID      TaskID         // 关联的 Core 任务 ID，可能早于受理响应到达
-	ResultRef   *ResultRef     // 逐项结果引用，成功任务必填
-	TaskStatus  TerminalStatus // Core 报告的任务终态
-	Facts       EventFacts     // 终态发生时的用量和业务事实
-	ReceivedAt  time.Time      // 发现侧收到事件的时间
-	ProcessedAt *time.Time     // 本地处理完成时间，空表示仍待处理
+	MetadataPayload *MetadataPayload // 读取待处理事件时批量关联原单，只用于核验结果范围
+	PageIndex       int              // 同一收件时间内按原页顺序处理
+	Group           Group            // 读取待处理事件时关联的本地任务组，用于识别跨作品的素材修复
+	TargetID        *TargetID        // 读取待处理事件时关联的本地目标，不属于上游事件内容
+	ID              EventID          // Core 事件 ID，用于识别重复投递
+	TaskID          TaskID           // 关联的 Core 任务 ID，可能早于受理响应到达
+	ResultRef       *ResultRef       // 逐项结果引用，成功任务必填
+	TaskStatus      TerminalStatus   // Core 报告的任务终态
+	Facts           EventFacts       // 终态发生时的用量和业务事实
+	ReceivedAt      time.Time        // 发现侧收到事件的时间
+	ProcessedAt     *time.Time       // 本地处理完成时间，空表示仍待处理
 }
 
 type EventFacts struct {
@@ -162,6 +164,7 @@ type MetadataFacts struct {
 }
 
 type EventCursor struct {
+	RepairRevision *Revision      // 最近一次未补查的订阅缺口，正常翻页不变
 	SubscriptionID SubscriptionID // 事件订阅标识，不同订阅独立推进
 	NextCursor     *Cursor        // 读取下一页的位置，首次订阅时为空
 	Revision       Revision       // 游标版本，写入事件页时校验以防并发覆盖

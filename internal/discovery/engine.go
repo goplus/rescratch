@@ -147,8 +147,9 @@ type ResultPage struct {
 }
 
 type EventPage struct {
-	Events     []InboxEvent // 按订阅顺序返回的事件
-	NextCursor *Cursor      // 整页入库后保存的续读位置
+	CursorReset bool         // 本页从失效游标重新开始，须与新位置一起记录补查请求
+	Events      []InboxEvent // 按订阅顺序返回的事件
+	NextCursor  *Cursor      // 整页入库后保存的续读位置
 }
 
 type TaskSnapshot struct {
@@ -182,6 +183,7 @@ type Repository interface {
 	PrepareSend(context.Context, WorkKey, time.Time, bool) (bool, error)
 	RecordFeedback(context.Context, WorkKey, Feedback, time.Time) error
 	Cursor(context.Context, SubscriptionID) (EventCursor, error)
+	FinishRepair(context.Context, EventCursor) error
 	Receive(context.Context, EventCursor, EventPage, time.Time) error
 	Events(context.Context, int, *InboxEvent) ([]InboxEvent, error)
 	MarkApplyFailure(context.Context, EventID, error) error
@@ -262,8 +264,8 @@ func (e Engine) ReceiveAndApply(ctx context.Context, now time.Time) (bool, error
 
 func (e Engine) step(ctx context.Context, now time.Time, submit bool) (bool, error) {
 	now = now.UTC().Truncate(time.Microsecond)
-	_, watchErr := e.receive(ctx, now, true)
-	if watchErr != nil && !errors.Is(watchErr, ErrInvalidEvent) && !errors.Is(watchErr, ErrEventConflict) {
+	_, fatal, watchErr := e.receive(ctx, now, true)
+	if fatal {
 		return false, watchErr
 	}
 	started := time.Now().UTC()
@@ -293,50 +295,70 @@ func (e Engine) step(ctx context.Context, now time.Time, submit bool) (bool, err
 	return progress || submitted, errors.Join(watchErr, applyErr, submitErr)
 }
 
-func (e Engine) receive(ctx context.Context, now time.Time, repairExpired bool) (bool, error) {
+// 订阅暂时不可用时，单次运行仍可处理已收件的结果并提交其他组。
+func (e Engine) receive(ctx context.Context, now time.Time, inlineRepair bool) (progress, fatal bool, err error) {
 	cursor, err := e.Store.Cursor(ctx, e.Subscription)
 	if err != nil {
-		return false, err
+		return false, true, err
 	}
 	started := time.Now().UTC()
-	page, watchErr := e.Core.WatchEvents(ctx, cursor)
-	e.recordStage(StageReceive, "", started, watchErr)
-	expired := errors.Is(watchErr, ErrCursorExpired)
-	if expired {
-		page, watchErr = e.Core.WatchEvents(ctx, EventCursor{SubscriptionID: e.Subscription})
-		if watchErr != nil {
-			return false, watchErr
+	page, err := e.Core.WatchEvents(ctx, cursor)
+	e.recordStage(StageReceive, "", started, err)
+	if errors.Is(err, ErrCursorExpired) {
+		page, err = e.Core.WatchEvents(ctx, EventCursor{SubscriptionID: e.Subscription})
+		if err != nil {
+			return false, true, err
 		}
+		page.CursorReset = true
+	} else if err != nil {
+		return false, false, err
 	}
-	if watchErr == nil {
-		started = time.Now().UTC()
-		watchErr = e.Store.Receive(ctx, cursor, page, now)
-		e.recordStage(StageFirstReceipt, "", started, watchErr)
-		if watchErr != nil && !errors.Is(watchErr, ErrEventConflict) && !errors.Is(watchErr, ErrInvalidEvent) {
-			return false, watchErr
-		}
-		if repairExpired && expired && !errors.Is(watchErr, ErrEventConflict) {
-			watchErr = errors.Join(watchErr, e.Reconcile(ctx, now))
-		}
+	started = time.Now().UTC()
+	err = e.Store.Receive(ctx, cursor, page, now)
+	e.recordStage(StageFirstReceipt, "", started, err)
+	if err != nil && !errors.Is(err, ErrEventConflict) && !errors.Is(err, ErrInvalidEvent) {
+		return false, true, err
 	}
-	return len(page.Events) > 0 && watchErr == nil, watchErr
+	if inlineRepair && (page.CursorReset || cursor.RepairRevision != nil || errors.Is(err, ErrInvalidEvent)) {
+		err = errors.Join(err, e.repairGap(ctx, now))
+	}
+	// 非终态事件在客户端被过滤，仍应连续读取后续页。
+	advanced := page.NextCursor != nil && (cursor.NextCursor == nil || *page.NextCursor != *cursor.NextCursor)
+	return advanced && err == nil, false, err
 }
 
-// RunReceipts 让订阅、应用和补查独立退避。订阅游标失效时也由补查循环兜底。
+func (e Engine) repairGap(ctx context.Context, now time.Time) error {
+	cursor, err := e.Store.Cursor(ctx, e.Subscription)
+	if err != nil || cursor.RepairRevision == nil {
+		return err
+	}
+	if err := e.Reconcile(ctx, now); err != nil {
+		return err
+	}
+	return e.Store.FinishRepair(ctx, cursor)
+}
+
+// RunReceipts 让订阅、应用和异常补查独立退避。重启后继续处理未完成的缺口。
 func (e Engine) RunReceipts(ctx context.Context) {
 	var wg sync.WaitGroup
-	run := func(name string, step func(context.Context, time.Time) (bool, error)) {
-		wg.Go(func() { runLoop(ctx, name, step) })
-	}
-	run("订阅收件失败", func(ctx context.Context, now time.Time) (bool, error) { return e.receive(ctx, now, false) })
-	run("应用回执失败", func(ctx context.Context, now time.Time) (bool, error) {
-		started := time.Now()
-		progress, err := e.applyPending(ctx, now)
-		e.recordStage(StageApply, "", started, err)
-		return progress, err
+	wg.Go(func() {
+		runLoop(ctx, "订阅收件失败", func(ctx context.Context, now time.Time) (bool, error) {
+			progress, _, err := e.receive(ctx, now, false)
+			return progress, err
+		})
 	})
-	run("补查终态失败", func(ctx context.Context, now time.Time) (bool, error) {
-		return false, e.reconcile(ctx, now, now.Add(-time.Minute))
+	wg.Go(func() {
+		runLoop(ctx, "应用回执失败", func(ctx context.Context, now time.Time) (bool, error) {
+			started := time.Now()
+			progress, err := e.applyPending(ctx, now)
+			e.recordStage(StageApply, "", started, err)
+			return progress, err
+		})
+	})
+	wg.Go(func() {
+		runLoop(ctx, "补查终态失败", func(ctx context.Context, now time.Time) (bool, error) {
+			return false, e.repairGap(ctx, now)
+		})
 	})
 	wg.Wait()
 }
@@ -473,7 +495,7 @@ func (e Engine) RunSubmissions(ctx context.Context) {
 	wg.Wait()
 }
 
-// 各循环独立退避。已有进展时立即取下一页，避免单个坏回执拖慢整队。
+// 各循环独立退避。仅整轮成功且有进展时立即取下一页。
 func runLoop(ctx context.Context, name string, step func(context.Context, time.Time) (bool, error), attrs ...any) {
 	delay := time.Second
 	for ctx.Err() == nil {
@@ -484,7 +506,7 @@ func runLoop(ctx context.Context, name string, step func(context.Context, time.T
 		if err != nil {
 			slog.Warn(name, append(attrs, "error", err)...)
 		}
-		if progress {
+		if progress && err == nil {
 			delay = time.Second
 			continue
 		}
@@ -634,24 +656,20 @@ func (e Engine) send(ctx context.Context, sub Submission, now time.Time) (bool, 
 	return true, e.Store.RecordFeedback(ctx, sub.WorkKey, f, now)
 }
 
-// Reconcile 补收未结算任务的终态。定期调用，事件订阅故障时仍可恢复。
-func (e Engine) Reconcile(ctx context.Context, now time.Time) error {
-	return e.reconcile(ctx, now, now)
-}
-
 type ReceiptKey struct {
 	CreatedAt time.Time
 	WorkKey   WorkKey
 	TaskID    TaskID
 }
 
-func (e Engine) reconcile(ctx context.Context, now, before time.Time) (failures error) {
+// Reconcile 补收未结算任务的终态。供显式对账和订阅缺口恢复使用。
+func (e Engine) Reconcile(ctx context.Context, now time.Time) (failures error) {
 	const pageSize = 100
 	started := time.Now().UTC()
 	defer func() { e.recordStage(StageReconcile, "", started, failures) }()
 	var after *ReceiptKey
 	for {
-		pending, err := e.Store.MissingReceipts(ctx, before, after, pageSize)
+		pending, err := e.Store.MissingReceipts(ctx, now, after, pageSize)
 		if err != nil {
 			return errors.Join(failures, err)
 		}
@@ -689,12 +707,8 @@ func (e Engine) reconcileTask(ctx context.Context, id TaskID, now time.Time) err
 }
 
 func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (bool, error) {
-	sub, err := e.Store.SubmissionForTask(ctx, event.TaskID)
-	if err != nil || sub == nil {
-		return false, err
-	}
-	payload, ok := sub.Spec.Payload.(MetadataPayload)
-	if !ok {
+	payload := event.MetadataPayload
+	if payload == nil {
 		var result *CollectionResult
 		if event.ResultRef != nil {
 			page, err := e.Results.ReadResult(ctx, *event.ResultRef, nil, 1)
@@ -752,7 +766,7 @@ func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (boo
 			cursor = p.NextCursor
 		}
 	}
-	if sub.Spec.Group == GroupRefresh {
+	if event.Group == GroupRefresh {
 		for _, item := range items {
 			if (item.Outcome == OutcomeSaved || item.Outcome == OutcomeUnchanged) && item.Snapshot == nil {
 				return false, fmt.Errorf("refresh result lacks saved snapshot")

@@ -113,7 +113,25 @@ func (s *Store) EnablePrefetch() {
 	s.batches = map[d.Group]*targetBatch{d.GroupArchive: {}, d.GroupComments: {}}
 }
 
+var errPrefetchChanged = errors.New("prefetched target changed")
+
 func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, cold d.CollectionDefaults, provider d.UsageDefaults) (*d.Submission, bool, error) {
+	for {
+		sub, local, err := s.claimCandidate(ctx, g, now, cold, provider)
+		batch := s.batches[g]
+		if !errors.Is(err, errPrefetchChanged) || batch == nil {
+			return sub, local, err
+		}
+		batch.Lock()
+		more := len(batch.pending) > 0
+		batch.Unlock()
+		if !more {
+			return nil, false, nil
+		}
+	}
+}
+
+func (s *Store) claimCandidate(ctx context.Context, g d.Group, now time.Time, cold d.CollectionDefaults, provider d.UsageDefaults) (*d.Submission, bool, error) {
 	task, ok := g.TaskType()
 	if !ok || task == d.TaskMetadata {
 		return nil, false, d.ErrConflict
@@ -152,14 +170,11 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 			return tx, nil
 		}
 		tx.Rollback()
-		// 原排期失效时重新选批，避免一整批过期快照逐个触发空闲等待。
-		if batch := s.batches[g]; batch != nil {
-			batch.Lock()
-			batch.pending = nil
-			batch.Unlock()
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			if s.batches[g] != nil {
+				return nil, errPrefetchChanged
+			}
+			return nil, nil
 		}
 		return nil, err
 	}
@@ -170,6 +185,9 @@ func (s *Store) ClaimCollection(ctx context.Context, g d.Group, now time.Time, c
 		current, lookupErr := s.CurrentArchive(ctx, t.project, *t.modified)
 		if current != nil || lookupErr != nil {
 			tx, err := recheck()
+			if err == errPrefetchChanged {
+				return nil, false, err
+			}
 			if err != nil || tx == nil {
 				return nil, false, errors.Join(lookupErr, err)
 			}
