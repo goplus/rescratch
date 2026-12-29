@@ -15,12 +15,13 @@ import (
 const maxThrottleInterval = 10 * time.Second
 
 type RateGate struct {
-	mu           sync.Mutex
-	interval     time.Duration
-	last         time.Time
-	blockedUntil time.Time
-	throttledAt  time.Time
-	changed      chan struct{}
+	mu                sync.Mutex
+	interval, startup time.Duration
+	recoverAfter      time.Time
+	last              time.Time
+	blockedUntil      time.Time
+	throttledAt       time.Time
+	changed           chan struct{}
 }
 
 func NewRateGate(rps float64) (*RateGate, error) {
@@ -28,7 +29,8 @@ func NewRateGate(rps float64) (*RateGate, error) {
 	if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) || ns >= float64(math.MaxInt64) {
 		return nil, errors.New("invalid Scratch request rate")
 	}
-	return &RateGate{interval: max(time.Nanosecond, time.Duration(ns)), changed: make(chan struct{})}, nil
+	interval := max(time.Nanosecond, time.Duration(math.Ceil(ns)))
+	return &RateGate{interval: interval, startup: interval, changed: make(chan struct{})}, nil
 }
 
 func (g *RateGate) Wait(ctx context.Context) error {
@@ -86,6 +88,16 @@ func (g *RateGate) Observe(attempt upstream.RequestAttempt, retryAfter time.Dura
 			close(g.changed)
 			g.changed = make(chan struct{})
 		}
+	}
+	// 每次 429 都延后恢复，包括已达到最大退让间隔的情况。忽略限流前发出的迟到成功。
+	if *attempt.HTTPStatus == http.StatusTooManyRequests {
+		g.recoverAfter = now.Add(max(0, g.blockedUntil.Sub(now)) + 30*time.Second)
+	} else if *attempt.HTTPStatus >= 200 && *attempt.HTTPStatus < 300 && g.interval > g.startup &&
+		!attempt.RequestedAt.Before(g.recoverAfter) && !now.Before(g.blockedUntil) {
+		previous := g.interval
+		g.interval = max(g.startup, g.interval/2)
+		g.recoverAfter = now.Add(30 * time.Second)
+		event = &upstream.ControlEvent{At: now.UTC(), Action: archiveapi.ControlActionResume, Reason: "UPSTREAM_RATE_RECOVERY", PreviousRPS: float64(time.Second) / float64(previous), NewRPS: float64(time.Second) / float64(g.interval)}
 	}
 	return event
 }

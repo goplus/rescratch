@@ -145,3 +145,28 @@ func TestScratchLongRetryAfterStopsAfterAudit(t *testing.T) {
 		t.Fatalf("another worker can proceed during the pause: %v", err)
 	}
 }
+
+func TestRateGateRecoveryIsBounded(t *testing.T) {
+	g, err := NewRateGate(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := int16(429)
+	a := upstream.RequestAttempt{HTTPStatus: &status, RequestedAt: time.Now()}
+	g.Observe(a, time.Minute)
+	status = 200
+	if g.Observe(a, 0) != nil || g.recoverAfter.Before(g.blockedUntil.Add(30*time.Second)) {
+		t.Fatal("early recovery")
+	}
+	g.blockedUntil = time.Time{}
+	g.recoverAfter = time.Now()
+	a.RequestedAt = g.recoverAfter.Add(-time.Second)
+	if g.Observe(a, 0) != nil {
+		t.Fatal("stale response")
+	}
+	a.RequestedAt = time.Now()
+	ev := g.Observe(a, 0)
+	if ev == nil || ev.Action != archiveapi.ControlActionResume || ev.NewRPS > 3 || g.interval != g.startup || g.Observe(a, 0) != nil {
+		t.Fatal(ev)
+	}
+}

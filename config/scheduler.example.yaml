@@ -51,7 +51,7 @@ scheduler:
       unit: request # 次
       mode: window # 周期累计
       scope_id: scratch-api # 共享作用域
-      capacity: 1000000 # 窗口内总量
+      capacity: 1400000000 # 隔离实验额度，接入真实上游前按授权额度调整
       window: 24h # 计量周期
     - id: scratch-projects # 跨节点并发名额
       resource: project_tasks # 任务并发
