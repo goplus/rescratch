@@ -266,11 +266,12 @@ func (p heatPlan) writeTargets(ctx context.Context, tx *sql.Tx, items []d.Metada
 		ID           d.ProjectID
 		Ref          *d.ObservationRef
 		At, Modified *time.Time
+		Avatar       *d.AvatarPayload `json:",omitempty"`
 	}
 	var observed []observation
 	for _, item := range items {
 		if (item.Outcome == d.OutcomeSaved || item.Outcome == d.OutcomeUnchanged) && (!refresh || written[item.ProjectID]) {
-			observed = append(observed, observation{item.ProjectID, item.ObservationRef, item.ObservedAt, item.ModifiedAt})
+			observed = append(observed, observation{item.ProjectID, item.ObservationRef, item.ObservedAt, item.ModifiedAt, item.Avatar})
 		}
 	}
 	if len(observed) == 0 {
@@ -289,6 +290,20 @@ func (p heatPlan) writeTargets(ctx context.Context, tx *sql.Tx, items []d.Metada
  WHERE t.last_observed_at IS NULL OR (t.last_observed_at,t.checkpoint->>'Observation') < (excluded.last_observed_at,excluded.checkpoint->>'Observation')`, string(data), d.TaskArchive, now)
 		if err != nil {
 			return nil, err
+		}
+		if slices.ContainsFunc(observed, func(o observation) bool { return o.Avatar != nil }) {
+			_, err = tx.ExecContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,checkpoint,status,next_check_at,last_observed_at)
+ SELECT DISTINCT ON ("Avatar"->>'UserID') "ID",$2,'avatar:'||("Avatar"->>'UserID'),jsonb_build_object('Avatar',"Avatar"),'active',$3,"At"
+ FROM jsonb_to_recordset($1) AS x("ID" bigint,"Avatar" jsonb,"At" timestamptz)
+ WHERE "Avatar" IS NOT NULL ORDER BY "Avatar"->>'UserID',"At" DESC,"ID"
+ ON CONFLICT(item_key) WHERE item_key LIKE 'avatar:%' AND task_type='scratch.asset.collect.v2'
+ DO UPDATE SET status='active',project_id=excluded.project_id,checkpoint=excluded.checkpoint,
+ next_check_at=excluded.next_check_at,last_observed_at=excluded.last_observed_at,retry_round=0
+ WHERE t.next_check_at IS NULL AND excluded.last_observed_at>greatest(t.last_success_at,t.last_observed_at)
+ AND NOT EXISTS(SELECT 1 FROM discovery.submissions s WHERE s.target_id=t.target_id AND s.applied_at IS NULL)`, string(data), d.TaskRepair, now)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if slices.Contains(track, d.TaskComments) {

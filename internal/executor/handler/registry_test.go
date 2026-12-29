@@ -48,6 +48,7 @@ func TestRegistryRoutesAllTaskTypes(t *testing.T) {
 			ProjectID: 7, Stream: d.RootComments, PageSize: 40, Cursor: new(d.Cursor("opaque:next==")),
 			StopAtCommentID: new(d.CommentID(23)), RecoveryRef: recovery,
 		}},
+		{"作者头像", d.GroupRepair, d.AvatarPayload{ProjectID: 7, UserID: 22, Username: "creator"}},
 		{"素材修复", d.GroupRepair, d.RepairPayload{ProjectID: 7, VersionKey: version, AssetMD5Ext: asset, RecoveryRef: recovery}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,8 +104,11 @@ func TestRegistryRoutesAllTaskTypes(t *testing.T) {
 				Comments: func(_ context.Context, v CommentsPagePayload, p executor.Progress) (executor.Result, error) {
 					return check(v, p)
 				},
-				Repair: func(_ context.Context, v AssetRepairPayload, p executor.Progress) (executor.Result, error) {
-					return check(v, p)
+				Collect: func(_ context.Context, v AssetCollectPayload, p executor.Progress) (executor.Result, error) {
+					if v.Kind == "avatar" {
+						return check(v.Avatar, p)
+					}
+					return check(v.Project, p)
 				},
 			})}
 			for range 2 {

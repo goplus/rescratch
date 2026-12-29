@@ -61,6 +61,7 @@ func TestInvalidPayloadStopsBeforeOperation(t *testing.T) {
 		Metadata: rejectCall[ProjectMetadataPayload],
 		Archive:  rejectCall[ProjectArchivePayload],
 		Comments: rejectCall[CommentsPagePayload],
+		Collect:  rejectCall[AssetCollectPayload],
 		Repair:   rejectCall[AssetRepairPayload],
 	})
 	const comments = `{"ProjectID":7,"Stream":"roots","PageSize":40,`
@@ -90,6 +91,8 @@ func TestInvalidPayloadStopsBeforeOperation(t *testing.T) {
 		{api.CommentsPage, comments + `"StopAtCommentID":0}`, "StopAtCommentID"},
 		{api.CommentsPage, comments + `"Offset":40}`, "Offset"},
 		{api.CommentsPage, comments + `"Username":" "}`, "Username"},
+		{api.AssetCollect, `{"Kind":"avatar","Avatar":{"ProjectID":7,"UserID":22,"Username":"creator"},"Project":{}}`, "kind"},
+		{api.AssetCollect, `{"Kind":"avatar","Avatar":{"ProjectID":7,"UserID":0,"Username":"creator"}}`, "kind"},
 		{api.AssetRepair, `{"ProjectID":0}`, "ProjectID"},
 		{api.AssetRepair, `{"ProjectID":7,"VersionKey":"obs:7"}`, "VersionKey"},
 		{api.AssetRepair, repair + ` "}`, "AssetMD5Ext"},

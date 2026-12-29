@@ -22,7 +22,7 @@ func TestPayloadOutPreservesAllTaskPayloads(t *testing.T) {
 		{"metadata ids", d.MetadataPayload{ProjectIDs: []d.ProjectID{1, 3, 5}}, executorapi.MetadataPayload{ProjectIDs: []executorapi.ProjectID{1, 3, 5}}},
 		{"archive", d.ArchivePayload{ProjectID: 7, VersionKey: "version-1", RecoveryRef: &recovery}, executorapi.ArchivePayload{ProjectID: 7, VersionKey: "version-1", RecoveryRef: ptrConvert(executorapi.RecoveryRef("recovery-1"))}},
 		{"comments", d.CommentsPayload{ProjectID: 8, Stream: d.RootComments, Cursor: &cursor, PageSize: 40, StopAtCommentID: &commentID, RecoveryRef: &recovery}, executorapi.CommentsPayload{ProjectID: 8, Stream: executorapi.RootComments, Cursor: ptrConvert(executorapi.Cursor("cursor-1")), PageSize: 40, StopAtCommentID: ptrConvert(executorapi.CommentID(42)), RecoveryRef: ptrConvert(executorapi.RecoveryRef("recovery-1"))}},
-		{"repair", d.RepairPayload{ProjectID: 9, VersionKey: "version-2", AssetMD5Ext: "abc.png", RecoveryRef: &recovery}, executorapi.RepairPayload{ProjectID: 9, VersionKey: "version-2", AssetMD5Ext: "abc.png", RecoveryRef: ptrConvert(executorapi.RecoveryRef("recovery-1"))}},
+		{"repair", d.RepairPayload{ProjectID: 9, VersionKey: "version-2", AssetMD5Ext: "abc.png", RecoveryRef: &recovery}, executorapi.AssetCollectPayload{Kind: executorapi.AssetProject, Project: &executorapi.RepairPayload{ProjectID: 9, VersionKey: "version-2", AssetMD5Ext: "abc.png", RecoveryRef: ptrConvert(executorapi.RecoveryRef("recovery-1"))}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

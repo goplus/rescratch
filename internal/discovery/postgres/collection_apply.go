@@ -122,7 +122,22 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 		if (result.Archive != nil && sub.Spec.Group != d.GroupArchive) || (result.Comments != nil && sub.Spec.Group != d.GroupComments) || (result.Repair != nil && sub.Spec.Group != d.GroupRepair) {
 			return d.ErrConflict
 		}
+		if result.AvatarUserID != 0 && t.state.Avatar == nil {
+			return d.ErrConflict
+		}
 		switch p := sub.Spec.Payload.(type) {
+		case d.AvatarPayload:
+			if t.state.Avatar == nil || *t.state.Avatar != p || result.AvatarUserID != p.UserID || result.Repair != nil || recovery != nil {
+				return d.ErrConflict
+			}
+			if result.Receipt != nil {
+				if string(*result.Receipt) != fmt.Sprintf("avatar:%d", p.UserID) {
+					return d.ErrConflict
+				}
+				facts.Success = new(true)
+				status = d.TargetDone
+				outcome = d.OutcomeSaved
+			}
 		case d.CommentsPayload:
 			if page := result.Comments; page != nil {
 				saved := result.Receipt != nil

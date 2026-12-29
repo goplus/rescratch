@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,7 +39,7 @@ type executionFixture struct {
 	worker                                     *collect.Worker
 	reader                                     archiveapi.Client
 	noModified, hidden, failMiddle, failSource atomic.Bool
-	available                                  atomic.Bool
+	available, failAuthor                      atomic.Bool
 	modified                                   atomic.Bool
 	dropPublish                                atomic.Bool
 	dropPage                                   atomic.Bool
@@ -60,6 +61,10 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 		t.Fatal(err)
 	}
 	archive := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.failAuthor.Load() && strings.HasSuffix(r.URL.Path, "/author") {
+			http.Error(w, "unavailable", 503)
+			return
+		}
 		if f.failMiddle.Load() && r.Method == "PUT" && strings.Contains(r.URL.Path, "/publications/") && strings.HasSuffix(r.URL.Path, "-102") {
 			http.Error(w, "unavailable", 503)
 			return
@@ -101,7 +106,7 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 			if f.modified.Load() {
 				day++
 			}
-			fmt.Fprintf(w, `{"id":101,"public":true,"project_token":"DO_NOT_STORE","author":{"id":22,"username":"creator"},"history":{"modified":"2026-01-%02dT00:00:00Z"},"stats":{"views":33,"loves":7,"favorites":0}}`, day)
+			fmt.Fprintf(w, `{"id":101,"public":true,"project_token":"DO_NOT_STORE","author":{"id":22,"username":"creator","profile":{"images":{"90x90":"https://cdn2.scratch.mit.edu/get_image/user/22_90x90.png"}}},"history":{"modified":"2026-01-%02dT00:00:00Z"},"stats":{"views":33,"loves":7,"favorites":0}}`, day)
 		case "/meta/102":
 			http.NotFound(w, r)
 		case "/meta/103":
@@ -117,7 +122,7 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 				return
 			}
 			_, _ = w.Write(source)
-		case "/thumb/101_480x360.png":
+		case "/thumb/101_480x360.png", "/get_image/user/22_90x90.png":
 			_, _ = w.Write(thumb.Bytes())
 		case "/asset/" + executorAsset + "/get/", "/backup/" + executorAsset + "/get/":
 			if f.available.Load() {
@@ -198,6 +203,63 @@ func attempt(request api.Dispatch, prev executor.Run) api.Dispatch {
 	return request
 }
 
+func TestAvatarMaterial(t *testing.T) {
+	f := newExecutionFixture(t)
+	metadata := func() *d.AvatarPayload {
+		r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{101}}), executor.RunSucceeded)
+		if r.Result.ActualUsage[api.HTTPRequests] != 1 {
+			t.Fatal("metadata downloaded avatar")
+		}
+		item := f.result(t, r, 0, 1).Items[0]
+		if item.Outcome != d.OutcomeSaved || item.ReceiptRef == nil {
+			t.Fatal(item)
+		}
+		return item.Avatar
+	}
+	f.failAuthor.Store(true)
+	a := metadata()
+	f.failAuthor.Store(false)
+	if a == nil || a.UserID != 22 || a.ProjectID != 101 || a.Username != "creator" {
+		t.Fatal(a)
+	}
+	backfill, err := os.ReadFile("../../../scripts/backfill-author-avatars.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBackfill := func(want int64) {
+		t.Helper()
+		tx, err := f.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for _, count := range []int64{want, 0} {
+			res, err := tx.Exec(string(backfill))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, err := res.RowsAffected(); err != nil || n != count {
+				t.Fatal(n, err)
+			}
+		}
+	}
+	if observed := metadata(); observed == nil || *observed != *a {
+		t.Fatal(observed)
+	}
+	checkBackfill(1)
+	for _, want := range []int64{1, 0} {
+		r := f.execute(t, operationDispatch(api.AssetCollect, d.AssetCollectPayload{Kind: d.AssetAvatar, Avatar: a}), executor.RunSucceeded)
+		result := f.result(t, r, 0, 1).Collection
+		if result.AvatarUserID != 22 || result.Receipt == nil || r.Result.ActualUsage[api.HTTPRequests] != want {
+			t.Fatal(result, r.Result)
+		}
+	}
+	checkBackfill(0)
+	if metadata() != nil {
+		t.Fatal("already stored avatar requested again")
+	}
+}
+
 func TestExecutorOperations(t *testing.T) {
 	f := newExecutionFixture(t)
 	ctx := t.Context()
@@ -252,7 +314,7 @@ func TestExecutorOperations(t *testing.T) {
 		t.Fatal(missing)
 	}
 	f.available.Store(true)
-	r = f.execute(t, operationDispatch(api.AssetRepair, repair), executor.RunSucceeded)
+	r = f.execute(t, operationDispatch(api.AssetCollect, d.AssetCollectPayload{Kind: d.AssetProject, Project: &repair}), executor.RunSucceeded)
 	repaired := f.result(t, r, 0, 1).Collection
 	if !*repaired.Repair.Verified || repaired.Receipt == nil {
 		t.Fatal(repaired)

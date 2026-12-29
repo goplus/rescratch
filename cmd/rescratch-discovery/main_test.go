@@ -130,7 +130,7 @@ discovery:%s`, srv.URL, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv,
  INSERT INTO discovery.targets(project_id,task_type,item_key,status,next_check_at,checkpoint) VALUES
  (2001,'scratch.project.archive.v1','check','active',now(),'{"Observation":"example"}'),
  (2001,'scratch.comments.page.v1','roots','active',now(),NULL),
- (2001,'scratch.asset.repair.v1',repeat('a',64)||':00000000000000000000000000000000.png','active',now(),jsonb_build_object('Asset','00000000000000000000000000000000.png','Version',repeat('a',64),'Reason','lost','Round',1));
+ (2001,'scratch.asset.collect.v2',repeat('a',64)||':00000000000000000000000000000000.png','active',now(),jsonb_build_object('Asset','00000000000000000000000000000000.png','Version',repeat('a',64),'Reason','lost','Round',1));
  INSERT INTO discovery.pending_ids(origin_key,last_failure_key,reason,members,inaccessible_since,last_inaccessible_at,next_check_at)
  SELECT work_key,work_key,'inaccessible','{[2000,2001)}',now()-interval '8 days',now()-interval '8 days',now()-interval '1 day'
  FROM discovery.submissions`); err != nil {

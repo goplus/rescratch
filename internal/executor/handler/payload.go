@@ -75,6 +75,22 @@ func (p CommentsPagePayload) Validate() error {
 	return validateRecovery(p.RecoveryRef)
 }
 
+type AssetCollectPayload executorapi.AssetCollectPayload
+
+func (p AssetCollectPayload) Validate() error {
+	switch p.Kind {
+	case executorapi.AssetProject:
+		if p.Project != nil && p.Avatar == nil {
+			return AssetRepairPayload(*p.Project).Validate()
+		}
+	case executorapi.AssetAvatar:
+		if a := p.Avatar; a != nil && p.Project == nil && a.ProjectID > 0 && a.UserID > 0 && strings.TrimSpace(a.Username) != "" {
+			return nil
+		}
+	}
+	return errors.New("invalid asset kind or payload")
+}
+
 // AssetRepairPayload 用作品编号、源码版本指纹和素材文件名定位一条缺失引用。
 type AssetRepairPayload executorapi.RepairPayload
 

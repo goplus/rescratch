@@ -3,6 +3,7 @@ package executor
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -118,6 +119,19 @@ type CommentsPayload struct {
 	RecoveryRef     *RecoveryRef  // 可复用的评论页引用，重新获取时为空
 }
 
+type AssetKind string
+
+const (
+	AssetProject AssetKind = "project"
+	AssetAvatar  AssetKind = "avatar"
+)
+
+type AssetCollectPayload struct {
+	Kind    AssetKind
+	Project *RepairPayload `json:",omitempty"`
+	Avatar  *AvatarPayload `json:",omitempty"`
+}
+
 type RepairPayload struct {
 	ProjectID   ProjectID    // 引用缺失素材的作品 ID
 	VersionKey  VersionKey   // 缺失素材所属的版本标识
@@ -143,7 +157,14 @@ type Observation struct {
 	Metrics                 // 该次采样的三个计数
 }
 
+type AvatarPayload struct {
+	ProjectID ProjectID
+	UserID    int64
+	Username  string
+}
+
 type MetadataResult struct {
+	Avatar         *AvatarPayload  `json:",omitempty"`
 	ModifiedAt     *time.Time      // 本次元数据的上游修改时间，未取得时为空
 	Snapshot       *Observation    // 已保存的指标快照，仅保存索引时为空
 	SharedAt       *time.Time      // 作品公开时间，缺测时为空
@@ -168,12 +189,13 @@ type ResultPage struct {
 }
 
 type CollectionResult struct {
-	ProjectID ProjectID      // 与原单核对的作品
-	Receipt   *ReceiptRef    // 已保存凭证
-	Recovery  *RecoveryRef   // 可补存的原始结果
-	Archive   *ArchiveResult // 归档版本及缺件
-	Comments  *CommentPage   // 可见主评论页
-	Repair    *RepairResult  // 单文件校验结果
+	AvatarUserID int64          `json:",omitempty"`
+	ProjectID    ProjectID      // 与原单核对的作品
+	Receipt      *ReceiptRef    // 已保存凭证
+	Recovery     *RecoveryRef   // 可补存的原始结果
+	Archive      *ArchiveResult // 归档版本及缺件
+	Comments     *CommentPage   // 可见主评论页
+	Repair       *RepairResult  // 单文件校验结果
 }
 
 type ArchiveResult struct {
@@ -223,6 +245,9 @@ func ValidateResults(ids []ProjectID, items []MetadataResult) error {
 			return fmt.Errorf("duplicate or out-of-range result")
 		}
 		delete(wanted, item.ProjectID)
+		if a := item.Avatar; a != nil && (a.ProjectID != item.ProjectID || a.UserID <= 0 || strings.TrimSpace(a.Username) == "" || (item.Outcome != OutcomeSaved && item.Outcome != OutcomeUnchanged)) {
+			return fmt.Errorf("invalid avatar observation")
+		}
 		switch item.Outcome {
 		case OutcomeSaved, OutcomeUnchanged:
 			if item.ObservedAt == nil || item.ObservedAt.IsZero() || item.ObservationRef == nil || *item.ObservationRef == "" || item.ReceiptRef == nil || *item.ReceiptRef == "" || (item.IndexedNew == nil && item.Snapshot == nil) {

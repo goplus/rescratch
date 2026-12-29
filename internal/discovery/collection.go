@@ -90,12 +90,13 @@ func (i *CollectionInputs) Expected(g Group, cold CollectionDefaults) ExpectedVa
 }
 
 type CollectionResult struct {
-	ProjectID ProjectID      // 与原单核对的作品
-	Receipt   *ReceiptRef    // 已保存凭证
-	Recovery  *RecoveryRef   // 可补存的原始结果
-	Archive   *ArchiveResult // 归档版本及缺件
-	Comments  *CommentPage   // 可见主评论页
-	Repair    *RepairResult  // 单文件校验结果
+	AvatarUserID int64          `json:",omitempty"`
+	ProjectID    ProjectID      // 与原单核对的作品
+	Receipt      *ReceiptRef    // 已保存凭证
+	Recovery     *RecoveryRef   // 可补存的原始结果
+	Archive      *ArchiveResult // 归档版本及缺件
+	Comments     *CommentPage   // 可见主评论页
+	Repair       *RepairResult  // 单文件校验结果
 }
 type ArchiveResult struct {
 	Version  VersionID                    // 实际源码指纹

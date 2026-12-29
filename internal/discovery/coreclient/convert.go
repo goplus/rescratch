@@ -22,7 +22,9 @@ func payloadOut(p d.Payload) (any, error) {
 		out := executorapi.CommentsPayload{ProjectID: executorapi.ProjectID(p.ProjectID), Stream: executorapi.CommentStream(p.Stream), Cursor: cursorOut(p.Cursor), PageSize: executorapi.Count(p.PageSize), StopAtCommentID: commentIDOut(p.StopAtCommentID), RecoveryRef: recoveryOut(p.RecoveryRef)}
 		return out, nil
 	case d.RepairPayload:
-		return executorapi.RepairPayload{ProjectID: executorapi.ProjectID(p.ProjectID), VersionKey: executorapi.VersionKey(p.VersionKey), AssetMD5Ext: executorapi.AssetMD5Ext(p.AssetMD5Ext), RecoveryRef: recoveryOut(p.RecoveryRef)}, nil
+		return executorapi.AssetCollectPayload{Kind: executorapi.AssetProject, Project: &executorapi.RepairPayload{ProjectID: executorapi.ProjectID(p.ProjectID), VersionKey: executorapi.VersionKey(p.VersionKey), AssetMD5Ext: executorapi.AssetMD5Ext(p.AssetMD5Ext), RecoveryRef: recoveryOut(p.RecoveryRef)}}, nil
+	case d.AvatarPayload:
+		return executorapi.AssetCollectPayload{Kind: executorapi.AssetAvatar, Avatar: &executorapi.AvatarPayload{ProjectID: executorapi.ProjectID(p.ProjectID), UserID: p.UserID, Username: p.Username}}, nil
 	default:
 		return nil, fmt.Errorf("unsupported discovery task payload %T", p)
 	}
@@ -77,6 +79,9 @@ func metadataResultIn(item executorapi.MetadataResult) d.MetadataResult {
 		ObservedAt: item.ObservedAt, Outcome: d.Outcome(item.Outcome), IndexedNew: item.IndexedNew,
 		Changed: item.Changed, RetryAt: item.RetryAt,
 	}
+	if a := item.Avatar; a != nil {
+		out.Avatar = &d.AvatarPayload{ProjectID: d.ProjectID(a.ProjectID), UserID: a.UserID, Username: a.Username}
+	}
 	if item.Snapshot != nil {
 		out.Snapshot = &d.Observation{ObservationID: item.Snapshot.ObservationID, ObservedAt: item.Snapshot.ObservedAt,
 			Metrics: d.Metrics{Views: countIn(item.Snapshot.Views), Loves: countIn(item.Snapshot.Loves), Favorites: countIn(item.Snapshot.Favorites)}}
@@ -92,7 +97,7 @@ func collectionResultIn(in *executorapi.CollectionResult) *d.CollectionResult {
 	if in == nil {
 		return nil
 	}
-	out := &d.CollectionResult{ProjectID: d.ProjectID(in.ProjectID), Receipt: receiptRefIn(in.Receipt), Recovery: recoveryIn(in.Recovery)}
+	out := &d.CollectionResult{AvatarUserID: in.AvatarUserID, ProjectID: d.ProjectID(in.ProjectID), Receipt: receiptRefIn(in.Receipt), Recovery: recoveryIn(in.Recovery)}
 	if in.Archive != nil {
 		a := &d.ArchiveResult{Version: d.VersionID(in.Archive.Version), Complete: in.Archive.Complete, Errors: make(map[d.AssetMD5Ext]d.RepairReason, len(in.Archive.Errors))}
 		for _, name := range in.Archive.Missing {

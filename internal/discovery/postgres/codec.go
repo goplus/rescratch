@@ -33,17 +33,19 @@ func (u usageJSON) domain() d.Usage {
 }
 
 type payloadJSON struct {
-	ProjectID   d.ProjectID     `json:"project_id,omitempty"`         // 单目标作品
-	VersionKey  d.VersionKey    `json:"version_key,omitempty"`        // 版本或原始观察
-	Asset       d.AssetMD5Ext   `json:"asset_md5ext,omitempty"`       // 缺件标识
-	Stream      d.CommentStream `json:"stream,omitempty"`             // 评论流
-	Cursor      *d.Cursor       `json:"cursor,omitempty"`             // 本页起点
-	PageSize    d.Count         `json:"page_size,omitempty"`          // 页容量
-	Stop        *d.CommentID    `json:"stop_at_comment_id,omitempty"` // 增量边界
-	StartID     *d.ProjectID    `json:"start_id,omitempty"`           // 首扫起始 ID，含下界
-	EndID       *d.ProjectID    `json:"end_id,omitempty"`             // 首扫结束 ID，含上界
-	ProjectIDs  []d.ProjectID   `json:"project_ids,omitempty"`        // 显式指定的作品 ID，与首扫区间互斥
-	RecoveryRef *d.RecoveryRef  `json:"recovery_ref,omitempty"`       // 补存引用，重新获取时省略
+	AvatarUserID int64           `json:"avatar_user_id,omitempty"`
+	Username     string          `json:"username,omitempty"`
+	ProjectID    d.ProjectID     `json:"project_id,omitempty"`         // 单目标作品
+	VersionKey   d.VersionKey    `json:"version_key,omitempty"`        // 版本或原始观察
+	Asset        d.AssetMD5Ext   `json:"asset_md5ext,omitempty"`       // 缺件标识
+	Stream       d.CommentStream `json:"stream,omitempty"`             // 评论流
+	Cursor       *d.Cursor       `json:"cursor,omitempty"`             // 本页起点
+	PageSize     d.Count         `json:"page_size,omitempty"`          // 页容量
+	Stop         *d.CommentID    `json:"stop_at_comment_id,omitempty"` // 增量边界
+	StartID      *d.ProjectID    `json:"start_id,omitempty"`           // 首扫起始 ID，含下界
+	EndID        *d.ProjectID    `json:"end_id,omitempty"`             // 首扫结束 ID，含上界
+	ProjectIDs   []d.ProjectID   `json:"project_ids,omitempty"`        // 显式指定的作品 ID，与首扫区间互斥
+	RecoveryRef  *d.RecoveryRef  `json:"recovery_ref,omitempty"`       // 补存引用，重新获取时省略
 }
 
 type specJSON struct {
@@ -82,6 +84,10 @@ func encodeSpec(s d.TaskSpec) ([]byte, error) {
 		payload.PageSize = p.PageSize
 		payload.Stop = p.StopAtCommentID
 		payload.RecoveryRef = p.RecoveryRef
+	case d.AvatarPayload:
+		payload.ProjectID = p.ProjectID
+		payload.AvatarUserID = p.UserID
+		payload.Username = p.Username
 	case d.RepairPayload:
 		payload.ProjectID = p.ProjectID
 		payload.Asset = p.AssetMD5Ext
@@ -151,7 +157,15 @@ func decodeSpec(raw []byte) (d.TaskSpec, error) {
 			StopAtCommentID: v.Stop,
 			RecoveryRef:     v.RecoveryRef,
 		}
-	case d.TaskRepair:
+	case "scratch.asset.repair.v1", d.TaskRepair:
+		s.TaskType = d.TaskRepair
+		if v.AvatarUserID != 0 {
+			if w.TaskType != d.TaskRepair || v.Asset != "" || v.VersionKey != "" || v.RecoveryRef != nil {
+				return d.TaskSpec{}, d.ErrConflict
+			}
+			s.Payload = d.AvatarPayload{ProjectID: v.ProjectID, UserID: v.AvatarUserID, Username: v.Username}
+			break
+		}
 		s.Payload = d.RepairPayload{
 			ProjectID:   v.ProjectID,
 			VersionKey:  v.VersionKey,

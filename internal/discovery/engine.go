@@ -120,7 +120,14 @@ func (f Feedback) Validate(s TaskSpec) error {
 	return fmt.Errorf("invalid submission feedback")
 }
 
+type AvatarPayload struct {
+	ProjectID ProjectID
+	UserID    int64
+	Username  string
+}
+
 type MetadataResult struct {
+	Avatar         *AvatarPayload  `json:",omitempty"`
 	ModifiedAt     *time.Time      // 本次元数据的上游修改时间，未取得时为空
 	Snapshot       *Observation    // 已保存的指标快照，仅保存索引时为空
 	SharedAt       *time.Time      // 作品公开时间，缺测时为空
@@ -532,6 +539,9 @@ func ValidateResults(ids []ProjectID, items []MetadataResult) error {
 			return fmt.Errorf("duplicate or out-of-range result")
 		}
 		delete(wanted, item.ProjectID)
+		if a := item.Avatar; a != nil && (!a.Valid() || a.ProjectID != item.ProjectID || (item.Outcome != OutcomeSaved && item.Outcome != OutcomeUnchanged)) {
+			return fmt.Errorf("invalid avatar observation")
+		}
 		switch item.Outcome {
 		case OutcomeSaved, OutcomeUnchanged:
 			if item.ObservedAt == nil || item.ObservedAt.IsZero() || item.ObservationRef == nil || *item.ObservationRef == "" || item.ReceiptRef == nil || *item.ReceiptRef == "" || (item.IndexedNew == nil && item.Snapshot == nil) {

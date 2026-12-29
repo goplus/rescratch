@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,7 +50,7 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 		if !saved {
 			itemCtx, cancel := withBudget(ctx, x.w.collector.projectDeadline())
 			item, err := x.observeMetadata(itemCtx, id, raw, p.RecoveryRef)
-			if errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
+			if item.Outcome != d.OutcomeSaved && errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
 				err = failure("COLLECTION_BUDGET_EXCEEDED")
 			}
 			cancel()
@@ -228,6 +229,13 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 	out.IndexedNew = r.IndexedNew
 	out.ModifiedAt = m.History.Modified
 	out.SharedAt = m.History.Shared
+	if a := m.Author; a.AvatarAvailable && a.ID != nil && *a.ID > 0 && a.Username != nil && strings.TrimSpace(*a.Username) != "" && x.w.discussionArchive != nil {
+		author := api.Author{UserID: *a.ID, Username: *a.Username}
+		state, err := x.w.discussionArchive.SaveAuthor(ctx, int64(id), author)
+		if err != nil || state.MissingAvatar {
+			out.Avatar = &d.AvatarPayload{ProjectID: id, UserID: author.UserID, Username: author.Username}
+		}
+	}
 	out.Outcome = d.OutcomeSaved
 	return out, nil
 }

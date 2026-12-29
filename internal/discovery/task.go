@@ -3,6 +3,7 @@ package discovery
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -80,6 +81,11 @@ type RepairPayload struct {
 	RecoveryRef *RecoveryRef // 可复用的文件引用，重新获取时为空
 }
 
+func (AvatarPayload) taskType() TaskType { return TaskRepair }
+func (p AvatarPayload) Valid() bool {
+	return p.ProjectID > 0 && p.UserID > 0 && strings.TrimSpace(p.Username) != ""
+}
+
 func (RepairPayload) taskType() TaskType { return TaskRepair }
 
 func (s TaskSpec) Validate() error {
@@ -116,6 +122,10 @@ func (s TaskSpec) Validate() error {
 	case CommentsPayload:
 		if p.ProjectID <= 0 || p.Stream != RootComments || p.PageSize != 40 || (p.StopAtCommentID != nil && *p.StopAtCommentID <= 0) {
 			return fmt.Errorf("invalid comments payload")
+		}
+	case AvatarPayload:
+		if !p.Valid() {
+			return fmt.Errorf("invalid avatar payload")
 		}
 	case RepairPayload:
 		if p.ProjectID <= 0 || p.VersionKey == "" || p.AssetMD5Ext == "" {

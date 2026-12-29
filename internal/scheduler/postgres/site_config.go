@@ -82,7 +82,7 @@ FROM (VALUES
     ('scratch-rescan', 'scratch.project.metadata.v1'),
     ('scratch-archive', 'scratch.project.archive.v1'),
     ('scratch-comments', 'scratch.comments.page.v1'),
-    ('scratch-repair', 'scratch.asset.repair.v1')
+    ('scratch-repair', 'scratch.asset.collect.v2')
 ) AS required(group_id, task_type)
 LEFT JOIN scheduler.scheduling_groups g
     ON g.id = required.group_id AND g.enabled AND g.task_type = required.task_type

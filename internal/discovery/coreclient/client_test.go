@@ -49,7 +49,7 @@ func TestExecutorTaskTypeCompatibility(t *testing.T) {
 		d.TaskMetadata: schedulerapi.ProjectMetadata,
 		d.TaskArchive:  schedulerapi.ProjectArchive,
 		d.TaskComments: schedulerapi.CommentsPage,
-		d.TaskRepair:   schedulerapi.AssetRepair,
+		d.TaskRepair:   schedulerapi.AssetCollect,
 	} {
 		if schedulerapi.TaskType(submitted) != expected || !expected.Valid() {
 			t.Errorf("发现侧提交 %q，执行器约定为 %q", submitted, expected)
