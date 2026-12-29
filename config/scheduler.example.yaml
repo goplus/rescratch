@@ -43,8 +43,8 @@ scheduler:
       task_type: scratch.comments.page.v1
       weight: 5
       max_concurrency: 2
-    - id: scratch-repair # 共享素材修复
-      task_type: scratch.asset.repair.v1
+    - id: scratch-repair # 作品素材及作者头像采集
+      task_type: scratch.asset.collect.v2
       weight: 5
       max_concurrency: 2
   resource_pools:
@@ -84,7 +84,7 @@ scheduler:
       default_duration_ms: 500
       default_usage: {http_requests: 1, download_bytes: 32768, upload_bytes: 32768, worker_ms: 500}
       allow_zero_cost: false
-    scratch.asset.repair.v1:
+    scratch.asset.collect.v2:
       resource_pool_ids: [scratch-rps, scratch-daily, scratch-projects]
       default_duration_ms: 500
       default_usage: {http_requests: 1, download_bytes: 65536, upload_bytes: 65536, worker_ms: 500}

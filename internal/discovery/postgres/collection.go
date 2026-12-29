@@ -15,6 +15,7 @@ import (
 )
 
 type collectionState struct {
+	Avatar      *d.AvatarPayload      `json:",omitempty"`
 	Observation d.ObservationRef      `json:",omitempty"` // 下一次要核对的观察
 	Comments    *d.CommentsCheckpoint `json:",omitempty"` // 最近已保存页的位置
 	Version     d.VersionID           `json:",omitempty"` // 缺件对应的源码版本
@@ -49,7 +50,7 @@ func collectionCandidate(g d.Group) string {
 		return base + ` AND (t.recovery_ref IS NOT NULL OR NOT EXISTS (
  SELECT 1 FROM discovery.pending_ids p WHERE p.inaccessible_since IS NOT NULL AND p.members @> t.project_id))`
 	case d.GroupRepair:
-		return base + ` AND NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE owner.task_type='scratch.asset.repair.v1' AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
+		return base + ` AND NOT EXISTS (SELECT 1 FROM discovery.targets owner WHERE owner.task_type='scratch.asset.collect.v2' AND owner.checkpoint ? 'Asset' AND owner.checkpoint->>'Asset'=t.checkpoint->>'Asset'
  AND owner.target_id<t.target_id AND owner.status <> 'done' AND owner.next_check_at IS NOT NULL)
  AND NOT EXISTS (SELECT 1 FROM discovery.submissions s WHERE s.applied_at IS NULL
  AND s.spec->'payload'->>'asset_md5ext'=t.checkpoint->>'Asset')`
@@ -269,6 +270,16 @@ func (s *Store) claimCandidate(ctx context.Context, g d.Group, now time.Time, co
 		in.Incremental = c.CoveredAt != nil
 	case d.GroupRepair:
 		unit = d.UnitVerifiedAsset
+		if a := t.state.Avatar; a != nil {
+			if !a.Valid() || a.ProjectID != t.project || t.recovery != nil {
+				return nil, false, d.ErrConflict
+			}
+			spec.Payload = *a
+			in.Reason = d.RepairMissing
+			in.Round = d.RepairRound(t.retry) + 1
+			in.Extension = ".png"
+			break
+		}
 		in.Extension = path.Ext(string(t.state.Asset))
 		in.Reason = t.state.Reason
 		in.Round = t.state.Round

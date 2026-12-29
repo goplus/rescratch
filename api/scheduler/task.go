@@ -25,13 +25,14 @@ const (
 	ProjectMetadata TaskType = "scratch.project.metadata.v1" // 检查作品元数据和指标
 	ProjectArchive  TaskType = "scratch.project.archive.v1"  // 归档指定版本的源码和素材
 	CommentsPage    TaskType = "scratch.comments.page.v1"    // 拉取一页主评论
-	AssetRepair     TaskType = "scratch.asset.repair.v1"     // 补齐并校验指定素材
+	AssetCollect    TaskType = "scratch.asset.collect.v2"
+	AssetRepair     TaskType = "scratch.asset.repair.v1" // 补齐并校验指定素材
 )
 
 // Valid 只检查当前采集执行器支持的类型，Core 仍允许提交方定义其他任务类型。
 func (t TaskType) Valid() bool {
 	switch t {
-	case ProjectMetadata, ProjectArchive, CommentsPage, AssetRepair:
+	case ProjectMetadata, ProjectArchive, CommentsPage, AssetRepair, AssetCollect:
 		return true
 	default:
 		return false

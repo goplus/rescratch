@@ -70,7 +70,7 @@ func TestExecutorInvalidInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := execution{w: w}
-	if _, err := x.observe(ctx, 1, []byte("{}")); err == nil || err.Error() != "INVALID_SAVED_OBSERVATION" {
+	if _, err := x.observeMetadata(ctx, 1, []byte("{}"), handler.ProjectMetadataPayload{}); err == nil || err.Error() != "INVALID_SAVED_OBSERVATION" {
 		t.Fatal(err)
 	}
 	if _, err := x.comments(ctx, handler.CommentsPagePayload{}, 0); err == nil || err.Error() != "COMMENTS_UNAVAILABLE" {
@@ -218,12 +218,12 @@ func TestExecutorFrozenMetadataAndReceipt(t *testing.T) {
 	raw := []byte(`{"sampled":"2026-01-01T00:00:00Z","status":"metadata","metadata":{"id":382035329,"public":true}}`)
 	id := d.ProjectID(workerProject)
 	c.stateErr = errArchiveUnavailable
-	if _, err := x.observe(ctx, id, raw); !errors.Is(err, errArchiveUnavailable) {
+	if _, err := x.observeMetadata(ctx, id, raw, handler.ProjectMetadataPayload{}); !errors.Is(err, errArchiveUnavailable) {
 		t.Fatal(err)
 	}
 	c.stateErr = nil
 	x.w.archive = &unavailableArchive{Archive: a}
-	if _, err := x.observe(ctx, id, raw); !errors.Is(err, errArchiveUnavailable) {
+	if _, err := x.observeMetadata(ctx, id, raw, handler.ProjectMetadataPayload{}); !errors.Is(err, errArchiveUnavailable) {
 		t.Fatal(err)
 	}
 	x.w.archive = a
@@ -234,7 +234,7 @@ func TestExecutorFrozenMetadataAndReceipt(t *testing.T) {
 			}
 			return archive.Receipt{}, nil
 		}
-		if _, err := x.observe(ctx, id, raw); err == nil || err.Error() != "INVALID_METADATA_RECEIPT" {
+		if _, err := x.observeMetadata(ctx, id, raw, handler.ProjectMetadataPayload{}); err == nil || err.Error() != "INVALID_METADATA_RECEIPT" {
 			t.Fatal(err)
 		}
 	}

@@ -34,7 +34,6 @@ func compareEstimates(t *testing.T, n int, g d.Group) {
 	ctx := t.Context()
 	db := testpostgres.New(t, "../../../migrations")
 	baseline := testpostgres.NewThrough(t, "../../../migrations", "043_discovery_estimate_samples.sql")
-	task, _ := g.TaskType()
 	now := time.Date(2026, 12, 26, 11, 0, 0, 0, time.UTC)
 	rounds := 3
 	if n == 10000 {
@@ -50,6 +49,10 @@ func compareEstimates(t *testing.T, n int, g d.Group) {
 		}
 	}
 	for _, pool := range []*sql.DB{baseline, db} {
+		task, _ := g.TaskType()
+		if pool == baseline && g == d.GroupRepair {
+			task = "scratch.asset.repair.v1"
+		}
 		// 每次推进一秒，旧样本退出窗口。新增样本随后因冲突撤销。
 		exec(pool, `INSERT INTO discovery.submissions(work_key,task_id,spec,estimate,applied_at)
  SELECT i::text,i::text,jsonb_build_object('work_key',i::text,'submitter','scratch','task_type',$1::text,'group',$2::text,

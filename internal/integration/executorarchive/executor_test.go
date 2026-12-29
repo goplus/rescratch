@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -39,6 +40,7 @@ type executionFixture struct {
 	reader                                     archiveapi.Client
 	noModified, hidden, failMiddle, failSource atomic.Bool
 	available                                  atomic.Bool
+	authorStatus, authorCalls                  atomic.Int32
 	modified                                   atomic.Bool
 	dropPublish                                atomic.Bool
 	dropPage                                   atomic.Bool
@@ -60,6 +62,13 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 		t.Fatal(err)
 	}
 	archive := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/author") {
+			f.authorCalls.Add(1)
+			if status := f.authorStatus.Load(); status != 0 {
+				http.Error(w, "author error", int(status))
+				return
+			}
+		}
 		if f.failMiddle.Load() && r.Method == "PUT" && strings.Contains(r.URL.Path, "/publications/") && strings.HasSuffix(r.URL.Path, "-102") {
 			http.Error(w, "unavailable", 503)
 			return
@@ -101,7 +110,7 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 			if f.modified.Load() {
 				day++
 			}
-			fmt.Fprintf(w, `{"id":101,"public":true,"project_token":"DO_NOT_STORE","author":{"id":22,"username":"creator"},"history":{"modified":"2026-01-%02dT00:00:00Z"},"stats":{"views":33,"loves":7,"favorites":0}}`, day)
+			fmt.Fprintf(w, `{"id":101,"public":true,"project_token":"DO_NOT_STORE","author":{"id":22,"username":"creator","profile":{"images":{"90x90":"https://cdn2.scratch.mit.edu/get_image/user/22_90x90.png"}}},"history":{"modified":"2026-01-%02dT00:00:00Z"},"stats":{"views":33,"loves":7,"favorites":0}}`, day)
 		case "/meta/102":
 			http.NotFound(w, r)
 		case "/meta/103":
@@ -117,7 +126,7 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 				return
 			}
 			_, _ = w.Write(source)
-		case "/thumb/101_480x360.png":
+		case "/thumb/101_480x360.png", "/get_image/user/22_90x90.png":
 			_, _ = w.Write(thumb.Bytes())
 		case "/asset/" + executorAsset + "/get/", "/backup/" + executorAsset + "/get/":
 			if f.available.Load() {
@@ -198,6 +207,76 @@ func attempt(request api.Dispatch, prev executor.Run) api.Dispatch {
 	return request
 }
 
+func TestAvatarMaterial(t *testing.T) {
+	f := newExecutionFixture(t)
+	metadata := func(enabled bool) *d.AvatarPayload {
+		r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{CollectAvatar: enabled, ProjectIDs: []d.ProjectID{101}}), executor.RunSucceeded)
+		if r.Result.ActualUsage[api.HTTPRequests] != 1 {
+			t.Fatal("metadata downloaded avatar")
+		}
+		item := f.result(t, r, 0, 1).Items[0]
+		if item.Outcome != d.OutcomeSaved || item.ReceiptRef == nil {
+			t.Fatal(item)
+		}
+		return item.Avatar
+	}
+	if metadata(false) != nil || f.authorCalls.Load() != 0 {
+		t.Fatal("author request without archive tracking")
+	}
+	f.authorStatus.Store(http.StatusBadRequest)
+	if metadata(true) != nil || f.authorCalls.Load() != 1 {
+		t.Fatal("permanent error scheduled an avatar")
+	}
+	f.authorStatus.Store(http.StatusServiceUnavailable)
+	a := metadata(true)
+	f.authorStatus.Store(0)
+	if a == nil || a.UserID != 22 || a.ProjectID != 101 || a.Username != "creator" {
+		t.Fatal(a)
+	}
+	backfill, err := os.ReadFile("../../../scripts/backfill-author-avatars.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBackfill := func(want int64) {
+		t.Helper()
+		tx, err := f.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for _, count := range []int64{want, 0} {
+			res, err := tx.Exec(string(backfill))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, err := res.RowsAffected(); err != nil || n != count {
+				t.Fatal(n, err)
+			}
+		}
+	}
+	if observed := metadata(true); observed == nil || *observed != *a {
+		t.Fatal(observed)
+	}
+	checkBackfill(1)
+	f.authorStatus.Store(http.StatusBadRequest)
+	failed := f.execute(t, operationDispatch(api.AssetCollect, d.AssetCollectPayload{Kind: d.AssetAvatar, Avatar: a}), executor.RunFailed)
+	if failed.Result.ActualUsage[api.HTTPRequests] != 0 || failed.Result.ResultRef != "" {
+		t.Fatal("failed author lookup downloaded an avatar or published a result", failed.Result)
+	}
+	f.authorStatus.Store(0)
+	for _, want := range []int64{1, 0} {
+		r := f.execute(t, operationDispatch(api.AssetCollect, d.AssetCollectPayload{Kind: d.AssetAvatar, Avatar: a}), executor.RunSucceeded)
+		result := f.result(t, r, 0, 1).Collection
+		if result.AvatarUserID != 22 || result.Receipt == nil || r.Result.ActualUsage[api.HTTPRequests] != want {
+			t.Fatal(result, r.Result)
+		}
+	}
+	checkBackfill(0)
+	if metadata(true) != nil {
+		t.Fatal("already stored avatar requested again")
+	}
+}
+
 func TestExecutorOperations(t *testing.T) {
 	f := newExecutionFixture(t)
 	ctx := t.Context()
@@ -252,7 +331,7 @@ func TestExecutorOperations(t *testing.T) {
 		t.Fatal(missing)
 	}
 	f.available.Store(true)
-	r = f.execute(t, operationDispatch(api.AssetRepair, repair), executor.RunSucceeded)
+	r = f.execute(t, operationDispatch(api.AssetCollect, d.AssetCollectPayload{Kind: d.AssetProject, Project: &repair}), executor.RunSucceeded)
 	repaired := f.result(t, r, 0, 1).Collection
 	if !*repaired.Repair.Verified || repaired.Receipt == nil {
 		t.Fatal(repaired)
@@ -347,7 +426,7 @@ func TestMetadataSaveOnlyAfterLostReceipt(t *testing.T) {
 	f := newExecutionFixture(t)
 	f.dropPublish.Store(true)
 	submit := func(id d.ProjectID, ref *d.RecoveryRef) d.MetadataResult {
-		r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{ProjectIDs: []d.ProjectID{id}, RecoveryRef: ref}), executor.RunSucceeded)
+		r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{CollectAvatar: true, ProjectIDs: []d.ProjectID{id}, RecoveryRef: ref}), executor.RunSucceeded)
 		return f.result(t, r, 0, 1).Items[0]
 	}
 	first := submit(101, nil)
@@ -363,6 +442,9 @@ func TestMetadataSaveOnlyAfterLostReceipt(t *testing.T) {
 	first.RecoveryRef = new(d.RecoveryRef("opaque-recovery-reference"))
 	before := f.requests.Load()
 	recovered := submit(101, first.RecoveryRef)
+	if recovered.Avatar == nil || *recovered.Avatar != (d.AvatarPayload{ProjectID: 101, UserID: 22, Username: "creator"}) {
+		t.Fatal("missing avatar after recovery", recovered.Avatar)
+	}
 	if recovered.Outcome != d.OutcomeSaved || recovered.RecoveryRef != nil || !recovered.ObservedAt.Equal(*first.ObservedAt) || *recovered.ObservationRef != *first.ObservationRef || f.requests.Load() != before {
 		t.Fatal(recovered, f.requests.Load()-before)
 	}

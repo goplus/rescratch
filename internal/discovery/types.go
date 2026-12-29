@@ -5,6 +5,7 @@ package discovery
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -51,7 +52,7 @@ const (
 	TaskMetadata TaskType = "scratch.project.metadata.v1"
 	TaskArchive  TaskType = "scratch.project.archive.v1"
 	TaskComments TaskType = "scratch.comments.page.v1"
-	TaskRepair   TaskType = "scratch.asset.repair.v1"
+	TaskRepair   TaskType = "scratch.asset.collect.v2"
 )
 
 func (t TaskType) Valid() bool {
@@ -185,6 +186,10 @@ func (k ItemKey) ValidFor(t TaskType) bool {
 	case TaskComments:
 		return k == RootCommentsItem
 	case TaskRepair:
+		if raw, ok := strings.CutPrefix(string(k), "avatar:"); ok {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			return err == nil && id > 0 && strconv.FormatInt(id, 10) == raw
+		}
 		version, asset, ok := strings.Cut(string(k), ":")
 		return ok && RepairItem(VersionID(version), AssetMD5Ext(asset)) == k
 	}

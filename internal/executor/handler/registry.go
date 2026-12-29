@@ -26,6 +26,7 @@ var (
 // Operations 由站点适配器注入。每次只执行当前操作，后续任务和实际收益由发现侧决定。
 // 操作应响应上下文取消，按阶段保存进度，成功时返回已保存结果的稳定引用。
 type Operations struct {
+	Collect  func(context.Context, AssetCollectPayload, executor.Progress) (executor.Result, error)
 	Metadata func(context.Context, ProjectMetadataPayload, executor.Progress) (executor.Result, error) // 按区间或编号列表检查元数据
 	Archive  func(context.Context, ProjectArchivePayload, executor.Progress) (executor.Result, error)  // 归档指定观察或版本对应的内容
 	Comments func(context.Context, CommentsPagePayload, executor.Progress) (executor.Result, error)    // 读取一页主评论
@@ -38,6 +39,7 @@ func Registry(operations Operations) map[api.TaskType]executor.Handler {
 		api.ProjectMetadata: operationHandler[ProjectMetadataPayload]{taskType: api.ProjectMetadata, operation: operations.Metadata},
 		api.ProjectArchive:  operationHandler[ProjectArchivePayload]{taskType: api.ProjectArchive, operation: operations.Archive},
 		api.CommentsPage:    operationHandler[CommentsPagePayload]{taskType: api.CommentsPage, operation: operations.Comments},
+		api.AssetCollect:    operationHandler[AssetCollectPayload]{taskType: api.AssetCollect, operation: operations.Collect},
 		api.AssetRepair:     operationHandler[AssetRepairPayload]{taskType: api.AssetRepair, operation: operations.Repair},
 	}
 }

@@ -44,12 +44,55 @@ func (w *Worker) Operations() handler.Operations {
 				return x.collection(ctx, p.ProjectID, strconv.Itoa(page), func() (d.CollectionResult, error) { return x.comments(ctx, p, page) })
 			})
 		},
-		Repair: func(ctx context.Context, p handler.AssetRepairPayload, progress executor.Progress) (executor.Result, error) {
-			return w.execute(ctx, progress, api.AssetRepair, p.RecoveryRef, func(ctx context.Context, x *execution) error {
-				return x.collection(ctx, p.ProjectID, string(p.VersionKey)+"/"+string(p.AssetMD5Ext), func() (d.CollectionResult, error) { return x.repair(ctx, p) })
+		Collect: func(ctx context.Context, p handler.AssetCollectPayload, progress executor.Progress) (executor.Result, error) {
+			if p.Project != nil {
+				return w.executeRepair(ctx, handler.AssetRepairPayload(*p.Project), progress, api.AssetCollect)
+			}
+			a := *p.Avatar
+			return w.execute(ctx, progress, api.AssetCollect, nil, func(ctx context.Context, x *execution) error {
+				key := fmt.Sprintf("avatar:%d", a.UserID)
+				return x.collection(ctx, a.ProjectID, key, func() (d.CollectionResult, error) { return x.avatar(ctx, a) })
 			})
 		},
+		Repair: func(ctx context.Context, p handler.AssetRepairPayload, progress executor.Progress) (executor.Result, error) {
+			return w.executeRepair(ctx, p, progress, api.AssetRepair)
+		},
 	}
+}
+
+func (w *Worker) executeRepair(ctx context.Context, p handler.AssetRepairPayload, progress executor.Progress, kind api.TaskType) (executor.Result, error) {
+	return w.execute(ctx, progress, kind, p.RecoveryRef, func(ctx context.Context, x *execution) error {
+		return x.collection(ctx, p.ProjectID, string(p.VersionKey)+"/"+string(p.AssetMD5Ext), func() (d.CollectionResult, error) { return x.repair(ctx, p) })
+	})
+}
+
+func (x *execution) avatar(ctx context.Context, a d.AvatarPayload) (d.CollectionResult, error) {
+	out := d.CollectionResult{ProjectID: a.ProjectID, AvatarUserID: a.UserID}
+	archive := x.w.discussionArchive
+	if archive == nil {
+		return out, failure("AUTHOR_UNAVAILABLE")
+	}
+	id := int64(a.ProjectID)
+	author := archiveapi.Author{UserID: a.UserID, Username: a.Username}
+	state, err := archive.SaveAuthor(ctx, id, author)
+	if err != nil {
+		return out, err
+	}
+	if state.MissingAvatar {
+		author.Avatar, err = x.w.collector.Scratch.Avatar(ctx, upstream.RequestKey{Run: x.run, Project: id}, a.UserID)
+		if err != nil {
+			return out, err
+		}
+		state, err = archive.SaveAuthor(ctx, id, author)
+		if err != nil {
+			return out, err
+		}
+		if state.MissingAvatar {
+			return out, retry("AVATAR_NOT_SAVED")
+		}
+	}
+	out.Receipt = new(d.ReceiptRef(fmt.Sprintf("avatar:%d", a.UserID)))
+	return out, nil
 }
 
 type meterKey struct{}

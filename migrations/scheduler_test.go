@@ -94,3 +94,29 @@ func TestDropScheduleSubmissionsRequiresReconciliation(t *testing.T) {
 		t.Fatal(exists, err)
 	}
 }
+
+func TestAssetCollectionUpgrade(t *testing.T) {
+	db := testpostgres.NewThrough(t, ".", "046_discovery_retry.sql")
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `INSERT INTO discovery.targets(project_id,task_type,item_key,status,generation,checkpoint,next_check_at)
+ VALUES (7,'scratch.asset.repair.v1','file','active',1,'{"Round":1}',now());
+ INSERT INTO discovery.submissions(work_key,target_id,generation,spec,estimate)
+ SELECT 'old',target_id,1,'{"work_key":"old","submitter":"scratch","task_type":"scratch.asset.repair.v1","group":"scratch-repair","payload":{"project_id":7},"eligible_at":"2026-01-01T00:00:00Z","expected_value":1,"estimated_usage":{"http_requests":1,"download_bytes":1,"upload_bytes":1,"worker_ms":1}}','{}'
+ FROM discovery.targets WHERE project_id=7`); err != nil {
+		t.Fatal(err)
+	}
+	upgrade := migrationSQL(t, "047_asset_collect.sql")
+	if _, err := db.ExecContext(ctx, upgrade); err == nil {
+		t.Fatal("upgraded with unsettled repair")
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE discovery.submissions SET task_id='old',applied_at=now(),outcome='saved' WHERE work_key='old'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, upgrade); err != nil {
+		t.Fatal(err)
+	}
+	var preserved bool
+	if err := db.QueryRowContext(ctx, `SELECT t.task_type='scratch.asset.collect.v2' AND t.checkpoint->>'Round'='1' AND s.spec->>'task_type'='scratch.asset.repair.v1' FROM discovery.targets t JOIN discovery.submissions s USING(target_id) WHERE work_key='old'`).Scan(&preserved); err != nil || !preserved {
+		t.Fatal(preserved, err)
+	}
+}

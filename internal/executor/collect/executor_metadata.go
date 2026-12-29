@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,8 +49,8 @@ func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPaylo
 		}
 		if !saved {
 			itemCtx, cancel := withBudget(ctx, x.w.collector.projectDeadline())
-			item, err := x.observeMetadata(itemCtx, id, raw, p.RecoveryRef)
-			if errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
+			item, err := x.observeMetadata(itemCtx, id, raw, p)
+			if item.Outcome != d.OutcomeSaved && errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
 				err = failure("COLLECTION_BUDGET_EXCEEDED")
 			}
 			cancel()
@@ -106,15 +107,12 @@ func metadataErrorCode(err error) *d.ErrorCode {
 	return &code
 }
 
-func (x *execution) observe(ctx context.Context, id d.ProjectID, raw []byte) (d.MetadataResult, error) {
-	return x.publishObservation(ctx, id, raw, x.source, x.progress.TaskID)
-}
-
 // 补存复用原采样和发布身份。当前派发单独保存执行明细和用量。
 // 找不到原采样时交回 Discovery 重新估算和发单，不能在零请求预算里重采。
-func (x *execution) observeMetadata(ctx context.Context, id d.ProjectID, raw []byte, ref *d.RecoveryRef) (d.MetadataResult, error) {
+func (x *execution) observeMetadata(ctx context.Context, id d.ProjectID, raw []byte, p handler.ProjectMetadataPayload) (d.MetadataResult, error) {
+	ref := p.RecoveryRef
 	if ref == nil {
-		return x.observe(ctx, id, raw)
+		return x.publishObservation(ctx, id, raw, x.source, x.progress.TaskID, p.CollectAvatar)
 	}
 	missing := d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown, ErrorCode: new(d.ErrorCode("RECOVERY_UNAVAILABLE"))}
 	var source uuid.UUID
@@ -131,10 +129,10 @@ func (x *execution) observeMetadata(ctx context.Context, id d.ProjectID, raw []b
 	if err != nil {
 		return d.MetadataResult{ProjectID: id}, err
 	}
-	return x.publishObservation(ctx, id, raw, source, task)
+	return x.publishObservation(ctx, id, raw, source, task, p.CollectAvatar)
 }
 
-func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw []byte, source uuid.UUID, task string) (d.MetadataResult, error) {
+func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw []byte, source uuid.UUID, task string, collectAvatar bool) (d.MetadataResult, error) {
 	out := d.MetadataResult{ProjectID: id, Outcome: d.OutcomeUnknown}
 	var observation observedProject
 	if len(raw) > 0 {
@@ -228,6 +226,13 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 	out.IndexedNew = r.IndexedNew
 	out.ModifiedAt = m.History.Modified
 	out.SharedAt = m.History.Shared
+	if a := m.Author; collectAvatar && a.AvatarAvailable && a.ID != nil && *a.ID > 0 && a.Username != nil && strings.TrimSpace(*a.Username) != "" && x.w.discussionArchive != nil {
+		author := api.Author{UserID: *a.ID, Username: *a.Username}
+		state, err := x.w.discussionArchive.SaveAuthor(ctx, int64(id), author)
+		if (err == nil && state.MissingAvatar) || api.IsUnavailable(err) {
+			out.Avatar = &d.AvatarPayload{ProjectID: id, UserID: author.UserID, Username: author.Username}
+		}
+	}
 	out.Outcome = d.OutcomeSaved
 	return out, nil
 }

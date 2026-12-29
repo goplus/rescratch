@@ -287,11 +287,8 @@ func (s *Store) Claim(ctx context.Context, c d.Candidate, spec d.TaskSpec, estim
 		return out, d.ErrStaleCandidate
 	}
 	if !ok || c.Objects() <= 0 || c.Objects() > d.MaxBatchSize || spec.WorkKey != c.Key() || spec.Group != c.Group() || spec.Submitter != "scratch" ||
-		!reflect.DeepEqual(payload, d.MetadataPayload{
-			Range:       c.Bounds,
-			ProjectIDs:  c.IDs,
-			RecoveryRef: c.RecoveryRef,
-		}) ||
+		!reflect.DeepEqual(payload.Range, c.Bounds) || !reflect.DeepEqual(payload.ProjectIDs, c.IDs) ||
+		!reflect.DeepEqual(payload.RecoveryRef, c.RecoveryRef) ||
 		inputs.Objects != c.Objects() || inputs.OriginKey != c.OriginKey || inputs.RetryRound != c.RetryRound || !spec.EligibleAt.Equal(c.EligibleAt) {
 		return out, fmt.Errorf("submission does not match candidate")
 	}
