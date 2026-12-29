@@ -620,13 +620,7 @@ func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPag
 	// 补查和订阅可能先后送达。仅复用另一来源已应用的同一终态，
 	// 保留两个事件 ID，原始事实不一致时仍走完整核验。
 	if len(inserted) > 0 {
-		_, err = tx.ExecContext(ctx, `UPDATE discovery.inbox i SET processed_at=$2
- WHERE i.event_id=ANY($1) AND i.processed_at IS NULL AND NOT i.conflicting
- AND EXISTS (SELECT 1 FROM discovery.inbox p
- WHERE p.task_id=i.task_id AND p.processed_at IS NOT NULL AND p.result_at IS NOT NULL
- AND NOT p.conflicting AND (p.event_id LIKE 'scheduler:%') <> (i.event_id LIKE 'scheduler:%')
- AND p.task_status=i.task_status AND p.result_ref IS NOT DISTINCT FROM i.result_ref
- AND (p.facts - ARRAY['collection','items','heat','follow','recovery_items'])=i.facts)`, pq.Array(inserted), now)
+		_, err = tx.ExecContext(ctx, reuseReceiptSQL, pq.Array(inserted), now)
 		if err != nil {
 			return err
 		}
@@ -642,6 +636,25 @@ func (s *Store) receive(ctx context.Context, old *d.EventCursor, page d.EventPag
 	}
 	return errors.Join(conflict, invalid)
 }
+
+const reuseReceiptSQL = `UPDATE discovery.inbox i SET processed_at=$2
+ WHERE i.event_id=ANY($1) AND i.processed_at IS NULL AND NOT i.conflicting
+ AND EXISTS (SELECT 1 FROM discovery.inbox p
+ WHERE p.task_id=i.task_id AND p.processed_at IS NOT NULL AND p.result_at IS NOT NULL
+ AND NOT p.conflicting AND (p.event_id LIKE 'scheduler:%') <> (i.event_id LIKE 'scheduler:%')
+ AND p.task_status=i.task_status AND p.result_ref IS NOT DISTINCT FROM i.result_ref
+ AND (p.facts - ARRAY['collection','items','heat','follow','recovery_items'])=i.facts)`
+
+// ReuseReceipt 覆盖两份回执都早于首次应用到达的情况。
+func (s *Store) ReuseReceipt(ctx context.Context, id d.EventID, now time.Time) (bool, error) {
+	result, err := s.DB.ExecContext(ctx, reuseReceiptSQL, pq.Array([]string{string(id)}), now)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
 func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d.InboxEvent, error) {
 	var receivedAt *time.Time
 	var eventID d.EventID
@@ -649,7 +662,7 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 	if after != nil {
 		receivedAt, eventID, index = &after.ReceivedAt, after.ID, after.PageIndex
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id, page_index, s.spec FROM discovery.inbox
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+eventColumns+`,s.target_id, page_index, s.spec,s.applied_at IS NOT NULL FROM discovery.inbox
  JOIN discovery.submissions s USING(task_id)
  WHERE processed_at IS NULL AND dead_lettered_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM discovery.inbox conflict WHERE conflict.task_id=discovery.inbox.task_id AND conflict.conflicting)
@@ -663,7 +676,9 @@ func (s *Store) Events(ctx context.Context, limit int, after *d.InboxEvent) ([]d
 		var target *d.TargetID
 		var raw []byte
 		var pageIndex int
-		e, _, err := readEvent(rows, &target, &pageIndex, &raw)
+		var applied bool
+		e, _, err := readEvent(rows, &target, &pageIndex, &raw, &applied)
+		e.CheckDuplicate = applied
 		if err != nil {
 			return nil, err
 		}

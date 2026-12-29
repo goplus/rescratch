@@ -129,6 +129,7 @@ type PendingIDs struct {
 }
 
 type InboxEvent struct {
+	CheckDuplicate  bool             // 原单已应用或本页已有同任务回执，需核验是否重复
 	MetadataPayload *MetadataPayload // 读取待处理事件时批量关联原单，只用于核验结果范围
 	PageIndex       int              // 同一收件时间内按原页顺序处理
 	Group           Group            // 读取待处理事件时关联的本地任务组，用于识别跨作品的素材修复

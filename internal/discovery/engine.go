@@ -186,6 +186,7 @@ type Repository interface {
 	FinishRepair(context.Context, EventCursor) error
 	Receive(context.Context, EventCursor, EventPage, time.Time) error
 	Events(context.Context, int, *InboxEvent) ([]InboxEvent, error)
+	ReuseReceipt(context.Context, EventID, time.Time) (bool, error)
 	MarkApplyFailure(context.Context, EventID, error) error
 	SubmissionForTask(context.Context, TaskID) (*Submission, error)
 	MissingReceipts(context.Context, time.Time, *ReceiptKey, int) ([]ReceiptKey, error)
@@ -404,6 +405,14 @@ func (e Engine) applyPage(ctx context.Context, events []InboxEvent, now time.Tim
 		done, err := e.applyBatch(ctx, part, now, failed)
 		progress = progress || done
 		failures = errors.Join(failures, err)
+	}
+	// 一个任务的两份回执也可能被素材修复屏障隔开。
+	seen := make(map[TaskID]bool, len(events))
+	for i, event := range events {
+		if seen[event.TaskID] {
+			events[i].CheckDuplicate = true
+		}
+		seen[event.TaskID] = true
 	}
 	start := 0
 	for i, event := range events {
@@ -707,6 +716,11 @@ func (e Engine) reconcileTask(ctx context.Context, id TaskID, now time.Time) err
 }
 
 func (e Engine) apply(ctx context.Context, event InboxEvent, now time.Time) (bool, error) {
+	if event.CheckDuplicate {
+		if reused, err := e.Store.ReuseReceipt(ctx, event.ID, now); err != nil || reused {
+			return reused, err
+		}
+	}
 	payload := event.MetadataPayload
 	if payload == nil {
 		var result *CollectionResult

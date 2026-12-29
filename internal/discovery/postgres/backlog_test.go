@@ -261,3 +261,31 @@ func TestIsolatedReceiptsStayOutOfReconciliation(t *testing.T) {
 		t.Fatal(missing, err)
 	}
 }
+
+type countingResults struct {
+	*fakeCore
+	reads int
+}
+
+func (r *countingResults) ReadResult(ctx context.Context, ref d.ResultRef, cursor *d.Cursor, limit int) (d.ResultPage, error) {
+	r.reads++
+	return r.fakeCore.ReadResult(ctx, ref, cursor, limit)
+}
+
+func TestBothSourcesArriveBeforeApplication(t *testing.T) {
+	s, core, e := setup(t, 1)
+	steps(t, e, clock)
+	complete(core, "index:v1:1-1:1", []d.MetadataResult{saved(1, clock)})
+	snapshot := core.events[0]
+	snapshot.ID = "scheduler:early"
+	if err := s.Recover(t.Context(), snapshot, clock); err != nil {
+		t.Fatal(err)
+	}
+	results := &countingResults{fakeCore: core}
+	e.Results = results
+	steps(t, e, clock.Add(time.Second))
+	var n int
+	if err := s.DB.QueryRow("SELECT count(processed_at) FROM discovery.inbox").Scan(&n); err != nil || n != 2 || results.reads != 1 {
+		t.Fatal(n, results.reads, err)
+	}
+}
