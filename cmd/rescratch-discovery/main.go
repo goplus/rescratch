@@ -149,10 +149,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			nextReconcile = time.Now().UTC().Add(time.Second)
 		}
 		if !now.Before(nextTimingPrune) {
-			if pruneErr := repo.PruneTimings(ctx, now.Add(-30*24*time.Hour)); pruneErr != nil {
+			more, pruneErr := repo.PruneTimings(ctx, now.Add(-30*24*time.Hour))
+			switch {
+			case pruneErr != nil:
 				fmt.Fprintf(out, "timing cleanup failed: %v\n", pruneErr)
+				nextTimingPrune = time.Now().Add(time.Minute)
+			case more:
+				nextTimingPrune = time.Now().Add(time.Second)
+			default:
+				nextTimingPrune = time.Now().Add(24 * time.Hour)
 			}
-			nextTimingPrune = now.Add(24 * time.Hour)
 		}
 		progress, stepErr := step(ctx, now)
 		err = errors.Join(reconcileErr, stepErr)

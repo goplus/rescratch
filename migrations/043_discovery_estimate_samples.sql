@@ -118,6 +118,6 @@ SELECT task_id, spec->>'group', project_id, result_at, processed_at,
        coalesce((fact->>'Added')::bigint,0), coalesce((fact->'Result'->'Comments'->>'Added')::bigint,0),
        coalesce((estimate->'inputs'->>'Growth')::bigint,0),
        nullif(fact->>'From','')::timestamptz, nullif(fact->>'To','')::timestamptz,
-       task_status='succeeded' AND coalesce((fact->>'Success')::boolean,false)
+       CASE WHEN fact->>'Success' IS NOT NULL THEN task_status='succeeded' AND (fact->>'Success')::boolean END
 FROM valid
 ON CONFLICT DO NOTHING;

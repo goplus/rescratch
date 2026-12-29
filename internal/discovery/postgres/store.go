@@ -33,12 +33,20 @@ type Store struct {
 type LockTiming struct{ ConnectionWait, LockWait, HoldTime time.Duration }
 type LockTimingRecorder interface{ RecordLockTiming(LockTiming) }
 
-// PruneTimings removes observations outside the configured retention window.
-func (s *Store) PruneTimings(ctx context.Context, before time.Time) error {
+// PruneTimings 每次只提交一批，返回是否需要继续清理。
+func (s *Store) PruneTimings(ctx context.Context, before time.Time) (bool, error) {
+	const batchSize = 1000
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM discovery.task_timings WHERE recorded_at < $1`, before)
-	return err
+	result, err := s.DB.ExecContext(ctx, `DELETE FROM discovery.task_timings WHERE timing_id IN (
+ SELECT timing_id FROM discovery.task_timings WHERE recorded_at < $1
+ ORDER BY recorded_at LIMIT $2
+ )`, before, batchSize)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == batchSize, err
 }
 
 func (s *Store) RecordStage(t d.StageTiming) {

@@ -76,7 +76,11 @@ func recordCollectionFact(ctx context.Context, tx *sql.Tx, sub d.Submission, eve
 	if outcomeSuperseded(sub.Outcome) {
 		return nil
 	}
-	collectionSucceeded := event.TaskStatus == d.TaskSucceeded && fact.Success != nil && *fact.Success
+	// 未确认的结果保留 NULL，避免扩大成功率的分母。
+	collectionSucceeded := fact.Success
+	if fact.Success != nil && event.TaskStatus != d.TaskSucceeded {
+		collectionSucceeded = new(false)
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO discovery.collection_facts(task_id,group_name,project_id,occurred_at,applied_at,incremental,save_only,extension,reason,round,page,confirmed,success_count,total,saved,added,page_added,growth,from_at,to_at,succeeded)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 ON CONFLICT(task_id) DO UPDATE SET group_name=excluded.group_name,project_id=excluded.project_id,occurred_at=excluded.occurred_at,applied_at=excluded.applied_at,incremental=excluded.incremental,save_only=excluded.save_only,extension=excluded.extension,reason=excluded.reason,round=excluded.round,page=excluded.page,confirmed=excluded.confirmed,success_count=excluded.success_count,total=excluded.total,saved=excluded.saved,added=excluded.added,page_added=excluded.page_added,growth=excluded.growth,from_at=excluded.from_at,to_at=excluded.to_at,succeeded=excluded.succeeded,conflicted=false`,
