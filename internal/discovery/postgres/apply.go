@@ -197,6 +197,7 @@ func (s *Store) apply(ctx context.Context, event d.InboxEvent, items []d.Metadat
 		if err := tx.Rollback(); err != nil {
 			return err
 		}
+		recordLock()
 		prepared, err := s.planHeat(ctx, items, slices.Contains(track, d.TaskMetadata))
 		if err != nil {
 			return err

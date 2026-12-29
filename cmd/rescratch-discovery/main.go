@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -140,58 +141,39 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		defer repo.Estimates.Close()
 	}
 	fmt.Fprintln(out, "scheduler, executor and archive clients enabled")
-	step := engine.Step
-	if !*once {
-		step = engine.ReceiveAndApply
-		workers, cancel := context.WithCancel(ctx)
-		stopped := make(chan struct{})
-		go func() { defer close(stopped); engine.RunSubmissions(workers) }()
-		defer func() { cancel(); <-stopped }()
+	if *once {
+		now := time.Now().UTC()
+		reconcileErr := engine.Reconcile(ctx, now)
+		if _, pruneErr := repo.PruneTimings(ctx, now.Add(-30*24*time.Hour)); pruneErr != nil {
+			fmt.Fprintf(out, "timing cleanup failed: %v\n", pruneErr)
+		}
+		progress, stepErr := engine.Step(ctx, now)
+		if err := errors.Join(reconcileErr, stepErr); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "iteration complete progress=%t\n", progress)
+		return nil
 	}
-	delay := time.Second
-	var nextReconcile time.Time
-	var nextTimingPrune time.Time
+	repo.EnablePrefetch()
+	var wg sync.WaitGroup
+	wg.Go(func() { engine.RunSubmissions(ctx) })
+	wg.Go(func() { engine.RunReceipts(ctx) })
+	defer wg.Wait()
 	for {
 		now := time.Now().UTC()
-		var reconcileErr error
-		if !now.Before(nextReconcile) {
-			reconcileErr = engine.Reconcile(ctx, now)
-			nextReconcile = time.Now().UTC().Add(time.Second)
+		var nextTimingPrune time.Time
+
+		more, pruneErr := repo.PruneTimings(ctx, now.Add(-30*24*time.Hour))
+		switch {
+		case pruneErr != nil:
+			fmt.Fprintf(out, "timing cleanup failed: %v\n", pruneErr)
+			nextTimingPrune = time.Now().Add(time.Minute)
+		case more:
+			nextTimingPrune = time.Now().Add(time.Second)
+		default:
+			nextTimingPrune = time.Now().Add(24 * time.Hour)
 		}
-		if !now.Before(nextTimingPrune) {
-			more, pruneErr := repo.PruneTimings(ctx, now.Add(-30*24*time.Hour))
-			switch {
-			case pruneErr != nil:
-				fmt.Fprintf(out, "timing cleanup failed: %v\n", pruneErr)
-				nextTimingPrune = time.Now().Add(time.Minute)
-			case more:
-				nextTimingPrune = time.Now().Add(time.Second)
-			default:
-				nextTimingPrune = time.Now().Add(24 * time.Hour)
-			}
-		}
-		progress, stepErr := step(ctx, now)
-		err = errors.Join(reconcileErr, stepErr)
-		if *once {
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "iteration complete progress=%t\n", progress)
-			return nil
-		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err != nil {
-			fmt.Fprintf(out, "iteration failed: %v\n", err)
-			delay = min(delay*2, 30*time.Second)
-		} else {
-			delay = time.Second
-			if progress {
-				continue
-			}
-		}
-		timer := time.NewTimer(delay)
+		timer := time.NewTimer(time.Until(nextTimingPrune))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

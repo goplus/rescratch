@@ -74,10 +74,11 @@ func (c Client) WatchEvents(ctx context.Context, cursor d.EventCursor) (d.EventP
 	if err != nil {
 		return d.EventPage{}, err
 	}
-	out := d.EventPage{NextCursor: cursorIn(page.NextCursor)}
+	out := d.EventPage{NextCursor: cursorIn(page.NextCursor), Full: len(page.Events) == 100}
 	for _, e := range page.Events {
 		status := d.TerminalStatus(e.TaskStatus)
 		if e.TaskStatus == schedulerapi.TaskQueued || e.TaskStatus == schedulerapi.TaskLeased || e.TaskStatus == schedulerapi.TaskRunning {
+			out.Active = append(out.Active, d.TaskID(e.TaskID))
 			continue
 		}
 		out.Events = append(out.Events, d.InboxEvent{ID: d.EventID(e.EventID), TaskID: d.TaskID(e.TaskID), TaskStatus: status, ResultRef: stringPtrResult(e.ResultRef), Facts: d.EventFacts{Version: 1, OccurredAt: e.OccurredAt.UTC(), ActualUsage: usageIn(e.ActualUsage), ActualDurationMS: durationIn(e.ActualDurationMS), ErrorCode: errorCodeIn(e.ErrorCode)}})

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	d "github.com/goplus/rescratch/internal/discovery"
+	"github.com/lib/pq"
 )
 
 func sameCollectionResult(a, b *d.CollectionResult) bool {
@@ -28,12 +29,13 @@ func sameCollectionResult(a, b *d.CollectionResult) bool {
 }
 
 func (s *Store) ApplyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time) error {
-	return s.applyCollection(ctx, event, result, now, nil)
+	return s.applyCollection(ctx, event, result, now, nil, nil)
 }
 
 // 核对共享文件凭证前释放事务，返回后重新校验原单、回执及代次。
-func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time, checked map[d.TargetID]referenceCheck) error {
-	tx, recordLock, err := s.beginLocked(ctx)
+func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result *d.CollectionResult, now time.Time, checked map[d.TargetID]referenceCheck, late map[d.AssetMD5Ext]bool) error {
+	// 评论只更新单个目标。原单、回执和目标行均在事务内锁定。
+	tx, recordLock, err := s.beginWrite(ctx, event.Group != d.GroupComments)
 	if err != nil {
 		return err
 	}
@@ -47,7 +49,7 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 	if err != nil {
 		return err
 	}
-	if sub.Target == nil || !sameEvent(stored, event) {
+	if sub.Target == nil || !sameEvent(stored, event) || event.Group == d.GroupComments && sub.Spec.Group != d.GroupComments {
 		return d.ErrConflict
 	}
 	var conflict bool
@@ -104,7 +106,7 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 		if sub.Spec.Group != d.GroupRepair || t.generation < sub.Target.Generation {
 			return d.ErrConflict
 		}
-		return settleCollection(ctx, tx, event, d.OutcomeSuperseded, collectionFacts{}, now)
+		return settleCollection(ctx, tx, sub, t.project, event, d.OutcomeSuperseded, collectionFacts{}, now)
 	}
 	facts := collectionFacts{Result: result}
 	outcome := d.OutcomeUnknown
@@ -183,7 +185,36 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 				}
 				if a.Complete || len(a.Missing) > 0 {
 					facts.Success = &a.Complete
-					written, err := saveVersion(ctx, tx, t.project, *a, at, now)
+					manifest := *a
+					if len(a.Missing) > 0 && s.VerifyReferences != nil {
+						if late == nil {
+							receipts, err := recentRepairs(ctx, tx, a.Missing, at)
+							if err != nil {
+								return err
+							}
+							if len(receipts) > 0 {
+								if err := tx.Rollback(); err != nil {
+									return err
+								}
+								recordLock()
+								key := AssetReference{Project: t.project, Version: a.Version}
+								late = make(map[d.AssetMD5Ext]bool)
+								for asset, receipt := range receipts {
+									verified, err := s.VerifyReferences(ctx, []AssetReference{key}, asset, receipt)
+									if err != nil {
+										return err
+									}
+									late[asset] = verified[key]
+								}
+								return s.applyCollection(ctx, event, result, now, nil, late)
+							}
+						} else {
+							// 回执和样本保留原始清单，仅对当前作品、版本已经确认的引用消除缺件。
+							manifest.Missing = slices.DeleteFunc(slices.Clone(a.Missing), func(asset d.AssetMD5Ext) bool { return late[asset] })
+							manifest.Complete = len(manifest.Missing) == 0
+						}
+					}
+					written, err := saveVersion(ctx, tx, t.project, manifest, at, now)
 					if err != nil {
 						return err
 					}
@@ -224,11 +255,12 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 							if err = tx.Rollback(); err != nil {
 								return err
 							}
+							recordLock()
 							refs, err := s.checkReferences(ctx, r.Asset, *result.Receipt)
 							if err != nil {
 								return err
 							}
-							return s.applyCollection(ctx, event, result, now, refs)
+							return s.applyCollection(ctx, event, result, now, refs, nil)
 						}
 						if err = finishRepair(ctx, tx, r.Asset, at, checked); err != nil {
 							return err
@@ -280,10 +312,10 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 	if err != nil {
 		return err
 	}
-	return settleCollection(ctx, tx, event, outcome, facts, now)
+	return settleCollection(ctx, tx, sub, t.project, event, outcome, facts, now)
 }
 
-func settleCollection(ctx context.Context, tx *sql.Tx, event d.InboxEvent, outcome d.Outcome, facts collectionFacts, now time.Time) error {
+func settleCollection(ctx context.Context, tx *sql.Tx, sub d.Submission, project d.ProjectID, event d.InboxEvent, outcome d.Outcome, facts collectionFacts, now time.Time) error {
 	at := event.Facts.OccurredAt
 	var usage any
 	if event.Facts.ActualUsage != nil {
@@ -305,18 +337,39 @@ func settleCollection(ctx context.Context, tx *sql.Tx, event d.InboxEvent, outco
 	if err != nil {
 		return err
 	}
-	var sub d.Submission
-	sub, err = readSubmission(tx.QueryRowContext(ctx, `SELECT `+submissionColumns+` FROM discovery.submissions WHERE task_id=$1`, event.TaskID))
-	if err != nil {
-		return err
-	}
+	sub.Outcome = &outcome
 	if err = recordUsageSample(ctx, tx, sub, event, now, outcome == d.OutcomeSaved); err != nil {
 		return err
 	}
-	if err = recordCollectionFact(ctx, tx, sub, event, facts, now); err != nil {
+	if err = recordCollectionFact(ctx, tx, sub, project, event, facts, now); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// 归档重试可能晚于其他作品的共享素材修复。凭证只触发复核，不能单凭文件名判定成功。
+func recentRepairs(ctx context.Context, tx *sql.Tx, missing []d.AssetMD5Ext, at time.Time) (map[d.AssetMD5Ext]d.ReceiptRef, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT ON (facts#>>'{collection,Result,Repair,Asset}')
+ facts#>>'{collection,Result,Repair,Asset}',facts#>>'{collection,Result,Receipt}'
+ FROM discovery.inbox WHERE result_at>=$1 AND NOT conflicting
+ AND facts#>>'{collection,Result,Repair,Verified}'='true'
+ AND facts#>>'{collection,Result,Receipt}' IS NOT NULL
+ AND facts#>>'{collection,Result,Repair,Asset}'=ANY($2)
+ ORDER BY facts#>>'{collection,Result,Repair,Asset}',result_at DESC`, at, pq.Array(missing))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[d.AssetMD5Ext]d.ReceiptRef)
+	for rows.Next() {
+		var asset d.AssetMD5Ext
+		var receipt d.ReceiptRef
+		if err := rows.Scan(&asset, &receipt); err != nil {
+			return nil, err
+		}
+		out[asset] = receipt
+	}
+	return out, rows.Err()
 }
 
 func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveResult, at, now time.Time) (bool, error) {
