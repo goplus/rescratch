@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -250,5 +252,113 @@ func TestExampleDirectUpload(t *testing.T) {
 	}
 	if body, ok, e := c.Read(ctx, repo, in.SHA256); !ok || e != nil || string(body) != "hello" {
 		t.Fatal(ok, e)
+	}
+}
+
+func TestDirectRequestBoundaries(t *testing.T) {
+	ctx := t.Context()
+	db := testpostgres.New(t, "../../../migrations")
+	local, err := blob.OpenLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := storage.NewObjects(storage.NewSnapshots(db), local)
+	defer objects.Close()
+	h, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects, "publisher", "", "reader", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	c := api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "publisher"}
+	const repo = "scratch-41"
+	if err := c.EnsureRepo(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	in := api.UploadIntent{Repo: repo, Member: "project.json", Kind: "source", Size: 3, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("abc")))}
+	for _, items := range [][]api.UploadIntent{nil, make([]api.UploadIntent, 65), {{Repo: "bad/repo"}}} {
+		if _, err := c.PrepareUpload(ctx, "", items); err == nil {
+			t.Fatal("invalid batch accepted", len(items))
+		}
+	}
+	resp, err := c.ServiceRequest(ctx, http.MethodPost, archivehttp.InternalPrefix+"uploads/prepare", "application/json", "", []byte("[]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatal(resp.StatusCode)
+	}
+	anon := c
+	anon.Token = "invalid"
+	if _, err := anon.PrepareUpload(ctx, "", []api.UploadIntent{in}); err == nil {
+		t.Fatal("invalid token accepted")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := c.PrepareUpload(cancelled, "", []api.UploadIntent{in}); err == nil {
+		t.Fatal("cancelled request succeeded")
+	}
+	// A local backend can receive requests while executors are rolling back.
+	if r, e := c.PrepareUpload(ctx, "", []api.UploadIntent{in}); e != nil || r[0].State != "proxy" {
+		t.Fatal(r, e)
+	}
+	if r, e := c.CompleteUpload(ctx, "", []api.UploadConfirmation{{Repo: repo, ID: "old"}}); e != nil || r[0].State != "retry" {
+		t.Fatal(r, e)
+	}
+	if err := objects.CleanUploads(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDirectRepairAndCleanup(t *testing.T) {
+	ctx := t.Context()
+	db := testpostgres.New(t, "../../../migrations")
+	dir := t.TempDir()
+	local, err := blob.OpenLocal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &stagedStore{Backend: local}
+	objects := storage.NewObjects(storage.NewSnapshots(db), b)
+	defer objects.Close()
+	const repo = "scratch-41"
+	if _, err := objects.Snapshots().CreateRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	in := api.UploadIntent{Member: "project.json", Kind: "source", Size: 3, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("abc")))}
+	const caller = "publisher"
+	invalid := in
+	invalid.Size = 0
+	if _, err := objects.PrepareUpload(ctx, caller, repo, invalid); !errors.Is(err, archive.ErrInvalidArgument) {
+		t.Fatal(err)
+	}
+	if _, err := objects.PrepareUpload(ctx, caller, "scratch-99", in); err == nil {
+		t.Fatal("unknown repo accepted")
+	}
+	g, err := objects.PrepareUpload(ctx, caller, repo, in)
+	if err != nil || g.State != "upload" {
+		t.Fatal(g, err)
+	}
+	b.upload(t, ctx, g.Key, []byte("abc"))
+	if r, e := objects.CompleteUpload(ctx, caller, repo, g.ID); e != nil || r.State != "ready" {
+		t.Fatal(r, e)
+	}
+	if err := os.Remove(filepath.Join(dir, g.Key)); err != nil {
+		t.Fatal(err)
+	}
+	// The first check discovers the loss. Later attempts see the recorded missing status.
+	for range 2 {
+		if r, e := objects.PrepareUpload(ctx, caller, repo, in); e != nil || r.State != "proxy" {
+			t.Fatal(r, e)
+		}
+	}
+	if err := objects.CleanUploads(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := objects.CleanUploads(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

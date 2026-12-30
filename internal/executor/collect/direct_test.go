@@ -156,3 +156,92 @@ func TestDirectSourceReleasesBudgetBeforeAssets(t *testing.T) {
 	}
 	c.bodyBytes.Release(64 << 20)
 }
+
+func TestDirectControlDecisions(t *testing.T) {
+	data := []byte("hello")
+	for _, tc := range []struct {
+		state    string
+		ok       bool
+		wantPuts int32
+	}{
+		{"ready", true, 0},
+		{"proxy", true, 1},
+		{"rejected", false, 0},
+		{"retry", false, 0},
+		{"upload", false, 0},
+		{"malformed", false, 0},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			var puts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					puts.Add(1)
+					w.WriteHeader(201)
+					return
+				}
+				var in []api.UploadIntent
+				if !strings.HasSuffix(r.URL.Path, "/prepare") || json.NewDecoder(r.Body).Decode(&in) != nil || len(in) != 1 || in[0].Kind != "asset" || in[0].Repo != "scratch-1" || in[0].MD5 != "5d41402abc4b2a76b9719d911017c592" {
+					t.Error("invalid asset request")
+				}
+				if tc.state == "malformed" {
+					io.WriteString(w, "[]")
+					return
+				}
+				json.NewEncoder(w).Encode([]api.UploadGrant{{State: tc.state}})
+			}))
+			defer srv.Close()
+			a := api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "publisher", MaxObjectBytes: 64 << 20}
+			w := Worker{archive: a, collector: Collector{Archive: measuredArchive{a}}, DirectUploadMinBytes: 1}
+			w.ApplyExecutorLimits(0, 1)
+			err := w.collector.putFile(t.Context(), "scratch-1", "asset.svg", objectOf(data), "5d41402abc4b2a76b9719d911017c592", data)
+			if (err == nil) != tc.ok || puts.Load() != tc.wantPuts {
+				t.Fatal(err, puts.Load())
+			}
+		})
+	}
+}
+
+func TestDirectAmbiguousUpload(t *testing.T) {
+	var transfers atomic.Int32
+	bucket := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		transfers.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer bucket.Close()
+	old := directClient
+	directClient = bucket.Client()
+	defer func() { directClient = old }()
+	for _, state := range []string{"ready", "rejected", "retry"} {
+		t.Run(state, func(t *testing.T) {
+			var confirms atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				g := api.UploadGrant{ID: "id"}
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/prepare"):
+					g.State, g.Key, g.Token, g.Endpoint = "upload", "stage", "token", bucket.URL
+				case strings.HasSuffix(r.URL.Path, "/complete"):
+					confirms.Add(1)
+					g.State = state
+				default:
+					t.Error("unexpected proxy upload")
+				}
+				json.NewEncoder(w).Encode([]api.UploadGrant{g})
+			}))
+			defer server.Close()
+			c := Collector{Archive: api.RepositoryClient{Client: server.Client(), BaseURL: server.URL, Token: "publisher"}, directMin: 1}
+			data := []byte("source")
+			before := transfers.Load()
+			err := c.putFile(t.Context(), "scratch-1", "project.json", objectOf(data), "", data)
+			if (err == nil) != (state == "ready") || confirms.Load() != 1 || transfers.Load() != before+1 {
+				t.Fatal(err, confirms.Load(), transfers.Load())
+			}
+		})
+	}
+	if err := uploadForm(t.Context(), bucket.Client(), api.UploadGrant{Endpoint: "http://example.org"}, nil); err != api.ErrUnavailable {
+		t.Fatal(err)
+	}
+	bucket.Close()
+	if err := uploadForm(t.Context(), bucket.Client(), api.UploadGrant{Endpoint: bucket.URL}, nil); err != api.ErrUnavailable {
+		t.Fatal(err)
+	}
+}
