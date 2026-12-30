@@ -106,7 +106,11 @@ func (c Collector) putFile(ctx context.Context, repo, name string, obj Object, m
 	// Even an interrupted response can mean the object is already stored.
 	// Confirm by ID before returning a transient error. Never proxy on ambiguity.
 	stop = archiveTimer(ctx, "direct_upload")
-	uploadErr := uploadForm(ctx, directClient, grant, data)
+	client := c.directClient
+	if client == nil {
+		client = directClient
+	}
+	uploadErr := uploadForm(ctx, client, grant, data)
 	stop()
 	if ctx.Err() != nil {
 		return ctx.Err()

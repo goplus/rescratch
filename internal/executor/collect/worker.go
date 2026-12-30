@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,6 +40,14 @@ type Worker struct {
 	// 两个阶段独立限流。零值沿用 AssetWorkers。
 	AssetCheckWorkers, AssetUploadWorkers int
 	AssetBufferBytes                      int64
+}
+
+// SetDirectHTTPClient injects the transport used by direct storage uploads.
+// A nil client keeps the package default for tests and legacy callers.
+func (w *Worker) SetDirectHTTPClient(client *http.Client) {
+	if w != nil {
+		w.collector.directClient = client
+	}
 }
 
 // ApplyExecutorLimits 将常驻执行器配置同步到采集器。
