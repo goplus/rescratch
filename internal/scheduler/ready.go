@@ -51,16 +51,11 @@ func (q *ReadyQueue) Push(items ...ReadyItem) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i, item := range items {
-		if item.ItemID == "" || item.LeaseID == "" || item.LeaseExpiresAt.IsZero() || item.TaskType == "" || !json.Valid(item.Payload) {
+		if item.ItemID == "" || item.LeaseID == "" || item.TaskType == "" || !json.Valid(item.Payload) {
 			return errors.New("invalid ready item")
 		}
 		if _, ok := q.queued[item.ItemID]; ok {
 			return ErrReadyItemDuplicate
-		}
-		for _, v := range q.items {
-			if v.ItemID == item.ItemID {
-				return ErrReadyItemDuplicate
-			}
 		}
 		if _, ok := q.inflight[item.ItemID]; ok {
 			return ErrReadyItemDuplicate
@@ -130,6 +125,9 @@ func (q *ReadyQueue) Pull(ctx context.Context, identity api.PullIdentity, reques
 			}
 			items := append([]ReadyItem(nil), q.items[:n]...)
 			q.items = q.items[n:]
+			if len(q.items) > 0 {
+				q.signal()
+			}
 			response := api.PullResponse{Items: make([]api.PullItem, 0, n), QueueDepth: len(q.items)}
 			for _, item := range items {
 				delete(q.queued, item.ItemID)

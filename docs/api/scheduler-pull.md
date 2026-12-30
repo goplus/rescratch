@@ -1,6 +1,6 @@
 # Scheduler Executor Pull
 
-Scheduler Core 提供项目级任务领取接口。任务在进入内存 Ready Queue 前已经完成调度排序和资源预留。Pull 请求从内存队列领取后，会在数据库事务内把任务从 `ready` 转为 `leased`，并核对预留时绑定的执行器和会话。
+Scheduler Core 提供项目级任务领取接口。任务在进入内存 Ready Queue 前已经完成调度排序和资源预留。Pull 请求从内存队列领取后，会在数据库事务内把任务从 `ready` 转为 `leased`，并绑定实际领取的执行器和进程会话。执行器不需要注册、心跳或提供回调地址。
 
 ## 请求
 
@@ -50,4 +50,13 @@ Idempotency-Key: <push-request-id>
 
 ## Ready Queue 填充
 
-Core 可以通过 `ready_queue` 配置启用后台预调度。队列低于 `low_watermark` 时，Core 按现有公平调度和资源预留规则批量填充到 `target_watermark`，同时受 `batch_size` 和 `max_size` 限制。Executor Pull 不重新排序，队列顺序就是 Core 已经完成的调度顺序。
+Core 始终启用后台预调度。队列低于 `low_watermark` 时，Core 按现有公平调度和资源预留规则分批补充，单轮不超过 `target_watermark`，同时受 `batch_size` 和 `max_size` 限制。Executor Pull 不重新排序，队列顺序就是 Core 已经完成的调度顺序。
+
+## 上线切换
+
+1. 先确认 Executor 已支持主动调用这两个接口。旧版只接收派发的 Executor 无法接单。停止旧链路新增任务，用旧版 Core 完成在途任务和未知派发的对账。
+2. 按顺序应用到 `053_scheduler_pull_identity.sql`。未领取的尝试没有节点和租约截止时间。历史主动派发不会因租约到期而自动重派。
+3. 删除命令行的 `-executor-url` 和 `-executor-token`、YAML 中的 `executors[].endpoint` 和 `ready_queue.enabled`。每个执行器配置稳定的 `id` 和独立的 `token_env`，令牌长度为 16 到 4096 字节，不含空白且不能与站点令牌重复。跨机调用通过受保护的反向代理接入 Core 的回环端口。
+4. 先更新 Discovery 以识别 `task_ready` 为非终态，再启动新版 Core 和 Pull 客户端。执行器按空闲容量领取，必须能处理共享队列内的所有任务类型。
+
+租期从领取事务开始计算，常驻服务使用 30 分钟。Core 每秒检查一次已领取的过期租约，释放剩余预算和并发预留，再将任务放回等待队列。执行器应在租约到期前停止处理，过期后提交的结果无法结算。

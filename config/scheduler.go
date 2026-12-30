@@ -7,38 +7,35 @@ import (
 	"strings"
 	"time"
 
-	executorapi "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/scheduler"
 )
 
-// SchedulerConfig 只提供初始策略。用量、额度和心跳均由数据库保存。
+// SchedulerConfig 只提供初始策略。用量和额度均由数据库保存。
 type SchedulerConfig struct {
-	Executors            []ExecutorEndpoint  `yaml:"executors"`               // 可选的执行器节点
-	SchedulingGroups     []SchedulingGroup   `yaml:"scheduling_groups"`       // 共享同一公平窗口
-	ResourcePools        []ResourcePool      `yaml:"resource_pools"`          // 跨节点限制
-	TaskTypes            map[string]TaskType `yaml:"task_types"`              // 以完整版本名注册
-	FairnessWindow       time.Duration       `yaml:"fairness_window"`         // 组间计费窗口
-	DispatchDelayGuardMS int64               `yaml:"dispatch_delay_guard_ms"` // 派发安全余量
-	EmergencyRatio       float64             `yaml:"emergency_ratio"`         // 跨组插队的目标次数比例
-	UrgentSlackMS        int64               `yaml:"urgent_slack_ms"`         // 临期判断的剩余毫秒数
-	EmergencyCredit      int64               `yaml:"emergency_credit"`        // 首次建库时的插队额度
-	EmergencyCreditLimit int64               `yaml:"emergency_credit_limit"`  // 可累计的插队额度上限
-	Estimator            Estimator           `yaml:"estimator"`               // 任务预测的平滑参数
-	ReadyQueue           ReadyQueueConfig    `yaml:"ready_queue"`             // Executor Pull 热路径队列
+	Executors            []ExecutorCredential `yaml:"executors"`               // 执行器身份和令牌来源
+	SchedulingGroups     []SchedulingGroup    `yaml:"scheduling_groups"`       // 共享同一公平窗口
+	ResourcePools        []ResourcePool       `yaml:"resource_pools"`          // 跨节点限制
+	TaskTypes            map[string]TaskType  `yaml:"task_types"`              // 以完整版本名注册
+	FairnessWindow       time.Duration        `yaml:"fairness_window"`         // 组间计费窗口
+	DispatchDelayGuardMS int64                `yaml:"dispatch_delay_guard_ms"` // 派发安全余量
+	EmergencyRatio       float64              `yaml:"emergency_ratio"`         // 跨组插队的目标次数比例
+	UrgentSlackMS        int64                `yaml:"urgent_slack_ms"`         // 临期判断的剩余毫秒数
+	EmergencyCredit      int64                `yaml:"emergency_credit"`        // 首次建库时的插队额度
+	EmergencyCreditLimit int64                `yaml:"emergency_credit_limit"`  // 可累计的插队额度上限
+	Estimator            Estimator            `yaml:"estimator"`               // 任务预测的平滑参数
+	ReadyQueue           ReadyQueueConfig     `yaml:"ready_queue"`             // Executor Pull 热路径队列
 }
 
 type ReadyQueueConfig struct {
-	Enabled         bool `yaml:"enabled"`
-	LowWatermark    int  `yaml:"low_watermark"`
-	TargetWatermark int  `yaml:"target_watermark"`
-	BatchSize       int  `yaml:"batch_size"`
-	MaxSize         int  `yaml:"max_size"`
+	LowWatermark    int `yaml:"low_watermark"`
+	TargetWatermark int `yaml:"target_watermark"`
+	BatchSize       int `yaml:"batch_size"`
+	MaxSize         int `yaml:"max_size"`
 }
 
-// ExecutorEndpoint 描述一个由同一 Scheduler 管理的执行器节点。
-type ExecutorEndpoint struct {
+// ExecutorCredential 描述一个由同一 Scheduler 管理的执行器节点。
+type ExecutorCredential struct {
 	ID       string `yaml:"id"`
-	Endpoint string `yaml:"endpoint"`
 	TokenEnv string `yaml:"token_env"`
 }
 
@@ -84,6 +81,8 @@ func schedulerInteger(path []string) bool {
 		case "dispatch_delay_guard_ms", "urgent_slack_ms", "emergency_credit", "emergency_credit_limit":
 			return true
 		}
+	case 3:
+		return path[1] == "ready_queue"
 	case 4:
 		switch path[1] {
 		case "scheduling_groups":
@@ -116,7 +115,7 @@ func LoadScheduler(path string) (SchedulerConfig, error) {
 			RatioMin: 0.25,
 			RatioMax: 4,
 		},
-		ReadyQueue: ReadyQueueConfig{Enabled: false, LowWatermark: 2000, TargetWatermark: 5000, BatchSize: 256, MaxSize: 10000},
+		ReadyQueue: ReadyQueueConfig{LowWatermark: 2000, TargetWatermark: 5000, BatchSize: 256, MaxSize: 10000},
 	}
 	if err := decode(path, &doc); err != nil {
 		return SchedulerConfig{}, err
@@ -140,40 +139,18 @@ func LoadScheduler(path string) (SchedulerConfig, error) {
 	if err := doc.Scheduler.Validate(); err != nil {
 		return SchedulerConfig{}, err
 	}
-	for i := range doc.Scheduler.Executors {
-		e := &doc.Scheduler.Executors[i]
-		e.Endpoint, _ = executorOrigin(e.Endpoint) // Validate 已校验地址。
-	}
 	return doc.Scheduler, nil
 }
 
-func executorOrigin(raw string) (string, error) {
-	u, err := executorapi.ServiceURL(strings.TrimSpace(raw))
-	if err != nil {
-		return "", err
-	}
-	return u.Scheme + "://" + u.Host, nil
-}
-
 func (c SchedulerConfig) Validate() error {
-	endpoints := make(map[string]bool)
 	ids := make(map[string]bool)
 	for i, e := range c.Executors {
-		if strings.TrimSpace(e.ID) == "" || strings.TrimSpace(e.Endpoint) == "" || strings.TrimSpace(e.TokenEnv) == "" || ids[e.ID] {
+		if strings.TrimSpace(e.ID) == "" || strings.TrimSpace(e.TokenEnv) == "" || ids[e.ID] {
 			return fmt.Errorf("invalid scheduler.executors[%d]", i)
 		}
-		normalized, err := executorOrigin(e.Endpoint)
-		if err != nil {
-			return fmt.Errorf("invalid scheduler.executors[%d] endpoint", i)
-		}
-		key := strings.ToLower(normalized)
-		if endpoints[key] {
-			return fmt.Errorf("duplicate scheduler executor endpoint %q", normalized)
-		}
-		endpoints[key] = true
 		ids[e.ID] = true
 	}
-	if c.ReadyQueue.LowWatermark < 0 || c.ReadyQueue.TargetWatermark < c.ReadyQueue.LowWatermark || c.ReadyQueue.BatchSize < 1 || c.ReadyQueue.MaxSize < c.ReadyQueue.TargetWatermark {
+	if c.ReadyQueue.LowWatermark < 1 || c.ReadyQueue.TargetWatermark < c.ReadyQueue.LowWatermark || c.ReadyQueue.BatchSize < 1 || c.ReadyQueue.MaxSize < c.ReadyQueue.TargetWatermark {
 		return errors.New("invalid scheduler ready queue configuration")
 	}
 	if c.FairnessWindow <= 0 || c.FairnessWindow%time.Millisecond != 0 || c.DispatchDelayGuardMS < 0 ||

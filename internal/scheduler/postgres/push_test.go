@@ -27,10 +27,9 @@ func TestPushRejectsInvalidRequestBeforeDatabase(t *testing.T) {
 
 func TestPushSettlesAndDeduplicatesReport(t *testing.T) {
 	c, site := fixture(t)
-	h := ready(t, c)
 	submit(t, site, "push-success")
 	d := reserveOne(t, c)
-	identity := api.PullIdentity{ExecutorID: "node", SessionID: h.SessionID}
+	identity := api.PullIdentity{ExecutorID: "node", SessionID: "session"}
 	report := api.PushRequest{Reports: []api.PushReport{{ItemID: d.Dispatch.TaskID, LeaseID: d.Dispatch.LeaseID, State: api.PushSucceeded, ActualUsage: api.ResourceVector{api.HTTPRequests: 1}, DurationMS: new(int64)}}}
 	*report.Reports[0].DurationMS = 10
 	response, err := c.Push(t.Context(), identity, "push-success-key", report)
@@ -52,10 +51,9 @@ func TestPushSettlesAndDeduplicatesReport(t *testing.T) {
 
 func TestPushRejectsLeaseMismatchPerItem(t *testing.T) {
 	c, site := fixture(t)
-	h := ready(t, c)
 	submit(t, site, "push-mismatch")
 	d := reserveOne(t, c)
-	identity := api.PullIdentity{ExecutorID: "node", SessionID: h.SessionID}
+	identity := api.PullIdentity{ExecutorID: "node", SessionID: "session"}
 	response, err := c.Push(t.Context(), identity, "push-mismatch-key", api.PushRequest{Reports: []api.PushReport{{ItemID: d.Dispatch.TaskID, LeaseID: "wrong", State: api.PushSucceeded}}})
 	if err != nil || len(response.Rejected) != 1 || response.Rejected[0].Code != "LEASE_MISMATCH" {
 		t.Fatalf("mismatch = %+v %v", response, err)
@@ -64,11 +62,10 @@ func TestPushRejectsLeaseMismatchPerItem(t *testing.T) {
 
 func TestPushRetryableFailureQueuesTaskAgain(t *testing.T) {
 	c, site := fixture(t)
-	h := ready(t, c)
 	ref := submit(t, site, "push-retry")
 	d := reserveOne(t, c)
 	retryAt := dbNow(t, c).Add(-time.Second)
-	response, err := c.Push(t.Context(), api.PullIdentity{ExecutorID: "node", SessionID: h.SessionID}, "push-retry-key", api.PushRequest{Reports: []api.PushReport{{
+	response, err := c.Push(t.Context(), api.PullIdentity{ExecutorID: "node", SessionID: "session"}, "push-retry-key", api.PushRequest{Reports: []api.PushReport{{
 		ItemID: ref.TaskID, LeaseID: d.Dispatch.LeaseID, State: api.PushRetryableFailed,
 		ErrorCode: "TEMPORARY", RetryAt: &retryAt,
 	}}})

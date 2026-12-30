@@ -14,7 +14,7 @@ func TestSchedulerConfig(t *testing.T) {
 	}
 	if len(cfg.ResourcePools) != 3 || len(cfg.SchedulingGroups) != 6 || cfg.SchedulingGroups[2].ID != "scratch-rescan" || cfg.ResourcePools[1].Window != 24*time.Hour ||
 		cfg.SchedulingGroups[1].Name != "scratch-refresh" || *cfg.SchedulingGroups[1].AgingAfter != time.Minute ||
-		cfg.TaskTypes["scratch.project.metadata.v1"].DefaultUsage["worker_ms"] != 240 || cfg.ReadyQueue.Enabled || cfg.ReadyQueue.LowWatermark != 2000 || cfg.ReadyQueue.TargetWatermark != 5000 || cfg.ReadyQueue.BatchSize != 256 || cfg.ReadyQueue.MaxSize != 10000 {
+		cfg.TaskTypes["scratch.project.metadata.v1"].DefaultUsage["worker_ms"] != 240 || cfg.ReadyQueue.LowWatermark != 2000 || cfg.ReadyQueue.TargetWatermark != 5000 || cfg.ReadyQueue.BatchSize != 256 || cfg.ReadyQueue.MaxSize != 10000 {
 		t.Fatal(cfg)
 	}
 	path := writeConfig(t, t.TempDir(), "minimal.yaml", `scheduler:
@@ -92,24 +92,22 @@ func TestSchedulerRejectsMergeKeys(t *testing.T) {
 	}
 }
 
-func TestSchedulerExecutorEndpoints(t *testing.T) {
+func TestSchedulerExecutorCredentials(t *testing.T) {
 	const doc = `scheduler:
   executors:
-    - {id: a, endpoint: https://Executor.example/, token_env: A}
-    - {id: b, endpoint: https://other.example, token_env: B}
+    - {id: a, token_env: A}
+    - {id: b, token_env: B}
   scheduling_groups: [{id: g, weight: 1, max_concurrency: 1}]
 `
 	load := func(raw string) (SchedulerConfig, error) {
 		return LoadScheduler(writeConfig(t, t.TempDir(), "nodes.yaml", raw))
 	}
 	cfg, err := load(doc)
-	if err != nil || len(cfg.Executors) != 2 || cfg.Executors[0].Endpoint != "https://Executor.example" {
+	if err != nil || len(cfg.Executors) != 2 || cfg.Executors[0].ID != "a" {
 		t.Fatal(cfg.Executors, err)
 	}
 	for _, tc := range [][2]string{
 		{"id: b", "id: a"}, {"token_env: B", "token_env: ''"},
-		{"other.example", "executor.example"}, {"other.example", "other.example/path"},
-		{"https://other.example", "'http://['"},
 	} {
 		if _, err := load(strings.Replace(doc, tc[0], tc[1], 1)); err == nil || !strings.Contains(err.Error(), "executor") {
 			t.Errorf("无效节点配置 %q 返回 %v", tc[1], err)

@@ -17,9 +17,9 @@ var (
 	ErrInvalidReport = errors.New("invalid scheduler execution report")
 )
 
-// Report 接受当前会话主动推送的累计进度。可信适配器查询旧派发的最终回执走独立路径。
+// Report 接受原领取会话的累计进度。
 func (c *Core) Report(ctx context.Context, r api.ExecutionReport) error {
-	return c.applyReport(ctx, r, false)
+	return c.commitReports(ctx, []api.ExecutionReport{r}, "")
 }
 
 func terminal(state api.AttemptStatus) bool {
@@ -42,35 +42,19 @@ func validateReport(r api.ExecutionReport) error {
 	return nil
 }
 
-// AcceptFinal 仅供受信的拉取端使用。绑定派发时记录的节点与地址，允许原节点重启后重送旧会话终态。
-func (c *Core) AcceptFinal(ctx context.Context, executorID, endpoint string, r api.ExecutionReport) error {
-	if executorID == "" || endpoint == "" || !terminal(r.State) {
-		return ErrInvalidReport
-	}
-	return c.commitReport(ctx, r, true, &api.Target{ExecutorID: executorID, Endpoint: endpoint, SessionID: r.SessionID})
-}
-
-func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, reconciled bool) error {
-	return c.commitReport(ctx, r, reconciled, nil)
-}
-
-func (c *Core) commitReport(ctx context.Context, r api.ExecutionReport, reconciled bool, source *api.Target) error {
-	return c.commitReports(ctx, []api.ExecutionReport{r}, reconciled, source)
-}
-
 // 每张报告仍单独校验、结算。事件统一在事务尾部写入，防止持有事件锁时再等待业务行锁。
-func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, reconciled bool, source *api.Target) error {
+func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, executorID string) error {
 	var err error
 	d := v.Dispatch
-	if source != nil && (v.Target.ExecutorID != source.ExecutorID || api.EndpointKey(v.Target.Endpoint) != api.EndpointKey(source.Endpoint)) {
+	if executorID != "" && v.Target.ExecutorID != executorID {
 		return ErrStaleReport
 	}
-	if r.SessionID != v.Target.SessionID || r.LeaseID != d.LeaseID || (reconciled && !terminal(r.State)) {
+	if r.SessionID != v.Target.SessionID || r.LeaseID != d.LeaseID {
 		return ErrStaleReport
 	}
 	if v.settled {
 		// 可能上轮已提交，但确认响应丢失。只允许相同终态和序号再次确认，不重复释放预留或计费。
-		if !reconciled {
+		if executorID == "" {
 			return ErrStaleReport
 		}
 		var same bool
@@ -83,7 +67,7 @@ func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dis
 		}
 		return nil
 	}
-	previous, err := reportBaseline(ctx, tx, d, r, reconciled)
+	previous, err := reportBaseline(ctx, tx, d, r)
 	if err != nil {
 		return err
 	}
@@ -107,7 +91,7 @@ func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dis
 		task: d.TaskID, attempt: d.AttemptID, executor: v.Target.ExecutorID,
 		kind: "attempt_" + string(r.State), status: api.TaskRunning,
 		detail: map[string]any{"dispatch_id": r.DispatchID, "sequence": r.Sequence, "error_code": r.ErrorCode,
-			"actual_usage": r.ActualUsage, "duration_ms": r.DurationMS, "retry_at": r.RetryAt, "reconciled": reconciled},
+			"actual_usage": r.ActualUsage, "duration_ms": r.DurationMS, "retry_at": r.RetryAt},
 	}
 	if r.State == api.AttemptAccepted {
 		e.status = api.TaskLeased
@@ -129,17 +113,17 @@ func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dis
 	return nil
 }
 
-// 在派发身份与当前节点均已锁定后检查累计读数，拒绝回退或覆盖已结算尝试。
-func reportBaseline(ctx context.Context, tx *sql.Tx, d api.Dispatch, r api.ExecutionReport, reconciled bool) (api.ResourceVector, error) {
+// 在任务与尝试均已锁定后检查累计读数，拒绝回退或覆盖已结算尝试。
+func reportBaseline(ctx context.Context, tx *sql.Tx, d api.Dispatch, r api.ExecutionReport) (api.ResourceVector, error) {
 	var raw []byte
 	var duration *int64
 	var valid bool
 	err := tx.QueryRowContext(ctx, `SELECT actual_usage,duration_ms,
         settled_at IS NULL AND last_report_seq<$2 AND (a.status<>'running' OR $3<>'accepted')
-        AND ($4 OR (e.session_id IS NOT DISTINCT FROM $5 AND COALESCE(a.lease_expires_at>statement_timestamp(),false)))
-        AND ($6::bigint=0 OR checkpoint_version<$6 OR (checkpoint_version=$6 AND checkpoint=$7::jsonb))
-        FROM scheduler.task_attempts a JOIN scheduler.executors e ON a.executor_id=e.id WHERE a.id=$1`,
-		d.AttemptID, r.Sequence, r.State, reconciled, r.SessionID, r.CheckpointVersion, nullableJSON(r.Checkpoint)).Scan(&raw, &duration, &valid)
+        AND COALESCE(a.lease_expires_at>statement_timestamp(),false)
+        AND ($4::bigint=0 OR checkpoint_version<$4 OR (checkpoint_version=$4 AND checkpoint=$5::jsonb))
+        FROM scheduler.task_attempts a WHERE a.id=$1`,
+		d.AttemptID, r.Sequence, r.State, r.CheckpointVersion, nullableJSON(r.Checkpoint)).Scan(&raw, &duration, &valid)
 	if err != nil {
 		return nil, err
 	}

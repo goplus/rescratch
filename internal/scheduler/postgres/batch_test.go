@@ -12,10 +12,6 @@ import (
 func TestBatchRollbackReplayAndSharedEpoch(t *testing.T) {
 	c, site := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
-	if _, err := c.db.Exec("UPDATE scheduler.executors SET max_concurrency=4"); err != nil {
-		t.Fatal(err)
-	}
 	submit(t, site, "first")
 	submit(t, site, "second")
 	a, b := reserveOne(t, c), reserveOne(t, c)
@@ -34,7 +30,7 @@ func TestBatchRollbackReplayAndSharedEpoch(t *testing.T) {
 		t.Fatal(err)
 	}
 	batch := []api.ExecutionReport{reportFor(a, "succeeded", 2, 14, 200), reportFor(b, "succeeded", 2, 7, 300)}
-	apply := func() error { return c.AcceptFinalBatch(fast, "node", "local", batch) }
+	apply := func() error { return c.AcceptFinalBatch(fast, "node", batch) }
 	batch[1].SessionID = "wrong"
 	if err = apply(); !errors.Is(err, ErrStaleReport) {
 		t.Fatal(err)
@@ -69,13 +65,12 @@ func TestBatchRollbackReplayAndSharedEpoch(t *testing.T) {
 
 func TestBatchWindowAndValidation(t *testing.T) {
 	c, site := fixture(t)
-	ready(t, c)
 	submit(t, site, "window")
 	d := reserveOne(t, c)
 	ctx := t.Context()
 	r := reportFor(d, "running", 1, 3, 10)
 	for _, bad := range [][]api.ExecutionReport{nil, {r}, make([]api.ExecutionReport, ReportBatchSize+1)} {
-		if err := c.AcceptFinalBatch(ctx, "node", "local", bad); !errors.Is(err, ErrInvalidReport) {
+		if err := c.AcceptFinalBatch(ctx, "node", bad); !errors.Is(err, ErrInvalidReport) {
 			t.Fatal(err)
 		}
 	}
@@ -87,7 +82,7 @@ func TestBatchWindowAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 模拟跨窗时保留原派发指向的窗口起点。
-	if err := c.AcceptFinalBatch(ctx, "node", "local", []api.ExecutionReport{reportFor(d, "succeeded", 2, 5, 40)}); err != nil {
+	if err := c.AcceptFinalBatch(ctx, "node", []api.ExecutionReport{reportFor(d, "succeeded", 2, 5, 40)}); err != nil {
 		t.Fatal(err)
 	}
 	expectBalance(t, c, 0, 2, 0, 40)

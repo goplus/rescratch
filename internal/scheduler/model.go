@@ -52,21 +52,6 @@ type ResourcePool struct {
 	UpdatedAt       time.Time  // 最近变更时间
 }
 
-type Executor struct {
-	ID              string                // 节点稳定 ID
-	Name            string                // 展示名
-	Endpoint        string                // 适配器地址
-	TaskTypes       []string              // 支持的任务版本
-	ResourcePoolIDs []string              // 可用的共享池
-	MaxConcurrency  int32                 // 注册并发上限
-	Enabled         bool                  // 是否可接单
-	SessionID       *string               // 当前进程注册代次
-	LastHeartbeatAt *time.Time            // Core 收到心跳的时间
-	LatestSnapshot  *api.ExecutorSnapshot // 无心跳时为空
-	CreatedAt       time.Time             // 创建时间
-	UpdatedAt       time.Time             // 最近变更时间
-}
-
 type SchedulerState struct {
 	ScopeID              string    // 共用进度的调度范围
 	NormalDispatchCount  int64     // 自上次补充以来的常规派发计数

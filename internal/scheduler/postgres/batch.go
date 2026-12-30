@@ -17,8 +17,8 @@ import (
 const ReportBatchSize = 8
 
 // AcceptFinalBatch 只接受同一节点的终态。失败时整批回滚，调用方可拆分后重试。
-func (c *Core) AcceptFinalBatch(ctx context.Context, id, endpoint string, reports []api.ExecutionReport) error {
-	if id == "" || endpoint == "" || len(reports) == 0 || len(reports) > ReportBatchSize {
+func (c *Core) AcceptFinalBatch(ctx context.Context, id string, reports []api.ExecutionReport) error {
+	if id == "" || len(reports) == 0 || len(reports) > ReportBatchSize {
 		return ErrInvalidReport
 	}
 	for _, r := range reports {
@@ -26,7 +26,7 @@ func (c *Core) AcceptFinalBatch(ctx context.Context, id, endpoint string, report
 			return ErrInvalidReport
 		}
 	}
-	return c.commitReports(ctx, reports, true, &api.Target{ExecutorID: id, Endpoint: endpoint})
+	return c.commitReports(ctx, reports, id)
 }
 
 type amounts struct{ release, charge int64 }
@@ -80,7 +80,7 @@ type settlement struct {
 	samples         map[sampleKey]correction
 }
 
-func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport, reconciled bool, source *api.Target) error {
+func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport, executorID string) error {
 	ids := make([]string, len(reports))
 	for i, r := range reports {
 		if err := validateReport(r); err != nil {
@@ -130,7 +130,7 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 	for i, r := range reports {
 		terminalIDs[ids[i]] = terminal(r.State)
 	}
-	var groups, nodes, scopes []string
+	var groups, scopes []string
 	pools := []string{}
 	err = each(ctx, tx, dispatchRows+`a.dispatch_id=ANY($1::uuid[]) ORDER BY t.id,a.id FOR NO KEY UPDATE OF t,a`, func(row scanner) error {
 		v, err := readDispatch(row)
@@ -141,9 +141,6 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 		if !v.settled {
 			if terminalIDs[v.Dispatch.DispatchID] {
 				groups = append(groups, v.group)
-			}
-			if !reconciled {
-				nodes = append(nodes, v.Target.ExecutorID)
 			}
 			pools = append(pools, v.Dispatch.ResourcePoolIDs...)
 		}
@@ -157,8 +154,8 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 			scopes = append(scopes, r.ScopeID)
 		}
 	}
-	if len(groups)+len(nodes)+len(pools) > 0 {
-		if err = b.lock(ctx, tx, groups, nodes, pools, scopes); err != nil {
+	if len(groups)+len(pools) > 0 {
+		if err = b.lock(ctx, tx, groups, pools, scopes); err != nil {
 			return err
 		}
 	}
@@ -168,7 +165,7 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 			return sql.ErrNoRows
 		}
 
-		if err = c.writeReport(ctx, tx, &b, v, reports[i], reconciled, source); err != nil {
+		if err = c.writeReport(ctx, tx, &b, v, reports[i], executorID); err != nil {
 			return err
 		}
 	}
@@ -178,16 +175,11 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 	return tx.Commit()
 }
 
-// 固定顺序锁定本批涉及的组、节点及池。可信终态按派发身份验证，不阻塞当前节点心跳。
+// 固定顺序锁定本批涉及的组和资源池。
 // 限速可能影响同作用域的其他池，也要预先排序加锁。
-func (b *settlement) lock(ctx context.Context, tx *sql.Tx, groups, nodes, pools, scopes []string) error {
+func (b *settlement) lock(ctx context.Context, tx *sql.Tx, groups, pools, scopes []string) error {
 	if len(groups) > 0 {
 		if _, err := tx.ExecContext(ctx, `SELECT id FROM scheduler.scheduling_groups WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE`, pq.Array(groups)); err != nil {
-			return err
-		}
-	}
-	if len(nodes) > 0 {
-		if _, err := tx.ExecContext(ctx, `SELECT id FROM scheduler.executors WHERE id=ANY($1) ORDER BY id FOR SHARE`, pq.Array(nodes)); err != nil {
 			return err
 		}
 	}
@@ -230,7 +222,7 @@ func (b *settlement) appendEvents(ctx context.Context, tx *sql.Tx) error {
 		attempts = append(attempts, e.attempt)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE scheduler.events SET published_at=clock_timestamp()
- WHERE task_id=ANY($1::uuid[]) AND attempt_id=ANY($2::uuid[]) AND event_type='attempt_dispatched' AND published_at IS NULL`, pq.Array(tasks), pq.Array(attempts)); err != nil {
+ WHERE task_id=ANY($1::uuid[]) AND attempt_id=ANY($2::uuid[]) AND event_type='task_ready' AND published_at IS NULL`, pq.Array(tasks), pq.Array(attempts)); err != nil {
 		return err
 	}
 	return writeEvents(ctx, tx, b.events, nil)

@@ -14,8 +14,8 @@ import (
 
 // PublishedPolicy 在启动时读取已发布的组与类型绑定，避免把示例配置重新写回生产库。
 // 使用与提交端相同的单对象基准作为组内评分分母。余额、权重和开关由每轮调度重新读取。
-func PublishedPolicy(ctx context.Context, db *sql.DB, heartbeat, lease time.Duration) (scheduler.Policy, error) {
-	p := scheduler.Policy{HeartbeatTTL: heartbeat, LeaseTTL: lease, Types: map[string]scheduler.TypePolicy{}, Capacities: map[string]scheduler.Estimate{}}
+func PublishedPolicy(ctx context.Context, db *sql.DB, lease time.Duration) (scheduler.Policy, error) {
+	p := scheduler.Policy{LeaseTTL: lease, Types: map[string]scheduler.TypePolicy{}, Capacities: map[string]scheduler.Estimate{}}
 	rows, err := db.QueryContext(ctx, `SELECT g.id,t.id,coalesce(t.default_duration_ms,0),t.default_usage,t.resource_pool_ids,t.allow_zero_cost
         FROM scheduler.scheduling_groups g JOIN scheduler.task_types t ON t.id=g.task_type`)
 	if err != nil {

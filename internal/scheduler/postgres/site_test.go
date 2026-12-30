@@ -103,7 +103,7 @@ func TestSiteIsolationAndExpiry(t *testing.T) {
 	if _, err = other.GetTask(ctx, ref.TaskID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
-	if delivery, err := c.Reserve(ctx); err != nil || delivery != nil {
+	if delivery, err := c.claimOne(ctx); err != nil || delivery != nil {
 		t.Fatal(delivery, err)
 	}
 	snap, err := s.GetTask(ctx, ref.TaskID)
@@ -138,61 +138,15 @@ func TestSiteIsolationAndExpiry(t *testing.T) {
 	verifyEvents(t, s, "task_submitted", "task_expired")
 }
 
-func TestHeartbeatRefresh(t *testing.T) {
-	c, site := fixture(t)
-	ctx := t.Context()
-	submit(t, site, "one")
-	h := register(t, c)
-	if got, err := c.Reserve(ctx); err != nil || got != nil {
-		t.Fatal(got, err)
-	}
-	h.State = "busy"
-	if err := c.Heartbeat(ctx, h); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := c.Reserve(ctx); err != nil || got != nil {
-		t.Fatal(got, err)
-	}
-	for _, change := range []func(*api.ExecutorSnapshot){
-		func(h *api.ExecutorSnapshot) { h.Sequence = 1 },
-		func(h *api.ExecutorSnapshot) { h.SessionID = "old" },
-		func(h *api.ExecutorSnapshot) { h.SampledAt = h.SampledAt.Add(-time.Second) },
-		func(h *api.ExecutorSnapshot) { h.SampledAt = h.SampledAt.Add(time.Hour) },
-		func(h *api.ExecutorSnapshot) { h.SampledAt = h.SampledAt.Add(-time.Hour) },
-		func(h *api.ExecutorSnapshot) { h.State = "not-ready" },
-		func(h *api.ExecutorSnapshot) { h.Used.MemoryBytes = new(int64(-1)) },
-	} {
-		bad := h
-		bad.Sequence++
-		change(&bad)
-		if err := c.Heartbeat(ctx, bad); !errors.Is(err, ErrStaleHeartbeat) {
-			t.Fatal(bad, err)
-		}
-	}
-	old := h
-	h = register(t, c)
-	old.Sequence++
-	if err := c.Heartbeat(ctx, old); !errors.Is(err, ErrStaleHeartbeat) {
-		t.Fatal(err)
-	}
-	if err := c.Heartbeat(ctx, h); err != nil {
-		t.Fatal(err)
-	}
-	if v, err := c.Reserve(ctx); err != nil || v == nil || v.Target.SessionID != h.SessionID {
-		t.Fatal(v, err)
-	}
-}
-
 func TestReservationRollback(t *testing.T) {
 	c, s := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
 	ref := submit(t, s, "rollback")
 	// 故意在最后一步拒绝派发事件，验证之前的预留、任务和额度一起回滚。
-	if _, err := c.db.ExecContext(ctx, `ALTER TABLE scheduler.events ADD CONSTRAINT fail_dispatch CHECK(event_type<>'attempt_dispatched')`); err != nil {
+	if _, err := c.db.ExecContext(ctx, `ALTER TABLE scheduler.events ADD CONSTRAINT fail_dispatch CHECK(event_type<>'task_ready')`); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := c.Reserve(ctx); err == nil || v != nil {
+	if v, err := c.claimOne(ctx); err == nil || v != nil {
 		t.Fatal(v, err)
 	}
 	checkHolds(t, c.db, 0)
@@ -209,7 +163,7 @@ func TestReservationRollback(t *testing.T) {
 	if _, err = c.db.ExecContext(ctx, "ALTER TABLE scheduler.events DROP CONSTRAINT fail_dispatch"); err != nil {
 		t.Fatal(err)
 	}
-	v, err := c.Reserve(ctx)
+	v, err := c.claimOne(ctx)
 	if err != nil || v == nil || v.Dispatch.TaskID != ref.TaskID {
 		t.Fatal(v, err)
 	}
@@ -300,32 +254,5 @@ func TestTerminalResultParity(t *testing.T) {
 	if e.TaskStatus != snap.Status || !e.OccurredAt.Equal(*snap.OccurredAt) || e.ActualDurationMS == nil ||
 		*e.ActualDurationMS != *snap.ActualDurationMS || e.ActualUsage[api.WorkerMS] != 800 || e.ResultRef != snap.ResultRef {
 		t.Fatal(e)
-	}
-}
-
-func TestMissingTelemetryPausesDispatch(t *testing.T) {
-	c, site := fixture(t)
-	ctx := t.Context()
-	h := ready(t, c)
-	submit(t, site, "missing-load")
-	h.Sequence++
-	h.Used.CPUMillis = nil
-	if err := c.Heartbeat(ctx, h); err != nil {
-		t.Fatal(err)
-	}
-	stored, err := (Store{DB: c.db}).Executor(ctx, h.ExecutorID)
-	if err != nil || stored.LatestSnapshot == nil || stored.LatestSnapshot.Used.CPUMillis != nil {
-		t.Fatal(stored, err)
-	}
-	if v, err := c.Reserve(ctx); err != nil || v != nil {
-		t.Fatal("dispatched with unknown CPU", v, err)
-	}
-	h.Sequence++
-	h.Used.CPUMillis = new(int64)
-	if err := c.Heartbeat(ctx, h); err != nil {
-		t.Fatal(err)
-	}
-	if v, err := c.Reserve(ctx); err != nil || v == nil {
-		t.Fatal("explicit zero should restore scheduling", v, err)
 	}
 }

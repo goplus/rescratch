@@ -64,10 +64,8 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 			result.Code = pushCode(err)
 			response.Rejected = append(response.Rejected, result)
 		} else if id {
-			c.ready.Finish(report.ItemID)
 			response.Duplicate = append(response.Duplicate, result)
 		} else {
-			c.ready.Finish(report.ItemID)
 			response.Accepted = append(response.Accepted, result)
 		}
 	}
@@ -94,9 +92,9 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 	if strings.TrimSpace(report.ItemID) == "" {
 		return false, ErrInvalidReport
 	}
-	row, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.lease_id,a.last_report_seq,a.status,t.status,a.executor_id,a.settled_at IS NOT NULL
+	row, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.lease_id,a.last_report_seq,a.status,t.status,coalesce(a.executor_id,''),coalesce(a.reservation_refs->'target'->>'session_id',''),a.settled_at IS NOT NULL
  FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id
- WHERE a.task_id=$1 ORDER BY a.attempt_no DESC LIMIT 1`, report.ItemID)
+ WHERE a.task_id=$1 AND a.reservation_refs @> '{"pull":true}' ORDER BY a.attempt_no DESC LIMIT 1`, report.ItemID)
 	if err != nil {
 		return false, err
 	}
@@ -104,24 +102,21 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 	if !row.Next() {
 		return false, sql.ErrNoRows
 	}
-	var dispatchID, leaseID, attemptStatus, taskStatus, executorID string
+	var dispatchID, leaseID, attemptStatus, taskStatus, executorID, session string
 	var settled bool
 	var sequence int64
-	if err := row.Scan(&dispatchID, &leaseID, &sequence, &attemptStatus, &taskStatus, &executorID, &settled); err != nil {
+	if err := row.Scan(&dispatchID, &leaseID, &sequence, &attemptStatus, &taskStatus, &executorID, &session, &settled); err != nil {
 		return false, err
 	}
 	// 先释放查询连接，再进入报告结算事务，避免单条 Push 长时间占用连接。
 	if err := row.Close(); err != nil {
 		return false, err
 	}
-	if settled {
-		return true, nil
-	}
-	if executorID != identity.ExecutorID || leaseID != report.LeaseID || taskStatus != string(api.TaskReady) && taskStatus != string(api.TaskLeased) && taskStatus != string(api.TaskRunning) {
+	if executorID != identity.ExecutorID || session != identity.SessionID || leaseID != report.LeaseID || attemptStatus == "expired" {
 		return false, ErrStaleReport
 	}
-	if attemptStatus == string(api.AttemptSucceeded) || attemptStatus == string(api.AttemptFailed) || attemptStatus == string(api.AttemptCancelled) {
-		return true, nil
+	if !settled && taskStatus != string(api.TaskLeased) && taskStatus != string(api.TaskRunning) {
+		return false, ErrStaleReport
 	}
 	state := api.AttemptSucceeded
 	switch report.State {
@@ -129,6 +124,12 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 		state = api.AttemptFailed
 	case api.PushCancelled:
 		state = api.AttemptCancelled
+	}
+	if settled {
+		if attemptStatus != string(state) {
+			return false, ErrStaleReport
+		}
+		return true, nil
 	}
 	if err := c.Report(ctx, api.ExecutionReport{DispatchID: dispatchID, LeaseID: leaseID, SessionID: identity.SessionID, Sequence: sequence + 1, State: state, ActualUsage: report.ActualUsage, DurationMS: report.DurationMS, Result: report.Result, ErrorCode: report.ErrorCode, ErrorMessage: report.ErrorMessage, RetryAt: report.RetryAt}); err != nil {
 		return false, err

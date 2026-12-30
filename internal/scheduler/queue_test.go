@@ -192,8 +192,6 @@ func checkIndexes(t *testing.T, q *Queue) {
 
 func TestInvalidPolicyAndUpdate(t *testing.T) {
 	for _, change := range []func(*Policy){
-		func(p *Policy) { p.HeartbeatTTL = 0 },
-		func(p *Policy) { p.Weights.Memory = math.NaN() },
 		func(p *Policy) { p.Capacities["a"] = Estimate{} },
 		func(p *Policy) { p.Capacities["a"] = Estimate{Usage: api.ResourceVector{api.HTTPRequests: 0}} },
 		func(p *Policy) { p.Types["probe.v1"] = TypePolicy{Defaults: Estimate{DurationMS: -1}} },

@@ -13,6 +13,7 @@ import (
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
+	"golang.org/x/sync/singleflight"
 )
 
 // Core 保存一个实例的派生索引，跨实例仲裁由数据库负责。
@@ -28,6 +29,7 @@ type Core struct {
 	pricing      pricingIndex                  // 等待任务的原始估价输入，不保存载荷
 	pushMu       sync.Mutex
 	pushIdem     map[string]pushResult
+	pulls        singleflight.Group
 	pullIdem     map[string]pullResult
 	cursor       int64 // 已应用的最后一条事件序号
 }
@@ -35,9 +37,6 @@ type Core struct {
 func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
 	if db == nil {
 		return nil, errors.New("missing scheduler database")
-	}
-	if p.LeaseTTL == 0 {
-		p.LeaseTTL = p.HeartbeatTTL
 	}
 	if p.LeaseTTL < time.Microsecond {
 		return nil, errors.New("invalid scheduler lease duration")
@@ -183,7 +182,7 @@ func (c *Core) lockState(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerSt
 	return s, err
 }
 
-// KEY SHARE 允许心跳、普通回执与派发并行。接管用 FOR UPDATE 等待所有旧代次事务结束。
+// KEY SHARE 允许领取、普通回执与预留并行。接管用 FOR UPDATE 等待所有旧代次事务结束。
 func (c *Core) guardEpoch(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerState, error) {
 	var s scheduler.SchedulerState
 	err := tx.QueryRowContext(ctx, `SELECT leader_epoch,estimator_alpha,ratio_min,ratio_max FROM scheduler.scheduler_state
@@ -194,22 +193,20 @@ func (c *Core) guardEpoch(ctx context.Context, tx *sql.Tx) (scheduler.SchedulerS
 	return s, err
 }
 
-func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState, sessions map[string]string) (scheduler.Round, error) {
+func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState) (scheduler.Round, error) {
 	r := scheduler.Round{
 		State:     s,
 		Groups:    make(map[string]scheduler.GroupState),
 		Pools:     make(map[string]scheduler.ResourcePool),
 		Unsettled: make(map[string]bool),
 	}
-	occupied := make(map[string]int)
-	err := each(ctx, tx, `SELECT a.task_id,t.group_id,a.executor_id FROM scheduler.task_attempts a
+	err := each(ctx, tx, `SELECT a.task_id,t.group_id FROM scheduler.task_attempts a
  JOIN scheduler.tasks t ON t.id=a.task_id WHERE a.settled_at IS NULL`, func(row scanner) error {
-		var id, group, node string
-		if err := row.Scan(&id, &group, &node); err != nil {
+		var id, group string
+		if err := row.Scan(&id, &group); err != nil {
 			return err
 		}
 		r.Unsettled[id] = true
-		occupied[node]++
 		g := r.Groups[group]
 		g.Occupied++
 		r.Groups[group] = g
@@ -232,20 +229,6 @@ func readRound(ctx context.Context, tx *sql.Tx, s scheduler.SchedulerState, sess
 		p, err := scanPool(row)
 		if err == nil {
 			r.Pools[p.ID] = p
-		}
-		return err
-	})
-	if err != nil {
-		return r, err
-	}
-	loads, err := readLoads(ctx, tx)
-	if err != nil {
-		return r, err
-	}
-	err = each(ctx, tx, selectExecutor+` WHERE enabled AND last_heartbeat_at IS NOT NULL`, func(row scanner) error {
-		e, err := scanExecutor(row)
-		if err == nil && (sessions == nil || e.SessionID != nil && sessions[e.ID] == *e.SessionID) {
-			r.Executors = append(r.Executors, scheduler.ExecutorState{Executor: e, Occupied: occupied[e.ID], Smoothed: loads[e.ID]})
 		}
 		return err
 	})
