@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -25,6 +26,38 @@ func (c *Core) ReserveOn(ctx context.Context, sessions map[string]string) (deliv
 	return c.ReserveTimed(ctx, sessions, nil)
 }
 
+// ReserveReadyBatch 只完成调度、资源预留和租约创建，然后写入内存 Ready Queue。
+// 调用方仍可使用 ReserveBatch 保持旧的主动派发模式。
+func (c *Core) ReserveReadyBatch(ctx context.Context, opt ReserveOptions) (int, error) {
+	opt.Ready = true
+	ds, err := c.ReserveBatch(ctx, opt)
+	if err != nil {
+		return 0, err
+	}
+	if err := c.enqueueReady(ds); err != nil {
+		return 0, err
+	}
+	return len(ds), nil
+}
+
+func (c *Core) enqueueReady(ds []*scheduler.Delivery) error {
+	items := make([]scheduler.ReadyItem, 0, len(ds))
+	for _, d := range ds {
+		if d == nil || d.Dispatch.LeaseID == "" || d.Dispatch.LeaseExpiresAt == nil {
+			return errors.New("ready delivery missing lease")
+		}
+		var projectID int64
+		var body struct {
+			ProjectID int64 `json:"project_id"`
+		}
+		if len(d.Dispatch.Payload) != 0 && json.Unmarshal(d.Dispatch.Payload, &body) == nil {
+			projectID = body.ProjectID
+		}
+		items = append(items, scheduler.ReadyItem{ItemID: d.Dispatch.TaskID, ProjectID: projectID, TaskType: d.Dispatch.TaskType, Payload: d.Dispatch.Payload, LeaseID: d.Dispatch.LeaseID, LeaseExpiresAt: d.Dispatch.LeaseExpiresAt.UTC()})
+	}
+	return c.ready.Push(items...)
+}
+
 // ReserveTimed 单独测量带行锁的 SQL 耗时，包含数据库往返及锁等待。
 func (c *Core) ReserveTimed(ctx context.Context, sessions map[string]string, observe func(string, time.Time)) (delivery *scheduler.Delivery, err error) {
 	ds, err := c.ReserveBatch(ctx, ReserveOptions{Sessions: sessions, Limit: 1, Observe: observe})
@@ -41,6 +74,7 @@ type ReserveOptions struct {
 	Remaining map[string]int    // 节点剩余发送名额，nil 表示不额外限制
 	Limit     int               // 本轮全局剩余发送名额
 	Observe   func(string, time.Time)
+	Ready     bool // 只创建 Ready Queue 项，不调用 Executor
 }
 
 type observer func(string, time.Time)
@@ -132,7 +166,7 @@ func (c *Core) ReserveBatch(ctx context.Context, opt ReserveOptions) (deliveries
 		observe.mark("recheck", start)
 		if len(picks) > 0 {
 			start = time.Now()
-			deliveries, events, err = c.writeReservations(ctx, tx, r, picks, locked.tasks)
+			deliveries, events, err = c.writeReservations(ctx, tx, r, picks, locked.tasks, opt.Ready)
 			if err != nil {
 				return nil, err
 			}

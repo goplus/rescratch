@@ -83,17 +83,20 @@ func run(ctx context.Context, args []string) error {
 	clients := make(map[string]executorhttp.Client)
 	executorIDs := make(map[string]string)
 	executorTokens := make(map[string]bool)
+	pullTokens := make(map[string]string)
 	if len(cfg.Executors) > 0 {
 		for _, e := range cfg.Executors {
 			t := os.Getenv(e.TokenEnv)
 			clients[e.Endpoint] = executorhttp.Client{BaseURL: e.Endpoint, Token: t, HTTP: &http.Client{Timeout: 10 * time.Second}}
 			executorIDs[e.Endpoint] = e.ID
 			executorTokens[t] = true
+			pullTokens[t] = e.ID
 		}
 	} else {
 		*endpoint = schedulerapi.EndpointKey(*endpoint)
 		clients[*endpoint] = executorhttp.Client{BaseURL: *endpoint, Token: *token, HTTP: &http.Client{Timeout: 10 * time.Second}}
 		executorTokens[*token] = true
+		pullTokens[*token] = "configured-executor"
 	}
 	for _, client := range clients {
 		if err := client.Validate(); err != nil {
@@ -113,7 +116,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	wake := make(signalQueue, 1)
-	handler, err := schedulerhttp.NewHandler(notifyingSite{site, wake}, siteToken)
+	handler, err := schedulerhttp.NewHandlerWithPull(notifyingSite{site, wake}, siteToken, schedulerhttp.ExecutorPullConfig{Queue: core.ReadyQueue(), Tokens: pullTokens})
 	if err != nil {
 		return err
 	}

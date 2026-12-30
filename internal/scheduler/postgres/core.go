@@ -21,6 +21,7 @@ type Core struct {
 	policy       scheduler.Policy              // 固定的类型绑定和评分规则
 	mu           sync.Mutex                    // 只保护本实例的队列与游标
 	queue        *scheduler.Queue              // 等待任务的内存索引
+	ready        *scheduler.ReadyQueue         // 已完成排序、等待 Pull 的热路径队列
 	epoch        atomic.Int64                  // 接管时领取的调度代次
 	forecasts    map[string]scheduler.Forecast // 当前等待队列采用的校准系数
 	nextForecast time.Time                     // 下一次向等待队列发布校准系数的时刻
@@ -64,8 +65,11 @@ func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
 	if _, err := scheduler.NewQueue(p); err != nil {
 		return nil, err
 	}
-	return &Core{db: db, policy: p}, nil
+	return &Core{db: db, policy: p, ready: scheduler.NewReadyQueue()}, nil
 }
+
+// ReadyQueue 返回当前 Core 的内存领取队列。调度填充器负责按顺序写入，Pull 只读取它。
+func (c *Core) ReadyQueue() *scheduler.ReadyQueue { return c.ready }
 
 type scanner interface{ Scan(...any) error }
 
@@ -108,7 +112,7 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 	if c.queue != nil && end == c.cursor {
 		return nil
 	}
-	query := selectTask + ` WHERE status='queued'`
+	query := selectTask + ` WHERE status IN ('queued','ready')`
 	var args []any
 	if c.queue == nil {
 		var err error
@@ -126,6 +130,9 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 		t, err := scanTask(row)
 		if err != nil {
 			return err
+		}
+		if t.Status == api.TaskReady {
+			return nil
 		}
 		c.indexTask(ctx, t, c.forecasts[t.Spec.TaskType])
 		return nil

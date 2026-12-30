@@ -66,6 +66,26 @@ func NewHandler(site api.ConfiguredSite, token string) (http.Handler, error) {
 	}), nil
 }
 
+// NewHandlerWithPull 合并 Discovery 站点接口和 Executor Pull 接口。两类接口各自使用令牌，
+// Executor 不会因为拿到执行令牌而获得 Discovery 提交权限。
+func NewHandlerWithPull(site api.ConfiguredSite, siteToken string, pull ExecutorPullConfig) (http.Handler, error) {
+	siteHandler, err := NewHandler(site, siteToken)
+	if err != nil {
+		return nil, err
+	}
+	pullHandler, err := NewExecutorPullHandler(pull)
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == api.ExecutorPullPath {
+			pullHandler.ServeHTTP(w, r)
+			return
+		}
+		siteHandler.ServeHTTP(w, r)
+	}), nil
+}
+
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
 	dec.DisallowUnknownFields()
