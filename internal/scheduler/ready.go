@@ -203,6 +203,13 @@ func (q *ReadyQueue) Reset() {
 
 func (q *ReadyQueue) Depth() int { return q.depth() }
 
+func (q *ReadyQueue) CapacityReached(max int) bool {
+	if max < 1 {
+		return true
+	}
+	return q.Depth() >= max
+}
+
 // Pull 从队列领取任务的实现，供 HTTP 适配层调用。
 func (q *ReadyQueue) PullItems(ctx context.Context, identity api.PullIdentity, request api.PullRequest, key string) (api.PullResponse, error) {
 	return q.Pull(ctx, identity, request, key)

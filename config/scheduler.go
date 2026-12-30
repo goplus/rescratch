@@ -24,6 +24,15 @@ type SchedulerConfig struct {
 	EmergencyCredit      int64               `yaml:"emergency_credit"`        // 首次建库时的插队额度
 	EmergencyCreditLimit int64               `yaml:"emergency_credit_limit"`  // 可累计的插队额度上限
 	Estimator            Estimator           `yaml:"estimator"`               // 任务预测的平滑参数
+	ReadyQueue           ReadyQueueConfig    `yaml:"ready_queue"`             // Executor Pull 热路径队列
+}
+
+type ReadyQueueConfig struct {
+	Enabled         bool `yaml:"enabled"`
+	LowWatermark    int  `yaml:"low_watermark"`
+	TargetWatermark int  `yaml:"target_watermark"`
+	BatchSize       int  `yaml:"batch_size"`
+	MaxSize         int  `yaml:"max_size"`
 }
 
 // ExecutorEndpoint 描述一个由同一 Scheduler 管理的执行器节点。
@@ -107,6 +116,7 @@ func LoadScheduler(path string) (SchedulerConfig, error) {
 			RatioMin: 0.25,
 			RatioMax: 4,
 		},
+		ReadyQueue: ReadyQueueConfig{Enabled: false, LowWatermark: 2000, TargetWatermark: 5000, BatchSize: 256, MaxSize: 10000},
 	}
 	if err := decode(path, &doc); err != nil {
 		return SchedulerConfig{}, err
@@ -162,6 +172,9 @@ func (c SchedulerConfig) Validate() error {
 		}
 		endpoints[key] = true
 		ids[e.ID] = true
+	}
+	if c.ReadyQueue.LowWatermark < 0 || c.ReadyQueue.TargetWatermark < c.ReadyQueue.LowWatermark || c.ReadyQueue.BatchSize < 1 || c.ReadyQueue.MaxSize < c.ReadyQueue.TargetWatermark {
+		return errors.New("invalid scheduler ready queue configuration")
 	}
 	if c.FairnessWindow <= 0 || c.FairnessWindow%time.Millisecond != 0 || c.DispatchDelayGuardMS < 0 ||
 		c.UrgentSlackMS < 0 || c.EmergencyCredit < 0 || c.EmergencyCredit > c.EmergencyCreditLimit ||

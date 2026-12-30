@@ -133,7 +133,29 @@ func run(ctx context.Context, args []string) error {
 		return server.ServeListener(ctx, "scheduler", listener, server.WithHealth(handler, db.PingContext))
 	})
 	group.Go(func() error { return dispatch(ctx, core, p, clients, executorIDs, wake) })
+	if cfg.ReadyQueue.Enabled {
+		group.Go(func() error { return refillReady(ctx, core, cfg.ReadyQueue, wake) })
+	}
 	return group.Wait()
+}
+
+func refillReady(ctx context.Context, core *schedulerpg.Core, cfg config.ReadyQueueConfig, wake signalQueue) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if _, err := core.RefillReady(ctx, cfg.LowWatermark, cfg.TargetWatermark, cfg.BatchSize, cfg.MaxSize, nil); err != nil {
+				if errors.Is(err, schedulerpg.ErrFenced) {
+					return err
+				}
+				slog.Warn("Ready 队列填充失败", "error", err)
+			}
+			wake.notify()
+		}
+	}
 }
 
 type executorRuntime struct {

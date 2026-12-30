@@ -47,3 +47,7 @@ Idempotency-Key: <push-request-id>
 ```
 
 请求一次提交 1 到 256 条结果。每条结果使用 `item_id + lease_id` 校验当前租约。终态结果会释放对应的资源预留并更新任务状态。重复的请求级幂等键返回首次响应，单条结果已结算时归入 `duplicate`，租约不匹配或已过期时归入 `rejected`。
+
+## Ready Queue 填充
+
+Core 可以通过 `ready_queue` 配置启用后台预调度。队列低于 `low_watermark` 时，Core 按现有公平调度和资源预留规则批量填充到 `target_watermark`，同时受 `batch_size` 和 `max_size` 限制。Executor Pull 不重新排序，队列顺序就是 Core 已经完成的调度顺序。

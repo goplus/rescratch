@@ -116,6 +116,19 @@ func dispatch(ctx context.Context, core *pg.Core, p scheduler.Policy, clients ma
 	return err
 }
 
+// pullSessions 返回已通过心跳验证的会话，供 Ready 填充器限制到当前可用执行器。
+func (l *loops) pullSessions() map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	result := make(map[string]string, len(l.nodes))
+	for _, n := range l.nodes {
+		if n.id != "" && n.session != "" {
+			result[n.id] = n.session
+		}
+	}
+	return result
+}
+
 // 各循环单独计时、退避。主权丢失必须通知整个服务退出。
 func (l *loops) periodic(ctx context.Context, stage string, interval, timeout time.Duration, run func(context.Context) error) error {
 	var backoff time.Duration

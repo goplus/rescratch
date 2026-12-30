@@ -35,6 +35,11 @@ func (c *Core) ReserveReadyBatch(ctx context.Context, opt ReserveOptions) (int, 
 		return 0, err
 	}
 	if err := c.enqueueReady(ds); err != nil {
+		// 事务已经提交但内存写入失败时，立即从数据库重建 ready 前缀，
+		// 保证任务不会停留在 ready 状态却永远不可领取。
+		if restoreErr := c.restoreReady(ctx); restoreErr != nil {
+			return 0, errors.Join(err, restoreErr)
+		}
 		return 0, err
 	}
 	return len(ds), nil
