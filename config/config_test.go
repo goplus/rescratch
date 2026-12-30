@@ -379,3 +379,16 @@ func TestAssetBufferBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectUploadLimits(t *testing.T) {
+	for _, v := range []string{"-1", "67108865"} {
+		_, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {direct_upload_min_bytes: "+v+"}"))
+		if err == nil || !strings.Contains(err.Error(), "direct_upload_min_bytes") {
+			t.Fatal(v, err)
+		}
+	}
+	_, err := LoadArchive(writeConfig(t, t.TempDir(), "archive.yaml", "storage: {driver: kodo, kodo: {verify_workers: -1}}"))
+	if err == nil || !strings.Contains(err.Error(), "verify_workers") {
+		t.Fatal(err)
+	}
+}

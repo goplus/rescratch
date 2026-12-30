@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/goplus/rescratch/internal/archive"
+	"github.com/goplus/rescratch/internal/batch"
 	"github.com/qiniu/go-sdk/v7/auth"
 	"github.com/qiniu/go-sdk/v7/client"
 	kodo "github.com/qiniu/go-sdk/v7/storage"
@@ -28,12 +29,14 @@ var (
 )
 
 type KodoConfig struct {
-	Bucket string
-	Region string
-	Prefix string
+	HashDomain string
+	Bucket     string
+	Region     string
+	Prefix     string
 }
 
 type kodoBackend struct {
+	directQueue *batch.Queue[string, directInfo]
 	config      KodoConfig
 	credentials *auth.Credentials
 	upload      func(context.Context, string, *uploader.ObjectOptions, any) error
@@ -45,7 +48,7 @@ type kodoBackend struct {
 
 func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, error) {
 	region, known := kodo.GetRegionByID(kodo.RegionID(cfg.Region))
-	if !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
+	if cfg.HashDomain != "" && !validDomain(cfg.HashDomain) || !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
 		strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" {
 		return nil, errors.New("Kodo requires a valid bucket, region, prefix and credentials")
 	}
@@ -63,6 +66,7 @@ func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, err
 			return bucket.Object(key).Stat().Call(ctx)
 		},
 	}
+	backend.directQueue = batch.New(64, 2*time.Millisecond, backend.directStats)
 	return backend, nil
 }
 

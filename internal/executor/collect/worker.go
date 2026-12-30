@@ -20,15 +20,16 @@ type Catalog interface {
 }
 
 type Worker struct {
-	refreshSlots      chan struct{} // 节点共享的复访额外执行位，派发自身保留一位
-	archiveStats      archiveWindow
-	pg                Postgres
-	archive           Archive
-	catalog           Catalog
-	collector         Collector
-	discussionArchive discussionArchive
-	discussionRun     uuid.UUID
-	discussionBatch   *discussionBatch
+	DirectUploadMinBytes int64
+	refreshSlots         chan struct{} // 节点共享的复访额外执行位，派发自身保留一位
+	archiveStats         archiveWindow
+	pg                   Postgres
+	archive              Archive
+	catalog              Catalog
+	collector            Collector
+	discussionArchive    discussionArchive
+	discussionRun        uuid.UUID
+	discussionBatch      *discussionBatch
 	// ProjectBudget 是单个作品的时间上限，由 collection.project_time_budget 决定。
 	ProjectBudget time.Duration
 	// Checkers 限制旧轮次检查并发和常驻节点共享的额外元数据位。
@@ -63,6 +64,11 @@ func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers i
 		bodies += cap(w.collector.uploadSlots)
 	}
 	w.collector.bodySlots = slots(bodies)
+	w.collector.directMin = w.DirectUploadMinBytes
+	w.collector.direct = nil
+	if a, ok := w.archive.(uploadControl); ok && w.DirectUploadMinBytes > 0 {
+		w.collector.direct = newUploadQueues(a)
+	}
 	w.collector.bodyBytes = nil
 	if w.AssetBufferBytes > 0 {
 		w.collector.bodyBytes = semaphore.NewWeighted(w.AssetBufferBytes)

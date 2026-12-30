@@ -14,6 +14,8 @@ import (
 )
 
 type objectWrite struct {
+	uploadID, checkedKey      string
+	replaceMissing            bool
 	ctx                       context.Context
 	repo, sha, kind, key, md5 string
 	size, id                  int64

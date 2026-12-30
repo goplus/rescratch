@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/archive"
@@ -48,16 +49,37 @@ func run(ctx context.Context, args []string) error {
 		backend, err = blob.OpenLocal(cfg.Storage.Local.Dir)
 	} else {
 		backend, err = blob.OpenKodo(blob.KodoConfig{
-			Bucket: cfg.Storage.Kodo.Bucket,
-			Region: cfg.Storage.Kodo.Region,
-			Prefix: cfg.Storage.Kodo.Prefix,
+			HashDomain: cfg.Storage.Kodo.HashDomain,
+			Bucket:     cfg.Storage.Kodo.Bucket,
+			Region:     cfg.Storage.Kodo.Region,
+			Prefix:     cfg.Storage.Kodo.Prefix,
 		}, os.Getenv(cfg.Storage.Kodo.AccessKeyEnv), os.Getenv(cfg.Storage.Kodo.SecretKeyEnv))
 	}
 	if err != nil {
 		return fmt.Errorf("open archive storage: %w", err)
 	}
-	objects := storage.NewObjects(snapshots, backend)
+	objects := storage.NewObjectsWithVerifyWorkers(snapshots, backend, cfg.Storage.Kodo.VerifyWorkers)
 	defer objects.Close()
+	if cfg.Storage.Driver == "kodo" && cfg.Storage.Kodo.HashDomain != "" {
+		cleanup, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			tick := time.NewTicker(time.Minute)
+			defer tick.Stop()
+			for {
+				select {
+				case <-cleanup.Done():
+					return
+				case <-tick.C:
+					if err := objects.CleanUploads(cleanup); err != nil && cleanup.Err() == nil {
+						slog.Warn("temporary upload cleanup failed")
+					}
+				}
+			}
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	handler, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects,
 		os.Getenv(cfg.Auth.PublisherTokenEnv), os.Getenv(cfg.Auth.ImporterTokenEnv), os.Getenv(cfg.Auth.ReaderTokenEnv), cfg.Repositories)
 	if err != nil {

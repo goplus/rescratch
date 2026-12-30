@@ -17,20 +17,35 @@ func (w *Worker) repairObjects(ctx context.Context, key upstream.RequestKey, bod
 	if err := json.Unmarshal(body, &p); err != nil {
 		return false, &archiveapi.Error{Kind: archiveapi.Conflict, Code: "INVALID_PUBLICATION_PLAN", Cause: err}
 	}
-	restore := func(archive Archive, want *archiveapi.Object, load func() ([]byte, error)) (bool, error) {
+	restore := func(archive Archive, want *archiveapi.Object, isSource bool, load func() ([]byte, error)) (bool, error) {
 		got, ok, err := archive.Check(ctx, p.RepoID, "sha256", want.SHA256)
 		if err != nil || ok && got == Object(*want) {
 			return ok, err
+		}
+		source := isSource && w.collector.directMin > 0
+		if source {
+			release, e := w.collector.sourceBudget(ctx)
+			if e != nil {
+				return false, e
+			}
+			defer release()
 		}
 		data, err := load()
 		if err != nil || data == nil || objectOf(data) != Object(*want) {
 			return false, err
 		}
+		if source {
+			if err := takeAssetSlot(ctx, w.collector.uploadSlots, "asset_put_wait"); err != nil {
+				return false, err
+			}
+			defer releaseAssetSlot(w.collector.uploadSlots)
+			return true, w.collector.putFile(ctx, p.RepoID, p.Source.Path, Object(*want), "", data)
+		}
 		return true, archive.Put(ctx, p.RepoID, Object(*want), "", data)
 	}
 
 	if p.RawMetadata != nil {
-		ok, err := restore(w.archive, p.RawMetadata, func() ([]byte, error) {
+		ok, err := restore(w.archive, p.RawMetadata, false, func() ([]byte, error) {
 			if p.Metadata == nil || p.Metrics == nil {
 				return nil, nil
 			}
@@ -43,7 +58,7 @@ func (w *Worker) repairObjects(ctx context.Context, key upstream.RequestKey, bod
 	scratch := w.collector.Scratch
 	if p.Source != nil {
 		obj := archiveapi.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}
-		ok, err := restore(w.collector.Archive, &obj, func() ([]byte, error) {
+		ok, err := restore(w.collector.Archive, &obj, true, func() ([]byte, error) {
 			meta, _, err := scratch.Metadata(upstream.WithMeasure(ctx, measure), key)
 			if err != nil || meta == nil {
 				return nil, err
@@ -74,7 +89,7 @@ func (w *Worker) repairObjects(ctx context.Context, key upstream.RequestKey, bod
 	if p.Thumbnail == nil {
 		return true, nil
 	}
-	return restore(w.collector.Archive, p.Thumbnail, func() ([]byte, error) {
+	return restore(w.collector.Archive, p.Thumbnail, false, func() ([]byte, error) {
 		id := strconv.FormatInt(key.Project, 10)
 		out, err := scratch.Get(upstream.WithMeasure(ctx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", thumbnailVerdict)

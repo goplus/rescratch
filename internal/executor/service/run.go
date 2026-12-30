@@ -48,6 +48,7 @@ func Run(ctx context.Context, cfg Config, listen func(string, string) (net.Liste
 	archive := archiveapi.RepositoryClient{Client: &archiveClient, BaseURL: cfg.Archive.URL, Token: archiveToken, MaxObjectBytes: maxBytes}
 	worker := collect.NewWorker(db, scratch, archive, archiveapi.Client{Repository: archive}, 5*time.Minute)
 	worker.Checkers = cfg.Collection.MetadataWorkers
+	worker.DirectUploadMinBytes = cfg.Collection.DirectUploadMinBytes
 	worker.AssetBufferBytes = cfg.Collection.AssetBufferBytes
 	worker.AssetCheckWorkers = cfg.Collection.AssetCheckWorkers
 	worker.AssetUploadWorkers = cfg.Collection.AssetUploadWorkers

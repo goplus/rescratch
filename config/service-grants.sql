@@ -10,7 +10,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     mirror.observations, mirror.version_history, mirror.project_attribute_history,
     mirror.project_metric_history, mirror.raw_metadata_snapshots, mirror.catalog_publication_operations,
     mirror.repositories, mirror.repository_commits, mirror.commit_file_paths, mirror.repository_objects, mirror.blobs,
-    mirror.blob_digests TO rescratch_git;
+    mirror.blob_digests, mirror.direct_uploads TO rescratch_git;
 GRANT SELECT, INSERT, UPDATE ON mirror.users TO rescratch_git;
 REVOKE SELECT ON mirror.root_comments FROM rescratch_git;
 GRANT SELECT, INSERT ON mirror.comments, mirror.comment_page_receipts TO rescratch_git;

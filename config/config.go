@@ -56,11 +56,13 @@ type LocalStorage struct {
 }
 
 type KodoStorage struct {
-	Bucket       string `yaml:"bucket"`
-	Region       string `yaml:"region"`
-	Prefix       string `yaml:"prefix"`
-	AccessKeyEnv string `yaml:"access_key_env"`
-	SecretKeyEnv string `yaml:"secret_key_env"`
+	VerifyWorkers int    `yaml:"verify_workers"`
+	HashDomain    string `yaml:"hash_domain"`
+	Bucket        string `yaml:"bucket"`
+	Region        string `yaml:"region"`
+	Prefix        string `yaml:"prefix"`
+	AccessKeyEnv  string `yaml:"access_key_env"`
+	SecretKeyEnv  string `yaml:"secret_key_env"`
 }
 
 type Storage struct {
@@ -119,14 +121,15 @@ type Scratch struct {
 }
 
 type Collection struct {
-	Workers            int           `yaml:"workers"`
-	MetadataWorkers    int           `yaml:"metadata_workers"`
-	AssetWorkers       int           `yaml:"asset_workers"`
-	AssetCheckWorkers  int           `yaml:"asset_check_workers"`
-	AssetUploadWorkers int           `yaml:"asset_upload_workers"`
-	AssetBufferBytes   int64         `yaml:"asset_buffer_bytes"`
-	RequestsPerSecond  float64       `yaml:"requests_per_second"`
-	ProjectTimeBudget  time.Duration `yaml:"project_time_budget"`
+	DirectUploadMinBytes int64         `yaml:"direct_upload_min_bytes"`
+	Workers              int           `yaml:"workers"`
+	MetadataWorkers      int           `yaml:"metadata_workers"`
+	AssetWorkers         int           `yaml:"asset_workers"`
+	AssetCheckWorkers    int           `yaml:"asset_check_workers"`
+	AssetUploadWorkers   int           `yaml:"asset_upload_workers"`
+	AssetBufferBytes     int64         `yaml:"asset_buffer_bytes"`
+	RequestsPerSecond    float64       `yaml:"requests_per_second"`
+	ProjectTimeBudget    time.Duration `yaml:"project_time_budget"`
 }
 
 // ExecutorNode 是 Executor 启动必填项。带宽为本机可用上限，使用量由系统计数器采样。
@@ -351,8 +354,8 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 		"collection.workers": true, "collection.metadata_workers": true,
 		"executor.rx_bytes_per_sec": true, "executor.tx_bytes_per_sec": true,
 		"collection.asset_workers": true, "collection.asset_check_workers": true, "collection.asset_upload_workers": true,
-		"collection.asset_buffer_bytes": true,
-		"discovery.start_id":            true, "discovery.end_id": true, "discovery.batch_size": true,
+		"collection.asset_buffer_bytes": true, "collection.direct_upload_min_bytes": true, "storage.kodo.verify_workers": true,
+		"discovery.start_id": true, "discovery.end_id": true, "discovery.batch_size": true,
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
@@ -502,6 +505,9 @@ func (cfg ArchiveConfig) Validate() error {
 			return errors.New("storage.local.dir is required for local storage")
 		}
 	case "kodo":
+		if cfg.Storage.Kodo.VerifyWorkers < 0 {
+			return errors.New("storage.kodo.verify_workers must be non-negative")
+		}
 		if strings.TrimSpace(cfg.Storage.Kodo.Bucket) == "" || strings.TrimSpace(cfg.Storage.Kodo.Region) == "" {
 			return errors.New("storage.kodo.bucket and region are required for Kodo")
 		}
@@ -617,6 +623,9 @@ func (cfg ExecutorConfig) Validate() error {
 	}
 	if c.AssetUploadWorkers < 0 || c.AssetUploadWorkers > c.AssetWorkers {
 		return errors.New("collection.asset_upload_workers must be between 0 and asset_workers")
+	}
+	if c.DirectUploadMinBytes < 0 || c.DirectUploadMinBytes > 64<<20 {
+		return errors.New("collection.direct_upload_min_bytes must be between 0 and 67108864")
 	}
 	if c.AssetBufferBytes != 0 && c.AssetBufferBytes < 64<<20 {
 		return errors.New("collection.asset_buffer_bytes must be zero or at least 67108864")

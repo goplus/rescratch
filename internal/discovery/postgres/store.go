@@ -130,18 +130,30 @@ func (s *Store) RegisterRange(ctx context.Context, b d.IDRange) error {
 	if err = tx.QueryRowContext(ctx, `SELECT min(low_id),max(high_id) FROM discovery.scan_ranges`).Scan(&low, &high); err != nil {
 		return err
 	}
-	if low.Valid {
-		if int64(b.Low) != low.Int64 || int64(b.High) < high.Int64 {
-			return fmt.Errorf("discovery range may only extend its upper bound")
-		}
-		if int64(b.High) == high.Int64 {
-			return tx.Commit()
-		}
-		b.Low = d.ProjectID(high.Int64 + 1)
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO discovery.scan_ranges(low_id,high_id,next_id) VALUES($1,$2,$2)`, b.Low, b.High)
-	if err != nil {
+	// Each extension owns a separate cursor. Never reopen an existing range.
+	insert := func(start, end d.ProjectID) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO discovery.scan_ranges(low_id,high_id,next_id) VALUES($1,$2,$2)`, start, end)
 		return err
+	}
+	if !low.Valid {
+		if err := insert(b.Low, b.High); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	oldLow, oldHigh := d.ProjectID(low.Int64), d.ProjectID(high.Int64)
+	if b.Low > oldLow || b.High < oldHigh {
+		return fmt.Errorf("discovery range must include the registered interval [%d, %d]", oldLow, oldHigh)
+	}
+	if b.Low < oldLow {
+		if err := insert(b.Low, oldLow-1); err != nil {
+			return err
+		}
+	}
+	if b.High > oldHigh {
+		if err := insert(oldHigh+1, b.High); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

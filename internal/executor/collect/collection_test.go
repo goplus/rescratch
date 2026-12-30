@@ -215,7 +215,7 @@ func TestCollectorOffline(t *testing.T) {
 	svgThumbnail := []byte("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"544\" height=\"404\"/>")
 	unknownThumbnail := []byte("BM\x00\x00\x00\x00")
 
-	for _, scenario := range []string{"reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable",
+	for _, scenario := range []string{"direct-fallback", "reuse", "pending", "missing", "sb2-json", "bad-hash", "thumbnail", "invalid-reference", "forbidden", "private", "handoff", "expired-handoff", "archive-unavailable",
 		"existing-not-found", "unshared-on-refresh", "unconfirmed-on-refresh", "wrong-metadata-id", "empty-source", "invalid-source", "missing-thumbnail-only", "asset-upload-unavailable",
 		"truncated-thumbnail", "oversized-thumbnail", "dtd-thumbnail", "svg-thumbnail", "unknown-thumbnail", "asset-network-error", "project-network-error", "metadata-network-error", "thumbnail-network-error"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -422,8 +422,39 @@ func TestCollectorOffline(t *testing.T) {
 				state = ProjectState{Exists: true, Source: file, Assets: names, VerifiedModified: &modified}
 				archive.md5[names[0][:32]] = objectOf(asset)
 			}
+			if scenario == "direct-fallback" {
+				w := Worker{collector: collector, DirectUploadMinBytes: 1, AssetUploadWorkers: 1, AssetBufferBytes: 1 << 20}
+				w.ApplyExecutorLimits(0, 1)
+				collector = w.collector
+			}
 			process(1001)
 			switch scenario {
+			case "direct-fallback":
+				// An Archive without upload control must still support collection and repair.
+				obj := objectOf(raw)
+				if !bytes.Equal(archive.sha[obj.SHA256], raw) || !bytes.Equal(archive.sha[objectOf(asset).SHA256], asset) {
+					t.Fatal("missing source or asset")
+				}
+				delete(archive.sha, obj.SHA256)
+				src := archiveapi.Source{RepositoryFile: archiveapi.RepositoryFile{Path: "project.json", SHA256: obj.SHA256, Size: obj.Size}}
+				body, err := json.Marshal(archiveapi.Publication{RepoID: "scratch-1001", Source: &src})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := Worker{collector: collector}
+				key := upstream.RequestKey{Project: 1001}
+				cancelled, cancel := context.WithCancel(t.Context())
+				cancel()
+				if ok, err := w.repairObjects(cancelled, key, body); ok || !errors.Is(err, context.Canceled) {
+					t.Fatal(ok, err)
+				}
+				if ok, err := w.repairObjects(t.Context(), key, body); !ok || err != nil || !bytes.Equal(archive.sha[obj.SHA256], raw) {
+					t.Fatal(ok, err)
+				}
+				if len(collector.uploadSlots) != 0 || len(collector.bodySlots) != 0 || !collector.bodyBytes.TryAcquire(1<<20) {
+					t.Fatal("repair leaked upload budget")
+				}
+				collector.bodyBytes.Release(1 << 20)
 			case "existing-not-found":
 				if result.Status != archiveapi.CollectionResultInaccessible || !result.Gone || endpoints["metadata"] != 1 ||
 					endpoints["project"] != 0 || len(audit) != 1 {

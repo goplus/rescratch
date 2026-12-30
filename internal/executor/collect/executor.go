@@ -108,7 +108,7 @@ type meter struct {
 	workers            atomic.Int64 // 并行素材处理的累计纳秒
 }
 
-// ArchiveTransport 只包裹 Archive 客户端，不将上游下载或节点心跳计入上传量。
+// ArchiveTransport 包裹 Archive 和直传客户端，不将上游下载或节点心跳计入上传量。
 type ArchiveTransport struct{ Base http.RoundTripper }
 type meteredBody struct {
 	io.ReadCloser
