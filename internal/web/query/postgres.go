@@ -111,8 +111,12 @@ func (s *Reader) Check(ctx context.Context) error {
 }
 
 func (s *Reader) GetProject(ctx context.Context, id int64) (api.ProjectResponse, error) {
+	return s.project(ctx, id, projectDetailProjection)
+}
+
+func (s *Reader) project(ctx context.Context, id int64, projection string) (api.ProjectResponse, error) {
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, projectDetailProjection+" WHERE p.project_id = $1", id).Scan(&raw)
+	err := s.db.QueryRowContext(ctx, projection+" WHERE p.project_id = $1", id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.ProjectResponse{}, ErrProjectNotFound
 	}
@@ -127,6 +131,10 @@ func (s *Reader) GetProject(ctx context.Context, id int64) (api.ProjectResponse,
 }
 
 func (s *Reader) ListProjects(ctx context.Context, filter ProjectFilter) ([]api.ProjectListItemResponse, error) {
+	return s.projects(ctx, filter, projectListProjection)
+}
+
+func (s *Reader) projects(ctx context.Context, filter ProjectFilter, projection string) ([]api.ProjectListItemResponse, error) {
 	// strpos 实现字面子串，避免将用户的 %、_ 当作 SQL LIKE 通配符。
 	after := "p.project_id > $1"
 	order := "p.project_id ASC"
@@ -143,7 +151,7 @@ func (s *Reader) ListProjects(ctx context.Context, filter ProjectFilter) ([]api.
 		args = append(args, filter.AuthorID)
 		after += " AND p.author_user_id = $" + strconv.Itoa(len(args))
 	}
-	rows, err := s.db.QueryContext(ctx, projectListProjection+`
+	rows, err := s.db.QueryContext(ctx, projection+`
 WHERE `+after+`
  AND ($5 = '' OR $5 = CASE WHEN v.version_id IS NULL THEN 'unarchived' WHEN v.complete THEN 'complete' ELSE 'partial' END)
   AND ($2 = '' OR p.status = $2)

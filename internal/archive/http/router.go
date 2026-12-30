@@ -18,6 +18,28 @@ func NewHandler(service projectService, objects objectService, token, importToke
 }
 
 func NewHandlerWithReader(service projectService, objects objectService, token, importToken, readToken string, repos []string) (http.Handler, error) {
+	return newCatalogHandler(service, objects, token, importToken, readToken, repos, nil)
+}
+
+type workCatalog interface {
+	projectService
+	LatestMetadata(context.Context, int64) (archiveapi.WorkMetadata, error)
+}
+
+func NewArchive(service workCatalog, objects objectService, db WorkStore, store WorkObjects, token, reader string) (http.Handler, error) {
+	works, err := NewWorks(db, store, token, reader)
+	if err != nil {
+		return nil, err
+	}
+	return newCatalogHandler(service, objects, token, "", reader, nil, &workRoutes{works, service})
+}
+
+type workRoutes struct {
+	http.Handler
+	catalog workCatalog
+}
+
+func newCatalogHandler(service projectService, objects objectService, token, importToken, readToken string, repos []string, works *workRoutes) (http.Handler, error) {
 	if err := validateToken("auth.publisher_token_env", token); err != nil {
 		return nil, err
 	}
@@ -54,11 +76,27 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 		}
 		return ""
 	}).WithNumberedRepositories("sync", archive.ProjectRepoPrefix).WithNumberedRepositories("reader", archive.ProjectRepoPrefix)
-	h := catalogHTTP{service: service, access: access}
+	h := catalogHTTP{service: service, access: access, metadataOnly: works != nil}
 	mux := http.NewServeMux()
-	mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
+	if works != nil {
+		mux.HandleFunc("GET "+CatalogPrefix+"{projectId}/metadata", h.handle(10*time.Second, func(w http.ResponseWriter, r *http.Request, id int64, _ string) error {
+			m, err := works.catalog.LatestMetadata(r.Context(), id)
+			if err == nil {
+				WriteJSON(w, 200, m)
+			}
+			return err
+		}))
+		mux.Handle(archiveapi.WorksPath, works)
+		mux.Handle(archiveapi.CurrentVersionsPath, works)
+		files := &storageHTTP{objects: objects, access: access, idleTimeout: objectIdleTimeout, jsonTimeout: jsonRequestTimeout}
+		const repo = InternalPrefix + "{repoId}"
+		mux.HandleFunc("GET "+repo+"/objects/{sha256}", files.handle(ArchiveOperation, files.object))
+	} else {
+		mux.Handle(InternalPrefix, NewRepositoryHandler(objects, access))
+		mux.HandleFunc("POST "+archiveapi.CurrentVersionsPath, h.currentVersions)
+	}
 	const catalogTimeout = 10 * time.Second
-	mux.HandleFunc("POST "+archiveapi.CurrentVersionsPath, h.currentVersions)
+
 	const project = CatalogPrefix + "{projectId}"
 	const metrics = "/internal/v1/catalog/metrics/batch-read"
 	mux.HandleFunc("POST "+metrics, func(w http.ResponseWriter, r *http.Request) {
@@ -87,9 +125,11 @@ func NewHandlerWithReader(service projectService, objects objectService, token, 
 	// 作者请求可能包含头像上传，给服务端 30 秒写入期限留出响应时间。
 	mux.HandleFunc("PUT "+project+"/author", h.handle(25*time.Second, h.author))
 	mux.HandleFunc("POST "+project+"/comments", h.handle(catalogTimeout, h.comments))
-	const asset = project + "/versions/{versionId}/assets/{assetName}"
-	mux.HandleFunc("GET "+asset, h.handle(catalogTimeout, h.asset))
-	mux.HandleFunc("PUT "+asset, h.handle(catalogTimeout, h.asset))
+	if works == nil {
+		const asset = project + "/versions/{versionId}/assets/{assetName}"
+		mux.HandleFunc("GET "+asset, h.handle(catalogTimeout, h.asset))
+		mux.HandleFunc("PUT "+asset, h.handle(catalogTimeout, h.asset))
+	}
 	mux.HandleFunc("GET "+project+"/sync-state", h.handle(catalogTimeout, h.state))
 	mux.HandleFunc("PUT "+project+"/publications/{publicationId}", h.handle(catalogTimeout, h.publication))
 	mux.HandleFunc("GET "+project+"/publications/{publicationId}", h.handle(catalogTimeout, h.publication))

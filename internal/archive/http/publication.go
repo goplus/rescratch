@@ -27,6 +27,10 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 	if !ReadJSON(w, r, &p) {
 		return archive.ErrInvalidArgument
 	}
+	if h.metadataOnly && (p.Source != nil || p.Snapshot != nil || p.RawMetadata != nil || p.Thumbnail != nil ||
+		(p.Result != "metadata" && (p.Result != "gone" || p.Metadata != nil || p.Metrics != nil))) {
+		return archive.ErrInvalidArgument
+	}
 	receipt, created, err := h.service.Publish(r.Context(), caller, key, id, publicationInput(p))
 	if err == nil {
 		WriteJSON(w, CreatedStatus(created), receiptDTO(receipt))

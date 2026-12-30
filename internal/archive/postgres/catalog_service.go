@@ -188,6 +188,7 @@ func valueID(c *metricsCursor) any {
 func pqInt64Array(ids []int64) interface{} { return pq.Array(ids) }
 
 type Service struct {
+	metadata   archive.Backend
 	tx         *sql.Tx // set only on the transaction-scoped publication adapter
 	db         *sql.DB
 	repository Repository

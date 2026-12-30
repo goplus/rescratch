@@ -1,0 +1,180 @@
+package executorarchive_test
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	api "github.com/goplus/rescratch/api/archive"
+	archivehttp "github.com/goplus/rescratch/internal/archive/http"
+	storage "github.com/goplus/rescratch/internal/archive/postgres"
+	"github.com/goplus/rescratch/internal/executor/collect"
+	"github.com/goplus/rescratch/internal/executor/upstream"
+	"github.com/goplus/rescratch/internal/testpostgres"
+)
+
+type directFixture struct {
+	fixtureObjects
+	endpoint string
+	uploads  atomic.Int32
+	fetched  atomic.Bool
+	lost     atomic.Bool
+}
+
+func (f *directFixture) Sources(ctx context.Context, rows []api.Work) (map[int64]bool, error) {
+	return map[int64]bool{1: !f.lost.Load()}, nil
+}
+func (f *directFixture) Asset(ctx context.Context, name string, fetch bool) error {
+	if name != executorAsset {
+		return fmt.Errorf("unexpected asset")
+	}
+	if fetch {
+		f.fetched.Store(true)
+	}
+	return nil
+}
+func (f *directFixture) PrepareSource(context.Context, int64, api.SourceIntent) (api.UploadGrant, error) {
+	return api.UploadGrant{State: "upload", ID: uuid.NewString(), Key: "pending", Endpoint: f.endpoint, Token: "one-file"}, nil
+}
+func (f *directFixture) StoreSource(ctx context.Context, id int64, in api.WorkCommit) error {
+	if in.Upload == "" {
+		return fmt.Errorf("source not uploaded")
+	}
+	f.lost.Store(false)
+	return f.fixtureObjects.StoreSource(ctx, id, in)
+}
+func TestWorkDirectSourceOnly(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	f := &directFixture{fixtureObjects: fixtureObjects{&executionFixture{}}}
+	source := scratchFixture(t, "project-a.json")
+	scratch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metadata/1":
+			fmt.Fprint(w, `{"id":1,"public":true,"title":"hello"}`)
+		case "/project/1":
+			w.Write(source)
+		case "/":
+			if !f.fetched.Load() || r.Method != "POST" || r.FormValue("key") != "pending" || r.FormValue("token") != "one-file" || r.Header.Get("Authorization") != "" {
+				t.Error("invalid upload or order")
+			}
+			file, _, err := r.FormFile("file")
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			defer file.Close()
+			data, err := io.ReadAll(file)
+			if err != nil || !bytes.Equal(data, source) {
+				t.Error("unexpected file")
+			}
+			f.uploads.Add(1)
+		default:
+			t.Errorf("unexpected executor request: %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer scratch.Close()
+	f.endpoint = scratch.URL
+	h, err := archivehttp.NewWorks(storage.Works{DB: db}, f, "publisher", "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	c := collect.WorkCollector{
+		Archive: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "publisher"}},
+		Upload:  scratch.Client(),
+		Scratch: upstream.New(upstream.Config{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20, Backoff: time.Millisecond, Endpoints: upstream.Endpoints{Metadata: scratch.URL + "/metadata", Project: scratch.URL + "/project", ProjectHost: "127.0.0.1"}}, func(context.Context, upstream.RequestAttempt) error { return nil }),
+	}
+	for _, op := range []string{"first", "first", "again"} {
+		w, err := c.Collect(t.Context(), upstream.RequestKey{Run: uuid.New(), Project: 1}, op, "", nil)
+		if err != nil || w.Revision != 1 || w.Status() != "COMPLETE" || w.Version != objectOf(source).SHA256 {
+			t.Fatal(w, err)
+		}
+	}
+	if f.uploads.Load() != 1 {
+		t.Fatal(f.uploads.Load())
+	}
+	f.lost.Store(true)
+	restored, err := c.Collect(t.Context(), upstream.RequestKey{Run: uuid.New(), Project: 1}, "restore", objectOf(source).SHA256, nil)
+	if err != nil || f.lost.Load() || f.uploads.Load() != 2 || restored.Version != objectOf(source).SHA256 {
+		t.Fatal(restored, err, f.uploads.Load())
+	}
+	var count int
+	if err := db.QueryRow("SELECT (SELECT count(*) FROM mirror.project_versions)+(SELECT count(*) FROM mirror.repository_objects)+(SELECT count(*) FROM mirror.project_version_assets)").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestWorkMetadataHistory(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := t.Context()
+	c := f.reader
+	c.Repository.Token = "publisher"
+	reader := api.WorkClient{RepositoryClient: f.reader.Repository}
+	publish := func(key string, day, views int) api.Receipt {
+		t.Helper()
+		body := fmt.Sprintf(`{"repoId":"scratch-101","observedAt":"2026-01-%02dT00:00:00Z","result":"metadata","collectionStatus":"metadata","metadata":{"id":101,"public":true,"title":"sample %d","description":"only in Kodo"},"metrics":{"views":%d,"remixes":10}}`, day, day, views)
+		receipt, err := c.Publish(ctx, 101, key, []byte(body))
+		if err != nil || receipt.ObservationID == nil {
+			t.Fatal(receipt, err)
+		}
+		return receipt
+	}
+	first := publish("one", 1, 10)
+	if retry := publish("one", 1, 10); *retry.ObservationID != *first.ObservationID {
+		t.Fatal("lost receipt")
+	}
+	s := storage.Works{DB: f.db}
+	in := api.WorkCommit{Operation: "once", Title: "sample 1", SourceIntent: api.SourceIntent{Version: strings.Repeat("a", 64), Size: 42}}
+	if _, err := s.Save(ctx, 101, in, map[string]string{}, 1); err != nil {
+		t.Fatal(err)
+	}
+	publish("three", 3, 33)
+	publish("two", 2, 20)
+	m, err := reader.LatestMetadata(ctx, 101)
+	if err != nil || m.Stats.Views == nil || *m.Stats.Views != 33 || m.Description == nil || *m.Description != "only in Kodo" || *m.Stats.Remixes != 10 {
+		t.Fatal(m, err)
+	}
+	current, err := s.Get(ctx, 101)
+	if err != nil || current.Revision != 1 || current.Version != in.Version || current.Title != "sample 3" {
+		t.Fatal(current, err)
+	}
+	var snapshots, legacy, duplicated int
+	err = f.db.QueryRow(`SELECT count(distinct attributes#>>'{snapshot,key}'),
+ (SELECT count(*) FROM mirror.project_attribute_history)+(SELECT count(*) FROM mirror.project_metric_history)
+ +(SELECT count(*) FROM mirror.raw_metadata_snapshots)+(SELECT count(*) FROM mirror.repository_objects),
+ count(*) FILTER(WHERE attributes ? 'description' OR metrics ? 'remixes' OR NOT metrics ? 'views')
+ FROM mirror.observations WHERE project_id=101`).Scan(&snapshots, &legacy, &duplicated)
+	if err != nil || snapshots != 3 || legacy != 0 || duplicated != 0 {
+		t.Fatal(snapshots, legacy, duplicated, err)
+	}
+	if f.authorCalls.Load() != 0 {
+		t.Fatal("unexpected author lookup")
+	}
+}
+
+// The fixture reports an existing source. TestWorkDirectSourceOnly covers multipart uploads.
+func TestExampleWorks(t *testing.T) {
+	f := newExecutionFixture(t)
+	srv := httptest.NewServer(f.handler)
+	defer srv.Close()
+	for range 2 {
+		cmd := exec.CommandContext(t.Context(), "bash", "../../../examples/archive/publish.sh")
+		cmd.Env = append(os.Environ(), "ARCHIVE_URL="+srv.URL, "PROJECT_ID=84002", "RESCRATCH_STORAGE_TOKEN=publisher", "RESCRATCH_READ_TOKEN=reader")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+	}
+}

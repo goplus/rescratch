@@ -38,8 +38,9 @@ func (h catalogHTTP) metrics(w http.ResponseWriter, r *http.Request, _ int64, ca
 }
 
 type catalogHTTP struct {
-	service projectService
-	access  *Access
+	metadataOnly bool
+	service      projectService
+	access       *Access
 }
 
 func (h catalogHTTP) handle(timeout time.Duration, endpoint func(http.ResponseWriter, *http.Request, int64, string) error) http.HandlerFunc {

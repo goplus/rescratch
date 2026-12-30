@@ -1,5 +1,7 @@
 # 私有归档接口
 
+> 本文保留旧仓库协议供迁移核对。当前服务的作品发布、元数据和下载以[作品归档接入指南](archive-integration.md)为准。
+
 ## 本地存储
 
 archive 使用 `rescratch_git` 连接 PostgreSQL，默认监听 `127.0.0.1:8092`。先完成[数据库迁移和授权](../采集与归档数据库迁移.md)。第三方发布作品的完整示例见[对外接入指南](archive-integration.md)。

@@ -58,6 +58,7 @@ func run(ctx context.Context, args []string) error {
 		defer transport.CloseIdleConnections()
 		objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Archive.URL, Token: token}
 		reader.Objects = objects
+		reader.Files.(*query.WorkReader).Client = archiveapi.WorkClient{RepositoryClient: objects}
 		slog.Info("Web upstreams", "archive_url", cfg.Archive.URL, "executor_url", cfg.Executor.URL)
 		server.WarnInsecureHTTP("archive", cfg.Archive.URL)
 		if cfg.Executor.URL != "" {
@@ -99,17 +100,13 @@ func openReader(ctx context.Context, cfg config.WebConfig) (web.Ports, func(), e
 	if err != nil {
 		return web.Ports{}, nil, err
 	}
-	reader, err := query.New(db)
+	catalog, err := query.New(db)
+	reader := &query.WorkReader{Reader: catalog}
 	if err == nil {
 		check, cancel := context.WithTimeout(ctx, cfg.Database.ConnectTimeout)
 		defer cancel()
 		err = reader.Check(check)
-		if err == nil {
-			err = reader.CheckHistory(check)
-		}
-		if err == nil {
-			err = reader.CheckExport(check)
-		}
+
 		if err == nil {
 			if err = reader.CheckArchiveEvents(check); err != nil {
 				err = fmt.Errorf("check archive events: %w", err)

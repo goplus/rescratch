@@ -51,6 +51,9 @@ func (s *Service) ProjectState(ctx context.Context, id int64) (archive.State, er
 	if state.RepoID != RepoID(id) {
 		return archive.State{}, ErrInvalidArgument
 	}
+	if s.metadata != nil {
+		return state, tx.Commit()
+	}
 	state.Head, err = s.repository.HeadInTx(ctx, tx, state.RepoID, false)
 	if err != nil && !errors.Is(err, ErrRepoNotFound) {
 		return archive.State{}, err

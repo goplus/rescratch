@@ -181,7 +181,7 @@ func TestWebStartup(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err := db.Exec("GRANT USAGE ON SCHEMA mirror TO " + role + "; GRANT SELECT ON ALL TABLES IN SCHEMA mirror TO " + role); err != nil {
+	if _, err := db.Exec("GRANT USAGE ON SCHEMA mirror, archive TO " + role + "; GRANT SELECT ON ALL TABLES IN SCHEMA mirror, archive TO " + role); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Database.User = role

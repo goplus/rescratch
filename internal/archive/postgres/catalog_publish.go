@@ -26,7 +26,7 @@ func (s *Service) Publish(ctx context.Context, publisher, key string, id int64, 
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
 	pub := archive.Publication{Key: archive.PublicationKey{Publisher: publisher, ID: key}, ProjectID: id, Digest: digest, Body: body}
-	if p.RawMetadata != nil || p.Thumbnail != nil {
+	if s.metadata != nil || p.RawMetadata != nil || p.Thumbnail != nil {
 		raw, found, err := s.replay(ctx, pub)
 		if err != nil {
 			return receipt, false, err
@@ -80,6 +80,17 @@ func (s *Service) replay(ctx context.Context, pub archive.Publication) (archive.
 
 func (s *Service) execute(ctx context.Context, pub archive.Publication, p archive.ProjectPublication) (publicationResult, bool, error) {
 	id, key, publisher := pub.ProjectID, pub.Key.ID, pub.Key.Publisher
+	var ref metadataRef
+	if s.metadata != nil && p.Metadata != nil {
+		if p.Result != "metadata" {
+			return publicationResult{}, false, ErrInvalidArgument
+		}
+		var err error
+		ref, err = s.storeMetadata(ctx, id, p)
+		if err != nil {
+			return publicationResult{}, false, err
+		}
+	}
 	if p.RawMetadata != nil || p.Thumbnail != nil {
 		if err := s.validateAttachments(ctx, p, id); err != nil {
 			return publicationResult{}, false, err
@@ -129,7 +140,7 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 		runID = &parsed
 	}
 	if err == nil || p.Metadata != nil {
-		if err = scoped.writeObservation(ctx, id, publisher, key, p, runID, &receipt); err != nil {
+		if err = scoped.writeObservation(ctx, id, publisher, key, p, ref, runID, &receipt); err != nil {
 			return publicationResult{}, false, err
 		}
 	}
@@ -147,18 +158,28 @@ func (s *Service) execute(ctx context.Context, pub archive.Publication, p archiv
 	return publicationResult{receipt: receipt, raw: archive.Receipt(raw)}, true, nil
 }
 
-func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p archive.ProjectPublication, runID *uuid.UUID, r *archive.PublicationReceipt) error {
+func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key string, p archive.ProjectPublication, ref metadataRef, runID *uuid.UUID, r *archive.PublicationReceipt) error {
 	if s.tx == nil {
 		return errors.New("writeObservation requires a scoped transaction")
 	}
 	var meta, metrics json.RawMessage
 	var modified *time.Time
 	if p.Metadata != nil {
-		meta, _ = json.Marshal(p.Metadata)
 		modified = p.Metadata.History.Modified
 	}
-	if p.Metrics != nil {
-		metrics, _ = json.Marshal(p.Metrics)
+	if s.metadata != nil && p.Metadata != nil {
+		var err error
+		meta, metrics, err = workObservation(ref, p)
+		if err != nil {
+			return err
+		}
+	} else {
+		if p.Metadata != nil {
+			meta, _ = json.Marshal(p.Metadata)
+		}
+		if p.Metrics != nil {
+			metrics, _ = json.Marshal(p.Metrics)
+		}
 	}
 	status := "active"
 	if p.Result == "gone" {
@@ -224,6 +245,9 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
  WHERE p.project_id=$1`, id, p.ObservedAt, status, p.Metadata != nil)
 	if err != nil {
 		return err
+	}
+	if s.metadata != nil {
+		return s.indexMetadata(ctx, id, p)
 	}
 	if err = updateCatalogHistory(ctx, s.tx, id, p, r); err != nil {
 		return err

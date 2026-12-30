@@ -55,8 +55,9 @@ type Revision struct {
 	At     *time.Time
 }
 
-// FileReference 是一次业务读视图固定的对象引用，不包含 Kodo key 或临时 URL。
+// FileReference 是一次业务读视图固定的对象引用，签名链接仅用于本次读取，不参与序列化。
 type FileReference struct {
+	DownloadURL        string `json:"-"`
 	RepoID             string `json:"repo"`
 	CommitID           string `json:"commit"`
 	Path               string `json:"path"`

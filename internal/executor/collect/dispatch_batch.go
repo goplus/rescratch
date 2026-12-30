@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	d "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
@@ -150,7 +151,7 @@ func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemRes
 	default:
 		return out, executor.ErrInvalidDispatch
 	}
-	// 归档发布计划、评论冻结输入仍走旧的按作品存储。素材可有多个同作品成员。
+	// 归档与评论按作品保存执行结果。素材可有多个同作品成员。
 	if b.Asset == nil {
 		saved, _, err := x.beginItem(ctx, out.ProjectID, b.Key)
 		if err != nil {
@@ -181,13 +182,19 @@ func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemRes
 		} else {
 			out.ErrorCode = "COLLECTION_UNAVAILABLE"
 		}
-		if out.ErrorCode == "UPSTREAM_PAUSED" {
+		if b.Archive != nil && errors.Is(err, context.DeadlineExceeded) {
+			return out, err
+		}
+		if out.ErrorCode == "UPSTREAM_PAUSED" || b.Archive != nil && errors.Is(err, archiveapi.ErrUnavailable) {
 			return out, err
 		}
 		if b.Asset == nil {
-			// 已冻结评论页或有待确认的发布计划时续跑原单，不能换身份重采。
+			if b.Archive != nil {
+				return out, x.finishItem(ctx, out.ProjectID, "failed", d.OutcomeUnknown, nil, out)
+			}
+			// 已冻结评论页时续跑原单，不能换身份重采。
 			var pending bool
-			if checkErr := x.w.pg.DB.QueryRowContext(ctx, `SELECT stage_input IS NOT NULL OR EXISTS(SELECT FROM sync.sync_commit_plans WHERE run_id=$1 AND project_id=$2 AND r.error_code IS NULL) FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, x.source, out.ProjectID).Scan(&pending); checkErr != nil {
+			if checkErr := x.w.pg.DB.QueryRowContext(ctx, `SELECT stage_input IS NOT NULL FROM sync.collection_run_results r WHERE run_id=$1 AND project_id=$2`, x.source, out.ProjectID).Scan(&pending); checkErr != nil {
 				return out, checkErr
 			}
 			if pending && (f != nil && f.RetryAt != nil || errors.Is(err, context.DeadlineExceeded)) {

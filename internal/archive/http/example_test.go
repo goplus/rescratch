@@ -17,7 +17,7 @@ import (
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
-// TestExampleArchivePublication runs the integration guide against the real archive.
+// TestExampleArchivePublication preserves the legacy repository protocol for migration tests.
 func TestExampleArchivePublication(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	backend, err := blob.OpenLocal(t.TempDir())

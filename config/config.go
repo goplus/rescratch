@@ -48,35 +48,27 @@ type Database struct {
 type ArchiveAuth struct {
 	PublisherTokenEnv string `yaml:"publisher_token_env"`
 	ReaderTokenEnv    string `yaml:"reader_token_env"`
-	ImporterTokenEnv  string `yaml:"importer_token_env"`
-}
-
-type LocalStorage struct {
-	Dir string `yaml:"dir"`
 }
 
 type KodoStorage struct {
-	VerifyWorkers int    `yaml:"verify_workers"`
-	HashDomain    string `yaml:"hash_domain"`
-	Bucket        string `yaml:"bucket"`
-	Region        string `yaml:"region"`
-	Prefix        string `yaml:"prefix"`
-	AccessKeyEnv  string `yaml:"access_key_env"`
-	SecretKeyEnv  string `yaml:"secret_key_env"`
+	HashDomain   string `yaml:"hash_domain"`
+	Bucket       string `yaml:"bucket"`
+	Region       string `yaml:"region"`
+	Prefix       string `yaml:"prefix"`
+	AccessKeyEnv string `yaml:"access_key_env"`
+	SecretKeyEnv string `yaml:"secret_key_env"`
 }
 
 type Storage struct {
-	Driver string       `yaml:"driver"`
-	Local  LocalStorage `yaml:"local"`
-	Kodo   KodoStorage  `yaml:"kodo"`
+	Driver string      `yaml:"driver"`
+	Kodo   KodoStorage `yaml:"kodo"`
 }
 
 type ArchiveConfig struct {
-	Server       Server      `yaml:"server"`
-	Database     Database    `yaml:"database"`
-	Auth         ArchiveAuth `yaml:"auth"`
-	Repositories []string    `yaml:"repositories"`
-	Storage      Storage     `yaml:"storage"`
+	Server   Server      `yaml:"server"`
+	Database Database    `yaml:"database"`
+	Auth     ArchiveAuth `yaml:"auth"`
+	Storage  Storage     `yaml:"storage"`
 }
 
 type ArchiveClient struct {
@@ -172,12 +164,9 @@ func DefaultArchive() ArchiveConfig {
 		Auth: ArchiveAuth{
 			PublisherTokenEnv: "RESCRATCH_STORAGE_TOKEN",
 			ReaderTokenEnv:    "RESCRATCH_READ_TOKEN",
-			ImporterTokenEnv:  "RESCRATCH_IMPORT_TOKEN",
 		},
-		Repositories: []string{},
 		Storage: Storage{
-			Driver: "local",
-			Local:  LocalStorage{Dir: "data/objects"},
+			Driver: "kodo",
 			Kodo: KodoStorage{
 				AccessKeyEnv: "QINIU_ACCESS_KEY",
 				SecretKeyEnv: "QINIU_SECRET_KEY",
@@ -219,9 +208,6 @@ func LoadArchive(path string) (ArchiveConfig, error) {
 		return ArchiveConfig{}, err
 	}
 	resolveDatabasePaths(path, &cfg.Database)
-	if cfg.Storage.Driver == "local" {
-		cfg.Storage.Local.Dir = resolvePath(path, cfg.Storage.Local.Dir)
-	}
 	if err := cfg.Validate(); err != nil {
 		return ArchiveConfig{}, err
 	}
@@ -354,7 +340,7 @@ func validateNodes(node *yaml.Node, path []string, schedulerConfig bool) error {
 		"collection.workers": true, "collection.metadata_workers": true,
 		"executor.rx_bytes_per_sec": true, "executor.tx_bytes_per_sec": true,
 		"collection.asset_workers": true, "collection.asset_check_workers": true, "collection.asset_upload_workers": true,
-		"collection.asset_buffer_bytes": true, "collection.direct_upload_min_bytes": true, "storage.kodo.verify_workers": true,
+		"collection.asset_buffer_bytes": true, "collection.direct_upload_min_bytes": true,
 		"discovery.start_id": true, "discovery.end_id": true, "discovery.batch_size": true,
 	}
 	for i := 0; i < len(node.Content); i += 2 {
@@ -495,32 +481,20 @@ func (cfg ArchiveConfig) Validate() error {
 	if err := requireEnvNames(
 		namedValue{"auth.publisher_token_env", cfg.Auth.PublisherTokenEnv},
 		namedValue{"auth.reader_token_env", cfg.Auth.ReaderTokenEnv},
-		namedValue{"auth.importer_token_env", cfg.Auth.ImporterTokenEnv},
 	); err != nil {
 		return err
 	}
-	switch cfg.Storage.Driver {
-	case "local":
-		if strings.TrimSpace(cfg.Storage.Local.Dir) == "" {
-			return errors.New("storage.local.dir is required for local storage")
-		}
-	case "kodo":
-		if cfg.Storage.Kodo.VerifyWorkers < 0 {
-			return errors.New("storage.kodo.verify_workers must be non-negative")
-		}
-		if strings.TrimSpace(cfg.Storage.Kodo.Bucket) == "" || strings.TrimSpace(cfg.Storage.Kodo.Region) == "" {
-			return errors.New("storage.kodo.bucket and region are required for Kodo")
-		}
-		if err := requireEnvNames(
-			namedValue{"storage.kodo.access_key_env", cfg.Storage.Kodo.AccessKeyEnv},
-			namedValue{"storage.kodo.secret_key_env", cfg.Storage.Kodo.SecretKeyEnv},
-		); err != nil {
-			return err
-		}
-	default:
-		return errors.New("storage.driver must be local or kodo")
+	if cfg.Storage.Driver != "kodo" {
+		return errors.New("Scratch archive requires Kodo")
 	}
-	return nil
+	k := cfg.Storage.Kodo
+	if strings.TrimSpace(k.Bucket) == "" || strings.TrimSpace(k.Region) == "" || strings.TrimSpace(k.Prefix) == "" || strings.TrimSpace(k.HashDomain) == "" {
+		return errors.New("storage.kodo requires bucket, region, prefix and hash_domain")
+	}
+	return requireEnvNames(
+		namedValue{"storage.kodo.access_key_env", k.AccessKeyEnv},
+		namedValue{"storage.kodo.secret_key_env", k.SecretKeyEnv},
+	)
 }
 
 func (cfg WebConfig) Validate() error {

@@ -7,7 +7,7 @@ import { ApiError, type getHistory, listHistory } from "./api";
 import { RequestFailure } from "./presentation";
 
 const historyTime = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-const reasons = { first_seen: "首次收录", content_changed: "源码变更", content_reverted: "恢复旧版" };
+const reasons = { first_seen: "首次收录", content_changed: "源码变更", content_reverted: "恢复旧版", source: "源码归档" };
 const missingReasons: Record<string, string> = { missing: "缺失", bad_hash: "校验失败", lost: "归档文件丢失" };
 
 export function useProjectHistory(projectId: string, enabled: boolean) {

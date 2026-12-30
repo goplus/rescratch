@@ -272,34 +272,14 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 	operation := fmt.Sprintf("meta-%s-%d", source, id)
 	out.ObservationRef = new(d.ObservationRef(operation))
 	out.ObservedAt = &observation.Sampled
-	repo, err := x.w.catalog.RepoID(ctx, int64(id))
-	if err != nil {
-		return out, err
-	}
+	// RepoID is retained only as the catalog receipt identity.
+	repo := fmt.Sprintf("scratch-%d", id)
 	pub := api.Publication{ObservedAt: observation.Sampled, RepoID: repo, Result: "gone", Status: observation.Status,
 		Provenance: &api.Provenance{RunID: &source, TaskID: task}}
 	if m := observation.Metadata; m != nil {
 		pub.Result = "metadata"
 		pub.Metadata = &m.Metadata
 		pub.Metrics = &m.Stats
-		data, err := json.Marshal(m)
-		if err != nil {
-			return out, err
-		}
-		if err = x.w.archive.EnsureRepo(ctx, repo); err != nil {
-			return out, err
-		}
-		obj := objectOf(data)
-		prev, found, err := x.w.archive.Check(ctx, repo, "sha256", obj.SHA256)
-		if err != nil {
-			return out, err
-		}
-		if !found || prev != obj {
-			if err = x.w.archive.Put(ctx, repo, obj, "", data); err != nil {
-				return out, err
-			}
-		}
-		pub.RawMetadata = &obj
 	}
 	body, err := api.MarshalPublication(pub)
 	if err != nil {

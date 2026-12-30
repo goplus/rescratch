@@ -1,8 +1,8 @@
 # 文件下载与内容预览 API
 
-供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/web/http/files.go)、[业务对象定位](../../../internal/web/query/history.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
+供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/web/http/files.go)、[业务对象定位](../../../internal/web/query/works.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
 
-Web 从只读数据库定位文件，使用读令牌通过 archive 私有 HTTP 接口下载对象。archive 负责读取本地目录或 Kodo，并校验对象内容。
+Web 通过 Archive 私有接口取得源码和素材的短期签名地址，经 HTTPS 读取 Kodo。服务令牌只发给 Archive。素材须由指定源码引用。
 
 用户头像由业务 API 单独提供，使用 inline 和条件缓存，见[用户资料与头像](discussion.md#用户资料与头像)。独立内容域不提供头像。
 

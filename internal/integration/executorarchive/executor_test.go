@@ -2,16 +2,19 @@ package executorarchive_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"image"
 	"image/png"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,10 +37,12 @@ import (
 const executorAsset = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
 
 type executionFixture struct {
+	versions                                   sync.Map
 	db                                         *sql.DB
 	runtime                                    *executor.Runtime
 	worker                                     *collect.Worker
 	reader                                     archiveapi.Client
+	handler                                    http.Handler
 	noModified, hidden, failMiddle, failSource atomic.Bool
 	available                                  atomic.Bool
 	authorStatus, authorCalls                  atomic.Int32
@@ -57,11 +62,25 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 	}
 	objects := storage.NewObjects(storage.NewSnapshots(f.db), backend)
 	t.Cleanup(func() { objects.Close() })
-	h, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(f.db, objects), objects, "publisher", "", "reader", nil)
+	h, err := archivehttp.NewArchive(storage.NewWorkCatalog(f.db, objects), objects, storage.Works{DB: f.db}, fixtureObjects{f}, "publisher", "reader")
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.handler = h
 	archive := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, archiveapi.WorksPath) || r.URL.Path == archiveapi.CurrentVersionsPath {
+			if strings.HasSuffix(r.URL.Path, "/publish") && f.dropPublish.Swap(false) {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, r)
+				if rec.Code != 200 {
+					t.Errorf("publish returned %d", rec.Code)
+				}
+				w.WriteHeader(503)
+				return
+			}
+			h.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/author") {
 			f.authorCalls.Add(1)
 			if status := f.authorStatus.Load(); status != 0 {
@@ -297,12 +316,13 @@ func TestExecutorOperations(t *testing.T) {
 		t.Fatal(tail)
 	}
 	state, err := f.reader.State(ctx, 101)
-	if err != nil || !state.Exists || state.Current != nil || state.RawMetadata == nil {
+	if err != nil || !state.Exists || state.Current != nil || state.RawMetadata != nil {
 		t.Fatal(state, err)
 	}
-	raw, ok, err := f.reader.Repository.Read(ctx, state.RepoID, state.RawMetadata.SHA256)
-	if err != nil || !ok || bytes.Contains(raw, []byte("DO_NOT_STORE")) {
-		t.Fatal("元数据未脱敏", err)
+	work := archiveapi.WorkClient{RepositoryClient: f.reader.Repository}
+	snapshot, err := work.LatestMetadata(ctx, 101)
+	if err != nil || snapshot.ID != 101 || snapshot.Stats.Views == nil || *snapshot.Stats.Views != 33 || snapshot.Author.Username == nil || *snapshot.Author.Username != "creator" {
+		t.Fatal(snapshot, err)
 	}
 	archive := operationDispatch(api.ProjectArchive, d.ArchivePayload{ProjectID: 101, VersionKey: d.VersionKey("obs:" + *first.ObservationRef)})
 	f.modified.Store(true)
@@ -336,7 +356,11 @@ func TestExecutorOperations(t *testing.T) {
 	if !*repaired.Repair.Verified || repaired.Receipt == nil {
 		t.Fatal(repaired)
 	}
-	state, err = f.reader.State(ctx, 101)
+	states, err := f.reader.CurrentVersions(ctx, []int64{101})
+	if err != nil || len(states) != 1 {
+		t.Fatal(states, err)
+	}
+	state = states[0]
 	if err != nil || !state.Current.Complete || state.Current.VersionID != string(a.Version) {
 		t.Fatal(state, err)
 	}
@@ -416,14 +440,55 @@ func TestExecutorArchiveWithoutModifiedAndRetry(t *testing.T) {
 	f.failSource.Store(true)
 	failed := f.execute(t, req, executor.RunFailed)
 	r := f.execute(t, attempt(req, failed), executor.RunSucceeded)
-	var task, source string
-	var n int64
-	err := f.db.QueryRow(`SELECT op.source_run_id,op.source_task_id,o.request_count FROM mirror.catalog_publication_operations op JOIN mirror.observations o USING(observation_id) WHERE op.publication_id=$1`, string(*f.result(t, r, 0, 1).Collection.Receipt)).Scan(&source, &task, &n)
-	if err != nil || source != req.DispatchID || task != req.TaskID || n != r.Result.ActualUsage[api.HTTPRequests] || f.downloads.Load() != 2 {
-		t.Fatal(source, task, n, err, r.Result)
+	var revision int64
+	var modified sql.NullTime
+	err := f.db.QueryRow("SELECT revision,modified_at FROM archive.projects WHERE project_id=101").Scan(&revision, &modified)
+	receipt := f.result(t, r, 0, 1).Collection.Receipt
+	if err != nil || revision != 1 || modified.Valid || receipt == nil || *receipt != "work/101/1" || f.downloads.Load() != 2 {
+		t.Fatal(revision, modified, receipt, err, r.Result)
 	}
 }
 
+type fixtureVersion struct {
+	id      int64
+	version string
+}
+
+type fixtureObjects struct {
+	*executionFixture
+}
+
+func (f fixtureObjects) Asset(ctx context.Context, name string, fetch bool) error {
+	if name != executorAsset || !f.available.Load() {
+		return fs.ErrNotExist
+	}
+	return nil
+}
+func (f fixtureObjects) PrepareSource(context.Context, int64, archiveapi.SourceIntent) (archiveapi.UploadGrant, error) {
+	return archiveapi.UploadGrant{State: "stored"}, nil
+}
+func (f fixtureObjects) StoreSource(ctx context.Context, id int64, in archiveapi.WorkCommit) error {
+	f.versions.Store(fixtureVersion{id, in.Version}, in.Size)
+	return nil
+}
+
+func (f fixtureObjects) Versions(ctx context.Context, id int64, marker string) (archiveapi.VersionPage, error) {
+	var page archiveapi.VersionPage
+	f.versions.Range(func(key, size any) bool {
+		k := key.(fixtureVersion)
+		if k.id == id {
+			page.Versions = append(page.Versions, archiveapi.WorkVersion{Version: k.version, Size: size.(int64)})
+		}
+		return true
+	})
+	return page, nil
+}
+func (f fixtureObjects) AssetFiles(context.Context, []string) (map[string]archiveapi.WorkFile, error) {
+	return nil, fs.ErrNotExist
+}
+func (f fixtureObjects) Download(context.Context, int64, string) (archiveapi.WorkFile, error) {
+	return archiveapi.WorkFile{}, fs.ErrNotExist
+}
 func TestMetadataSaveOnlyAfterLostReceipt(t *testing.T) {
 	f := newExecutionFixture(t)
 	f.dropPublish.Store(true)
@@ -529,5 +594,34 @@ func TestDispatchPublicationAndPageRecovery(t *testing.T) {
 	page = f.result(t, saved, 0, 2)
 	if len(page.Results) != 2 || page.Results[0].Result == nil || page.Results[0].Result.Comments.Added != 40 || page.Results[0].Result.Comments.Next == nil || page.Results[1].ErrorCode == "" || saved.Result.ActualUsage[api.HTTPRequests] != 0 {
 		t.Fatal(page, saved.Result)
+	}
+}
+func (f fixtureObjects) Sources(ctx context.Context, rows []archiveapi.Work) (map[int64]bool, error) {
+	present := map[int64]bool{}
+	for _, row := range rows {
+		present[row.ID] = row.Version != ""
+	}
+	return present, nil
+}
+func (f fixtureObjects) References(ctx context.Context, id int64, v, name string) (bool, error) {
+	return name == executorAsset, nil
+}
+func TestWorksRejectOldPublication(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := t.Context()
+	c := archiveapi.WorkClient{RepositoryClient: f.reader.Repository}
+	if _, err := c.Ensure(ctx, 1); err == nil {
+		t.Fatal("reader created work")
+	}
+	c.Token = "publisher"
+	for _, url := range []string{"/internal/v1/repos/scratch-1/operations/old", "/internal/v1/catalog/projects/1/publications/old"} {
+		resp, err := c.ServiceRequest(ctx, "PUT", url, "application/json", "", []byte(`{"result":"ok"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 400 && resp.StatusCode != 404 && resp.StatusCode != 405 {
+			t.Fatal(resp.StatusCode)
+		}
 	}
 }

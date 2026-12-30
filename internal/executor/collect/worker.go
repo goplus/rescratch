@@ -14,12 +14,12 @@ import (
 )
 
 type Catalog interface {
-	RepoID(context.Context, int64) (string, error)
 	State(context.Context, int64) (archiveapi.State, error)
 	Publish(context.Context, int64, string, json.RawMessage) (archiveapi.Receipt, error)
 }
 
 type Worker struct {
+	Works                workAPI
 	DirectUploadMinBytes int64
 	refreshSlots         chan struct{} // 节点共享的复访额外执行位，派发自身保留一位
 	archiveStats         archiveWindow
@@ -77,6 +77,9 @@ func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers i
 
 func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
 	w := &Worker{pg: Postgres{DB: db, audits: &auditQueue{db: db}, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
+	if c, ok := publications.(archiveapi.Client); ok {
+		w.Works = archiveapi.WorkClient{RepositoryClient: c.Repository}
+	}
 	w.discussionArchive, _ = archive.(discussionArchive)
 	scratch := upstream.New(client, w.pg.Audit)
 	scratch.RecordThrottle = w.pg.RecordThrottle
