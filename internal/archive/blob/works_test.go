@@ -16,8 +16,10 @@ import (
 	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/batch"
+	"github.com/qiniu/go-sdk/v7/client"
 	kodo "github.com/qiniu/go-sdk/v7/storage"
 	"github.com/qiniu/go-sdk/v7/storagev2/apis"
+	"github.com/qiniu/go-sdk/v7/storagev2/apis/batch_ops"
 	"github.com/qiniu/go-sdk/v7/storagev2/apis/get_objects"
 )
 
@@ -151,5 +153,127 @@ func TestWorkDownloadFormats(t *testing.T) {
 		if err != nil || f.Format != format || f.Uploaded.Unix() != 1 || !strings.Contains(f.URL, key+"?") {
 			t.Fatal(format, f, err)
 		}
+	}
+}
+
+func TestWorkSourceUploadReplay(t *testing.T) {
+	ctx := t.Context()
+	const name = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
+	raw := `{"targets":[{"costumes":[{"md5ext":"` + name + `"}]}]}`
+	in := api.WorkCommit{SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))), Size: int64(len(raw))}, Assets: []string{name}}
+	hash := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"hash":%q,"fsize":%d}`, in.Version, in.Size)
+	}))
+	defer hash.Close()
+	old := hashClient
+	hashClient = hash.Client()
+	defer func() { hashClient = old }()
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", HashDomain: hash.URL}, "key", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := store.(*kodoBackend)
+	final := "p/projects/42/" + in.Version + ".json"
+	objects := map[string]string{}
+	b.directQueue = batch.New(1, time.Millisecond, func(ctx context.Context, keys []string) ([]directInfo, error) {
+		data, ok := objects[keys[0]]
+		if !ok {
+			return []directInfo{{err: fs.ErrNotExist}}, nil
+		}
+		return []directInfo{{size: int64(len(data))}}, nil
+	})
+	b.get = func(_, key string, _ *kodo.GetObjectInput) (*kodo.GetObjectOutput, error) {
+		data, ok := objects[key]
+		if !ok {
+			return nil, &client.ErrorInfo{Code: 612}
+		}
+		return &kodo.GetObjectOutput{Body: io.NopCloser(strings.NewReader(data)), ContentLength: int64(len(data))}, nil
+	}
+	grant, err := b.PrepareSource(ctx, 42, in.SourceIntent)
+	if err != nil || grant.State != "upload" || grant.ID == "" || grant.Token == "" || grant.Key != "p/projects/42/.pending/"+grant.ID {
+		t.Fatal("wrong upload scope", err)
+	}
+	in.Upload = grant.ID
+	b.moveWork = func(_ context.Context, from, to string) error {
+		if from != grant.Key || to != final {
+			t.Fatalf("unexpected move %s to %s", from, to)
+		}
+		if _, exists := objects[to]; exists {
+			return fs.ErrExist
+		}
+		objects[to] = objects[from]
+		delete(objects, from)
+		return nil
+	}
+	b.deleteWork = func(_ context.Context, key string) error { delete(objects, key); return nil }
+	objects[grant.Key] = strings.Repeat("x", len(raw))
+	if err := b.StoreSource(ctx, 42, in); !errors.Is(err, archive.ErrHashMismatch) || objects[final] != "" {
+		t.Fatal("corrupt upload published", err)
+	}
+	// First publish, a retry after a lost reply, and a concurrent upload of identical content.
+	for _, upload := range []bool{true, false, true} {
+		if upload {
+			objects[grant.Key] = raw
+		}
+		if err := b.StoreSource(ctx, 42, in); err != nil || objects[final] != raw || objects[grant.Key] != "" {
+			t.Fatal("unexpected objects after publish", err)
+		}
+	}
+	reused, err := b.PrepareSource(ctx, 42, in.SourceIntent)
+	if err != nil || reused.State != "stored" || reused.Token != "" {
+		t.Fatal("existing object should not require upload", err)
+	}
+	row := api.Work{ID: 42, Version: in.Version, Format: in.Format}
+	for asset, want := range map[string]bool{name: true, strings.Repeat("a", 32) + ".png": false} {
+		if ok, err := b.References(ctx, row, asset); err != nil || ok != want {
+			t.Fatal(asset, ok, err)
+		}
+	}
+	in.Size++
+	if _, err := b.PrepareSource(ctx, 42, in.SourceIntent); !errors.Is(err, archive.ErrHashMismatch) {
+		t.Fatal("size mismatch", err)
+	}
+}
+
+func TestWorkBatchAvailability(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", HashDomain: "https://objects.example"}, "key", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := store.(*kodoBackend)
+	const hash = "4e93aeb2c90fa41236c48d267cd5d4c5"
+	const name = hash + ".svg"
+	stat := batch_ops.OperationResponseData{Hash: "etag", Size: 42, Md5: hash}
+	replies := batch_ops.OperationResponses{{Code: 200, Data: stat}, {Code: 612}, {Code: 200, Data: stat}}
+	b.batch = func(_ context.Context, r *apis.BatchOpsRequest, _ *apis.Options) (*apis.BatchOpsResponse, error) {
+		if len(r.Operations) != len(replies) {
+			return nil, fmt.Errorf("unexpected batch size %d", len(r.Operations))
+		}
+		return &apis.BatchOpsResponse{OperationResponses: replies}, nil
+	}
+	names := []string{name, strings.Repeat("a", 32) + ".png", strings.Repeat("b", 32) + ".svg"}
+	files, err := b.AssetFiles(ctx, names)
+	if err != nil || len(files) != 1 || files[name].Size != 42 || !strings.Contains(files[name].URL, "/p/assets/"+name+"?") {
+		t.Fatal("expected only matching asset", err)
+	}
+	if _, err := b.AssetFiles(ctx, []string{"../x"}); !errors.Is(err, archive.ErrInvalidArgument) {
+		t.Fatal(err)
+	}
+	v := strings.Repeat("a", 64)
+	rows := []api.Work{{ID: 1}, {ID: 2, Version: v, Format: "scratch3_json"}, {ID: 3, Version: v, Format: "scratch2_json"}, {ID: 4, Version: v, Format: "scratch1_binary"}}
+	present, err := b.Sources(ctx, rows)
+	if err != nil || len(present) != 2 || !present[2] || !present[4] {
+		t.Fatal(present, err)
+	}
+	if got, err := b.Sources(ctx, rows[:1]); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	replies[1].Code = 503
+	if _, err := b.Sources(ctx, rows); !errors.Is(err, archive.ErrUnavailable) {
+		t.Fatal("outage treated as missing source", err)
+	}
+	if _, err := b.AssetFiles(ctx, names); !errors.Is(err, archive.ErrUnavailable) {
+		t.Fatal("outage treated as missing asset", err)
 	}
 }

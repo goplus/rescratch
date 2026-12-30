@@ -3,6 +3,7 @@ package executorarchive_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -238,5 +239,86 @@ func TestWorkMetadataRollback(t *testing.T) {
 	var status string
 	if err := f.db.QueryRow("SELECT status FROM mirror.projects WHERE project_id=101").Scan(&status); err != nil || status != "gone" {
 		t.Fatal(status, err)
+	}
+}
+
+func TestWorkRequestValidation(t *testing.T) {
+	f := newExecutionFixture(t)
+	const root = api.WorksPath + "101"
+	for _, tc := range []struct {
+		method, path, token, body string
+		status                    int
+	}{
+		{"GET", root, "", "", 401},
+		{"GET", root, "reader", "", 404},
+		{"GET", api.WorksPath + "01", "reader", "", 400},
+		{"GET", root + "/versions", "reader", "", 200},
+		{"GET", root + "/versions/bad", "reader", "", 400},
+		{"GET", root + "/versions/" + strings.Repeat("a", 64), "reader", "", 404},
+		{"GET", root + "/versions/" + strings.Repeat("a", 64) + "/assets/invalid", "reader", "", 400},
+		{"POST", api.CurrentVersionsPath, "reader", "[]", 400},
+		{"POST", api.CurrentVersionsPath, "reader", "[1,1]", 400},
+		{"POST", api.CurrentVersionsPath, "reader", "[0]", 400},
+		{"POST", root + "/files", "reader", "[]", 400},
+		{"POST", root + "/files", "reader", `["invalid"]`, 400},
+		{"POST", root + "/files", "reader", fmt.Sprintf("[%q]", executorAsset), 404},
+		{"POST", root + "/assets", "reader", fmt.Sprintf("[%q]", executorAsset), 403},
+		{"POST", root + "/assets", "publisher", "[]", 400},
+		{"POST", root + "/assets", "publisher", `["invalid"]`, 400},
+		{"POST", root + "/source", "publisher", `{"size":-1}`, 400},
+		{"POST", root + "/repair", "publisher", `{"version":"bad"}`, 400},
+		{"POST", root + "/publish", "publisher", `{}`, 400},
+		{"POST", root + "/publish", "publisher", fmt.Sprintf(`{"operation":"op","version":%q,"size":5,"format":"scratch3_json","assets":[],"upload":"bad"}`, strings.Repeat("a", 64)), 400},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Errorf("%s %s %s: got %d, want %d", tc.method, tc.path, tc.body, w.Code, tc.status)
+		}
+	}
+}
+
+func TestWorkRepairReplay(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := t.Context()
+	store := storage.Works{DB: f.db}
+	if _, err := store.Ensure(ctx, 101); err != nil {
+		t.Fatal(err)
+	}
+	v := strings.Repeat("a", 64)
+	in := api.WorkCommit{Operation: "initial", SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: v, Size: 42}, Assets: []string{executorAsset}}
+	saved, err := store.Save(ctx, 101, in, map[string]string{executorAsset: "missing"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := api.WorkClient{RepositoryClient: f.reader.Repository}
+	writer := reader
+	writer.Token = "publisher"
+	if ok, err := reader.HasAsset(ctx, 101, v, executorAsset); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	f.available.Store(false)
+	pending, err := writer.Repair(ctx, 101, v, executorAsset)
+	if err != nil || pending.Revision != saved.Revision || pending.Missing[executorAsset] != "missing" {
+		t.Fatal(pending, err)
+	}
+	f.available.Store(true)
+	for range 2 {
+		fixed, err := writer.Repair(ctx, 101, v, executorAsset)
+		if err != nil || len(fixed.Missing) != 0 || fixed.Revision != saved.Revision+1 {
+			t.Fatal(fixed, err)
+		}
+	}
+	for _, ref := range []struct{ version, name string }{{strings.Repeat("b", 64), executorAsset}, {v, strings.Repeat("c", 32) + ".svg"}} {
+		_, err := writer.Repair(ctx, 101, ref.version, ref.name)
+		var status interface{ HTTPStatus() int }
+		if !errors.As(err, &status) || status.HTTPStatus() != 409 {
+			t.Fatal("expected stale reference conflict", err)
+		}
 	}
 }

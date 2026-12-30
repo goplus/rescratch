@@ -7,11 +7,13 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,5 +193,77 @@ func TestWorkList(t *testing.T) {
 	detail, err := s.GetProject(t.Context(), 1)
 	if err != nil || detail.CurrentVersion == nil || detail.CurrentVersion.Format != "scratch2_json" || detail.CurrentVersion.AssetCount != 10 || detail.Description == nil || *detail.Description != "from Kodo" || detail.Metrics == nil || *detail.Metrics.Views != 42 {
 		t.Fatal(detail, err)
+	}
+}
+
+func TestWorkHistoryNavigation(t *testing.T) {
+	ctx := t.Context()
+	at := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	older := at.Add(-24 * time.Hour)
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	c := b[:13] + strings.Repeat("c", 51)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		enc := json.NewEncoder(w)
+		switch r.URL.Path {
+		case api.WorksPath + "1":
+			// The current pointer can move back to an earlier upload.
+			enc.Encode(api.Work{ID: 1, Version: a})
+		case api.WorksPath + "2":
+			enc.Encode(api.Work{ID: 2, Version: b, SourceMissing: true})
+		case api.WorksPath + "1/versions":
+			enc.Encode(api.VersionPage{Versions: []api.WorkVersion{{Version: a, Uploaded: older}, {Version: b, Uploaded: at}}})
+		case api.WorksPath + "2/versions":
+			enc.Encode(api.VersionPage{Versions: []api.WorkVersion{{Version: b, Uploaded: at}, {Version: c, Uploaded: older}}})
+		case api.WorksPath + "3/versions":
+			enc.Encode(api.VersionPage{Marker: "stuck"})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	reader := Reader{Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
+	first, err := reader.ListProjectVersions(ctx, 1, HistoryFilter{Limit: 1})
+	if err != nil || len(first) != 1 || first[0].VersionID != b {
+		t.Fatal(first, err)
+	}
+	next, err := reader.ListProjectVersions(ctx, 1, HistoryFilter{Limit: 1, BeforeAt: first[0].ObservedAt, BeforeObservationID: first[0].ObservationID})
+	if err != nil || len(next) != 1 || next[0].VersionID != a {
+		t.Fatal(next, err)
+	}
+	day, err := reader.ListProjectVersions(ctx, 1, HistoryFilter{Limit: 10, Date: "2026-01-02"})
+	if err != nil || len(day) != 1 || day[0].VersionID != b {
+		t.Fatal(day, err)
+	}
+	event, err := reader.GetHistoryEvent(ctx, 1, next[0].HistoryID)
+	if err != nil || event.Event.VersionID != a || !event.Event.ObservedAt.Equal(older) {
+		t.Fatal(event, err)
+	}
+	if _, err := reader.GetHistoryEvent(ctx, 1, 0); !errors.Is(err, ErrHistoryNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetHistoryEvent(ctx, 2, first[0].HistoryID); !errors.Is(err, ErrAmbiguousVersion) {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVersionSource(ctx, 1, a, first[0].HistoryID); !errors.Is(err, ErrHistoryNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVersionSource(ctx, 1, b, 0); !errors.Is(err, ErrVersionNotFound) {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id   int64
+		rev  Revision
+		want string
+		err  error
+	}{
+		{1, Revision{}, a, nil}, {1, Revision{At: &at}, b, nil}, {1, Revision{At: &older}, a, nil},
+		{1, Revision{Offset: 1}, a, nil}, {1, Revision{Offset: 2}, "", ErrVersionNotFound},
+		{1, Revision{Prefix: b[:12]}, b, nil}, {2, Revision{}, "", ErrVersionNotFound},
+		{2, Revision{Prefix: b[:13]}, "", ErrAmbiguousVersion}, {3, Revision{Offset: 1}, "", ErrStorageUnavailable},
+	} {
+		got, err := reader.ResolveRevision(ctx, tc.id, tc.rev)
+		if !errors.Is(err, tc.err) || err == nil && got.VersionID != tc.want {
+			t.Errorf("%+v: got %+v, %v", tc, got, err)
+		}
 	}
 }
