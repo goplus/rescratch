@@ -35,14 +35,43 @@ func (c *Core) ReserveReadyBatch(ctx context.Context, opt ReserveOptions) (int, 
 		return 0, err
 	}
 	if err := c.enqueueReady(ds); err != nil {
-		// 事务已经提交但内存写入失败时，立即从数据库重建 ready 前缀，
-		// 保证任务不会停留在 ready 状态却永远不可领取。
-		if restoreErr := c.restoreReady(ctx); restoreErr != nil {
+		// 事务已经提交但内存写入失败时，只补齐数据库中的 ready 行，
+		// 保留其他正在领取的项目，保证任务不会停留在 ready 状态却永远不可领取。
+		if restoreErr := c.enqueuePersistedReady(ctx); restoreErr != nil {
 			return 0, errors.Join(err, restoreErr)
 		}
 		return 0, err
 	}
 	return len(ds), nil
+}
+
+func (c *Core) enqueuePersistedReady(ctx context.Context) error {
+	rows, err := c.db.QueryContext(ctx, `SELECT t.id,t.payload,t.task_type,a.lease_id,a.lease_expires_at
+ FROM scheduler.tasks t JOIN scheduler.task_attempts a ON a.task_id=t.id AND a.settled_at IS NULL
+ WHERE t.status='ready' ORDER BY t.ready_sequence,t.id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item scheduler.ReadyItem
+		if err := rows.Scan(&item.ItemID, &item.Payload, &item.TaskType, &item.LeaseID, &item.LeaseExpiresAt); err != nil {
+			return err
+		}
+		if c.ready.Contains(item.ItemID) {
+			continue
+		}
+		var body struct {
+			ProjectID int64 `json:"project_id"`
+		}
+		if json.Unmarshal(item.Payload, &body) == nil {
+			item.ProjectID = body.ProjectID
+		}
+		if err := c.ready.Push(item); err != nil && !errors.Is(err, scheduler.ErrReadyItemDuplicate) {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func (c *Core) enqueueReady(ds []*scheduler.Delivery) error {

@@ -2,10 +2,7 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-
-	"github.com/goplus/rescratch/internal/scheduler"
 )
 
 // ActiveSessions 返回仍在心跳有效期内的执行器会话，填充器只为这些节点预留任务。
@@ -51,33 +48,9 @@ func (c *Core) RefillReady(ctx context.Context, lowWatermark, targetWatermark, b
 			return 0, err
 		}
 	}
-	deliveries, err := c.ReserveBatch(ctx, ReserveOptions{Sessions: sessions, Limit: limit, Ready: true})
+	deliveries, err := c.ReserveReadyBatch(ctx, ReserveOptions{Sessions: sessions, Limit: limit})
 	if err != nil {
 		return 0, err
 	}
-	items := make([]scheduler.ReadyItem, 0, len(deliveries))
-	for _, d := range deliveries {
-		if d == nil || d.Dispatch.LeaseExpiresAt == nil {
-			return 0, errors.New("ready delivery missing lease")
-		}
-		var body struct {
-			ProjectID int64 `json:"project_id"`
-		}
-		_ = json.Unmarshal(d.Dispatch.Payload, &body)
-		items = append(items, scheduler.ReadyItem{ItemID: d.Dispatch.TaskID, ProjectID: body.ProjectID, TaskType: d.Dispatch.TaskType, Payload: d.Dispatch.Payload, LeaseID: d.Dispatch.LeaseID, LeaseExpiresAt: d.Dispatch.LeaseExpiresAt.UTC()})
-	}
-	added := 0
-	for _, item := range items {
-		if c.ready.Contains(item.ItemID) {
-			continue
-		}
-		if err := c.ready.Push(item); err != nil {
-			if errors.Is(err, scheduler.ErrReadyItemDuplicate) {
-				continue
-			}
-			return added, err
-		}
-		added++
-	}
-	return added, nil
+	return deliveries, nil
 }
