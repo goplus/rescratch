@@ -13,8 +13,10 @@ import (
 
 // Reader 查询当前作品状态，按需通过 Archive 读取对象。
 type Reader struct {
-	db     projectDB
-	Client archive.WorkClient
+	db           projectDB
+	Client       archive.WorkClient
+	historyIndex workCache[[]archive.WorkVersion]
+	assetIndex   workCache[[]string]
 }
 
 type projectDB interface {

@@ -112,6 +112,7 @@ func (s *Service) indexMetadata(ctx context.Context, id int64, p archive.Project
 	}
 	_, err = s.tx.ExecContext(ctx, `INSERT INTO archive.projects(project_id,title,author)
  VALUES($1,coalesce($2,''),coalesce($3,'')) ON CONFLICT(project_id) DO UPDATE
- SET title=excluded.title,author=excluded.author`, id, m.Title, m.Author.Username)
+ SET title=excluded.title,author=excluded.author,revision=projects.revision+1
+ WHERE (projects.title,projects.author) IS DISTINCT FROM (excluded.title,excluded.author)`, id, m.Title, m.Author.Username)
 	return err
 }

@@ -146,6 +146,15 @@ func (b *kodoBackend) StoreSource(ctx context.Context, id int64, in api.WorkComm
 			return err
 		}
 		b.removeTemp(ctx, tmp)
+		return nil
+	}
+	// The staging bytes were verified before the atomic move. Confirm the exact final key.
+	info, err := b.inspect(ctx, key)
+	if err != nil {
+		return err
+	}
+	if info.size != in.Size {
+		return archive.ErrHashMismatch
 	}
 	return nil
 }

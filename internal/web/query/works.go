@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	archive "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
@@ -38,6 +40,25 @@ func OpenWorkFile(ctx context.Context, location string, size int64) (io.ReadClos
 }
 
 func (s *Reader) versions(ctx context.Context, id int64) ([]archive.WorkVersion, error) {
+	// Every committed publication advances revision, including a switch back to an older digest.
+	var revision int64
+	if s.db != nil {
+		err := s.db.QueryRowContext(ctx, "SELECT revision FROM archive.projects WHERE project_id=$1", id).Scan(&revision)
+		if errors.Is(err, sql.ErrNoRows) {
+			return s.listVersions(ctx, id)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	key := fmt.Sprintf("%d/%d", id, revision)
+	return s.historyIndex.load(ctx, key, 100000, time.Minute, func() ([]archive.WorkVersion, int, error) {
+		versions, err := s.listVersions(ctx, id)
+		return versions, len(versions), err
+	})
+}
+
+func (s *Reader) listVersions(ctx context.Context, id int64) ([]archive.WorkVersion, error) {
 	var versions []archive.WorkVersion
 	marker := ""
 	for {
@@ -187,31 +208,16 @@ func (s *Reader) GetVersionSource(ctx context.Context, id int64, prefix string, 
 	return SourceReference{VersionID: v, Format: f.Format, ByteSize: f.Size, File: &FileReference{DownloadURL: f.URL, Path: scratch.SourcePath(f.Format), SHA256: v, ByteSize: f.Size, VerificationStatus: "verified"}}, nil
 }
 
-func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64, only string) (*versionSnapshot, map[string]archive.WorkFile, error) {
+func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64) (*versionSnapshot, map[string]archive.WorkFile, error) {
 	v, f, err := s.source(ctx, id, prefix, h)
 	if err != nil {
 		return nil, nil, err
 	}
-	body, err := OpenWorkFile(ctx, f.URL, f.Size)
+	names, err := sourceReferences(ctx, v, f)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer body.Close()
-	raw, err := io.ReadAll(io.LimitReader(body, f.Size+1))
-	if err != nil || int64(len(raw)) != f.Size || fmt.Sprintf("%x", sha256.Sum256(raw)) != v {
-		return nil, nil, ErrStorageUnavailable
-	}
-	format, names, err := scratch.InspectSource(raw)
-	if err != nil || format != f.Format {
-		return nil, nil, ErrStorageUnavailable
-	}
-	path := scratch.SourcePath(format)
-	if only != "" {
-		if !slices.Contains(names, only) {
-			return nil, nil, ErrAssetNotFound
-		}
-		names = []string{only}
-	}
+	path := scratch.SourcePath(f.Format)
 	snap := &versionSnapshot{Version: v, Format: f.Format, Observed: f.Uploaded, Size: f.Size, Files: map[string]archive.RepositoryFile{path: {Path: path, SHA256: v, Size: f.Size}}}
 	files := map[string]archive.WorkFile{path: f}
 	for group := range slices.Chunk(names, 64) {
@@ -232,8 +238,49 @@ func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64
 	return snap, files, nil
 }
 
+func sourceReferences(ctx context.Context, v string, f archive.WorkFile) ([]string, error) {
+	body, err := OpenWorkFile(ctx, f.URL, f.Size)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	raw, err := io.ReadAll(io.LimitReader(body, f.Size+1))
+	if err != nil || int64(len(raw)) != f.Size || fmt.Sprintf("%x", sha256.Sum256(raw)) != v {
+		return nil, ErrStorageUnavailable
+	}
+	format, names, err := scratch.InspectSource(raw)
+	if err != nil || format != f.Format {
+		return nil, ErrStorageUnavailable
+	}
+	return names, nil
+}
+
 func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name string, h int64) (FileReference, error) {
-	_, files, err := s.inventory(ctx, id, prefix, h, name)
+	v, source, err := s.source(ctx, id, prefix, h)
+	if err != nil {
+		return FileReference{}, err
+	}
+	key := fmt.Sprintf("%s/%s/%d", v, source.Format, source.Size)
+	names, err := s.assetIndex.load(ctx, key, 200000, 10*time.Minute, func() ([]string, int, error) {
+		names, err := sourceReferences(ctx, v, source)
+		if err != nil {
+			return nil, 0, err
+		}
+		// Only valid filenames can enter the cache. Bound retained memory per name.
+		for _, n := range names {
+			if !scratch.ValidMD5Ext(n) {
+				return nil, 0, ErrStorageUnavailable
+			}
+		}
+		return slices.Clone(names), len(names), nil
+	})
+	if err != nil {
+		return FileReference{}, err
+	}
+	if _, ok := slices.BinarySearch(names, name); !ok {
+		return FileReference{}, ErrAssetNotFound
+	}
+	files, err := s.Client.AssetFiles(ctx, id, []string{name})
 	if err != nil {
 		return FileReference{}, err
 	}
@@ -245,7 +292,7 @@ func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name str
 }
 
 func (s *Reader) GetVersion(ctx context.Context, id int64, prefix string, h int64) (api.ProjectVersionDetailResponse, error) {
-	snap, _, err := s.inventory(ctx, id, prefix, h, "")
+	snap, _, err := s.inventory(ctx, id, prefix, h)
 	if err != nil {
 		return api.ProjectVersionDetailResponse{}, err
 	}
@@ -253,7 +300,7 @@ func (s *Reader) GetVersion(ctx context.Context, id int64, prefix string, h int6
 }
 
 func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, h int64) (pack.Plan, error) {
-	snap, files, err := s.inventory(ctx, id, prefix, h, "")
+	snap, files, err := s.inventory(ctx, id, prefix, h)
 	if err != nil {
 		return pack.Plan{}, err
 	}

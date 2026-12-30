@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/goplus/rescratch/config"
@@ -52,5 +53,9 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { storage.Works{DB: db}.RunVersionCounts(workerCtx, backend) })
+	defer func() { cancel(); wg.Wait() }()
 	return server.Serve(ctx, "archive", cfg.Server.Listen, server.WithHealth(handler, db.PingContext))
 }

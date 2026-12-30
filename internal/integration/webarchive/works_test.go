@@ -6,9 +6,11 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,12 +31,14 @@ func TestWorkPublicFiles(t *testing.T) {
 	source := []byte(fmt.Sprintf(`{"targets":[{"costumes":[{"md5ext":%q}]}]}`, name))
 	version := fmt.Sprintf("%x", sha256.Sum256(source))
 	var missing, corrupt atomic.Bool
+	var reads, checks atomic.Int32
 	objects := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("private token leaked")
 		}
 		switch r.URL.Path {
 		case "/source":
+			reads.Add(1)
 			if corrupt.Load() {
 				w.Write(bytes.Repeat([]byte("x"), len(source)))
 				return
@@ -60,6 +64,7 @@ func TestWorkPublicFiles(t *testing.T) {
 		case api.WorksPath + "1/versions/" + version:
 			enc.Encode(api.WorkFile{Uploaded: time.Unix(1, 0), Format: "scratch3_json", Size: int64(len(source)), URL: objects.URL + "/source"})
 		case api.WorksPath + "1/files":
+			checks.Add(1)
 			files := map[string]api.WorkFile{}
 			if !missing.Load() {
 				files[name] = api.WorkFile{Size: int64(len(asset)), URL: objects.URL + "/asset"}
@@ -89,6 +94,17 @@ func TestWorkPublicFiles(t *testing.T) {
 	if !bytes.Equal(get("/raw", 200), source) || !bytes.Equal(get("/assets/"+name, 200), asset) {
 		t.Fatal("wrong file")
 	}
+	before := reads.Load()
+	get("/assets/"+name, 200)
+	get("/assets/"+strings.Repeat("a", 32)+".png", 404)
+	missing.Store(true)
+	if _, err := reader.GetVersionAsset(t.Context(), 1, version, name, 0); !errors.Is(err, query.ErrArchivedObjectLost) {
+		t.Fatal(err)
+	}
+	if reads.Load() != before || checks.Load() != 3 {
+		t.Fatalf("source reads %d, asset checks %d", reads.Load(), checks.Load())
+	}
+	missing.Store(false)
 	const export = "/export?format=scratch"
 	data := get(export, 200)
 	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))

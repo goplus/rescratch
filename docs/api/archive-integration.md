@@ -4,7 +4,7 @@
 
 ## 服务准备
 
-- 在隔离数据库应用迁移至 `053_archive_projects.sql`，再按 `config/service-grants.sql` 授权。每个作品在 `archive.projects` 有一行当前状态。旧表留存，常规归档不写仓库、提交、文件关系和属性或指标历史。
+- 在隔离数据库应用迁移至 `054_archive_version_counts.sql`，再按 `config/service-grants.sql` 授权。每个作品在 `archive.projects` 有一行当前状态。旧表留存，常规归档不写仓库、提交、文件关系和属性或指标历史。
 - 在 `config/rescratch-archive.example.yaml` 中替换示例空间、区域、前缀和私有域名。域名须支持 HTTPS、私有下载和 qhash，服务账号须具有抓取、查验、列举、移动、删除临时对象和签发上传凭证的权限。
 - 分开配置 `RESCRATCH_STORAGE_TOKEN` 和 `RESCRATCH_READ_TOKEN`。使用受保护的内部网络。不得记录上传凭证、带签名的地址或 Scratch 项目令牌。
 - 该路径不读取原有仓库文件。切换前须离线迁移现存对象与当前指针，逐版本验证下载并安排回滚。不能直接在存量环境切换。
@@ -52,6 +52,8 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 | Scratch 3 JSON | `scratch3_json` | `.json` | 提取造型和声音，导出时组装 .sb3 |
 
 - 正式源码键为 `projects/{project_id}/{sha256}{后缀}`，素材键为 `assets/{md5ext}`。两者都先校验临时对象，再以禁止覆盖方式移动。只对临时对象配置清理，不能按整个业务前缀过期。
+- 标题或作者变化会递增 revision。遇到 409 时重新读取当前状态和元数据，避免旧任务覆盖新标题。
+- 发布只核验目标源码对象。当前指针立即更新，列表的 versionCount 由 Archive 后台分页核对，可能短暂滞后。核对中断后会重试，无需重新发布。Web 按作品和 revision 缓存排序后的版本列表，最长一分钟。单个素材下载可复用已校验的源码引用清单，仍逐次核对素材归属和可用性。
 - 当前版本由数据库决定。历史列表按不同源码展示，时间为对象上传时间。上传完成但数据库更新失败的源码可能已出现在列表。回到旧源码时复用原有内容，不增加一条切换事件。
 - Web 从指定源码重建素材清单。历史缺件表示读取时的情况，不还原当时的缺件状态。完整导出需校验所有素材，缺件时拒绝生成原生作品包。
 

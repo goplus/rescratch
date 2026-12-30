@@ -55,17 +55,18 @@ func (s Works) Batch(ctx context.Context, ids []int64) ([]api.Work, error) {
 	return out, rows.Err()
 }
 
-func (s Works) Save(ctx context.Context, id int64, in api.WorkCommit, missing map[string]string, count int64) (api.Work, error) {
+func (s Works) Save(ctx context.Context, id int64, in api.WorkCommit, missing map[string]string) (api.Work, error) {
 	data, err := json.Marshal(missing)
 	if err != nil {
 		return api.Work{}, err
 	}
 	return scanWork(s.DB.QueryRowContext(ctx, `UPDATE archive.projects SET
- format=$12,version=decode($2,'hex'),title=$3,author=$4,modified_at=$5,missing_assets=$6,
- archived_at=now(),revision=revision+1,operation=$8,source_size=$9,version_count=CASE WHEN version=decode($2,'hex') THEN version_count ELSE $11 END,
+ format=$11,version=decode($2,'hex'),title=$3,author=$4,modified_at=$5,missing_assets=$6,
+ archived_at=now(),revision=revision+1,operation=$8,source_size=$9,version_count=greatest(version_count,1),
+ recount_at=CASE WHEN version IS DISTINCT FROM decode($2,'hex') THEN now() ELSE recount_at END,
  asset_count=CASE WHEN version=decode($2,'hex') THEN asset_count ELSE $10 END
  WHERE project_id=$1 AND revision=$7 AND (modified_at IS NULL OR modified_at <= $5)
- RETURNING `+workFields, id, in.Version, in.Title, in.Author, in.Modified, string(data), in.Revision, in.Operation, in.Size, len(in.Assets), count, in.Format))
+ RETURNING `+workFields, id, in.Version, in.Title, in.Author, in.Modified, string(data), in.Revision, in.Operation, in.Size, len(in.Assets), in.Format))
 }
 
 func (s Works) Repaired(ctx context.Context, id int64, version, name string) (api.Work, error) {

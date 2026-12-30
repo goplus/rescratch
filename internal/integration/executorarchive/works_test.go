@@ -3,6 +3,7 @@ package executorarchive_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -168,17 +169,23 @@ func TestWorkMetadataHistory(t *testing.T) {
 	}
 	s := storage.Works{DB: f.db}
 	in := api.WorkCommit{Operation: "once", Title: "sample 1", SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: strings.Repeat("a", 64), Size: 42}}
-	if _, err := s.Save(ctx, 101, in, map[string]string{}, 1); err != nil {
+	if _, err := s.Save(ctx, 101, in, map[string]string{}); err != nil {
 		t.Fatal(err)
 	}
+	in.Revision = 1
+	in.Operation = "stale"
 	publish("three", 3, 33)
+	publish("same-title", 3, 33)
+	if _, err := s.Save(ctx, 101, in, map[string]string{}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("stale archive overwrote newer metadata: %v", err)
+	}
 	publish("two", 2, 20)
 	m, err := reader.LatestMetadata(ctx, 101)
 	if err != nil || m.Stats.Views == nil || *m.Stats.Views != 33 || m.Description == nil || *m.Description != "only in Kodo" || *m.Stats.Remixes != 10 {
 		t.Fatal(m, err)
 	}
 	current, err := s.Get(ctx, 101)
-	if err != nil || current.Revision != 1 || current.Version != in.Version || current.Title != "sample 3" {
+	if err != nil || current.Revision != 2 || current.Version != in.Version || current.Title != "sample 3" {
 		t.Fatal(current, err)
 	}
 	var snapshots, legacy, duplicated int
@@ -292,7 +299,7 @@ func TestWorkRepairReplay(t *testing.T) {
 	}
 	v := strings.Repeat("a", 64)
 	in := api.WorkCommit{Operation: "initial", SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: v, Size: 42}, Assets: []string{executorAsset}}
-	saved, err := store.Save(ctx, 101, in, map[string]string{executorAsset: "missing"}, 1)
+	saved, err := store.Save(ctx, 101, in, map[string]string{executorAsset: "missing"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,4 +328,8 @@ func TestWorkRepairReplay(t *testing.T) {
 			t.Fatal("expected stale reference conflict", err)
 		}
 	}
+}
+
+func (f *directFixture) Versions(context.Context, int64, string) (api.VersionPage, error) {
+	return api.VersionPage{}, errors.New("history listing unavailable")
 }

@@ -23,7 +23,7 @@ type WorkStore interface {
 	Get(context.Context, int64) (api.Work, error)
 	Ensure(context.Context, int64) (api.Work, error)
 	Batch(context.Context, []int64) ([]api.Work, error)
-	Save(context.Context, int64, api.WorkCommit, map[string]string, int64) (api.Work, error)
+	Save(context.Context, int64, api.WorkCommit, map[string]string) (api.Work, error)
 }
 type WorkObjects interface {
 	References(context.Context, api.Work, string) (bool, error)
@@ -292,34 +292,8 @@ func (h workHandler) publish(ctx context.Context, id int64, in api.WorkCommit) (
 	if err = h.objects.StoreSource(ctx, id, in); err != nil {
 		return cur, err
 	}
-	count := int64(0)
-	if cur.Version != in.Version {
-		marker := ""
-		found := false
-		for {
-			page, e := h.objects.Versions(ctx, id, marker)
-			if e != nil {
-				return cur, e
-			}
-			for _, v := range page.Versions {
-				if v.Version == in.Version && v.Format == in.Format {
-					found = true
-				}
-			}
-			count += int64(len(page.Versions))
-			if page.Marker == "" {
-				break
-			}
-			if page.Marker == marker {
-				return cur, archive.ErrUnavailable
-			}
-			marker = page.Marker
-		}
-		if !found {
-			return cur, archive.ErrUnavailable
-		}
-	}
-	saved, err := h.db.Save(ctx, id, in, missing, count)
+	// StoreSource verifies the exact source key. History enumeration is asynchronous.
+	saved, err := h.db.Save(ctx, id, in, missing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return cur, errStaleWork
 	}

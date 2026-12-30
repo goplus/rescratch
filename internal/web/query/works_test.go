@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -265,5 +266,70 @@ func TestWorkHistoryNavigation(t *testing.T) {
 		if !errors.Is(err, tc.err) || err == nil && got.VersionID != tc.want {
 			t.Errorf("%+v: got %+v, %v", tc, got, err)
 		}
+	}
+}
+
+func TestWorkHistoryCacheRevision(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	if _, err := db.Exec("INSERT INTO archive.projects(project_id) VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	a, b, c := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		page := api.VersionPage{}
+		switch r.URL.Query().Get("marker") {
+		case "":
+			page.Marker = "next"
+			page.Versions = []api.WorkVersion{{Version: a, Uploaded: time.Unix(1, 0)}}
+		case "next":
+			page.Versions = []api.WorkVersion{{Version: b, Uploaded: time.Unix(2, 0)}}
+			if calls.Load() > 2 {
+				page.Versions = append(page.Versions, api.WorkVersion{Version: c, Uploaded: time.Unix(3, 0)})
+			}
+		default:
+			t.Error(r.URL)
+		}
+		json.NewEncoder(w).Encode(page)
+	}))
+	defer srv.Close()
+	s := Reader{db: db, Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
+	first, err := s.ListProjectVersions(t.Context(), 1, HistoryFilter{Limit: 1})
+	if err != nil || len(first) != 1 || first[0].VersionID != b {
+		t.Fatal(first, err)
+	}
+	next, err := s.ListProjectVersions(t.Context(), 1, HistoryFilter{Limit: 1, BeforeAt: first[0].ObservedAt, BeforeObservationID: first[0].ObservationID})
+	if err != nil || len(next) != 1 || next[0].VersionID != a || calls.Load() != 2 {
+		t.Fatal(next, err, calls.Load())
+	}
+	if _, err = db.Exec("UPDATE archive.projects SET revision=revision+1 WHERE project_id=1"); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.ListProjectVersions(t.Context(), 1, HistoryFilter{Limit: 1})
+	if err != nil || len(latest) != 1 || latest[0].VersionID != c || calls.Load() != 4 {
+		t.Fatal(latest, err, calls.Load())
+	}
+}
+
+func TestWorkCacheBounds(t *testing.T) {
+	var c workCache[string]
+	loads := 0
+	load := func(key string, size int, ttl time.Duration) {
+		t.Helper()
+		got, err := c.load(t.Context(), key, 2, ttl, func() (string, int, error) { loads++; return key, size, nil })
+		if err != nil || got != key {
+			t.Fatal(got, err)
+		}
+	}
+	load("a", 1, time.Minute)
+	load("a", 1, time.Minute)
+	load("b", 2, time.Minute)
+	load("a", 1, 0)
+	load("a", 1, time.Minute)
+	load("large", 3, time.Minute)
+	load("large", 3, time.Minute)
+	if loads != 6 || c.used != 1 {
+		t.Fatal(loads, c.used)
 	}
 }
