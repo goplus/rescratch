@@ -101,3 +101,15 @@ func TestPushDigestIsStable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestExecutorFromToken(t *testing.T) {
+	tokens := map[string]string{"secret": "executor"}
+	for _, header := range []string{"", "Basic secret", "Bearer", "Bearer unknown"} {
+		if id, ok := executorFromToken(tokens, header); ok || id != "" {
+			t.Fatalf("invalid header accepted: %q", header)
+		}
+	}
+	if id, ok := executorFromToken(tokens, "Bearer secret"); !ok || id != "executor" {
+		t.Fatalf("valid header rejected: %q %v", id, ok)
+	}
+}

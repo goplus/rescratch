@@ -78,9 +78,9 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 	if strings.TrimSpace(report.ItemID) == "" {
 		return false, ErrInvalidReport
 	}
-	row, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.lease_id,a.last_report_seq,a.status,t.status,a.executor_id
+	row, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.lease_id,a.last_report_seq,a.status,t.status,a.executor_id,a.settled_at IS NOT NULL
  FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id
- WHERE a.task_id=$1 AND a.settled_at IS NULL ORDER BY a.attempt_no DESC LIMIT 1`, report.ItemID)
+ WHERE a.task_id=$1 ORDER BY a.attempt_no DESC LIMIT 1`, report.ItemID)
 	if err != nil {
 		return false, err
 	}
@@ -89,9 +89,13 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 		return false, sql.ErrNoRows
 	}
 	var dispatchID, leaseID, attemptStatus, taskStatus, executorID string
+	var settled bool
 	var sequence int64
-	if err := row.Scan(&dispatchID, &leaseID, &sequence, &attemptStatus, &taskStatus, &executorID); err != nil {
+	if err := row.Scan(&dispatchID, &leaseID, &sequence, &attemptStatus, &taskStatus, &executorID, &settled); err != nil {
 		return false, err
+	}
+	if settled {
+		return true, nil
 	}
 	if executorID != identity.ExecutorID || leaseID != report.LeaseID || taskStatus != string(api.TaskReady) && taskStatus != string(api.TaskLeased) && taskStatus != string(api.TaskRunning) {
 		return false, ErrStaleReport
