@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
@@ -14,7 +15,39 @@ import (
 type ExecutorPullConfig struct {
 	Queue    *scheduler.ReadyQueue
 	Tokens   map[string]string // 令牌到稳定 Executor ID
-	Sessions map[string]string // 可选，执行器 ID 到当前会话
+	Sessions *ExecutorSessions // 可选，执行器 ID 到当前会话
+}
+
+// ExecutorSessions 保存心跳成功确认的会话，避免 Pull 热路径查询数据库。
+type ExecutorSessions struct {
+	mu     sync.RWMutex
+	values map[string]string
+}
+
+func NewExecutorSessions() *ExecutorSessions {
+	return &ExecutorSessions{values: make(map[string]string)}
+}
+
+func (s *ExecutorSessions) Set(executorID, sessionID string) {
+	if s == nil || executorID == "" || sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.values == nil {
+		s.values = make(map[string]string)
+	}
+	s.values[executorID] = sessionID
+	s.mu.Unlock()
+}
+
+func (s *ExecutorSessions) Valid(executorID, sessionID string) bool {
+	if s == nil {
+		return true
+	}
+	s.mu.RLock()
+	expected := s.values[executorID]
+	s.mu.RUnlock()
+	return expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(sessionID)) == 1
 }
 
 // NewExecutorPullHandler 提供 Pull 热路径。它不访问数据库，也不执行调度算法。
@@ -50,7 +83,7 @@ func NewExecutorPullHandler(cfg ExecutorPullConfig) (http.Handler, error) {
 			return
 		}
 		identity := api.PullIdentity{ExecutorID: executorID, SessionID: r.Header.Get("X-Executor-Session")}
-		if expected := cfg.Sessions[executorID]; expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(identity.SessionID)) != 1 {
+		if !cfg.Sessions.Valid(executorID, identity.SessionID) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
