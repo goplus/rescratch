@@ -26,13 +26,16 @@ func (s *Objects) UploadAvatar(ctx context.Context, repo string, data []byte) (i
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 	size := int64(len(data))
-	if _, err := s.snapshots.CreateRepository(ctx, repo); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO mirror.repositories(repo_id) VALUES($1) ON CONFLICT DO NOTHING`, repo); err != nil {
 		return 0, err
 	}
 	if _, err := s.upload(ctx, repo, digest, "", size, bytes.NewReader(data), archivebase.BlobKindAvatar); err != nil {
 		return 0, err
 	}
-	return s.VerifiedObjectID(ctx, nil, repo, digest, size, "")
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT b.blob_id FROM mirror.repository_objects r JOIN mirror.blobs b USING(blob_id)
+ WHERE r.repo_id=$1 AND r.sha256=$2 AND b.byte_size=$3 AND b.verification_status='verified' AND b.storage_encoding='identity'`, repo, digest, size).Scan(&id)
+	return id, err
 }
 
 var missingAvatar = fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM mirror.blobs b JOIN mirror.repository_objects r USING(blob_id)
@@ -67,7 +70,7 @@ func (s *Service) SaveAuthor(ctx context.Context, id int64, a archiveapi.Author)
 }
 
 func (s *Service) saveAvatar(ctx context.Context, id, uid int64, data []byte) error {
-	blobID, err := s.repository.UploadAvatar(ctx, archive.ProjectRepoID(id), data)
+	blobID, err := s.objects.UploadAvatar(ctx, archive.ProjectRepoID(id), data)
 	if err != nil {
 		return err
 	}

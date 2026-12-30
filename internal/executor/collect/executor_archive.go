@@ -2,189 +2,225 @@ package collect
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"maps"
+	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	api "github.com/goplus/rescratch/api/archive"
 	d "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
 	"github.com/goplus/rescratch/internal/executor/upstream"
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
-type archiveOperations interface {
-	Receipt(context.Context, int64, string) (api.Receipt, error)
-	AssetReference(context.Context, int64, string, string) (api.AssetReceipt, error)
-	RepairAsset(context.Context, int64, string, string, api.Object) (api.AssetReceipt, error)
+type workAPI interface {
+	Ensure(context.Context, int64) (api.Work, error)
+	SyncAssets(context.Context, int64, []string) error
+	Prepare(context.Context, int64, api.SourceIntent) (api.UploadGrant, error)
+	PublishWork(context.Context, int64, api.WorkCommit) (api.Work, error)
+	Repair(context.Context, int64, string, string) (api.Work, error)
+}
+type WorkCollector struct {
+	Archive workAPI
+	Scratch upstream.Scratch
+	Upload  *http.Client
 }
 
-// 同一派发先查回执，再查发布计划。即使进程在远端发布成功后退出，也无需重抓源码。
 func (x *execution) archive(ctx context.Context, p handler.ProjectArchivePayload) (d.CollectionResult, error) {
 	out := d.CollectionResult{ProjectID: p.ProjectID}
 	id := int64(p.ProjectID)
-	var receipt []byte
-	var planned bool
-	var code string
-	read := func() error {
-		defer archiveTimer(ctx, "read_receipt")()
-		return x.w.pg.DB.QueryRowContext(ctx, `SELECT receipt_json,coalesce(error_code,''),
-			EXISTS(SELECT 1 FROM sync.sync_commit_plans WHERE run_id=$1 AND project_id=$2)
-			FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, x.source, id).Scan(&receipt, &code, &planned)
-	}
-	if err := read(); err != nil {
-		return out, err
-	}
-	if receipt == nil {
-		switch {
-		case code != "":
-			return out, failure(code)
-		case planned:
-			if err := x.w.replay(ctx, x.source, id); err != nil {
-				return out, err
-			}
-		default:
-			if err := x.publishVersion(ctx, p); err != nil {
-				return out, err
-			}
+	var expected *time.Time
+	version := string(p.VersionKey)
+	if obs, ok := strings.CutPrefix(version, "obs:"); ok {
+		reader, ok := x.w.catalog.(interface {
+			Receipt(context.Context, int64, string) (api.Receipt, error)
+		})
+		if !ok {
+			return out, failure("OBSERVATION_UNAVAILABLE")
 		}
-		if err := read(); err != nil {
+		r, err := reader.Receipt(ctx, id, obs)
+		if err != nil {
 			return out, err
 		}
-	}
-	var r api.Receipt
-	if len(receipt) == 0 && code != "" {
-		return out, failure(code)
-	}
-	if len(receipt) == 0 && planned {
-		return out, retry("PUBLICATION_UNCONFIRMED")
-	}
-	if json.Unmarshal(receipt, &r) != nil || r.ProjectID != id || r.PublicationID == "" || r.VersionID == nil ||
-		!d.VersionID(*r.VersionID).Valid() || r.FilesComplete == nil || *r.FilesComplete != (len(r.MissingAssets) == 0) {
+		if r.Status != api.CollectionResultMetadata || r.ObservationID == nil {
+			return out, failure("UNVERIFIABLE_OBSERVATION")
+		}
+		expected = r.ObservedModifiedAt
+		version = ""
+	} else if !api.ValidWorkVersion(version) {
 		return out, failure("INVALID_ARCHIVE_RECEIPT")
 	}
-	a := &d.ArchiveResult{Version: d.VersionID(*r.VersionID), Complete: *r.FilesComplete, Errors: make(map[d.AssetMD5Ext]d.RepairReason)}
-	for _, m := range r.MissingAssets {
-		name := d.AssetMD5Ext(m.MD5Ext)
-		a.Missing = append(a.Missing, name)
-		a.Errors[name] = d.RepairReason(m.Reason)
+	if x.w.Works == nil {
+		return out, failure("ARCHIVE_UNAVAILABLE")
+	}
+	c := WorkCollector{x.w.Works, x.w.scratch, x.w.scratch.Client}
+	release, err := x.w.sourceBudget(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer release()
+	w, err := c.Collect(ctx, upstream.RequestKey{Run: x.run, Project: id}, x.source.String(), version, expected)
+	if err != nil {
+		return out, err
+	}
+	a := &d.ArchiveResult{Version: d.VersionID(w.Version), Complete: len(w.Missing) == 0, Errors: map[d.AssetMD5Ext]d.RepairReason{}}
+	for _, name := range slices.Sorted(maps.Keys(w.Missing)) {
+		reason := d.RepairReason(w.Missing[name])
+		if !reason.Valid() {
+			return out, failure("INVALID_ARCHIVE_RECEIPT")
+		}
+		a.Missing = append(a.Missing, d.AssetMD5Ext(name))
+		a.Errors[d.AssetMD5Ext(name)] = reason
 	}
 	out.Archive = a
-	out.Receipt = new(d.ReceiptRef(r.PublicationID))
+	out.Receipt = new(d.ReceiptRef(fmt.Sprintf("work/%d/%d", id, w.Revision)))
 	return out, nil
 }
 
-func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchivePayload) error {
-	id := int64(p.ProjectID)
-	observation, byObservation := strings.CutPrefix(string(p.VersionKey), "obs:")
-	var original api.Receipt
-	if byObservation {
-		catalog, ok := x.w.catalog.(archiveOperations)
-		if !ok {
-			return failure("OBSERVATION_UNAVAILABLE")
-		}
-		stop := archiveTimer(ctx, "observation")
-		r, err := catalog.Receipt(ctx, id, observation)
-		stop()
-		if err != nil {
-			return err
-		}
-		if r.Status != api.CollectionResultMetadata || r.ObservationID == nil {
-			return failure("UNVERIFIABLE_OBSERVATION")
-		}
-		original = r
-	}
-	c := x.w.collector
-	result, meta, state, err := c.Check(ctx, x.run, ProjectTask{ProjectID: id})
+// Collect needs only Scratch and Archive HTTP clients. The dispatch adapter supplies the observation constraint.
+func (c WorkCollector) Collect(ctx context.Context, key upstream.RequestKey, operation, expectedVersion string, expectedModified *time.Time) (api.Work, error) {
+	id := key.Project
+	w, err := c.Archive.Ensure(ctx, id)
 	if err != nil {
-		return err
+		return w, err
 	}
-	if byObservation && original.ObservedModifiedAt != nil && !sameModified(result.Modified, original.ObservedModifiedAt) {
-		return failure("OBSERVATION_CHANGED")
+	if w.ID != id || operation == "" {
+		return w, failure("INVALID_ARCHIVE_RECEIPT")
 	}
-	if meta != nil {
-		if err = c.collect(ctx, upstream.RequestKey{Run: x.run, Project: id}, meta, state, &result); err != nil {
-			return err
+	if !w.SourceMissing && w.Version != "" && w.Operation == operation {
+		if expectedVersion != "" && expectedVersion != w.Version {
+			return w, failure("VERSION_CHANGED")
 		}
+		if expectedModified != nil && !sameModified(expectedModified, w.Modified) {
+			return w, failure("OBSERVATION_CHANGED")
+		}
+		return w, nil
 	}
-	if result.Source.SHA256 == "" || (result.Status != api.CollectionResultComplete && result.Status != api.CollectionResultPartial && result.ErrorCode != "THUMBNAIL_UNAVAILABLE") {
-		if result.KeepPendingSource && result.Source.SHA256 != "" {
-			if err := x.w.PublishWithAttempt(ctx, x.source, x.run, x.progress.TaskID, id, result); err != nil {
-				return err
+	if !w.SourceMissing && expectedVersion != "" && w.Version == expectedVersion && len(w.Missing) == 0 {
+		return w, nil
+	}
+	ctx = upstream.WithMeasure(ctx, measure)
+	meta, status, err := c.Scratch.Metadata(ctx, key)
+	if err != nil {
+		return w, err
+	}
+	if status != "" || meta == nil {
+		return w, failure("SOURCE_UNAVAILABLE")
+	}
+	if expectedModified != nil && !sameModified(expectedModified, meta.Modified) {
+		return w, failure("OBSERVATION_CHANGED")
+	}
+	source, err := c.Scratch.Project(ctx, key, meta)
+	if err != nil {
+		return w, err
+	}
+	if !source.OK() {
+		if e := source.TransientFailure(); e != nil {
+			return w, e
+		}
+		return w, failure("SOURCE_UNAVAILABLE")
+	}
+	obj := api.SourceIntent{Version: fmt.Sprintf("%x", sha256.Sum256(source.Body)), Size: int64(len(source.Body)), Format: w.Format}
+	if expectedVersion != "" && obj.Version != expectedVersion {
+		return w, failure("VERSION_CHANGED")
+	}
+	in := api.WorkCommit{Operation: operation, Revision: w.Revision, Modified: meta.Modified, SourceIntent: obj, Assets: []string{}}
+	var info api.Metadata
+	if json.Unmarshal(meta.Snapshot, &info) != nil {
+		return w, failure("INVALID_METADATA")
+	}
+	if info.Title != nil {
+		in.Title = *info.Title
+	}
+	if info.Author.Username != nil {
+		in.Author = *info.Author.Username
+	}
+	if w.Version == obj.Version {
+		if !w.SourceMissing && len(w.Missing) == 0 && w.Title == in.Title && w.Author == in.Author && (w.Modified == nil && meta.Modified == nil || sameModified(w.Modified, meta.Modified)) {
+			return w, nil
+		}
+		for name := range w.Missing {
+			in.Assets = append(in.Assets, name)
+		}
+	} else {
+		format, names, err := scratch.InspectSource(source.Body)
+		if err != nil || format == "unknown" {
+			return w, failure("INVALID_PROJECT_FILE")
+		}
+		in.Format = format
+		for _, name := range names {
+			if !scratch.ValidMD5Ext(name) {
+				return w, failure("INVALID_ASSET_REFERENCE")
 			}
+			in.Assets = append(in.Assets, name)
 		}
-		if result.ErrorCode != "" {
-			return failure(result.ErrorCode)
-		}
-		return failure("SOURCE_UNAVAILABLE")
 	}
-	if byObservation {
-		// 源码下载可能因旧令牌失效刷新元数据。发布前再核对一次，不能把新版本冒充旧观察。
-		if original.ObservedModifiedAt != nil && !sameModified(result.Modified, original.ObservedModifiedAt) {
-			return failure("OBSERVATION_CHANGED")
+	slices.Sort(in.Assets)
+	in.Assets = slices.Compact(in.Assets)
+	for names := range slices.Chunk(in.Assets, 64) {
+		if err = c.Archive.SyncAssets(ctx, id, names); err != nil {
+			return w, err
 		}
-		if !result.ReuseSnapshot {
-			stop := archiveTimer(ctx, "metadata_recheck")
-			fresh, _, err := c.Scratch.Metadata(upstream.WithMeasure(ctx, measure), upstream.RequestKey{Run: x.run, Project: id})
-			stop()
-			if err != nil {
-				return err
-			}
-			if fresh == nil || original.ObservedModifiedAt != nil && !sameModified(fresh.Modified, original.ObservedModifiedAt) {
-				return failure("OBSERVATION_CHANGED")
-			}
-		}
-	} else if result.Source.SHA256 != string(p.VersionKey) {
-		return failure("VERSION_CHANGED")
 	}
-	return x.w.PublishWithAttempt(ctx, x.source, x.run, x.progress.TaskID, id, result)
+	if expectedModified != nil {
+		fresh, _, err := c.Scratch.Metadata(ctx, key)
+		if err != nil {
+			return w, err
+		}
+		if fresh == nil || !sameModified(expectedModified, fresh.Modified) {
+			return w, failure("OBSERVATION_CHANGED")
+		}
+	}
+	if w.SourceMissing || w.Version != in.Version {
+		g, err := c.Archive.Prepare(ctx, id, in.SourceIntent)
+		if err != nil {
+			return w, err
+		}
+		switch g.State {
+		case "upload":
+			if g.ID == "" || g.Key == "" || g.Token == "" {
+				return w, failure("INVALID_UPLOAD_GRANT")
+			}
+			if err = uploadForm(ctx, c.Upload, g, source.Body); err != nil {
+				return w, err
+			}
+			in.Upload = g.ID
+		case "stored":
+		default:
+			return w, failure("INVALID_UPLOAD_GRANT")
+		}
+	}
+	saved, err := c.Archive.PublishWork(ctx, id, in)
+	if err == nil && (saved.ID != id || saved.Version != in.Version || saved.Operation != operation) {
+		return w, failure("INVALID_ARCHIVE_RECEIPT")
+	}
+	return saved, err
 }
 
-// 只修复已经属于指定版本的素材。处理器不会创建另一张归档任务，也不会改写作品的上游观察时间。
 func (x *execution) repair(ctx context.Context, p handler.AssetRepairPayload) (d.CollectionResult, error) {
 	out := d.CollectionResult{ProjectID: p.ProjectID}
-	catalog, ok := x.w.catalog.(archiveOperations)
-	if !ok {
+	if x.w.Works == nil {
 		return out, failure("REPAIR_UNAVAILABLE")
 	}
-	id, version, name := int64(p.ProjectID), string(p.VersionKey), string(p.AssetMD5Ext)
-	ref, err := catalog.AssetReference(ctx, id, version, name)
-	if err != nil {
-		if errors.Is(err, api.Conflict) {
-			return out, failure("ASSET_NOT_REFERENCED")
-		}
-		return out, err
-	}
-	if p.RecoveryRef != nil && ref.Object != nil {
-		stored, verified := true, true
-		out.Receipt = new(d.ReceiptRef(fmt.Sprintf("asset/%s/%s", name, ref.Object.SHA256)))
-		out.Repair = &d.RepairResult{
-			Asset: p.AssetMD5Ext, Stored: &stored, Verified: &verified,
-			References: []d.RepairReference{{ProjectID: p.ProjectID, VersionID: d.VersionID(p.VersionKey), Resolved: true}},
-		}
-		return out, nil
-	}
-	obj, missing, err := x.w.collector.asset(ctx, upstream.RequestKey{Run: x.run, Project: id}, ref.RepoID, name, ref.Object)
+	name := string(p.AssetMD5Ext)
+	w, err := x.w.Works.Repair(ctx, int64(p.ProjectID), string(p.VersionKey), name)
 	if err != nil {
 		return out, err
 	}
-	if obj.SHA256 == "" {
-		if missing == "" {
-			return out, retry("ASSET_UNCONFIRMED")
-		}
-		out.Repair = &d.RepairResult{Asset: p.AssetMD5Ext, Stored: new(false), Verified: new(false), Reason: d.RepairReason(missing), References: []d.RepairReference{{ProjectID: p.ProjectID, VersionID: d.VersionID(p.VersionKey), Resolved: false}}}
-		return out, nil
-	}
-	r, err := catalog.RepairAsset(ctx, id, version, name, obj)
-	if err != nil {
-		return out, err
-	}
-	if r.Object == nil || *r.Object != obj || r.RepoID != ref.RepoID {
+	if w.ID != int64(p.ProjectID) || w.Version != string(p.VersionKey) {
 		return out, failure("INVALID_REPAIR_RECEIPT")
 	}
-	out.Receipt = new(d.ReceiptRef(fmt.Sprintf("asset/%s/%s", name, obj.SHA256)))
-	stored := true
-	verified := r.Object != nil
-	out.Repair = &d.RepairResult{Asset: p.AssetMD5Ext, Stored: &stored, Verified: &verified, References: []d.RepairReference{{ProjectID: p.ProjectID, VersionID: d.VersionID(p.VersionKey), Resolved: verified}}}
+	reason, missing := w.Missing[name]
+	out.Repair = &d.RepairResult{Asset: p.AssetMD5Ext, Stored: new(!missing), Verified: new(!missing), Reason: d.RepairReason(reason), References: []d.RepairReference{{ProjectID: p.ProjectID, VersionID: d.VersionID(w.Version), Resolved: !missing}}}
+	if !missing {
+		out.Receipt = new(d.ReceiptRef(fmt.Sprintf("work/%d/%d/%s", w.ID, w.Revision, name)))
+	}
 	return out, nil
 }
+
+func sameModified(a, b *time.Time) bool { return a != nil && b != nil && a.Equal(*b) }

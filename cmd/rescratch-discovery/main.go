@@ -90,19 +90,15 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	repo.History = historyClient
 	repo.CurrentArchive = archiveReader.CurrentArchive
 	repo.CurrentArchives = archiveReader.CurrentArchives
+	works := archiveapi.WorkClient{RepositoryClient: archive.Repository}
 	repo.VerifyReferences = func(ctx context.Context, refs []store.AssetReference, assetName d.AssetMD5Ext, _ d.ReceiptRef) (map[store.AssetReference]bool, error) {
 		out := make(map[store.AssetReference]bool, len(refs))
 		for _, ref := range refs {
-			asset, err := archive.AssetReference(ctx, int64(ref.Project), string(ref.Version), string(assetName))
+			present, err := works.HasAsset(ctx, int64(ref.Project), string(ref.Version), string(assetName))
 			if err != nil {
-				var status interface{ HTTPStatus() int }
-				if errors.As(err, &status) && status.HTTPStatus() == http.StatusNotFound {
-					out[ref] = false
-					continue
-				}
 				return nil, err
 			}
-			out[ref] = asset.Object != nil
+			out[ref] = present
 		}
 		return out, nil
 	}

@@ -15,12 +15,12 @@
 | Web Server | [采集状态与运行管理](web/collection-runs.md) | 公开查询采集状态、跨轮次结果和最近收录，Bearer 管理接口提供内部请求标识及请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Executor | [私有执行接口](executor.md) | 接收 Scheduler 派发，执行采集任务，查询执行历史、发布回执和请求统计 |
-| Archive | [素材与源码直传](archive-integration.md#素材与源码直传) | 跨仓批量申请与确认、摘要校验和中断恢复 |
-| Archive | [私有归档接口](archive.md) | 对象上传、快照提交与读取、作品仓库 ID 与完整状态、元数据观察、成果发布、版本素材修复、作者与评论写入和回执 |
+| Archive | [Scratch 1、2、3 作品归档](archive-integration.md) | 源码直传、Kodo Fetch、版本查询与缺件补偿 |
+| Archive | [原仓库协议参考](archive.md) | 仅供迁移时对照，作品归档以新接入指南为准 |
 
-Discovery 通过 Scheduler Core 提交任务，Executor 向 [archive](archive.md) 上传对象并发布作品。Web 用只读账号查询作品，向 archive 请求文件，向 Executor 查询执行历史。第三方可按[接入指南](archive-integration.md)从建仓一直执行到读回执。独立内容域见[开发说明](../开发说明.md#11-web-server-第三阶段)。
+Discovery 通过 Scheduler Core 提交任务，Executor 向 [Archive](archive-integration.md) 上传对象并发布作品。Web 用只读账号查询作品，向 archive 请求文件，向 Executor 查询执行历史。第三方可按[接入指南](archive-integration.md)完成元数据发布、源码直传和回执查询。独立内容域见[开发说明](../开发说明.md#11-web-server-第三阶段)。
 
-下述通用约定适用于 Web 接口。Storage 私有路由使用 [归档接口专题](archive.md) 中的约定。
+下述通用约定适用于 Web 接口。Storage 私有路由使用 [接入指南](archive-integration.md) 中的约定。
 
 ## 通用约定
 
@@ -73,6 +73,6 @@ HTTP 状态和错误码见各专题。客户端不要依赖 message 的固定文
 
 新增或修改路由时，同步实际 DTO、对应专题和本入口。每个参数、字段及错误码都要有 handler/DTO 依据，并提供可调用示例。未实现能力保留在设计文档，不混入实现清单。
 
-归档客户端、请求、回执和传输错误由 `api/archive` 提供。归档内核与接口通过 `api/archivebase` 共用枚举值，HTTP 适配层转换请求和领域记录。[归档接口与授权](archive.md)
+归档客户端、请求、回执和传输错误由 `api/archive` 提供。归档内核与接口通过 `api/archivebase` 共用枚举值，HTTP 适配层转换请求和领域记录。[归档接口与授权](archive-integration.md)
 
 - [Executor 私有接口](executor.md) · [进度领取、重试和报告隔离](executor.md#对账控制)

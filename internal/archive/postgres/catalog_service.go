@@ -6,25 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"slices"
 	"time"
 
 	"github.com/goplus/rescratch/internal/archive"
 	"github.com/lib/pq"
 )
-
-// Repository supplies a snapshot of repository data in the Catalog caller's transaction.
-// Opening the physical contents of an attachment happens before starting a write transaction.
-type Repository interface {
-	UploadAvatar(context.Context, string, []byte) (int64, error)
-	HeadInTx(context.Context, *sql.Tx, string, bool) (*string, error)
-	FilesInTx(context.Context, *sql.Tx, string, string) ([]archive.File, error)
-	ApplyInTx(context.Context, *sql.Tx, string, archive.Decision, archive.Trees) (archive.Commit, error)
-	VerifiedObjectID(context.Context, *sql.Tx, string, string, int64, string) (int64, error)
-	VerifiedObjectsByID(context.Context, *sql.Tx, string, []int64) (map[int64]archive.Object, error)
-	OpenObject(context.Context, string, string) (io.ReadCloser, int64, error)
-}
 
 type metricsCursor struct {
 	ObservedAt    time.Time `json:"observedAt"`
@@ -188,13 +175,10 @@ func valueID(c *metricsCursor) any {
 func pqInt64Array(ids []int64) interface{} { return pq.Array(ids) }
 
 type Service struct {
-	tx         *sql.Tx // set only on the transaction-scoped publication adapter
-	db         *sql.DB
-	repository Repository
-}
-
-func NewCatalog(db *sql.DB, repository Repository) *Service {
-	return &Service{db: db, repository: repository}
+	metadata archive.Backend
+	tx       *sql.Tx // set only on the transaction-scoped publication adapter
+	db       *sql.DB
+	objects  *Objects
 }
 
 func (s *Service) Receipt(ctx context.Context, publisher, key string, id int64) (archive.PublicationReceipt, error) {

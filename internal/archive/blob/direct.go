@@ -23,7 +23,6 @@ func validDomain(domain string) bool {
 	u, err := url.Parse(domain)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
 }
-func (b *kodoBackend) DirectEnabled() bool { return b.config.HashDomain != "" }
 
 func (b *kodoBackend) Grant(ctx context.Context, key string, size int64, expires time.Time) (api.UploadGrant, error) {
 	region, ok := kodo.GetRegionByID(kodo.RegionID(b.config.Region))
@@ -121,23 +120,6 @@ func (b *kodoBackend) checkHash(ctx context.Context, key, algo, want string, siz
 	}
 	if reply.Fsize != size || reply.Hash != want {
 		return archive.ErrHashMismatch
-	}
-	return nil
-}
-
-func (b *kodoBackend) Discard(ctx context.Context, keys []string) error {
-	ops := make([]string, len(keys))
-	for i, key := range keys {
-		ops[i] = b.bucket.Object(b.config.Prefix + "/" + key).Delete().String()
-	}
-	resp, err := b.batch(ctx, &apis.BatchOpsRequest{Operations: ops}, &apis.Options{OverwrittenBucketName: b.config.Bucket})
-	if err != nil || resp == nil || len(resp.OperationResponses) != len(keys) {
-		return archive.ErrUnavailable
-	}
-	for _, r := range resp.OperationResponses {
-		if r.Code != 200 && r.Code != 612 && r.Code != 404 {
-			return archive.ErrUnavailable
-		}
 	}
 	return nil
 }

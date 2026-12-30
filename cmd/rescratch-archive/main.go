@@ -1,4 +1,4 @@
-// Command rescratch-archive serves the private repository and publication API.
+// Command rescratch-archive serves Scratch works and catalog metadata.
 package main
 
 import (
@@ -9,11 +9,10 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
-	"time"
 
 	"github.com/goplus/rescratch/config"
-	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
@@ -43,47 +42,20 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer db.Close()
-	snapshots := storage.NewSnapshots(db)
-	var backend archive.Backend
-	if cfg.Storage.Driver == "local" {
-		backend, err = blob.OpenLocal(cfg.Storage.Local.Dir)
-	} else {
-		backend, err = blob.OpenKodo(blob.KodoConfig{
-			HashDomain: cfg.Storage.Kodo.HashDomain,
-			Bucket:     cfg.Storage.Kodo.Bucket,
-			Region:     cfg.Storage.Kodo.Region,
-			Prefix:     cfg.Storage.Kodo.Prefix,
-		}, os.Getenv(cfg.Storage.Kodo.AccessKeyEnv), os.Getenv(cfg.Storage.Kodo.SecretKeyEnv))
-	}
+	k := cfg.Storage.Kodo
+	backend, err := blob.OpenWorkStorage(blob.KodoConfig{HashDomain: k.HashDomain, Bucket: k.Bucket, Region: k.Region, Prefix: k.Prefix}, os.Getenv(k.AccessKeyEnv), os.Getenv(k.SecretKeyEnv))
 	if err != nil {
 		return fmt.Errorf("open archive storage: %w", err)
 	}
-	objects := storage.NewObjectsWithVerifyWorkers(snapshots, backend, cfg.Storage.Kodo.VerifyWorkers)
+	objects := storage.NewObjects(db, backend)
 	defer objects.Close()
-	if cfg.Storage.Driver == "kodo" && cfg.Storage.Kodo.HashDomain != "" {
-		cleanup, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			tick := time.NewTicker(time.Minute)
-			defer tick.Stop()
-			for {
-				select {
-				case <-cleanup.Done():
-					return
-				case <-tick.C:
-					if err := objects.CleanUploads(cleanup); err != nil && cleanup.Err() == nil {
-						slog.Warn("temporary upload cleanup failed")
-					}
-				}
-			}
-		}()
-		defer func() { cancel(); <-done }()
-	}
-	handler, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects,
-		os.Getenv(cfg.Auth.PublisherTokenEnv), os.Getenv(cfg.Auth.ImporterTokenEnv), os.Getenv(cfg.Auth.ReaderTokenEnv), cfg.Repositories)
+	handler, err := archivehttp.NewArchive(storage.NewWorkCatalog(db, objects), objects, storage.Works{DB: db}, backend, os.Getenv(cfg.Auth.PublisherTokenEnv), os.Getenv(cfg.Auth.ReaderTokenEnv))
 	if err != nil {
 		return err
 	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { storage.Works{DB: db}.RunVersionCounts(workerCtx, backend) })
+	defer func() { cancel(); wg.Wait() }()
 	return server.Serve(ctx, "archive", cfg.Server.Listen, server.WithHealth(handler, db.PingContext))
 }

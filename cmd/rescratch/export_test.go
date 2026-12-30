@@ -222,27 +222,32 @@ func TestNativeExportCommand(t *testing.T) {
 	assetName := fmt.Sprintf("%x.svg", md5.Sum(asset))
 	source := []byte(fmt.Sprintf(`{"targets":[{"isStage":true,"costumes":[{"md5ext":%q}]}]}`, assetName))
 	id := fmt.Sprintf("%x", sha256.Sum256(source))
-	var data bytes.Buffer
-	z := zip.NewWriter(&data)
-	entry, err := z.Create("project.json")
-	if err != nil {
-		t.Fatal(err)
+	makeSB3 := func(name string) []byte {
+		t.Helper()
+		var data bytes.Buffer
+		z := zip.NewWriter(&data)
+		entry, err := z.Create("project.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(source); err != nil {
+			t.Fatal(err)
+		}
+		entry, err = z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = entry.Write(asset); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return data.Bytes()
 	}
-	if _, err := entry.Write(source); err != nil {
-		t.Fatal(err)
-	}
-	entry, err = z.Create(assetName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = entry.Write(asset); err != nil {
-		t.Fatal(err)
-	}
-	if err := z.Close(); err != nil {
-		t.Fatal(err)
-	}
+	data := makeSB3(assetName)
 	prefix := "/api/v1/projects/100/versions/" + id
-	body := data.Bytes()
+	body := data
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.RequestURI() {
 		case "/api/v1/projects/100/resolve?rev=~1":
@@ -264,16 +269,16 @@ func TestNativeExportCommand(t *testing.T) {
 	}
 	target := filepath.Join(dir, "100-"+id[:12]+".sb3")
 	wrongName := strings.Repeat("0", 32) + ".svg"
-	body = bytes.ReplaceAll(data.Bytes(), []byte(assetName), []byte(wrongName))
+	body = makeSB3(wrongName)
 	if err := run(t.Context(), args, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), wrongName) {
 		t.Fatalf("expected asset digest mismatch, got %v", err)
 	}
-	body = data.Bytes()[:data.Len()-20]
+	body = data[:len(data)-20]
 	if err := run(t.Context(), args, &bytes.Buffer{}); err == nil {
 		t.Fatal("accepted truncated SB3")
 	}
 	got, err := os.ReadFile(target)
-	if err != nil || !bytes.Equal(got, data.Bytes()) {
+	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("damaged previous output: %v", err)
 	}
 }

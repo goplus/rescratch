@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"syscall"
 )
 
 var (
@@ -26,5 +27,5 @@ var (
 
 func IsUnavailable(err error) bool {
 	var op *net.OpError
-	return errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.Canceled))
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &op) && (op.Op == "dial" || errors.Is(op, syscall.ECONNRESET)) && !errors.Is(err, context.Canceled))
 }

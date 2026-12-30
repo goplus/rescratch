@@ -6,12 +6,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"syscall"
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
+	"github.com/goplus/rescratch/internal/archive"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	archivepg "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/web/http"
+	web "github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
 )
 
@@ -37,7 +39,7 @@ func TestDatabaseConnectionRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, err := archivehttp.NewHandler(archivepg.NewCatalog(db, nil), nil, "test", "", nil)
+	private, err := archivehttp.NewArchive(archivepg.NewWorkCatalog(db, nil), nil, nil, nil, "test", "reader")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,5 +64,12 @@ func TestDatabaseConnectionRefused(t *testing.T) {
 				t.Fatalf("got %d %s, want 503 %s", w.Code, body.Code, tc.code)
 			}
 		})
+	}
+}
+
+func TestDatabaseReset(t *testing.T) {
+	err := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	if !archiveapi.IsUnavailable(err) || !archive.IsUnavailable(err) {
+		t.Fatal("reset during PostgreSQL handshake must return 503")
 	}
 }

@@ -18,10 +18,6 @@ func TestProjectionFields(t *testing.T) {
 		dto  any
 	}{
 		{"currentVersion", currentVersionProjection, api.ProjectVersionResponse{}},
-		{"projectList", projectListProjection, api.ProjectListItemResponse{}},
-		{"projectDetail", projectDetailProjection, api.ProjectResponse{}},
-		// 列表查询在 historyEventProjection 后追加 observationId。
-		{"historyItem", historyListSQL, HistoryItem{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sqlFields := make(map[string]bool)

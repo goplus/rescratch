@@ -143,13 +143,16 @@ func checkFile(ref FileReference) error {
 	if ref.VerificationStatus == "missing" {
 		return ErrArchivedObjectLost
 	}
-	if ref.RepoID == "" || ref.SHA256 == "" || ref.ByteSize < 0 || ref.VerificationStatus != "verified" {
+	if (ref.DownloadURL == "" && (ref.RepoID == "" || ref.SHA256 == "")) || ref.ByteSize < 0 || ref.VerificationStatus != "verified" {
 		return ErrStorageUnavailable
 	}
 	return nil
 }
 
 func (s *server) openFile(ctx context.Context, ref FileReference) (io.ReadCloser, error) {
+	if ref.DownloadURL != "" {
+		return query.OpenWorkFile(ctx, ref.DownloadURL, ref.ByteSize)
+	}
 	body, size, err := s.archive.OpenObject(ctx, ref.RepoID, ref.SHA256)
 	if err != nil {
 		return nil, err
