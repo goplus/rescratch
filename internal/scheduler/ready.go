@@ -50,7 +50,7 @@ func NewReadyQueue() *ReadyQueue {
 func (q *ReadyQueue) Push(items ...ReadyItem) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, item := range items {
+	for i, item := range items {
 		if item.ItemID == "" || item.LeaseID == "" || item.LeaseExpiresAt.IsZero() || item.TaskType == "" || !json.Valid(item.Payload) {
 			return errors.New("invalid ready item")
 		}
@@ -64,6 +64,11 @@ func (q *ReadyQueue) Push(items ...ReadyItem) error {
 		}
 		if _, ok := q.inflight[item.ItemID]; ok {
 			return ErrReadyItemDuplicate
+		}
+		for _, pending := range items[i+1:] {
+			if pending.ItemID == item.ItemID {
+				return ErrReadyItemDuplicate
+			}
 		}
 	}
 	for _, item := range items {
