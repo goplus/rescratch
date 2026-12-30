@@ -33,6 +33,7 @@ type PushReport struct {
 	FinishedAt   *time.Time      `json:"finished_at,omitempty"`
 	ErrorCode    string          `json:"error_code,omitempty"`
 	ErrorMessage string          `json:"error_message,omitempty"`
+	RetryAt      *time.Time      `json:"retry_at,omitempty"`
 }
 
 func (r PushReport) Validate() error {
@@ -44,6 +45,12 @@ func (r PushReport) Validate() error {
 	}
 	if r.ActualUsage.Validate() != nil || r.DurationMS != nil && *r.DurationMS < 0 {
 		return errors.New("invalid push usage or duration")
+	}
+	if r.RetryAt != nil && r.State != PushRetryableFailed {
+		return errors.New("retry_at is only valid for retryable failures")
+	}
+	if r.RetryAt != nil && r.RetryAt.IsZero() {
+		return errors.New("retry_at must not be zero")
 	}
 	return nil
 }
