@@ -352,3 +352,40 @@ func TestWaitForSample(t *testing.T) {
 		}
 	})
 }
+
+func TestReadyRefillLoop(t *testing.T) {
+	db, _ := schedulerDatabase(t)
+	p, err := schedulerpg.PublishedPolicy(t.Context(), db, 15*time.Second, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, err := schedulerpg.NewCore(db, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.ReadyQueueConfig{Enabled: true, LowWatermark: 1, TargetWatermark: 2, BatchSize: 1, MaxSize: 2}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	wake := make(signalQueue, 1)
+	done := make(chan error, 1)
+	go func() { done <- refillReady(ctx, core, cfg, wake) }()
+	select {
+	case <-wake:
+	case err := <-done:
+		t.Fatal("填充循环提前结束", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE scheduler.scheduler_state SET leader_epoch=leader_epoch+1"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	if err := refillReady(ctx, core, cfg, wake); !errors.Is(err, schedulerpg.ErrFenced) {
+		t.Fatal("主权变更后应退出", err)
+	}
+}

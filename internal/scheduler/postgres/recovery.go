@@ -9,7 +9,6 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
-	"github.com/goplus/rescratch/internal/scheduler"
 )
 
 var ErrFenced = errors.New("scheduler leadership changed")
@@ -76,34 +75,7 @@ func (c *Core) Takeover(ctx context.Context) error {
 // 因此 Core 重启不会重新执行公平排序，也不会丢失已经完成资源预留的任务。
 func (c *Core) restoreReady(ctx context.Context) error {
 	c.ready.Reset()
-	rows, err := c.db.QueryContext(ctx, `SELECT t.id,t.payload,t.task_type,a.lease_id,a.lease_expires_at
- FROM scheduler.tasks t JOIN scheduler.task_attempts a ON a.task_id=t.id AND a.settled_at IS NULL
- WHERE t.status='ready' ORDER BY t.ready_sequence,t.id`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var items []scheduler.ReadyItem
-	for rows.Next() {
-		var item scheduler.ReadyItem
-		if err := rows.Scan(&item.ItemID, &item.Payload, &item.TaskType, &item.LeaseID, &item.LeaseExpiresAt); err != nil {
-			return err
-		}
-		if c.ready.Contains(item.ItemID) {
-			continue
-		}
-		var body struct {
-			ProjectID int64 `json:"project_id"`
-		}
-		if json.Unmarshal(item.Payload, &body) == nil {
-			item.ProjectID = body.ProjectID
-		}
-		if err := c.ready.Push(item); err != nil {
-			return err
-		}
-		items = append(items, item)
-	}
-	return rows.Err()
+	return c.enqueuePersistedReady(ctx)
 }
 
 // RecoverReadyLeases 处理 Core 重启时已经领取但尚未结算的租约。
