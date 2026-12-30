@@ -45,18 +45,13 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		c.forgetPull(identity, key, response)
-		items := make([]scheduler.ReadyItem, 0, len(response.Items))
-		for _, pending := range response.Items {
-			items = append(items, scheduler.ReadyItem{ItemID: pending.ItemID, ProjectID: pending.ProjectID, TaskType: pending.TaskType, Payload: pending.Payload, LeaseID: pending.LeaseID, LeaseExpiresAt: pending.LeaseExpiresAt})
-		}
-		_ = c.ready.Return(items)
 		return api.PullResponse{}, err
 	}
 	defer tx.Rollback()
 	for _, item := range response.Items {
 		var ok bool
-		err = tx.QueryRowContext(ctx, `UPDATE scheduler.tasks t SET status='leased',updated_at=clock_timestamp()
- SET ready_at=NULL WHERE t.id=$1 AND t.status='ready'
+		err = tx.QueryRowContext(ctx, `UPDATE scheduler.tasks t SET status='leased',ready_at=NULL,updated_at=clock_timestamp()
+ WHERE t.id=$1 AND t.status='ready'
  RETURNING true`, item.ItemID).Scan(&ok)
 		if errors.Is(err, sql.ErrNoRows) {
 			c.forgetPull(identity, key, response)

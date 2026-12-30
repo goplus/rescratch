@@ -54,7 +54,7 @@ func (s *ExecutorSessions) Valid(executorID, sessionID string) bool {
 	return expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(sessionID)) == 1
 }
 
-// NewExecutorPullHandler 提供 Pull 热路径。它不访问数据库，也不执行调度算法。
+// NewExecutorPullHandler 负责认证和请求解码，领取与租约持久化由 Puller 完成。
 func NewExecutorPullHandler(cfg ExecutorPullConfig) (http.Handler, error) {
 	if cfg.Queue == nil && cfg.Puller == nil || len(cfg.Tokens) == 0 {
 		return nil, errors.New("ready queue and executor tokens are required")
