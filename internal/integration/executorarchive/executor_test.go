@@ -468,16 +468,16 @@ func (f fixtureObjects) PrepareSource(context.Context, int64, archiveapi.SourceI
 	return archiveapi.UploadGrant{State: "stored"}, nil
 }
 func (f fixtureObjects) StoreSource(ctx context.Context, id int64, in archiveapi.WorkCommit) error {
-	f.versions.Store(fixtureVersion{id, in.Version}, in.Size)
+	f.versions.Store(fixtureVersion{id, in.Version}, archiveapi.WorkVersion{Version: in.Version, Size: in.Size, Format: in.Format})
 	return nil
 }
 
 func (f fixtureObjects) Versions(ctx context.Context, id int64, marker string) (archiveapi.VersionPage, error) {
 	var page archiveapi.VersionPage
-	f.versions.Range(func(key, size any) bool {
+	f.versions.Range(func(key, value any) bool {
 		k := key.(fixtureVersion)
 		if k.id == id {
-			page.Versions = append(page.Versions, archiveapi.WorkVersion{Version: k.version, Size: size.(int64)})
+			page.Versions = append(page.Versions, value.(archiveapi.WorkVersion))
 		}
 		return true
 	})
@@ -603,7 +603,7 @@ func (f fixtureObjects) Sources(ctx context.Context, rows []archiveapi.Work) (ma
 	}
 	return present, nil
 }
-func (f fixtureObjects) References(ctx context.Context, id int64, v, name string) (bool, error) {
+func (f fixtureObjects) References(ctx context.Context, row archiveapi.Work, name string) (bool, error) {
 	return name == executorAsset, nil
 }
 func TestWorksRejectOldPublication(t *testing.T) {

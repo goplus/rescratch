@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +106,7 @@ func TestWorkPublicationChecksSourceInventory(t *testing.T) {
 	b := &kodoBackend{config: KodoConfig{Prefix: "p"}, get: func(_, _ string, _ *kodo.GetObjectInput) (*kodo.GetObjectOutput, error) {
 		return &kodo.GetObjectOutput{Body: io.NopCloser(strings.NewReader(raw)), ContentLength: int64(len(raw))}, nil
 	}}
-	in := api.WorkCommit{SourceIntent: api.SourceIntent{Version: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))), Size: int64(len(raw))}, Assets: []string{}}
+	in := api.WorkCommit{SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))), Size: int64(len(raw))}, Assets: []string{}}
 	if err := b.StoreSource(t.Context(), 42, in); !errors.Is(err, archive.ErrInvalidArgument) {
 		t.Fatal("omitted reference", err)
 	}
@@ -112,8 +114,42 @@ func TestWorkPublicationChecksSourceInventory(t *testing.T) {
 	if err := b.StoreSource(t.Context(), 42, in); err != nil {
 		t.Fatal(err)
 	}
+	in.Format = "scratch2_json"
+	if err := b.StoreSource(t.Context(), 42, in); !errors.Is(err, archive.ErrInvalidArgument) {
+		t.Fatal("wrong format", err)
+	}
+	in.Format = "scratch3_json"
 	in.Version = strings.Repeat("0", 64)
 	if err := b.StoreSource(t.Context(), 42, in); !errors.Is(err, archive.ErrHashMismatch) {
 		t.Fatal("wrong source", err)
+	}
+}
+
+func TestWorkDownloadFormats(t *testing.T) {
+	v := strings.Repeat("b", 64)
+	hash := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"hash":%q,"fsize":42}`, v)
+	}))
+	defer hash.Close()
+	old := hashClient
+	hashClient = hash.Client()
+	defer func() { hashClient = old }()
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", HashDomain: hash.URL}, "key", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := store.(*kodoBackend)
+	for format, suffix := range map[string]string{"scratch1_binary": ".sb", "sb2_zip": ".sb2", "scratch2_json": ".sb2.json", "scratch3_json": ".json"} {
+		key := "p/projects/42/" + v + suffix
+		b.listWorks = func(ctx context.Context, r *apis.GetObjectsRequest, _ *apis.Options) (*apis.GetObjectsResponse, error) {
+			if r.Prefix != "p/projects/42/"+v+"." {
+				t.Fatal(r.Prefix)
+			}
+			return &apis.GetObjectsResponse{Items: get_objects.ListedObjects{{Key: key, Size: 42, PutTime: 10000000}}}, nil
+		}
+		f, err := b.Download(t.Context(), 42, v)
+		if err != nil || f.Format != format || f.Uploaded.Unix() != 1 || !strings.Contains(f.URL, key+"?") {
+			t.Fatal(format, f, err)
+		}
 	}
 }

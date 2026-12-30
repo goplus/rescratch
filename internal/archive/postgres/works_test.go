@@ -20,7 +20,7 @@ func TestWorkRevision(t *testing.T) {
 	}
 	at := time.Now().UTC()
 	const name = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
-	in := api.WorkCommit{Modified: &at, SourceIntent: api.SourceIntent{Version: strings.Repeat("a", 64), Size: 99}, Assets: []string{name}}
+	in := api.WorkCommit{Modified: &at, SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: strings.Repeat("a", 64), Size: 99}, Assets: []string{name}}
 	results := make(chan error, 2)
 	for range 2 {
 		go func() { _, err := s.Save(ctx, 1, in, map[string]string{name: "missing"}, 1); results <- err }()
@@ -54,7 +54,7 @@ func TestWorkRevertAndLateWrite(t *testing.T) {
 	var stale api.WorkCommit
 	for i, v := range []string{"a", "b", "a"} {
 		at := time.Date(2026, 1, i+1, 0, 0, 0, 0, time.UTC)
-		in := api.WorkCommit{Operation: at.String(), Revision: int64(i), Modified: &at, SourceIntent: api.SourceIntent{Version: strings.Repeat(v, 64), Size: 20}}
+		in := api.WorkCommit{Operation: at.String(), Revision: int64(i), Modified: &at, SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: strings.Repeat(v, 64), Size: 20}}
 		if i == 1 {
 			stale = in
 		}

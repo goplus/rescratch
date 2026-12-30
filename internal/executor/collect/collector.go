@@ -1,8 +1,6 @@
 package collect
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -476,31 +474,14 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 	}
 	if source.SHA256 == "" {
 		stop := archiveTimer(ctx, "source_parse")
-		path, refs, err := sourceLayout(data)
+		format, refs, err := scratch.InspectSource(data)
 		stop()
 		if err != nil {
 			r.Status, r.ErrorCode = archiveapi.CollectionResultFailed, "INVALID_PROJECT_FILE"
 			return nil
 		}
-		source = File{Path: path, Object: objectOf(data)}
-		switch path {
-		case "project.sb":
-			r.Format = archivebase.ProjectFormatScratch1
-		case "project.sb2":
-			r.Format = archivebase.ProjectFormatSB2Zip
-		case "project.json":
-			var doc struct {
-				Targets json.RawMessage `json:"targets"`
-			}
-			_ = json.Unmarshal(data, &doc)
-			if doc.Targets != nil {
-				r.Format = archivebase.ProjectFormatScratch3JSON
-			} else {
-				r.Format = archivebase.ProjectFormatScratch2JSON
-			}
-		default:
-			r.Format = archivebase.ProjectFormatUnknown
-		}
+		source = File{Path: scratch.SourcePath(format), Object: objectOf(data)}
+		r.Format = archivebase.ProjectFormat(format)
 		assets = refs
 	}
 	for _, name := range assets {
@@ -911,79 +892,6 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 
 func objectOf(data []byte) Object {
 	return Object{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
-}
-
-func sourceLayout(data []byte) (string, []string, error) {
-	switch {
-	case bytes.HasPrefix(data, []byte("ScratchV01")) || bytes.HasPrefix(data, []byte("ScratchV02")):
-		return "project.sb", nil, nil
-	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
-		archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return "", nil, err
-		}
-		for _, file := range archive.File {
-			if file.Name == "project.json" && !file.FileInfo().IsDir() {
-				return "project.sb2", nil, nil
-			}
-		}
-		return "", nil, errors.New("Scratch 2 archive has no project.json")
-	case bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")):
-		var project struct {
-			Targets []scratch.SB3Target
-			scratch2Target
-		}
-		if err := json.Unmarshal(data, &project); err != nil {
-			return "", nil, err
-		}
-		var names []string
-		if project.Targets == nil {
-			if project.Name == "" {
-				return "", nil, errors.New("unrecognized Scratch JSON project")
-			}
-			names = project.assetNames(nil)
-		} else {
-			names = scratch.SB3AssetNames(project.Targets)
-		}
-		slices.Sort(names)
-		return "project.json", slices.Compact(names), nil
-	default:
-		return "project.bin", nil, nil
-	}
-}
-
-type scratch2Target struct {
-	Name     string `json:"objName"`
-	Costumes []struct {
-		Base string `json:"baseLayerMD5"`
-		Text string `json:"textLayerMD5"`
-	}
-	Sounds []struct {
-		MD5 string `json:"md5"`
-	}
-	Children []scratch2Target
-	PenLayer string `json:"penLayerMD5"`
-}
-
-func (t scratch2Target) assetNames(names []string) []string {
-	if t.PenLayer != "" {
-		names = append(names, t.PenLayer)
-	}
-	for _, costume := range t.Costumes {
-		names = append(names, costume.Base)
-		if costume.Text != "" {
-			names = append(names, costume.Text)
-		}
-	}
-	for _, sound := range t.Sounds {
-		names = append(names, sound.MD5)
-	}
-	for _, child := range t.Children {
-		if child.Name != "" {
-			names = child.assetNames(names)
-		}
-	}
-	return names
 }
 
 type objectChecker interface {

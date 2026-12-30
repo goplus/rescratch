@@ -128,7 +128,7 @@ func (c WorkCollector) Collect(ctx context.Context, key upstream.RequestKey, ope
 	if expectedVersion != "" && obj.SHA256 != expectedVersion {
 		return w, failure("VERSION_CHANGED")
 	}
-	in := api.WorkCommit{Operation: operation, Revision: w.Revision, Modified: meta.Modified, SourceIntent: api.SourceIntent{Version: obj.SHA256, Size: obj.Size}, Assets: []string{}}
+	in := api.WorkCommit{Operation: operation, Revision: w.Revision, Modified: meta.Modified, SourceIntent: api.SourceIntent{Format: w.Format, Version: obj.SHA256, Size: obj.Size}, Assets: []string{}}
 	var info api.Metadata
 	if json.Unmarshal(meta.Snapshot, &info) != nil {
 		return w, failure("INVALID_METADATA")
@@ -147,11 +147,12 @@ func (c WorkCollector) Collect(ctx context.Context, key upstream.RequestKey, ope
 			in.Assets = append(in.Assets, name)
 		}
 	} else {
-		var doc struct{ Targets []scratch.SB3Target }
-		if json.Unmarshal(source.Body, &doc) != nil || len(doc.Targets) == 0 {
+		format, names, err := scratch.InspectSource(source.Body)
+		if err != nil || format == "unknown" {
 			return w, failure("INVALID_PROJECT_FILE")
 		}
-		for _, name := range scratch.SB3AssetNames(doc.Targets) {
+		in.Format = format
+		for _, name := range names {
 			if !scratch.ValidMD5Ext(name) {
 				return w, failure("INVALID_ASSET_REFERENCE")
 			}

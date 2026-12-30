@@ -79,7 +79,7 @@ X-Content-Type-Options: nosniff
 | project.sb | scratch1_binary 原件，替代 project.json |
 | project.bin | unknown 原件，替代 project.json |
 | `<md5ext>` | 可用外部素材，根目录以原上游文件名保存 |
-| source/project.json | 脱敏作品元数据。默认取首次观察时有效的记录，指定 `historyId` 时取对应观察的记录。缺少记录时省略 |
+| source/project.json | 旧协议的脱敏作品元数据，当前归档省略此文件 |
 | source/version.json | 本服务生成的版本说明，始终存在 |
 
 当前作品归档的元数据快照独立于源码版本。ZIP 省略 source/project.json，避免将当前元数据误配到历史版本。

@@ -3,7 +3,6 @@ package query
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -180,7 +179,7 @@ func (s WorkReader) source(ctx context.Context, id int64, prefix string, h int64
 	if errors.As(err, &remote) && remote.HTTPStatus() == 404 {
 		return "", f, ErrVersionNotFound
 	}
-	if err != nil || f.Size <= 0 || f.Size > 64<<20 || f.URL == "" {
+	if err != nil || !scratch.SupportsExportFormat(f.Format) || f.Format == "unknown" || f.Size <= 0 || f.Size > 64<<20 || f.URL == "" {
 		return "", f, ErrStorageUnavailable
 	}
 	return prefix, f, nil
@@ -191,7 +190,7 @@ func (s WorkReader) GetVersionSource(ctx context.Context, id int64, prefix strin
 	if err != nil {
 		return SourceReference{}, err
 	}
-	return SourceReference{VersionID: v, Format: "scratch3_json", ByteSize: f.Size, File: &FileReference{DownloadURL: f.URL, Path: "project.json", SHA256: v, ByteSize: f.Size, VerificationStatus: "verified"}}, nil
+	return SourceReference{VersionID: v, Format: f.Format, ByteSize: f.Size, File: &FileReference{DownloadURL: f.URL, Path: scratch.SourcePath(f.Format), SHA256: v, ByteSize: f.Size, VerificationStatus: "verified"}}, nil
 }
 
 func (s WorkReader) inventory(ctx context.Context, id int64, prefix string, h int64, only string) (*versionSnapshot, map[string]archive.WorkFile, error) {
@@ -205,21 +204,22 @@ func (s WorkReader) inventory(ctx context.Context, id int64, prefix string, h in
 	}
 	defer body.Close()
 	raw, err := io.ReadAll(io.LimitReader(body, f.Size+1))
-	var doc struct{ Targets []scratch.SB3Target }
-	if err != nil || int64(len(raw)) != f.Size || fmt.Sprintf("%x", sha256.Sum256(raw)) != v || json.Unmarshal(raw, &doc) != nil || len(doc.Targets) == 0 {
+	if err != nil || int64(len(raw)) != f.Size || fmt.Sprintf("%x", sha256.Sum256(raw)) != v {
 		return nil, nil, ErrStorageUnavailable
 	}
-	names := scratch.SB3AssetNames(doc.Targets)
-	slices.Sort(names)
-	names = slices.Compact(names)
+	format, names, err := scratch.InspectSource(raw)
+	if err != nil || format != f.Format {
+		return nil, nil, ErrStorageUnavailable
+	}
+	path := scratch.SourcePath(format)
 	if only != "" {
 		if !slices.Contains(names, only) {
 			return nil, nil, ErrAssetNotFound
 		}
 		names = []string{only}
 	}
-	snap := &versionSnapshot{Version: v, Format: "scratch3_json", Observed: f.Uploaded, Size: f.Size, AssetCount: len(names), Files: map[string]archive.RepositoryFile{"project.json": {Path: "project.json", SHA256: v, Size: f.Size}}, States: map[string]string{v: "verified", "": "verified"}}
-	files := map[string]archive.WorkFile{"project.json": f}
+	snap := &versionSnapshot{Version: v, Format: f.Format, Observed: f.Uploaded, Size: f.Size, AssetCount: len(names), Files: map[string]archive.RepositoryFile{path: {Path: path, SHA256: v, Size: f.Size}}, States: map[string]string{v: "verified", "": "verified"}}
+	files := map[string]archive.WorkFile{path: f}
 	for group := range slices.Chunk(names, 64) {
 		stored, err := s.Client.AssetFiles(ctx, id, group)
 		if err != nil {
@@ -284,7 +284,7 @@ FROM (
  WHERE a.version IS NOT NULL OR c.project_id IS NOT NULL
 ) p
 LEFT JOIN LATERAL (
- SELECT encode(p.version,'hex') AS version_id,'scratch3_json' AS format,
+ SELECT encode(p.version,'hex') AS version_id,p.format AS format,
  p.source_size AS byte_size,p.archived_at AS first_seen_at,p.asset_count,
  (SELECT count(*) FROM jsonb_object_keys(p.missing_assets)) AS missing_asset_count,
  p.missing_assets='{}' AS complete WHERE p.version IS NOT NULL

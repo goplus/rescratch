@@ -3,7 +3,6 @@ package blob
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 	"github.com/goplus/rescratch/internal/source/scratch"
 	kodo "github.com/qiniu/go-sdk/v7/storage"
 	"github.com/qiniu/go-sdk/v7/storagev2/apis"
+	"github.com/qiniu/go-sdk/v7/storagev2/apis/get_objects"
 	"github.com/qiniu/go-sdk/v7/storagev2/objects"
 )
 
@@ -88,8 +88,27 @@ func (b *kodoBackend) Asset(ctx context.Context, name string, fetch bool) error 
 	return nil
 }
 
-func sourceKey(id int64, version string) string {
-	return fmt.Sprintf("projects/%d/%s.json", id, version)
+// Keep the original .json keys for Scratch 3. Each suffix identifies the
+// format of a historical version without a per-version database row.
+var sourceSuffix = map[string]string{
+	"scratch3_json": ".json", "scratch2_json": ".sb2.json",
+	"scratch1_binary": ".sb", "sb2_zip": ".sb2",
+}
+
+func sourceKey(id int64, version, format string) string {
+	return fmt.Sprintf("projects/%d/%s%s", id, version, sourceSuffix[format])
+}
+
+func splitSource(name string) (string, string) {
+	if len(name) <= 64 || !api.ValidWorkVersion(name[:64]) {
+		return "", ""
+	}
+	for format, suffix := range sourceSuffix {
+		if name[64:] == suffix {
+			return name[:64], format
+		}
+	}
+	return "", ""
 }
 
 func stageKey(id int64, token string) string {
@@ -97,7 +116,7 @@ func stageKey(id int64, token string) string {
 }
 
 func (b *kodoBackend) PrepareSource(ctx context.Context, id int64, in api.SourceIntent) (api.UploadGrant, error) {
-	err := b.VerifyDirect(ctx, sourceKey(id, in.Version), api.UploadIntent{Size: in.Size, SHA256: in.Version})
+	err := b.VerifyDirect(ctx, sourceKey(id, in.Version, in.Format), api.UploadIntent{Size: in.Size, SHA256: in.Version})
 	if err == nil {
 		return api.UploadGrant{State: "stored"}, nil
 	}
@@ -111,7 +130,7 @@ func (b *kodoBackend) PrepareSource(ctx context.Context, id int64, in api.Source
 }
 
 func (b *kodoBackend) StoreSource(ctx context.Context, id int64, in api.WorkCommit) error {
-	key := sourceKey(id, in.Version)
+	key := sourceKey(id, in.Version, in.Format)
 	if in.Upload == "" {
 		return b.verifyWork(ctx, key, in)
 	}
@@ -141,28 +160,45 @@ func (b *kodoBackend) Versions(ctx context.Context, id int64, marker string) (ap
 	page := api.VersionPage{Versions: []api.WorkVersion{}, Marker: result.Marker}
 	for _, obj := range result.Items {
 		name, ok := strings.CutPrefix(obj.Key, prefix)
-		version, jsonFile := strings.CutSuffix(name, ".json")
-		if !ok || !jsonFile || !api.ValidWorkVersion(version) {
+		version, format := splitSource(name)
+		if !ok || format == "" {
 			continue
 		}
-		page.Versions = append(page.Versions, api.WorkVersion{Version: version, Uploaded: time.Unix(0, obj.PutTime*100).UTC(), Size: obj.Size})
+		page.Versions = append(page.Versions, api.WorkVersion{Format: format, Version: version, Uploaded: time.Unix(0, obj.PutTime*100).UTC(), Size: obj.Size})
 	}
 	return page, nil
 }
 
 func (b *kodoBackend) Download(ctx context.Context, id int64, version string) (api.WorkFile, error) {
-	key := sourceKey(id, version)
-	info, err := b.stat(ctx, b.config.Prefix+"/"+key)
-	if err != nil {
-		return api.WorkFile{}, kodoReadError(err)
+	prefix := fmt.Sprintf("%s/projects/%d/", b.config.Prefix, id)
+	// The full digest narrows the list to one immutable source.
+	result, err := b.listWorks(ctx, &apis.GetObjectsRequest{Bucket: b.config.Bucket, Prefix: prefix + version + ".", Limit: 100}, nil)
+	if err != nil || result == nil || result.Marker != "" {
+		return api.WorkFile{}, archive.ErrUnavailable
 	}
-	if info.Status != objects.EnabledStatus || info.Size <= 0 || info.Size > 64<<20 {
+	var format string
+	var info get_objects.ListedObjectEntry
+	for _, obj := range result.Items {
+		v, candidate := splitSource(strings.TrimPrefix(obj.Key, prefix))
+		if v != version {
+			continue
+		}
+		if format != "" {
+			return api.WorkFile{}, archive.ErrUnavailable
+		}
+		format, info = candidate, obj
+	}
+	if format == "" {
+		return api.WorkFile{}, fs.ErrNotExist
+	}
+	key := sourceKey(id, version, format)
+	if info.Status != int64(objects.EnabledStatus) || info.Size <= 0 || info.Size > 64<<20 {
 		return api.WorkFile{}, archive.ErrUnavailable
 	}
 	if err := b.checkHash(ctx, b.config.Prefix+"/"+key, "sha256", version, info.Size); err != nil {
 		return api.WorkFile{}, err
 	}
-	return api.WorkFile{URL: b.signed(key), Size: info.Size, Uploaded: info.UploadedAt}, nil
+	return api.WorkFile{Format: format, URL: b.signed(key), Size: info.Size, Uploaded: time.Unix(0, info.PutTime*100).UTC()}, nil
 }
 
 func (b *kodoBackend) signed(key string) string {
@@ -208,7 +244,7 @@ func (b *kodoBackend) Sources(ctx context.Context, rows []api.Work) (map[int64]b
 	var ids []int64
 	for _, row := range rows {
 		if row.Version != "" {
-			keys = append(keys, b.config.Prefix+"/"+sourceKey(row.ID, row.Version))
+			keys = append(keys, b.config.Prefix+"/"+sourceKey(row.ID, row.Version, row.Format))
 			ids = append(ids, row.ID)
 		}
 	}
@@ -232,8 +268,8 @@ func (b *kodoBackend) Sources(ctx context.Context, rows []api.Work) (map[int64]b
 	return out, nil
 }
 
-func (b *kodoBackend) References(ctx context.Context, id int64, v, name string) (bool, error) {
-	key := sourceKey(id, v)
+func (b *kodoBackend) References(ctx context.Context, row api.Work, name string) (bool, error) {
+	key := sourceKey(row.ID, row.Version, row.Format)
 	info, err := b.inspect(ctx, key)
 	if err != nil {
 		return false, err
@@ -241,7 +277,7 @@ func (b *kodoBackend) References(ctx context.Context, id int64, v, name string) 
 	if info.size <= 0 || info.size > 64<<20 {
 		return false, archive.ErrInvalidArgument
 	}
-	names, err := b.sourceAssets(ctx, key, v, info.size)
+	names, err := b.sourceAssets(ctx, key, row.Version, row.Format, info.size)
 	return slices.Contains(names, name), err
 }
 
@@ -251,7 +287,7 @@ func (b *kodoBackend) verifyWork(ctx context.Context, key string, in api.WorkCom
 	if in.Assets == nil {
 		return b.VerifyDirect(ctx, key, api.UploadIntent{Size: in.Size, SHA256: in.Version})
 	}
-	names, err := b.sourceAssets(ctx, key, in.Version, in.Size)
+	names, err := b.sourceAssets(ctx, key, in.Version, in.Format, in.Size)
 	if err != nil {
 		return err
 	}
@@ -261,7 +297,7 @@ func (b *kodoBackend) verifyWork(ctx context.Context, key string, in api.WorkCom
 	return nil
 }
 
-func (b *kodoBackend) sourceAssets(ctx context.Context, key, v string, size int64) ([]string, error) {
+func (b *kodoBackend) sourceAssets(ctx context.Context, key, v, format string, size int64) ([]string, error) {
 	body, err := b.Open(ctx, key, size)
 	if err != nil {
 		return nil, err
@@ -271,14 +307,13 @@ func (b *kodoBackend) sourceAssets(ctx context.Context, key, v string, size int6
 	if err != nil {
 		return nil, archive.ErrUnavailable
 	}
-	var doc struct{ Targets []scratch.SB3Target }
+
 	if int64(len(raw)) != size || fmt.Sprintf("%x", sha256.Sum256(raw)) != v {
 		return nil, archive.ErrHashMismatch
 	}
-	if json.Unmarshal(raw, &doc) != nil || len(doc.Targets) == 0 {
+	actual, names, err := scratch.InspectSource(raw)
+	if err != nil || actual != format || actual == "unknown" {
 		return nil, archive.ErrInvalidArgument
 	}
-	names := scratch.SB3AssetNames(doc.Targets)
-	slices.Sort(names)
-	return slices.Compact(names), nil
+	return names, nil
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/executor/upstream"
+	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
 func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
@@ -125,11 +126,11 @@ func TestSourceLayoutKeepsSB2EmbeddedAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, assets, err := sourceLayout(data)
-	if err != nil || name != "project.sb2" || len(assets) != 0 {
-		t.Fatalf("Scratch 2 layout: path = %q, external assets = %v, error = %v", name, assets, err)
+	name, assets, err := scratch.InspectSource(data)
+	if err != nil || name != "sb2_zip" || len(assets) != 0 {
+		t.Fatalf("Scratch 2 layout: format = %q, external assets = %v, error = %v", name, assets, err)
 	}
-	if _, _, err := sourceLayout(data[:8]); err == nil {
+	if _, _, err := scratch.InspectSource(data[:8]); err == nil {
 		t.Fatal("truncated Scratch 2 archive accepted")
 	}
 }
@@ -184,7 +185,7 @@ func TestSB3AssetReferenceFallback(t *testing.T) {
 	data := []byte(`{"targets":[{"costumes":[{"assetId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dataFormat":"svg"}],
 		"sounds":[{"assetId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","dataFormat":"wav"},
 		{"md5ext":"../invalid","assetId":"cccccccccccccccccccccccccccccccc","dataFormat":"wav"}]}]}`)
-	_, names, err := sourceLayout(data)
+	_, names, err := scratch.InspectSource(data)
 	want := []string{"../invalid", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wav"}
 	if err != nil || !slices.Equal(names, want) {
 		t.Fatalf("asset references = %v, err = %v, want %v", names, err, want)
@@ -196,7 +197,7 @@ func TestCollectorOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, names, err := sourceLayout(raw)
+	_, names, err := scratch.InspectSource(raw)
 	if err != nil || len(names) != 1 {
 		t.Fatalf("fixture asset list: %v (%v)", names, err)
 	}

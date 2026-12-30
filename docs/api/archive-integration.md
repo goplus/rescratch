@@ -1,6 +1,6 @@
-# Scratch 3 作品归档
+# Scratch 作品归档
 
-作品归档只使用 Kodo。Executor 读取 Scratch 元数据和原始 JSON，直接上传源码。Archive 以固定 Scratch 素材地址调用 Kodo Fetch。Fetch 失败时记录缺件，后续仍使用 Fetch 补齐。Executor 不下载素材，也不接收 Kodo AK/SK。
+作品归档只使用 Kodo。Executor 读取 Scratch 元数据和原始作品文件，直接上传源码。Archive 以固定 Scratch 素材地址调用 Kodo Fetch。Fetch 失败时记录缺件，后续仍使用 Fetch 补齐。Executor 不下载素材，也不接收 Kodo AK/SK。
 
 ## 服务准备
 
@@ -24,30 +24,39 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 | PUT 根路径 | Executor | 创建或复用作品，返回当前状态、revision、operation 和缺件 |
 | GET 根路径 | 读方 | 只查询，无记录返回 404 |
 | POST /assets | Executor | 提交 1 至 64 个去重的 md5ext，复用或抓取，返回失败项 |
-| POST /source | Executor | 提交 version 和 size，返回 stored 或 upload。upload 含 id、endpoint、key 和 token |
+| POST /source | Executor | 提交 format、version 和 size，返回 stored 或 upload。upload 含 id、endpoint、key 和 token |
 | POST /publish | Executor | 提交下述归档结果，核验对象并有条件更新当前指针 |
 | POST /repair | Executor | 提交 version 和 name，只修复当前版本缺件 |
 | GET /versions?marker= | 读方 | 列举已保存源码，即使空页也按响应 marker 翻页，直到 marker 为空 |
-| GET /versions/{sha256} | 读方 | 获取本次读取的短期签名 URL、大小和上传时间 |
+| GET /versions/{sha256} | 读方 | 获取本次读取的短期签名 URL、format、大小和上传时间 |
 | POST /files | 读方 | 按 1 至 64 个素材名批量取签名地址和大小，不触发抓取 |
 
 1. 一次任务使用稳定的 operation。重试时若当前 operation 与本次一致，直接返回已提交结果。
-2. 计算原始 JSON 的完整小写 SHA256。同版且完整、元数据未变则结束。同版缺件仅同步缺项。新版从舞台和角色的造型、声音提取完整素材集合，排序去重并分批同步。
+2. 计算原始文件字节 的完整小写 SHA256。同版且完整、元数据未变则结束。同版缺件仅同步缺项。新版按下表提取外部素材，排序去重并分批同步。
 3. 对新源码申请上传。获得 upload 时以 multipart 表单将 token、key、file 发往指定 HTTPS endpoint。只允许向该临时键写入指定大小的源码。不得向上传域名发送 Archive 服务令牌。
-4. 提交 operation、revision、version、size、title、author、modified_at、assets。上传过临时对象时携带 upload 字段，值为凭证 id。新版 assets 包括成功和失败的素材，零素材传空数组。Archive 只持久化缺件和计数。版本冲突返回 409，重新读取状态，禁止无条件覆盖。
+4. 提交 operation、revision、format、version、size、title、author、modified_at、assets。上传过临时对象时携带 upload 字段，值为凭证 id。新版 assets 包括成功和失败的素材，零素材传空数组。Archive 只持久化缺件和计数。版本冲突返回 409，重新读取状态，禁止无条件覆盖。
 5. Discovery 继续使用 `POST /internal/v1/catalog/current-versions/batch-read`，每批最多 64 个不同的正整数 ID。返回顺序与请求一致，缺件包含原因。
 
 ## 文件和历史语义
 
-- 正式源码键为 `projects/{project_id}/{sha256}.json`，素材键为 `assets/{md5ext}`。两者都先校验临时对象，再以禁止覆盖方式移动。只对临时对象配置清理，不能按整个业务前缀过期。
+同一作品的不同版本可以使用不同格式。当前行保存 format，历史读取按源码对象后缀识别格式。申请上传与发布均须提供下表中的 format。Archive 核对原始文件与声明的格式，格式不符或引用清单不一致返回 400。源码最大 64 MiB。
+
+| 输入 | format | Kodo 后缀 | 素材和原生下载 |
+| --- | --- | --- | --- |
+| Scratch 1 二进制 | `scratch1_binary` | `.sb` | 素材内嵌，原样返回 .sb |
+| Scratch 2 压缩包 | `sb2_zip` | `.sb2` | 素材内嵌，原样返回 .sb2 |
+| Scratch 2 JSON | `scratch2_json` | `.sb2.json` | 提取画笔层、造型、文字层和声音，导出时重新编号并组装 .sb2 |
+| Scratch 3 JSON | `scratch3_json` | `.json` | 提取造型和声音，导出时组装 .sb3 |
+
+- 正式源码键为 `projects/{project_id}/{sha256}{后缀}`，素材键为 `assets/{md5ext}`。两者都先校验临时对象，再以禁止覆盖方式移动。只对临时对象配置清理，不能按整个业务前缀过期。
 - 当前版本由数据库决定。历史列表按不同源码展示，时间为对象上传时间。上传完成但数据库更新失败的源码可能已出现在列表。回到旧源码时复用原有内容，不增加一条切换事件。
-- Web 从指定源码重建素材清单。历史缺件表示读取时的情况，不还原当时的缺件状态。完整导出需校验所有素材，缺件时拒绝生成原生 sb3。
+- Web 从指定源码重建素材清单。历史缺件表示读取时的情况，不还原当时的缺件状态。完整导出需校验所有素材，缺件时拒绝生成原生作品包。
 
 当前使用 SDK Fetch。镜像回源、真实 Kodo 权限和性能仍需在隔离空间验证。存量迁移及回滚见[数据库迁移说明](../采集与归档数据库迁移.md)。
 
 ## 可执行示例
 
-启动 Archive 后，在隔离空间选择未使用的作品 ID，设置上述两种令牌，用 Bash 和 Python 3 运行[示例](../../examples/archive/publish.sh)。示例写入公开元数据和零素材作品，校验回执与当前版本，可重复执行。
+启动 Archive 后，在隔离空间选择未使用的作品 ID，设置上述两种令牌，用 Bash 和 Python 3 运行[示例](../../examples/archive/publish.sh)。示例写入公开元数据和零素材 Scratch 3 作品，校验回执与当前版本，可重复执行。
 
 ```sh
 ARCHIVE_URL=http://127.0.0.1:8092 PROJECT_ID=84002 bash examples/archive/publish.sh

@@ -45,7 +45,7 @@ state = call("PUT", work)
 if state["version"] and state["version"] != version:
     raise SystemExit("Use an isolated demo project")
 if not state["version"]:
-    intent = {"version": version, "size": len(source)}
+    intent = {"format": "scratch3_json", "version": version, "size": len(source)}
     grant = call("POST", work + "/source", intent)
     commit = dict(intent, revision=state["revision"], operation="example-source-1",
                   title="Archive demo", author="", assets=[])

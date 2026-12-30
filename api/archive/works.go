@@ -17,6 +17,7 @@ var workVersion = regexp.MustCompile("^[a-f0-9]{64}$")
 func ValidWorkVersion(s string) bool { return workVersion.MatchString(s) }
 
 type Work struct {
+	Format        string            `json:"format,omitempty"`
 	SourceMissing bool              `json:"source_missing,omitempty"`
 	Operation     string            `json:"operation"`
 	ID            int64             `json:"project_id"`
@@ -40,6 +41,7 @@ func (w Work) Status() string {
 }
 
 type SourceIntent struct {
+	Format  string `json:"format,omitempty"`
 	Version string `json:"version"`
 	Size    int64  `json:"size"`
 }
@@ -105,11 +107,13 @@ func (c WorkClient) Repair(ctx context.Context, id int64, version, name string) 
 }
 
 type WorkVersion struct {
+	Format   string    `json:"format,omitempty"`
 	Version  string    `json:"version"`
 	Uploaded time.Time `json:"uploaded_at"`
 	Size     int64     `json:"size"`
 }
 type WorkFile struct {
+	Format   string    `json:"format,omitempty"`
 	URL      string    `json:"url"`
 	Size     int64     `json:"size"`
 	Uploaded time.Time `json:"uploaded_at"`

@@ -26,7 +26,7 @@ type WorkStore interface {
 	Save(context.Context, int64, api.WorkCommit, map[string]string, int64) (api.Work, error)
 }
 type WorkObjects interface {
-	References(context.Context, int64, string, string) (bool, error)
+	References(context.Context, api.Work, string) (bool, error)
 	Sources(context.Context, []api.Work) (map[int64]bool, error)
 	Asset(context.Context, string, bool) error
 	PrepareSource(context.Context, int64, api.SourceIntent) (api.UploadGrant, error)
@@ -94,7 +94,7 @@ func NewWorks(db WorkStore, objects WorkObjects, publisher, reader string) (http
 var errStaleWork = errors.New("stale work revision")
 
 func validIntent(in api.SourceIntent) bool {
-	return api.ValidWorkVersion(in.Version) && in.Size > 0 && in.Size <= 64<<20
+	return scratch.SupportsExportFormat(in.Format) && in.Format != "unknown" && api.ValidWorkVersion(in.Version) && in.Size > 0 && in.Size <= 64<<20
 }
 
 func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -135,6 +135,8 @@ func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error)
 			}
 			v := &api.Version{VersionID: row.Version, Modified: row.Modified, Complete: len(row.Missing) == 0}
 			v.Source.SHA256 = row.Version
+			v.Source.Format = archivebase.ProjectFormat(row.Format)
+			v.Source.Path = scratch.SourcePath(row.Format)
 			for name, reason := range row.Missing {
 				v.Assets = append(v.Assets, api.Asset{MD5Ext: name, Status: archivebase.VersionAssetStatus(reason)})
 			}
@@ -206,7 +208,7 @@ func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error)
 		}
 		if _, ok := cur.Missing[q.Name]; !ok {
 			// A repeated repair must still belong to this version.
-			valid, err := h.objects.References(ctx, id, q.Version, q.Name)
+			valid, err := h.objects.References(ctx, cur, q.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -248,6 +250,9 @@ func (h workHandler) publish(ctx context.Context, id int64, in api.WorkCommit) (
 	if err != nil {
 		return cur, err
 	}
+	if cur.Version == in.Version && cur.Format != in.Format {
+		return cur, archive.ErrInvalidArgument
+	}
 	if cur.Revision != in.Revision || cur.Operation == in.Operation && (in.Upload == "" || in.Version != cur.Version) {
 		if cur.Operation == in.Operation && cur.Revision == in.Revision+1 && cur.Version == in.Version && cur.Title == in.Title && cur.Author == in.Author && sameTime(cur.Modified, in.Modified) {
 			return cur, nil
@@ -284,7 +289,7 @@ func (h workHandler) publish(ctx context.Context, id int64, in api.WorkCommit) (
 				return cur, e
 			}
 			for _, v := range page.Versions {
-				if v.Version == in.Version {
+				if v.Version == in.Version && v.Format == in.Format {
 					found = true
 				}
 			}

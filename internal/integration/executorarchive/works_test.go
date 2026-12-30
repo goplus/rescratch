@@ -54,9 +54,24 @@ func (f *directFixture) StoreSource(ctx context.Context, id int64, in api.WorkCo
 	return f.fixtureObjects.StoreSource(ctx, id, in)
 }
 func TestWorkDirectSourceOnly(t *testing.T) {
+	for _, tc := range []struct {
+		format   string
+		source   []byte
+		external bool
+	}{
+		{"scratch1_binary", []byte("ScratchV02fixture"), false},
+		{"sb2_zip", scratchFixture(t, "project.sb2"), false},
+		{"scratch2_json", []byte(`{"objName":"Stage","children":[{"objName":"Sprite","costumes":[{"baseLayerMD5":"` + executorAsset + `"}]}]}`), true},
+		{"scratch3_json", scratchFixture(t, "project-a.json"), true},
+	} {
+		t.Run(tc.format, func(t *testing.T) { testWorkDirectSource(t, tc.format, tc.source, tc.external) })
+	}
+}
+
+func testWorkDirectSource(t *testing.T, format string, source []byte, external bool) {
 	db := testpostgres.New(t, "../../../migrations")
 	f := &directFixture{fixtureObjects: fixtureObjects{&executionFixture{}}}
-	source := scratchFixture(t, "project-a.json")
+
 	scratch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/metadata/1":
@@ -64,7 +79,7 @@ func TestWorkDirectSourceOnly(t *testing.T) {
 		case "/project/1":
 			w.Write(source)
 		case "/":
-			if !f.fetched.Load() || r.Method != "POST" || r.FormValue("key") != "pending" || r.FormValue("token") != "one-file" || r.Header.Get("Authorization") != "" {
+			if f.fetched.Load() != external || r.Method != "POST" || r.FormValue("key") != "pending" || r.FormValue("token") != "one-file" || r.Header.Get("Authorization") != "" {
 				t.Error("invalid upload or order")
 			}
 			file, _, err := r.FormFile("file")
@@ -99,7 +114,7 @@ func TestWorkDirectSourceOnly(t *testing.T) {
 	}
 	for _, op := range []string{"first", "first", "again"} {
 		w, err := c.Collect(t.Context(), upstream.RequestKey{Run: uuid.New(), Project: 1}, op, "", nil)
-		if err != nil || w.Revision != 1 || w.Status() != "COMPLETE" || w.Version != objectOf(source).SHA256 {
+		if err != nil || w.Format != format || w.Revision != 1 || w.Status() != "COMPLETE" || w.Version != objectOf(source).SHA256 {
 			t.Fatal(w, err)
 		}
 	}
@@ -137,7 +152,7 @@ func TestWorkMetadataHistory(t *testing.T) {
 		t.Fatal("lost receipt")
 	}
 	s := storage.Works{DB: f.db}
-	in := api.WorkCommit{Operation: "once", Title: "sample 1", SourceIntent: api.SourceIntent{Version: strings.Repeat("a", 64), Size: 42}}
+	in := api.WorkCommit{Operation: "once", Title: "sample 1", SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: strings.Repeat("a", 64), Size: 42}}
 	if _, err := s.Save(ctx, 101, in, map[string]string{}, 1); err != nil {
 		t.Fatal(err)
 	}
