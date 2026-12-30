@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
 // Pull 从内存队列取出项目后，在数据库内一次性把 ready 项目转为 leased。
-// 事务失败时项目会回到队首，避免出现“已从内存取出但没有租约”的空洞。
+// 预留时已经绑定节点和会话，领取时必须再次核对，避免错误执行器拿到无法结算的任务。
 func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.PullRequest, key string) (api.PullResponse, error) {
 	if err := identity.Validate(); err != nil {
 		return api.PullResponse{}, err
@@ -20,6 +21,15 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
 		return api.PullResponse{}, err
 	}
 	c.pushMu.Lock()
+	if c.pullIdem == nil {
+		c.pullIdem = make(map[string]pullResult)
+	}
+	now := time.Now()
+	for id, old := range c.pullIdem {
+		if now.Sub(old.created) >= 10*time.Minute {
+			delete(c.pullIdem, id)
+		}
+	}
 	if old, ok := c.pullIdem[keyFor(identity, key)]; ok {
 		c.pushMu.Unlock()
 		if old.digest != pullRequestDigest(request) {
@@ -56,9 +66,19 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
 			c.forgetPull(identity, key, response)
 			return api.PullResponse{}, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE scheduler.task_attempts SET status='accepted',reservation_refs=jsonb_set(reservation_refs,'{target,session_id}',to_jsonb($2::text),true)
- WHERE task_id=$1 AND settled_at IS NULL AND lease_id=$3`, item.ItemID, identity.SessionID, item.LeaseID); err != nil {
-			return api.PullResponse{}, err
+		result, execErr := tx.ExecContext(ctx, `UPDATE scheduler.task_attempts SET status='accepted'
+ WHERE task_id=$1 AND settled_at IS NULL AND lease_id=$3
+			 AND executor_id=$4 AND reservation_refs->'target'->>'session_id'=$2`, item.ItemID, identity.SessionID, item.LeaseID, identity.ExecutorID)
+		if execErr != nil {
+			c.forgetPull(identity, key, response)
+			return api.PullResponse{}, execErr
+		}
+		if n, execErr := result.RowsAffected(); execErr != nil {
+			c.forgetPull(identity, key, response)
+			return api.PullResponse{}, execErr
+		} else if n != 1 {
+			c.forgetPull(identity, key, response)
+			return api.PullResponse{}, errors.New("ready lease is owned by another executor session")
 		}
 	}
 	if err = tx.Commit(); err != nil {
@@ -72,7 +92,7 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
 	if c.pullIdem == nil {
 		c.pullIdem = make(map[string]pullResult)
 	}
-	c.pullIdem[keyFor(identity, key)] = pullResult{digest: pullRequestDigest(request), response: response}
+	c.pullIdem[keyFor(identity, key)] = pullResult{digest: pullRequestDigest(request), response: response, created: now}
 	c.pushMu.Unlock()
 	return response, nil
 }
@@ -88,6 +108,7 @@ func (c *Core) forgetPull(identity api.PullIdentity, key string, response api.Pu
 type pullResult struct {
 	digest   string
 	response api.PullResponse
+	created  time.Time
 }
 
 func keyFor(identity api.PullIdentity, key string) string {

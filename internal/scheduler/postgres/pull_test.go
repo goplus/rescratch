@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -44,6 +45,38 @@ func TestPullRejectsInvalidIdentityAndRequest(t *testing.T) {
 	}
 	if _, err := c.Pull(t.Context(), api.PullIdentity{ExecutorID: "e", SessionID: "s"}, api.PullRequest{}, "key"); err == nil {
 		t.Fatal("invalid request accepted")
+	}
+}
+
+func TestPullRejectsExecutorDifferentFromReservation(t *testing.T) {
+	c, site := fixture(t)
+	h := ready(t, c)
+	submit(t, site, "pull-owner")
+	if n, err := c.ReserveReadyBatch(t.Context(), ReserveOptions{Sessions: map[string]string{"node": h.SessionID}, Limit: 1}); err != nil || n != 1 {
+		t.Fatalf("reserve ready = %d %v", n, err)
+	}
+	if _, err := c.Pull(t.Context(), api.PullIdentity{ExecutorID: "other", SessionID: "other-session"}, api.PullRequest{MaxItems: 1}, "wrong-owner"); err == nil {
+		t.Fatal("different executor received reserved task")
+	}
+	if depth := c.ReadyQueue().Depth(); depth != 1 {
+		t.Fatalf("ready depth after owner rejection = %d", depth)
+	}
+}
+
+func TestPullTransactionFailureReturnsItems(t *testing.T) {
+	c, site := fixture(t)
+	h := ready(t, c)
+	submit(t, site, "pull-return")
+	if n, err := c.ReserveReadyBatch(t.Context(), ReserveOptions{Sessions: map[string]string{"node": h.SessionID}, Limit: 1}); err != nil || n != 1 {
+		t.Fatalf("reserve ready = %d %v", n, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.Pull(ctx, api.PullIdentity{ExecutorID: "node", SessionID: h.SessionID}, api.PullRequest{MaxItems: 1}, "cancelled-pull"); err == nil {
+		t.Fatal("cancelled pull succeeded")
+	}
+	if depth := c.ReadyQueue().Depth(); depth != 1 {
+		t.Fatalf("ready depth after rollback = %d", depth)
 	}
 }
 
