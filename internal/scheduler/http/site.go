@@ -86,6 +86,25 @@ func NewHandlerWithPull(site api.ConfiguredSite, siteToken string, pull Executor
 	}), nil
 }
 
+// NewHandlerWithExecutor 合并站点、Pull 和 Push 接口。
+func NewHandlerWithExecutor(site api.ConfiguredSite, siteToken string, pull ExecutorPullConfig, push PushService) (http.Handler, error) {
+	handler, err := NewHandlerWithPull(site, siteToken, pull)
+	if err != nil {
+		return nil, err
+	}
+	pushHandler, err := NewExecutorPushHandler(pull.Tokens, push)
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == api.ExecutorPushPath {
+			pushHandler.ServeHTTP(w, r)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}), nil
+}
+
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
 	dec.DisallowUnknownFields()
