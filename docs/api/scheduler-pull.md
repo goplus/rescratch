@@ -36,3 +36,14 @@ Content-Type: application/json
 ```
 
 相同执行器、会话和 `Idempotency-Key` 的请求会返回第一次的完整响应。相同 Key 使用不同请求体返回 `409 IDEMPOTENCY_KEY_REUSED`。幂等记录在内存中保留至少 10 分钟，Core 重启后由 Executor 使用新 Key 重新领取恢复出的 ready 任务。
+
+## Push
+
+```http
+POST /internal/v1/scheduler/executor/push
+Authorization: Bearer <executor-token>
+X-Executor-Session: <session-id>
+Idempotency-Key: <push-request-id>
+```
+
+请求一次提交 1 到 256 条结果。每条结果使用 `item_id + lease_id` 校验当前租约。终态结果会释放对应的资源预留并更新任务状态。重复的请求级幂等键返回首次响应，单条结果已结算时归入 `duplicate`，租约不匹配或已过期时归入 `rejected`。

@@ -116,7 +116,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	wake := make(signalQueue, 1)
-	handler, err := schedulerhttp.NewHandlerWithPull(notifyingSite{site, wake}, siteToken, schedulerhttp.ExecutorPullConfig{Queue: core.ReadyQueue(), Tokens: pullTokens})
+	handler, err := schedulerhttp.NewHandlerWithExecutor(notifyingSite{site, wake}, siteToken, schedulerhttp.ExecutorPullConfig{Queue: core.ReadyQueue(), Tokens: pullTokens}, core)
 	if err != nil {
 		return err
 	}

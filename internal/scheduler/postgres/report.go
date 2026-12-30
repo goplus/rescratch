@@ -122,7 +122,7 @@ func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dis
 		retryAt = r.RetryAt
 	}
 	if err = requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,retry_at=$3,updated_at=clock_timestamp()
-        WHERE id=$1 AND status IN ('leased','running')`, d.TaskID, e.status, retryAt)); err != nil {
+        WHERE id=$1 AND status IN ('ready','leased','running')`, d.TaskID, e.status, retryAt)); err != nil {
 		return err
 	}
 	b.events = append(b.events, e)

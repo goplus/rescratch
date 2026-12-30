@@ -26,7 +26,9 @@ type Core struct {
 	forecasts    map[string]scheduler.Forecast // 当前等待队列采用的校准系数
 	nextForecast time.Time                     // 下一次向等待队列发布校准系数的时刻
 	pricing      pricingIndex                  // 等待任务的原始估价输入，不保存载荷
-	cursor       int64                         // 已应用的最后一条事件序号
+	pushMu       sync.Mutex
+	pushIdem     map[string]pushResult
+	cursor       int64 // 已应用的最后一条事件序号
 }
 
 func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
@@ -65,7 +67,7 @@ func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
 	if _, err := scheduler.NewQueue(p); err != nil {
 		return nil, err
 	}
-	return &Core{db: db, policy: p, ready: scheduler.NewReadyQueue()}, nil
+	return &Core{db: db, policy: p, ready: scheduler.NewReadyQueue(), pushIdem: make(map[string]pushResult)}, nil
 }
 
 // ReadyQueue 返回当前 Core 的内存领取队列。调度填充器负责按顺序写入，Pull 只读取它。
