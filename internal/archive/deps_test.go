@@ -92,7 +92,7 @@ func TestPackageLayout(t *testing.T) {
 	allowed := strings.Fields(`
 	cmd/rescratch cmd/rescratch-archive cmd/rescratch-web cmd/rescratch-discovery
 	cmd/rescratch-executor cmd/rescratch-scheduler
-	api/archive api/archivebase api/executor api/history api/scheduler api/scheduler/client api/web config migrations
+	api/archive api/archivebase api/executor api/history api/sched api/scratch api/scheduler api/scheduler/client api/storage api/web config migrations
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/coreclient internal/discovery/history internal/discovery/postgres
 	internal/executor internal/executor/handler internal/executor/http
 	internal/scheduler internal/scheduler/http internal/scheduler/postgres internal/scheduler/siteconfig
