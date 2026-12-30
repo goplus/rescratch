@@ -1,4 +1,4 @@
-package schedulerclient
+package schedulerapi
 
 import (
 	"encoding/json"
@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	api "github.com/goplus/rescratch/api/scheduler"
 )
 
 const clientTestToken = "scheduler-client-test-token"
@@ -20,14 +18,14 @@ func TestClientMapsResponsesAndRejectsRedirect(t *testing.T) {
 			t.Fatal("missing bearer token")
 		}
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == api.TasksPath:
-			_ = json.NewEncoder(w).Encode(api.TaskRef{TaskID: "task", WorkKey: "work"})
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, api.TasksPath+"/"):
-			_ = json.NewEncoder(w).Encode(api.TaskSnapshot{TaskID: "task", Status: api.TaskSucceeded})
-		case r.Method == http.MethodPost && r.URL.Path == api.EventsPath:
-			_ = json.NewEncoder(w).Encode(api.EventPage{Events: []api.Event{{EventID: "event"}}, NextCursor: "cursor"})
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, api.DefaultsPath+"/"):
-			_ = json.NewEncoder(w).Encode(api.UsageDefaults{Version: "v1", BaseObjects: 1, Usage: api.ResourceVector{api.HTTPRequests: 1}})
+		case r.Method == http.MethodPost && r.URL.Path == TasksPath:
+			_ = json.NewEncoder(w).Encode(TaskRef{TaskID: "task", WorkKey: "work"})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, TasksPath+"/"):
+			_ = json.NewEncoder(w).Encode(TaskSnapshot{TaskID: "task", Status: TaskSucceeded})
+		case r.Method == http.MethodPost && r.URL.Path == EventsPath:
+			_ = json.NewEncoder(w).Encode(EventPage{Events: []Event{{EventID: "event"}}, NextCursor: "cursor"})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, DefaultsPath+"/"):
+			_ = json.NewEncoder(w).Encode(UsageDefaults{Version: "v1", BaseObjects: 1, Usage: ResourceVector{HTTPRequests: 1}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -37,13 +35,13 @@ func TestClientMapsResponsesAndRejectsRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ref, err := client.SubmitTask(t.Context(), api.TaskSpec{WorkKey: "work"}); err != nil || ref.TaskID != "task" {
+	if ref, err := client.SubmitTask(t.Context(), TaskSpec{WorkKey: "work"}); err != nil || ref.TaskID != "task" {
 		t.Fatalf("submit = %+v %v", ref, err)
 	}
-	if task, err := client.GetTask(t.Context(), "task"); err != nil || task.Status != api.TaskSucceeded {
+	if task, err := client.GetTask(t.Context(), "task"); err != nil || task.Status != TaskSucceeded {
 		t.Fatalf("task = %+v %v", task, err)
 	}
-	if page, err := client.WatchEvents(t.Context(), api.EventCursor{SubscriptionID: "sub"}); err != nil || page.NextCursor != "cursor" {
+	if page, err := client.WatchEvents(t.Context(), EventCursor{SubscriptionID: "sub"}); err != nil || page.NextCursor != "cursor" {
 		t.Fatalf("events = %+v %v", page, err)
 	}
 	if defaults, err := client.GetUsageDefaults(t.Context(), "kind"); err != nil || defaults.Version != "v1" {
@@ -54,16 +52,16 @@ func TestClientMapsResponsesAndRejectsRedirect(t *testing.T) {
 func TestClientMapsQueueFullPermanentRejectAndExpiredCursor(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case api.TasksPath:
+		case TasksPath:
 			if r.Method == http.MethodPost {
 				w.WriteHeader(http.StatusTooManyRequests)
-				_ = json.NewEncoder(w).Encode(api.QueueFullError{Code: "QUEUE_FULL", Group: "group", Retryable: true, RetryAt: time.Now().UTC().Add(time.Minute)})
+				_ = json.NewEncoder(w).Encode(QueueFullError{Code: "QUEUE_FULL", Group: "group", Retryable: true, RetryAt: time.Now().UTC().Add(time.Minute)})
 				return
 			}
-		case api.TasksPath + "/task":
+		case TasksPath + "/task":
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = w.Write([]byte(`{"code":"INVALID_TASK"}`))
-		case api.EventsPath:
+		case EventsPath:
 			w.WriteHeader(http.StatusGone)
 		}
 	}))
@@ -72,15 +70,15 @@ func TestClientMapsQueueFullPermanentRejectAndExpiredCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var full *api.QueueFullError
-	if _, err := client.SubmitTask(t.Context(), api.TaskSpec{}); !errors.As(err, &full) || full.Group != "group" {
+	var full *QueueFullError
+	if _, err := client.SubmitTask(t.Context(), TaskSpec{}); !errors.As(err, &full) || full.Group != "group" {
 		t.Fatalf("queue full = %v", err)
 	}
-	var reject *api.PermanentRejectError
+	var reject *PermanentRejectError
 	if _, err := client.GetTask(t.Context(), "task"); !errors.As(err, &reject) || reject.Code != "INVALID_TASK" {
 		t.Fatalf("reject = %v", err)
 	}
-	if _, err := client.WatchEvents(t.Context(), api.EventCursor{}); !errors.Is(err, api.ErrCursorExpired) {
+	if _, err := client.WatchEvents(t.Context(), EventCursor{}); !errors.Is(err, ErrCursorExpired) {
 		t.Fatalf("expired = %v", err)
 	}
 }
