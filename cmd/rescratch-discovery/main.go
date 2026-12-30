@@ -16,7 +16,7 @@ import (
 	"time"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	schedulerclient "github.com/goplus/rescratch/api/scheduler/client"
+	schedulerapi "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/config"
 	d "github.com/goplus/rescratch/internal/discovery"
 	"github.com/goplus/rescratch/internal/discovery/coreclient"
@@ -61,7 +61,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	repo.Timing = timings
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	siteToken := os.Getenv(cfg.Scheduler.TokenEnv)
-	site, err := schedulerclient.NewClient(cfg.Scheduler.URL, siteToken, httpClient)
+	site, err := schedulerapi.NewClient(cfg.Scheduler.URL, siteToken, httpClient)
 	if err != nil {
 		return fmt.Errorf("scheduler.url or %s: %w", cfg.Scheduler.TokenEnv, err)
 	}

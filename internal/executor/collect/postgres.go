@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/lib/pq"
 )
 
@@ -42,9 +42,9 @@ func (p Postgres) settleTaskFailure(ctx context.Context, run uuid.UUID, id int64
 		return ctx.Err()
 	}
 	// 上游临时故障按任务级重试，预算用尽后保留上游码作为终态原因。
-	var upstream *upstream.Failure
-	if errors.As(err, &upstream) {
-		return p.retryTask(ctx, run, id, upstream.Code, strings.TrimPrefix(upstream.Code, "UPSTREAM_"))
+	var failure *scratch.Failure
+	if errors.As(err, &failure) {
+		return p.retryTask(ctx, run, id, failure.Code, strings.TrimPrefix(failure.Code, "UPSTREAM_"))
 	}
 	if errors.Is(err, errProjectBudgetExceeded) {
 		return p.settleBudget(ctx, run, id)
@@ -245,7 +245,7 @@ func (p Postgres) Statuses(ctx context.Context, run uuid.UUID, projects []int64)
 	return statuses, rows.Err()
 }
 
-func (p Postgres) Audit(ctx context.Context, a upstream.RequestAttempt) error {
+func (p Postgres) Audit(ctx context.Context, a scratch.RequestAttempt) error {
 	if stats, _ := ctx.Value(archiveTimingKey{}).(*archiveTiming); stats != nil {
 		stats.add("upstream_request", time.Duration(a.DurationMS)*time.Millisecond)
 		if a.FirstByteMS != nil {
@@ -255,7 +255,7 @@ func (p Postgres) Audit(ctx context.Context, a upstream.RequestAttempt) error {
 	}
 	var err error
 	if p.audits == nil {
-		err = insertAttempts(ctx, p.DB, []upstream.RequestAttempt{a})
+		err = insertAttempts(ctx, p.DB, []scratch.RequestAttempt{a})
 	} else {
 		err = p.audits.write(ctx, a)
 	}
@@ -268,7 +268,7 @@ func (p Postgres) Audit(ctx context.Context, a upstream.RequestAttempt) error {
 	return err
 }
 
-func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event upstream.ControlEvent) error {
+func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event scratch.ControlEvent) error {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -282,7 +282,7 @@ func (p Postgres) RecordThrottle(ctx context.Context, run uuid.UUID, event upstr
 
 func (p Postgres) recordPause(ctx context.Context, run uuid.UUID, resumeAt time.Time) error {
 	resumeAt = resumeAt.UTC()
-	data, err := json.Marshal(upstream.ControlEvent{
+	data, err := json.Marshal(scratch.ControlEvent{
 		At: time.Now().UTC(), Action: archiveapi.ControlActionPause, Reason: "UPSTREAM_RETRY_AFTER", ResumeAt: &resumeAt,
 	})
 	if err != nil {

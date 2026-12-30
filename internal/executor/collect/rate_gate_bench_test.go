@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 // drain 用 workers 个 goroutine 在 window 内持续取令牌，返回实际发出速率（次/秒）。
@@ -35,9 +35,9 @@ func drain(g *RateGate, workers int, window time.Duration) float64 {
 	return float64(issued.Load()) / time.Since(start).Seconds()
 }
 
-func throttleAttempt() upstream.RequestAttempt {
+func throttleAttempt() scratch.RequestAttempt {
 	status := int16(http.StatusTooManyRequests)
-	return upstream.RequestAttempt{HTTPStatus: &status, RequestedAt: time.Now()}
+	return scratch.RequestAttempt{HTTPStatus: &status, RequestedAt: time.Now()}
 }
 
 // G1/G2 速率精度与不超发：实际速率落在 [0.80, 1.02] × 目标区间。
@@ -190,7 +190,7 @@ func TestRateGateRetryAfterBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	long.Observe(throttleAttempt(), 11*time.Minute)
-	var pause *upstream.RetryAfterError
+	var pause *scratch.RetryAfterError
 	if err = long.Wait(t.Context()); !errors.As(err, &pause) {
 		t.Fatalf("long retry-after: %v", err)
 	}

@@ -13,7 +13,7 @@ import (
 
 	api "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/internal/executor/collect"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -21,7 +21,7 @@ func executorServiceFixture(t *testing.T) (Config, *sql.DB, *collect.Worker) {
 	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
 	cfg := Config{Executor: &ExecutorNode{ID: "test-node", RxBytesPerSec: 1000, TxBytesPerSec: 1000}, Collection: Collection{Workers: 1}}
-	return cfg, db, collect.NewWorker(db, upstream.Config{Client: &http.Client{Timeout: time.Second}, Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Metadata: "https://localhost", Project: "https://localhost", Asset: "https://localhost", Backup: "https://localhost", Thumbnail: "https://localhost"}}, nil, nil, time.Minute)
+	return cfg, db, collect.NewWorker(db, scratch.Config{Client: &http.Client{Timeout: time.Second}, Attempts: 1, MaxBytes: 1024, Endpoints: scratch.Endpoints{Metadata: "https://localhost", Project: "https://localhost", Asset: "https://localhost", Backup: "https://localhost", Thumbnail: "https://localhost"}}, nil, nil, time.Minute)
 }
 
 func TestRunExecutorRejectsActiveSyncRun(t *testing.T) {

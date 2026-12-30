@@ -18,14 +18,14 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/executor/plan"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
 const workerProject int64 = 382035329
 
-func newTestWorker(db *sql.DB, scratch upstream.Config, archive Archive, remote Catalog) *Worker {
-	return NewWorker(db, scratch, archive, remote, time.Hour)
+func newTestWorker(db *sql.DB, scratchConfig scratch.Config, archive Archive, remote Catalog) *Worker {
+	return NewWorker(db, scratchConfig, archive, remote, time.Hour)
 }
 
 func expireTaskRetry(t *testing.T, db *sql.DB, run uuid.UUID) {
@@ -70,7 +70,7 @@ func (workerMetadataTransport) RoundTrip(req *http.Request) (*http.Response, err
 }
 
 // Only the Sync ledger is real. Neither Scratch nor Git Server listens on a socket.
-func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Config, *archiveFixture, *workerCatalog) {
+func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, scratch.Config, *archiveFixture, *workerCatalog) {
 	t.Helper()
 	db := testpostgres.New(t, "../../../migrations")
 	run := uuid.New()
@@ -83,7 +83,7 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Config, *archiv
 	if err != nil {
 		t.Fatal(err)
 	}
-	scratch := upstream.Config{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, Endpoints: upstream.Endpoints{Metadata: "https://scratch.invalid/meta"}}
+	scratchConfig := scratch.Config{Client: &http.Client{Transport: workerMetadataTransport{}}, Gate: &testGate{}, Attempts: 1, MaxBytes: 1024, Endpoints: scratch.Endpoints{Metadata: "https://scratch.invalid/meta"}}
 	source := []byte(`{"targets":[]}`)
 	sourceObject := objectOf(source)
 	thumb := []byte("existing thumbnail")
@@ -97,7 +97,7 @@ func workerWithPorts(t *testing.T) (*sql.DB, uuid.UUID, upstream.Config, *archiv
 			Source: archiveapi.Source{RepositoryFile: file, Format: archivebase.ProjectFormatScratch3JSON}, Files: []archiveapi.RepositoryFile{file}},
 	}
 	archive := &archiveFixture{sha: map[string][]byte{file.SHA256: source, thumbObject.SHA256: thumb}}
-	return db, run, scratch, archive, &workerCatalog{state: state}
+	return db, run, scratchConfig, archive, &workerCatalog{state: state}
 }
 
 func TestWorkerPersistsQueuedPlanReason(t *testing.T) {
@@ -435,8 +435,8 @@ func TestWorkerIsolatesRejectedPlan(t *testing.T) {
 		{"repair upload rejected", &archiveapi.Error{Kind: archiveapi.Conflict, Code: "OBJECT_REQUIRED", RepairObjects: true}, "OBJECT_HASH_MISMATCH", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, run, scratch, archive, remote := workerWithPorts(t)
-			raw, err := json.Marshal(upstream.MetadataSnapshot{Metadata: archiveapi.Metadata{ID: 1, Public: new(true)}})
+			db, run, scratchConfig, archive, remote := workerWithPorts(t)
+			raw, err := json.Marshal(scratch.MetadataSnapshot{Metadata: archiveapi.Metadata{ID: 1, Public: new(true)}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -476,7 +476,7 @@ func TestWorkerIsolatesRejectedPlan(t *testing.T) {
 					ObservationID: new(int64(7)), VersionID: &p.Source.SHA256, CommitID: &p.Snapshot.CommitID}, nil
 			}
 			for attempt := 1; attempt <= tc.attempts; attempt++ {
-				err := newTestWorker(db, scratch, storage, remote).Run(t.Context(), run, 1, 1)
+				err := newTestWorker(db, scratchConfig, storage, remote).Run(t.Context(), run, 1, 1)
 				if (err == nil) != (attempt == tc.attempts) {
 					t.Fatalf("attempt %d: %v", attempt, err)
 				}

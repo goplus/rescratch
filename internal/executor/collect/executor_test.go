@@ -17,7 +17,7 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 func TestExecutorAssetLimit(t *testing.T) {
@@ -26,7 +26,7 @@ func TestExecutorAssetLimit(t *testing.T) {
 	defer server.Close()
 	w := Worker{collector: up.collector(server, &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}, nil)}
 	w.ApplyExecutorLimits(time.Second, 1)
-	out, err := w.collector.assets(t.Context(), upstream.RequestKey{Project: parallelProject}, "repo", up.names)
+	out, err := w.collector.assets(t.Context(), scratch.RequestKey{Project: parallelProject}, "repo", up.names)
 	if err != nil || len(out) != 3 || up.peak.Load() != 1 {
 		t.Fatal(out, err, up.peak.Load())
 	}
@@ -88,7 +88,7 @@ func TestExecutorInvalidInputs(t *testing.T) {
 		err  error
 		code string
 	}{
-		{&upstream.RetryAfterError{ResumeAt: time.Now()}, "UPSTREAM_PAUSED"}, {&upstream.Failure{}, "UPSTREAM_UNAVAILABLE"},
+		{&scratch.RetryAfterError{ResumeAt: time.Now()}, "UPSTREAM_PAUSED"}, {&scratch.Failure{}, "UPSTREAM_UNAVAILABLE"},
 		{&archive.Error{Kind: archive.Permission}, "ARCHIVE_PERMISSION_DENIED"}, {&archive.Error{Kind: archive.Conflict}, "ARCHIVE_REJECTED"},
 		{errors.New("private"), "COLLECTION_UNAVAILABLE"},
 	} {
@@ -283,7 +283,7 @@ func TestMetadataCheckpointAudit(t *testing.T) {
 		}
 		return nil
 	}}
-	attempt := upstream.RequestAttempt{RunID: run, ProjectID: workerProject, EndpointKind: archive.EndpointMetadata, TargetIdentifier: "metadata", RequestedAt: time.Now(), ResponseBytes: new(int64(17)), HTTPStatus: new(int16(200)), Succeeded: true}
+	attempt := scratch.RequestAttempt{RunID: run, ProjectID: workerProject, EndpointKind: archive.EndpointMetadata, TargetIdentifier: "metadata", RequestedAt: time.Now(), ResponseBytes: new(int64(17)), HTTPStatus: new(int16(200)), Succeeded: true}
 	if err := w.pg.Audit(t.Context(), attempt); err != nil {
 		t.Fatal(err)
 	}

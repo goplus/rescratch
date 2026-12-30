@@ -13,7 +13,7 @@ import (
 	api "github.com/goplus/rescratch/api/archive"
 	d "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 // 游标绑定作品和旧页边界，发现侧只保存并原样回传。
@@ -30,7 +30,7 @@ func pageOffset(p handler.CommentsPagePayload) (int, error) {
 	}
 	value, ok := strings.CutPrefix(string(*p.Cursor), cursorPrefix(p))
 	n, err := strconv.Atoi(value)
-	if !ok || err != nil || n <= 0 || n > math.MaxInt-upstream.CommentPageSize || n%upstream.CommentPageSize != 0 || value != strconv.Itoa(n) {
+	if !ok || err != nil || n <= 0 || n > math.MaxInt-scratch.CommentPageSize || n%scratch.CommentPageSize != 0 || value != strconv.Itoa(n) {
 		return 0, failure("INVALID_COMMENT_CURSOR")
 	}
 	return n, nil
@@ -80,13 +80,13 @@ func (x *execution) comments(ctx context.Context, p handler.CommentsPagePayload,
 }
 
 func (x *execution) fetchPage(ctx context.Context, p handler.CommentsPagePayload, offset int) (commentInput, error) {
-	key := upstream.RequestKey{Run: x.run, Project: int64(p.ProjectID)}
+	key := scratch.RequestKey{Run: x.run, Project: int64(p.ProjectID)}
 	client := x.w.collector.Scratch
 	meta, _, err := client.Metadata(ctx, key)
 	if err != nil {
 		return commentInput{}, err
 	}
-	var snapshot upstream.MetadataSnapshot
+	var snapshot scratch.MetadataSnapshot
 	if meta == nil || json.Unmarshal(meta.Snapshot, &snapshot) != nil || snapshot.Author.Username == nil {
 		return commentInput{}, failure("COMMENT_AUTHOR_UNAVAILABLE")
 	}
@@ -95,10 +95,10 @@ func (x *execution) fetchPage(ctx context.Context, p handler.CommentsPagePayload
 		return commentInput{}, err
 	}
 	page := d.CommentPage{SampledAt: time.Now().UTC(), Stop: "end", Finished: true}
-	if len(items) == upstream.CommentPageSize {
+	if len(items) == scratch.CommentPageSize {
 		page.Finished = false
 		page.Stop = "more"
-		page.Next = new(d.Cursor(cursorPrefix(p) + strconv.Itoa(offset+upstream.CommentPageSize)))
+		page.Next = new(d.Cursor(cursorPrefix(p) + strconv.Itoa(offset+scratch.CommentPageSize)))
 	}
 	for i, c := range items {
 		if c.CommentID <= 0 {

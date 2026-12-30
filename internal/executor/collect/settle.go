@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	executorapi "github.com/goplus/rescratch/api/executor"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 // settlement 是发布计划里保存的本地结算事实，与发给 Git Server 的请求分开保存。
@@ -83,11 +83,11 @@ func (s *Worker) replay(ctx context.Context, run uuid.UUID, id int64) error {
 	defer cancel(nil)
 	ctx, endPublish := measure(ctx, "publishing")
 	defer endPublish()
-	scratch := s.collector.Scratch
-	scratch.ObservePause = func(at time.Time) { cancel(&upstream.RetryAfterError{ResumeAt: at}) }
-	ctx = withDiscussionSource(ctx, scratch)
+	client := s.collector.Scratch
+	client.ObservePause = func(at time.Time) { cancel(&scratch.RetryAfterError{ResumeAt: at}) }
+	ctx = withDiscussionSource(ctx, client)
 	err := s.replayPublication(ctx, run, id, endPublish)
-	var pause *upstream.RetryAfterError
+	var pause *scratch.RetryAfterError
 	if errors.As(context.Cause(ctx), &pause) && !errors.Is(err, pause) {
 		return errors.Join(pause, err)
 	}
@@ -147,7 +147,7 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	}
 	receipt, err := publish()
 	if archiveapi.NeedsObjects(err) {
-		repaired, repairErr := s.repairObjects(ctx, upstream.RequestKey{Run: run, Project: id}, body)
+		repaired, repairErr := s.repairObjects(ctx, scratch.RequestKey{Run: run, Project: id}, body)
 		if repairErr != nil {
 			err = repairErr
 		} else if !repaired {
@@ -189,8 +189,8 @@ func (s *Worker) replayPublication(ctx context.Context, run uuid.UUID, id int64,
 	}
 	var relatedJSON any
 	if discussion, ok := ctx.Value(discussionKey{}).(discussionCollector); ok && isPublicMetadata(original.Metadata) {
-		requestKey := upstream.RequestKey{Run: run, Project: id}
-		report := discussion.collect(upstream.WithMeasure(ctx, measure), requestKey, original.Metadata)
+		requestKey := scratch.RequestKey{Run: run, Project: id}
+		report := discussion.collect(scratch.WithMeasure(ctx, measure), requestKey, original.Metadata)
 		raw, err := json.Marshal(report)
 		if err != nil {
 			return err

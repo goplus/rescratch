@@ -1,4 +1,4 @@
-package upstream
+package scratch
 
 import (
 	"context"
@@ -23,13 +23,13 @@ type RequestGate interface {
 	Observe(RequestAttempt, time.Duration) *ControlEvent
 }
 
-type Scratch struct {
+type Client struct {
 	Config
 	audit func(context.Context, RequestAttempt) error
 }
 
-func New(client Config, auditor func(context.Context, RequestAttempt) error) Scratch {
-	return Scratch{Config: client, audit: auditor}
+func New(client Config, auditor func(context.Context, RequestAttempt) error) Client {
+	return Client{Config: client, audit: auditor}
 }
 
 type Config struct {
@@ -73,7 +73,7 @@ func (e *Failure) Error() string {
 	return "scratch upstream transient failure: " + e.Code
 }
 
-func (s Scratch) Get(ctx context.Context, key RequestKey, endpoint archiveapi.EndpointKind, target, address string, check func([]byte) Verdict) (Result, error) {
+func (s Client) Get(ctx context.Context, key RequestKey, endpoint archiveapi.EndpointKind, target, address string, check func([]byte) Verdict) (Result, error) {
 	if s.Client == nil || s.Gate == nil || s.audit == nil || s.Attempts <= 0 || s.MaxBytes <= 0 {
 		return Result{}, errors.New("invalid Scratch request configuration")
 	}
@@ -186,7 +186,7 @@ func RetryAfter(value string, now time.Time) time.Duration {
 	return 0
 }
 
-func (s Scratch) Metadata(ctx context.Context, key RequestKey) (*CheckedScratchMetadata, archiveapi.CollectionResultStatus, error) {
+func (s Client) Metadata(ctx context.Context, key RequestKey) (*CheckedScratchMetadata, archiveapi.CollectionResultStatus, error) {
 	var Metadata *CheckedScratchMetadata
 	var public bool
 	id := strconv.FormatInt(key.Project, 10)
@@ -232,7 +232,7 @@ func (s Scratch) Metadata(ctx context.Context, key RequestKey) (*CheckedScratchM
 	return Metadata, "", nil
 }
 
-func (s Scratch) Project(ctx context.Context, key RequestKey, metadata *CheckedScratchMetadata) (Result, error) {
+func (s Client) Project(ctx context.Context, key RequestKey, metadata *CheckedScratchMetadata) (Result, error) {
 	base, err := url.Parse(s.Endpoints.Project)
 	host := s.Endpoints.ProjectHost
 	if host == "" {

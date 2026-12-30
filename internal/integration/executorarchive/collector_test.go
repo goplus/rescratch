@@ -18,7 +18,7 @@ import (
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/executor/collect"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -83,14 +83,14 @@ func TestCollectorWithStorage(t *testing.T) {
 	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var result collect.Result
 	collector := collect.Collector{
-		Scratch: upstream.New(upstream.Config{
+		Scratch: scratch.New(scratch.Config{
 			Client:   fixtureServer.Client(),
 			Gate:     gate,
 			Attempts: 1,
 			MaxBytes: 1 << 20,
-			Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1",
+			Endpoints: scratch.Endpoints{ProjectHost: "127.0.0.1",
 				Metadata: fixtureServer.URL + "/metadata", Project: fixtureServer.URL + "/project", Asset: fixtureServer.URL + "/asset"},
-		}, func(_ context.Context, attempt upstream.RequestAttempt) error {
+		}, func(_ context.Context, attempt scratch.RequestAttempt) error {
 			if attempt.EndpointKind == archiveapi.EndpointAsset {
 				assetRequests++
 			}

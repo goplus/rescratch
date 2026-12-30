@@ -1,4 +1,4 @@
-package upstream
+package scratch
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 )
 
 func TestUserURLKeepsUsernameInOneSegment(t *testing.T) {
-	s := Scratch{Config: Config{Endpoints: Endpoints{Metadata: "https://example.org/projects"}}}
+	s := Client{Config: Config{Endpoints: Endpoints{Metadata: "https://example.org/projects"}}}
 	got, err := s.userURL("reader%2Fname")
 	if err != nil || got != "https://example.org/users/reader%252Fname" {
 		t.Fatalf("user URL = %q, %v", got, err)

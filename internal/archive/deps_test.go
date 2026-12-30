@@ -55,7 +55,10 @@ func TestArchiveImports(t *testing.T) {
 		forbidden []string
 	}{
 		{"./internal/archive", kernelImportRules},
-		{"./internal/scheduler", append(kernelImportRules, module+"internal/executor/", module+"internal/archive/", module+"internal/scheduler/postgres/")},
+		// The scheduler API package also contains its HTTP client. Keep the
+		// scheduler core isolated from SQL and executor/archive internals while
+		// allowing that client dependency to flow through the public API package.
+		{"./internal/scheduler", append([]string{"database/sql/", "github.com/lib/pq/"}, module+"internal/executor/", module+"internal/archive/", module+"internal/scheduler/postgres/")},
 		{"./api/archivebase", []string{module}},
 		{"./internal/archive/http", []string{module + "internal/archive/postgres/", module + "internal/archive/blob/"}},
 		{"./internal/archive/postgres", []string{module + "internal/archive/http/", module + "internal/web/"}},
@@ -92,12 +95,12 @@ func TestPackageLayout(t *testing.T) {
 	allowed := strings.Fields(`
 	cmd/rescratch cmd/rescratch-archive cmd/rescratch-web cmd/rescratch-discovery
 	cmd/rescratch-executor cmd/rescratch-scheduler
-	api/archive api/archivebase api/executor api/history api/scheduler api/scheduler/client api/web config migrations
+	api/archive api/archivebase api/executor api/history api/scheduler api/web config migrations
 	internal/archive internal/archive/blob internal/archive/http internal/archive/postgres internal/discovery internal/discovery/coreclient internal/discovery/history internal/discovery/postgres
 	internal/executor internal/executor/handler internal/executor/http
 	internal/scheduler internal/scheduler/http internal/scheduler/postgres internal/scheduler/siteconfig
 	internal/integration/executorarchive internal/integration/webarchive internal/postgres internal/server
-	internal/batch internal/source internal/source/scratch internal/executor/upstream internal/executor/plan internal/executor/collect internal/executor/history internal/executor/service internal/executor/hplb
+	internal/batch internal/source internal/source/scratch internal/executor/upstream/scratch internal/executor/plan internal/executor/collect internal/executor/history internal/executor/service internal/executor/hplb
 	internal/testpostgres internal/web/query internal/web/http internal/web/export internal/web/blobstream tools/package`)
 	for _, pkg := range strings.Fields(goList(t, "./...")) {
 		if !slices.Contains(allowed, strings.TrimPrefix(pkg, module)) {

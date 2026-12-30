@@ -13,7 +13,7 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/executor/collect"
 	"github.com/goplus/rescratch/internal/executor/hplb"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/server"
 )
 
@@ -42,7 +42,7 @@ func Run(ctx context.Context, cfg Config, listen func(string, string) (net.Liste
 		return err
 	}
 	const maxBytes = 64 << 20
-	scratch := upstream.Config{Client: scratchClient, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes, Endpoints: upstream.Endpoints{Metadata: "https://api.scratch.mit.edu/projects", Project: "https://projects.scratch.mit.edu", Asset: "https://assets.scratch.mit.edu/internalapi/asset", Backup: "https://cdn.assets.scratch.mit.edu/internalapi/asset", Thumbnail: "https://uploads.scratch.mit.edu/get_image/project"}}
+	scratch := scratch.Config{Client: scratchClient, Gate: gate, Attempts: 3, Backoff: time.Second, MaxBytes: maxBytes, Endpoints: scratch.Endpoints{Metadata: "https://api.scratch.mit.edu/projects", Project: "https://projects.scratch.mit.edu", Asset: "https://assets.scratch.mit.edu/internalapi/asset", Backup: "https://cdn.assets.scratch.mit.edu/internalapi/asset", Thumbnail: "https://uploads.scratch.mit.edu/get_image/project"}}
 	if cfg.Scratch.FixtureURL != "" {
 		scratch.Endpoints = scratch.Endpoints.ForFixture(cfg.Scratch.FixtureURL)
 	} else {

@@ -22,7 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
@@ -111,8 +111,8 @@ func TestQueueBatchIsAtomicAndBoundsWorkers(t *testing.T) {
 
 type testGate struct{ attempted atomic.Int64 }
 
-func (g *testGate) Wait(context.Context) error                                          { g.attempted.Add(1); return nil }
-func (*testGate) Observe(upstream.RequestAttempt, time.Duration) *upstream.ControlEvent { return nil }
+func (g *testGate) Wait(context.Context) error                                        { g.attempted.Add(1); return nil }
+func (*testGate) Observe(scratch.RequestAttempt, time.Duration) *scratch.ControlEvent { return nil }
 
 type archiveFixture struct {
 	mu  sync.Mutex
@@ -339,20 +339,20 @@ func TestCollectorOffline(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			var audit []upstream.RequestAttempt
+			var audit []scratch.RequestAttempt
 			var auditMu sync.Mutex
 			var result Result
 			var state ProjectState
 			stateCalls := 0
 			gate := &testGate{}
 			collector := Collector{
-				Scratch: upstream.New(upstream.Config{
+				Scratch: scratch.New(scratch.Config{
 					Client:    server.Client(),
 					Gate:      gate,
 					Attempts:  2,
 					MaxBytes:  1 << 20,
-					Endpoints: (upstream.Endpoints{}).ForFixture(server.URL),
-				}, func(_ context.Context, a upstream.RequestAttempt) error {
+					Endpoints: (scratch.Endpoints{}).ForFixture(server.URL),
+				}, func(_ context.Context, a scratch.RequestAttempt) error {
 					auditMu.Lock()
 					defer auditMu.Unlock()
 					audit = append(audit, a)
@@ -385,7 +385,7 @@ func TestCollectorOffline(t *testing.T) {
 					lastErr = collector.Process(t.Context(), run, task)
 				}
 				err := lastErr
-				var transient *upstream.Failure
+				var transient *scratch.Failure
 				switch {
 				case scenario == "archive-unavailable" || scenario == "asset-upload-unavailable":
 					if !errors.Is(err, errArchiveUnavailable) {
@@ -442,7 +442,7 @@ func TestCollectorOffline(t *testing.T) {
 					t.Fatal(err)
 				}
 				w := Worker{collector: collector}
-				key := upstream.RequestKey{Project: 1001}
+				key := scratch.RequestKey{Project: 1001}
 				cancelled, cancel := context.WithCancel(t.Context())
 				cancel()
 				if ok, err := w.repairObjects(cancelled, key, body); ok || !errors.Is(err, context.Canceled) {
@@ -586,7 +586,7 @@ func TestCollectorOffline(t *testing.T) {
 				}
 			case "asset-network-error", "project-network-error", "metadata-network-error", "thumbnail-network-error":
 				// 临时故障只影响当前作品，交给任务级重试，不写终态。
-				var failure *upstream.Failure
+				var failure *scratch.Failure
 				if !errors.As(lastErr, &failure) || !strings.HasPrefix(failure.Code, "UPSTREAM_") {
 					t.Fatalf("upstream failure not classified: %v", lastErr)
 				}

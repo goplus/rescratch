@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/lib/pq"
 )
 
@@ -22,11 +22,11 @@ type auditQueue struct {
 }
 type auditEntry struct {
 	ctx     context.Context
-	attempt upstream.RequestAttempt
+	attempt scratch.RequestAttempt
 	done    chan error
 }
 
-func (q *auditQueue) write(ctx context.Context, a upstream.RequestAttempt) error {
+func (q *auditQueue) write(ctx context.Context, a scratch.RequestAttempt) error {
 	entry := auditEntry{ctx, a, make(chan error, 1)}
 	q.mu.Lock()
 	q.pending = append(q.pending, entry)
@@ -59,7 +59,7 @@ func (q *auditQueue) flush(first chan error) {
 	q.commit(batch)
 }
 func (q *auditQueue) commit(entries []auditEntry) {
-	var attempts []upstream.RequestAttempt
+	var attempts []scratch.RequestAttempt
 	var active []auditEntry
 	for _, entry := range entries {
 		if err := entry.ctx.Err(); err != nil {
@@ -79,13 +79,13 @@ func (q *auditQueue) commit(entries []auditEntry) {
 	for _, entry := range active {
 		result := err
 		if split {
-			result = insertAttempts(entry.ctx, q.db, []upstream.RequestAttempt{entry.attempt})
+			result = insertAttempts(entry.ctx, q.db, []scratch.RequestAttempt{entry.attempt})
 		}
 		entry.done <- result
 	}
 }
 
-func insertAttempts(ctx context.Context, db *sql.DB, attempts []upstream.RequestAttempt) error {
+func insertAttempts(ctx context.Context, db *sql.DB, attempts []scratch.RequestAttempt) error {
 	var sqlText strings.Builder
 	sqlText.WriteString(`INSERT INTO sync.request_attempts (run_id,project_id,endpoint_kind,target_identifier,requested_at,
  first_byte_ms,duration_ms,http_status,response_bytes,retry_number,error_code,cache_status,succeeded) VALUES `)

@@ -10,16 +10,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
 func TestDirectPublishUsesProjectBudget(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	run := seedPipelineRound(t, db, 1)
-	upstream := httptest.NewTLSServer(http.NotFoundHandler())
-	defer upstream.Close()
-	c := pipelineCollector(t, db, upstream, &archiveFixture{})
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	c := pipelineCollector(t, db, server, &archiveFixture{})
 	c.ProjectBudget = time.Second
 	c.Publisher = publishFunc(func(ctx context.Context, _ uuid.UUID, _ int64, _ Result) error {
 		if _, ok := ctx.Deadline(); !ok {
@@ -70,7 +70,7 @@ func TestSharedAssetsStopOnProjectCancellation(t *testing.T) {
 		<-archive.started
 		cancel()
 	}()
-	_, err := c.assets(ctx, upstream.RequestKey{}, "repo", []string{
+	_, err := c.assets(ctx, scratch.RequestKey{}, "repo", []string{
 		"00000000000000000000000000000000.svg", "11111111111111111111111111111111.svg",
 	})
 	close(c.assetJobs)

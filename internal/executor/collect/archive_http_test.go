@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 func TestHTTPArchiveContract(t *testing.T) {
@@ -175,7 +175,7 @@ func TestDispatchCheckAssets(t *testing.T) {
 		names = append(names, fmt.Sprintf("%032x.png", i))
 	}
 	names = append(names, names[0])
-	results, err := c.assets(t.Context(), upstream.RequestKey{}, "repo", names)
+	results, err := c.assets(t.Context(), scratch.RequestKey{}, "repo", names)
 	if err != nil || len(results) != len(names) || requests.Load() != 2 {
 		t.Fatal(len(results), requests.Load(), err)
 	}
@@ -184,7 +184,7 @@ func TestDispatchCheckAssets(t *testing.T) {
 			t.Fatal(i, r)
 		}
 	}
-	if _, err = c.assets(t.Context(), upstream.RequestKey{}, "bad", names); err == nil {
+	if _, err = c.assets(t.Context(), scratch.RequestKey{}, "bad", names); err == nil {
 		t.Fatal("重复摘要掩盖缺项")
 	}
 }

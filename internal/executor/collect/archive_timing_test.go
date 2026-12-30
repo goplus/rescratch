@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 func TestArchiveStages(t *testing.T) {
@@ -72,7 +72,7 @@ func TestArchiveAuditTiming(t *testing.T) {
 	w := newTestWorker(db, cfg, archive, catalog)
 	timing := new(archiveTiming)
 	ctx := context.WithValue(t.Context(), archiveTimingKey{}, timing)
-	if _, _, err := w.collector.Scratch.Metadata(ctx, upstream.RequestKey{Run: run, Project: workerProject}); err != nil {
+	if _, _, err := w.collector.Scratch.Metadata(ctx, scratch.RequestKey{Run: run, Project: workerProject}); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"request_audit", "upstream_request"} {

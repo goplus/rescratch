@@ -9,7 +9,7 @@ import (
 	"time"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 const maxThrottleInterval = 10 * time.Second
@@ -35,10 +35,10 @@ func (g *RateGate) Wait(ctx context.Context) error {
 	for ctx.Err() == nil {
 		g.mu.Lock()
 		now := time.Now()
-		if g.blockedUntil.Sub(now) > upstream.MaxInlineRetryAfter {
+		if g.blockedUntil.Sub(now) > scratch.MaxInlineRetryAfter {
 			until := g.blockedUntil
 			g.mu.Unlock()
-			return &upstream.RetryAfterError{ResumeAt: until}
+			return &scratch.RetryAfterError{ResumeAt: until}
 		}
 		delay := max(g.last.Add(g.interval).Sub(now), g.blockedUntil.Sub(now))
 		if delay <= 0 {
@@ -61,20 +61,20 @@ func (g *RateGate) Wait(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (g *RateGate) Observe(attempt upstream.RequestAttempt, retryAfter time.Duration) *upstream.ControlEvent {
+func (g *RateGate) Observe(attempt scratch.RequestAttempt, retryAfter time.Duration) *scratch.ControlEvent {
 	if attempt.HTTPStatus == nil {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	var event *upstream.ControlEvent
+	var event *scratch.ControlEvent
 	if *attempt.HTTPStatus == http.StatusTooManyRequests && attempt.RequestedAt.After(g.throttledAt) &&
 		now.Sub(g.throttledAt) >= g.interval && g.interval < maxThrottleInterval {
 		previous := g.interval
 		g.interval = min(2*g.interval, maxThrottleInterval)
 		g.throttledAt = now
-		event = &upstream.ControlEvent{
+		event = &scratch.ControlEvent{
 			At: now.UTC(), Action: archiveapi.ControlActionThrottle, Reason: "UPSTREAM_HTTP_429",
 			PreviousRPS: float64(time.Second) / float64(previous), NewRPS: float64(time.Second) / float64(g.interval),
 		}

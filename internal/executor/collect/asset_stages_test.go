@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 // 占满上传位时，下一份正文可下载，命中缓存的作品也能完成查重。
@@ -28,7 +28,7 @@ func TestAssetStagesIndependent(t *testing.T) {
 	done := make(chan error, 3)
 	for _, name := range up.names {
 		go func() {
-			_, _, err := c.asset(ctx, upstream.RequestKey{Project: parallelProject}, "repo", name, nil)
+			_, _, err := c.asset(ctx, scratch.RequestKey{Project: parallelProject}, "repo", name, nil)
 			done <- err
 		}()
 	}
@@ -42,7 +42,7 @@ func TestAssetStagesIndependent(t *testing.T) {
 	a.mu.Lock()
 	a.md5[cached] = objectOf([]byte("cached"))
 	a.mu.Unlock()
-	obj, _, err := c.asset(ctx, upstream.RequestKey{}, "repo", cached+".png", nil)
+	obj, _, err := c.asset(ctx, scratch.RequestKey{}, "repo", cached+".png", nil)
 	if err != nil || obj.SHA256 == "" {
 		t.Fatal(obj, err)
 	}
@@ -56,7 +56,7 @@ func TestAssetStagesIndependent(t *testing.T) {
 	if len(c.bodySlots)+len(c.checkSlots)+len(c.assetSlots)+len(c.uploadSlots) != 0 {
 		t.Fatal("leaked stage slot")
 	}
-	obj, _, err = c.asset(t.Context(), upstream.RequestKey{Project: parallelProject}, "repo", up.names[0], nil)
+	obj, _, err = c.asset(t.Context(), scratch.RequestKey{Project: parallelProject}, "repo", up.names[0], nil)
 	if err != nil || obj.SHA256 == "" {
 		t.Fatal(obj, err)
 	}
@@ -79,7 +79,7 @@ func TestAssetBufferBudget(t *testing.T) {
 	done := make(chan error, 2)
 	start := func(name string) {
 		go func() {
-			_, _, err := c.asset(ctx, upstream.RequestKey{Project: parallelProject}, "repo", name, nil)
+			_, _, err := c.asset(ctx, scratch.RequestKey{Project: parallelProject}, "repo", name, nil)
 			done <- err
 		}()
 	}

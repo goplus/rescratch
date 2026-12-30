@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -45,13 +45,13 @@ func pipelineCollector(t *testing.T, db *sql.DB, fixtureServer *httptest.Server,
 		t.Fatal(err)
 	}
 	return Collector{
-		Scratch: upstream.New(upstream.Config{
+		Scratch: scratch.New(scratch.Config{
 			Client:    fixtureServer.Client(),
 			Gate:      gate,
 			Attempts:  1,
 			MaxBytes:  1 << 20,
-			Endpoints: (upstream.Endpoints{}).ForFixture(fixtureServer.URL),
-		}, func(context.Context, upstream.RequestAttempt) error { return nil }),
+			Endpoints: (scratch.Endpoints{}).ForFixture(fixtureServer.URL),
+		}, func(context.Context, scratch.RequestAttempt) error { return nil }),
 		Archive: archive, MetadataTTL: time.Minute,
 		Planner: stateFunc(func(_ context.Context, id int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", id), Thumbnail: objectOf([]byte("thumb")), ThumbnailModified: &modified}, nil
@@ -113,7 +113,7 @@ func TestAssetPauseSurvivesStorageFailureAndRestart(t *testing.T) {
 	pg := Postgres{DB: db, RetryBackoff: time.Minute}
 	earliest := time.Now().Add(time.Hour)
 	err := c.RunRound(ctx, pg, run, 1, 1)
-	var pause *upstream.RetryAfterError
+	var pause *scratch.RetryAfterError
 	if !errors.As(err, &pause) || pause.ResumeAt.Before(earliest) {
 		t.Fatalf("expected one-hour pause, got %v", err)
 	}
@@ -122,7 +122,7 @@ func TestAssetPauseSurvivesStorageFailureAndRestart(t *testing.T) {
 		t.Fatalf("persisted pauses = %d, error = %v", count, err)
 	}
 	restarted := Worker{pg: pg}
-	var restored *upstream.RetryAfterError
+	var restored *scratch.RetryAfterError
 	err = restarted.Run(ctx, run, 1, 1)
 	if !errors.As(err, &restored) || restored.ResumeAt.Sub(pause.ResumeAt).Abs() > time.Microsecond {
 		t.Fatalf("restart returned %v, want pause until %s", err, pause.ResumeAt)

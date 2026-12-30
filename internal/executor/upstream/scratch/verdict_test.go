@@ -1,4 +1,4 @@
-package upstream
+package scratch
 
 import (
 	"context"

@@ -27,7 +27,7 @@ import (
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/collect"
 	"github.com/goplus/rescratch/internal/executor/handler"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -98,7 +98,7 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 	if err := png.Encode(&thumb, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 		t.Fatal(err)
 	}
-	scratch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	scratchServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.requests.Add(1)
 		switch r.URL.Path {
 		case "/meta/101":
@@ -153,10 +153,10 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(scratch.Close)
-	f.worker = collect.NewWorker(f.db, upstream.Config{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
-		Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1", Metadata: scratch.URL + "/meta", Project: scratch.URL + "/source",
-			Asset: scratch.URL + "/asset", Backup: scratch.URL + "/backup", Thumbnail: scratch.URL + "/thumb"}}, repos, archiveapi.Client{Repository: repos}, time.Minute)
+	t.Cleanup(scratchServer.Close)
+	f.worker = collect.NewWorker(f.db, scratch.Config{Client: scratchServer.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
+		Endpoints: scratch.Endpoints{ProjectHost: "127.0.0.1", Metadata: scratchServer.URL + "/meta", Project: scratchServer.URL + "/source",
+			Asset: scratchServer.URL + "/asset", Backup: scratchServer.URL + "/backup", Thumbnail: scratchServer.URL + "/thumb"}}, repos, archiveapi.Client{Repository: repos}, time.Minute)
 	f.runtime = &executor.Runtime{Store: &executor.PostgresStore{DB: f.db, ExecutorID: "node"}, Handlers: handler.Registry(f.worker.Operations())}
 	return f
 }

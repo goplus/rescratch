@@ -7,12 +7,12 @@ import (
 	"strings"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 // repairObjects restores references from the saved publication. Upstream may have
 // changed since collection, so both the size and SHA-256 must still match.
-func (w *Worker) repairObjects(ctx context.Context, key upstream.RequestKey, body []byte) (bool, error) {
+func (w *Worker) repairObjects(ctx context.Context, key scratch.RequestKey, body []byte) (bool, error) {
 	var p archiveapi.Publication
 	if err := json.Unmarshal(body, &p); err != nil {
 		return false, &archiveapi.Error{Kind: archiveapi.Conflict, Code: "INVALID_PUBLICATION_PLAN", Cause: err}
@@ -49,21 +49,21 @@ func (w *Worker) repairObjects(ctx context.Context, key upstream.RequestKey, bod
 			if p.Metadata == nil || p.Metrics == nil {
 				return nil, nil
 			}
-			return json.Marshal(upstream.MetadataSnapshot{Metadata: *p.Metadata, Stats: *p.Metrics})
+			return json.Marshal(scratch.MetadataSnapshot{Metadata: *p.Metadata, Stats: *p.Metrics})
 		})
 		if !ok || err != nil {
 			return false, err
 		}
 	}
-	scratch := w.collector.Scratch
+	client := w.collector.Scratch
 	if p.Source != nil {
 		obj := archiveapi.Object{SHA256: p.Source.SHA256, Size: p.Source.Size}
 		ok, err := restore(w.collector.Archive, &obj, true, func() ([]byte, error) {
-			meta, _, err := scratch.Metadata(upstream.WithMeasure(ctx, measure), key)
+			meta, _, err := client.Metadata(scratch.WithMeasure(ctx, measure), key)
 			if err != nil || meta == nil {
 				return nil, err
 			}
-			out, err := scratch.Project(upstream.WithMeasure(ctx, measure), key, meta)
+			out, err := client.Project(scratch.WithMeasure(ctx, measure), key, meta)
 			if !out.OK() {
 				return nil, err
 			}
@@ -91,8 +91,8 @@ func (w *Worker) repairObjects(ctx context.Context, key upstream.RequestKey, bod
 	}
 	return restore(w.collector.Archive, p.Thumbnail, false, func() ([]byte, error) {
 		id := strconv.FormatInt(key.Project, 10)
-		out, err := scratch.Get(upstream.WithMeasure(ctx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
-			strings.TrimRight(scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", thumbnailVerdict)
+		out, err := client.Get(scratch.WithMeasure(ctx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
+			strings.TrimRight(client.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", thumbnailVerdict)
 		if !out.OK() {
 			return nil, err
 		}

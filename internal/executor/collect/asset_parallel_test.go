@@ -20,7 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 const parallelProject int64 = 382035329
@@ -128,14 +128,14 @@ func (up *parallelUpstream) handler(t *testing.T) http.Handler {
 
 func (up *parallelUpstream) collector(server *httptest.Server, archive *archiveFixture, published *Result) Collector {
 	return Collector{
-		Scratch: upstream.New(upstream.Config{
+		Scratch: scratch.New(scratch.Config{
 			Client:    server.Client(),
 			Gate:      &testGate{},
 			Attempts:  1,
 			Backoff:   time.Millisecond,
 			MaxBytes:  1 << 20,
-			Endpoints: (upstream.Endpoints{}).ForFixture(server.URL),
-		}, func(context.Context, upstream.RequestAttempt) error { return nil }),
+			Endpoints: (scratch.Endpoints{}).ForFixture(server.URL),
+		}, func(context.Context, scratch.RequestAttempt) error { return nil }),
 		Archive: archive, MetadataTTL: time.Minute,
 		Planner: stateFunc(func(context.Context, int64) (ProjectState, error) {
 			return ProjectState{RepoID: fmt.Sprintf("scratch-%d", parallelProject)}, nil

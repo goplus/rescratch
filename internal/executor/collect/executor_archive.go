@@ -10,7 +10,7 @@ import (
 	api "github.com/goplus/rescratch/api/archive"
 	d "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 type archiveOperations interface {
@@ -103,7 +103,7 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 		return failure("OBSERVATION_CHANGED")
 	}
 	if meta != nil {
-		if err = c.collect(ctx, upstream.RequestKey{Run: x.run, Project: id}, meta, state, &result); err != nil {
+		if err = c.collect(ctx, scratch.RequestKey{Run: x.run, Project: id}, meta, state, &result); err != nil {
 			return err
 		}
 	}
@@ -125,7 +125,7 @@ func (x *execution) publishVersion(ctx context.Context, p handler.ProjectArchive
 		}
 		if !result.ReuseSnapshot {
 			stop := archiveTimer(ctx, "metadata_recheck")
-			fresh, _, err := c.Scratch.Metadata(upstream.WithMeasure(ctx, measure), upstream.RequestKey{Run: x.run, Project: id})
+			fresh, _, err := c.Scratch.Metadata(scratch.WithMeasure(ctx, measure), scratch.RequestKey{Run: x.run, Project: id})
 			stop()
 			if err != nil {
 				return err
@@ -164,7 +164,7 @@ func (x *execution) repair(ctx context.Context, p handler.AssetRepairPayload) (d
 		}
 		return out, nil
 	}
-	obj, missing, err := x.w.collector.asset(ctx, upstream.RequestKey{Run: x.run, Project: id}, ref.RepoID, name, ref.Object)
+	obj, missing, err := x.w.collector.asset(ctx, scratch.RequestKey{Run: x.run, Project: id}, ref.RepoID, name, ref.Object)
 	if err != nil {
 		return out, err
 	}

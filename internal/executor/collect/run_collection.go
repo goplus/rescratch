@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 // CollectionRun 对应 sync.collection_runs，主键为 RunID。
@@ -25,7 +25,7 @@ type CollectionRun struct {
 	WorkerCount            int32                          // 本轮 Worker 并发数。
 	ThrottleCount          int32                          // 主动降速次数。
 	PauseCount             int32                          // 主动暂停次数。
-	ControlEvents          []upstream.ControlEvent        // JSONB 控制事件，入库时初始化为空数组。
+	ControlEvents          []scratch.ControlEvent         // JSONB 控制事件，入库时初始化为空数组。
 	Notes                  *string                        // 可选运行备注。
 }
 

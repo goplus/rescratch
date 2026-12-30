@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -22,7 +22,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	p := Postgres{DB: db}
 	run := seedCollectionRound(t, ctx, db, 1, 2)
-	if err := p.RecordThrottle(ctx, run, upstream.ControlEvent{At: time.Now(), Action: archiveapi.ControlActionThrottle,
+	if err := p.RecordThrottle(ctx, run, scratch.ControlEvent{At: time.Now(), Action: archiveapi.ControlActionThrottle,
 		Reason: "UPSTREAM_HTTP_429", PreviousRPS: 1, NewRPS: 0.5}); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 		done := make(chan error, 80)
 		for range 80 {
 			go func() {
-				done <- writer.Audit(ctx, upstream.RequestAttempt{RunID: run, ProjectID: 2, EndpointKind: archiveapi.EndpointMetadata,
+				done <- writer.Audit(ctx, scratch.RequestAttempt{RunID: run, ProjectID: 2, EndpointKind: archiveapi.EndpointMetadata,
 					TargetIdentifier: "project:2", RequestedAt: time.Now(), HTTPStatus: &httpStatus, ResponseBytes: &size, Succeeded: true})
 			}()
 		}
@@ -68,7 +68,7 @@ func TestPostgresRoundLifecycle(t *testing.T) {
 			t.Fatal(n, err)
 		}
 	})
-	err = p.Audit(ctx, upstream.RequestAttempt{RunID: run, ProjectID: 1, EndpointKind: archiveapi.EndpointMetadata,
+	err = p.Audit(ctx, scratch.RequestAttempt{RunID: run, ProjectID: 1, EndpointKind: archiveapi.EndpointMetadata,
 		TargetIdentifier: "project:1", RequestedAt: time.Now(), HTTPStatus: &httpStatus, Succeeded: true})
 	if err != nil {
 		t.Fatal(err)
@@ -177,12 +177,12 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	publishErr := errors.New("publish unavailable")
 	collector := Collector{
-		Scratch: upstream.New(upstream.Config{
+		Scratch: scratch.New(scratch.Config{
 			Client:   fixtureServer.Client(),
 			Gate:     gate,
 			Attempts: 1,
 			MaxBytes: 1024,
-			Endpoints: upstream.Endpoints{Metadata: fixtureServer.URL + "/metadata", Project: fixtureServer.URL + "/project",
+			Endpoints: scratch.Endpoints{Metadata: fixtureServer.URL + "/metadata", Project: fixtureServer.URL + "/project",
 				ProjectHost: "127.0.0.1"},
 		}, p.Audit),
 		Archive: &archiveFixture{sha: make(map[string][]byte), md5: make(map[string]Object)},
@@ -287,7 +287,7 @@ func testRunRound(t *testing.T, p Postgres, scenario string) {
 	}
 	wantRun, wantTask := archiveapi.CollectionRunStatusSucceeded, archiveapi.CollectionResultComplete
 	wantFirst, wantAttempts := archiveapi.CollectionResultInaccessible, 3
-	var pause *upstream.RetryAfterError
+	var pause *scratch.RetryAfterError
 	switch scenario {
 	case "publication failure":
 		wantRun, wantTask = archiveapi.CollectionRunStatusRunning, archiveapi.CollectionResultCollecting

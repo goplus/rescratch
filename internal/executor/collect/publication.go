@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 func (s *Worker) State(ctx context.Context, id int64) (ProjectState, error) {
@@ -65,7 +65,7 @@ func (s *Worker) PublishWithAttempt(ctx context.Context, planRun, attemptRun uui
 		p.Result = "gone"
 	}
 	if len(result.Metadata) > 0 {
-		var m upstream.MetadataSnapshot
+		var m scratch.MetadataSnapshot
 		if err := json.Unmarshal(result.Metadata, &m); err != nil {
 			return err
 		}

@@ -16,7 +16,7 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	executorapi "github.com/goplus/rescratch/api/executor"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 type discussionFixture struct {
@@ -26,11 +26,11 @@ type discussionFixture struct {
 	savePage   func(archiveapi.CommentPage) (archiveapi.PageResult, error)
 }
 
-func (f discussionFixture) Avatar(context.Context, upstream.RequestKey, int64) ([]byte, error) {
+func (f discussionFixture) Avatar(context.Context, scratch.RequestKey, int64) ([]byte, error) {
 	return f.avatar()
 }
 
-func (f discussionFixture) Comments(_ context.Context, _ upstream.RequestKey, _ string, offset int) ([]archiveapi.Comment, error) {
+func (f discussionFixture) Comments(_ context.Context, _ scratch.RequestKey, _ string, offset int) ([]archiveapi.Comment, error) {
 	return f.comments(offset)
 }
 
@@ -71,7 +71,7 @@ func TestDiscussionWindow(t *testing.T) {
 			c := discussionCollector{source: f, archive: f, batch: &discussionBatch{authors: make(map[int64]*authorLookup)}}
 			meta := new(archiveapi.Metadata)
 			meta.Author.Username = new("owner")
-			report := c.collect(t.Context(), upstream.RequestKey{Project: 100}, meta).Comments
+			report := c.collect(t.Context(), scratch.RequestKey{Project: 100}, meta).Comments
 			want := []int{0}
 			if n >= 40 || n < 0 {
 				want = append(want, 40)
@@ -109,7 +109,7 @@ func TestDiscussionDeduplicatesAvatarAndKeepsIdentityAfterAvatarFailure(t *testi
 	meta := new(archiveapi.Metadata)
 	meta.Author.ID, meta.Author.Username = new(int64(22)), new("owner")
 	c := discussionCollector{source: f, archive: f, batch: &discussionBatch{authors: make(map[int64]*authorLookup)}}
-	missing := c.collect(t.Context(), upstream.RequestKey{Project: 99}, meta)
+	missing := c.collect(t.Context(), scratch.RequestKey{Project: 99}, meta)
 	if missing.Author.Avatar != "unavailable" || missing.Author.Save != "saved" || avatars.Load() != 0 {
 		t.Fatalf("missing avatar: %+v", missing)
 	}
@@ -117,7 +117,7 @@ func TestDiscussionDeduplicatesAvatarAndKeepsIdentityAfterAvatarFailure(t *testi
 	var group sync.WaitGroup
 	for _, project := range []int64{100, 101} {
 		group.Go(func() {
-			report := c.collect(t.Context(), upstream.RequestKey{Project: project}, meta)
+			report := c.collect(t.Context(), scratch.RequestKey{Project: project}, meta)
 			if report.Author.Avatar != "fetch_failed" ||
 				report.Author.Save != "saved" || !report.Comments.Complete {
 				t.Errorf("report = %+v", report)

@@ -20,7 +20,7 @@ import (
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/executor/collect"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -91,9 +91,9 @@ func TestWorkerArchivesNewProjectsAndReusesSharedAsset(t *testing.T) {
 		}
 	}))
 	defer fixtureServer.Close()
-	worker := collect.NewWorker(db, upstream.Config{
+	worker := collect.NewWorker(db, scratch.Config{
 		Client: fixtureServer.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
-		Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1", Metadata: fixtureServer.URL + "/meta", Project: fixtureServer.URL + "/source",
+		Endpoints: scratch.Endpoints{ProjectHost: "127.0.0.1", Metadata: fixtureServer.URL + "/meta", Project: fixtureServer.URL + "/source",
 			Asset: fixtureServer.URL + "/asset", Backup: fixtureServer.URL + "/backup", Thumbnail: fixtureServer.URL + "/thumb"},
 	}, repos, projects, time.Minute)
 	runProject := func(id int64) archiveapi.Receipt {

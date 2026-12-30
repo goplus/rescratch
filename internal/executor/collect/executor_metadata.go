@@ -17,14 +17,14 @@ import (
 	d "github.com/goplus/rescratch/api/executor"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 // 元数据与源码分开采集。先冻结脱敏观察，发布应答丢失时原样重发，绝不重新生成观察时间。
 type observedProject struct {
 	Sampled  time.Time                  `json:"sampled"`
 	Status   api.CollectionResultStatus `json:"status"`
-	Metadata *upstream.MetadataSnapshot `json:"metadata,omitempty"`
+	Metadata *scratch.MetadataSnapshot  `json:"metadata,omitempty"`
 }
 
 func (x *execution) metadata(ctx context.Context, p handler.ProjectMetadataPayload) error {
@@ -243,9 +243,9 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 			return out, failure("INVALID_SAVED_OBSERVATION")
 		}
 	} else {
-		meta, status, err := x.w.collector.Scratch.Metadata(ctx, upstream.RequestKey{Run: x.run, Project: int64(id)})
+		meta, status, err := x.w.collector.Scratch.Metadata(ctx, scratch.RequestKey{Run: x.run, Project: int64(id)})
 		if err != nil {
-			var upstreamFailure *upstream.Failure
+			var upstreamFailure *scratch.Failure
 			if errors.As(err, &upstreamFailure) {
 				out.ErrorCode = new(d.ErrorCode(upstreamFailure.Code))
 				return out, nil

@@ -1,4 +1,4 @@
-package upstream
+package scratch
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/goplus/rescratch/internal/source/scratch"
 )
 
-func (s Scratch) userURL(name string) (string, error) {
+func (s Client) userURL(name string) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 		return "", errors.New("invalid Scratch username")
 	}
@@ -40,7 +40,7 @@ func avatarAvailable(id int64, profile json.RawMessage) bool {
 		u.EscapedPath() == fmt.Sprintf("/get_image/user/%d_90x90.png", id)
 }
 
-func (s Scratch) Avatar(ctx context.Context, key RequestKey, userID int64) ([]byte, error) {
+func (s Client) Avatar(ctx context.Context, key RequestKey, userID int64) ([]byte, error) {
 	if userID <= 0 {
 		return nil, errors.New("invalid Scratch avatar user ID")
 	}
@@ -85,7 +85,7 @@ type publicComment struct {
 
 const CommentPageSize = 40
 
-func (s Scratch) Comments(ctx context.Context, key RequestKey, username string, offset int) ([]archiveapi.Comment, error) {
+func (s Client) Comments(ctx context.Context, key RequestKey, username string, offset int) ([]archiveapi.Comment, error) {
 	if offset != 0 && offset != CommentPageSize {
 		return nil, errors.New("invalid comment offset")
 	}
@@ -93,7 +93,7 @@ func (s Scratch) Comments(ctx context.Context, key RequestKey, username string, 
 }
 
 // CommentPage 由执行器按游标单页调用。旧轮次入口仍只允许前两页。
-func (s Scratch) CommentPage(ctx context.Context, key RequestKey, username string, offset int) ([]archiveapi.Comment, error) {
+func (s Client) CommentPage(ctx context.Context, key RequestKey, username string, offset int) ([]archiveapi.Comment, error) {
 	if offset < 0 || offset%CommentPageSize != 0 {
 		return nil, errors.New("invalid comment offset")
 	}

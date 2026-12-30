@@ -9,14 +9,14 @@ import (
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/executor/plan"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 var errQueueFull = errors.New("collection queue full")
 
 type ProjectTask struct {
 	ProjectID int64
-	Metadata  *upstream.CheckedScratchMetadata
+	Metadata  *scratch.CheckedScratchMetadata
 	// deadline 是单作品时间预算的截止时间，零值表示不限制。
 	deadline time.Time
 	stats    *stageStats

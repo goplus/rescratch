@@ -19,7 +19,7 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/executor"
 	"github.com/goplus/rescratch/internal/executor/handler"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 // Operations 复用旧采集组件，不启动整轮编排，也不从一类操作直接触发下一类。
@@ -85,7 +85,7 @@ func (x *execution) avatar(ctx context.Context, a d.AvatarPayload) (d.Collection
 		return out, err
 	}
 	if state.MissingAvatar {
-		author.Avatar, err = x.w.collector.Scratch.Avatar(ctx, upstream.RequestKey{Run: x.run, Project: id}, a.UserID)
+		author.Avatar, err = x.w.collector.Scratch.Avatar(ctx, scratch.RequestKey{Run: x.run, Project: id}, a.UserID)
 		if err != nil {
 			return out, err
 		}
@@ -231,8 +231,8 @@ func retry(code string) error {
 	return &executor.Failure{Code: code, RetryAt: new(time.Now().UTC().Add(5 * time.Second))}
 }
 func classifyExecution(err error) error {
-	var pause *upstream.RetryAfterError
-	var transient *upstream.Failure
+	var pause *scratch.RetryAfterError
+	var transient *scratch.Failure
 	var known *executor.Failure
 	switch {
 	case errors.As(err, &known), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

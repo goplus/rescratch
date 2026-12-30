@@ -21,7 +21,7 @@ import (
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/executor/collect"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -99,7 +99,7 @@ func testWorkerRecoversAcceptedPublication(t *testing.T, protocol string) {
 		t.Fatal(err)
 	}
 	var requestCount atomic.Int32
-	scratch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	scratchServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestCount.Add(1)
 		switch r.URL.Path {
 		case "/meta/382035329":
@@ -115,11 +115,11 @@ func testWorkerRecoversAcceptedPublication(t *testing.T, protocol string) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer scratch.Close()
+	defer scratchServer.Close()
 	newWorker := func(token string) *collect.Worker {
 		client := archiveapi.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: token, MaxObjectBytes: 1 << 20}
-		return collect.NewWorker(db, upstream.Config{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
-			Endpoints: upstream.Endpoints{Metadata: scratch.URL + "/meta", Project: scratch.URL + "/source", ProjectHost: "127.0.0.1", Asset: scratch.URL + "/asset", Backup: scratch.URL + "/backup", Thumbnail: scratch.URL + "/thumb"}}, client, archiveapi.Client{Repository: client}, time.Minute)
+		return collect.NewWorker(db, scratch.Config{Client: scratchServer.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
+			Endpoints: scratch.Endpoints{Metadata: scratchServer.URL + "/meta", Project: scratchServer.URL + "/source", ProjectHost: "127.0.0.1", Asset: scratchServer.URL + "/asset", Backup: scratchServer.URL + "/backup", Thumbnail: scratchServer.URL + "/thumb"}}, client, archiveapi.Client{Repository: client}, time.Minute)
 	}
 	submit := func() uuid.UUID {
 		t.Helper()

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 func TestRepairThumbnailValidation(t *testing.T) {
@@ -31,20 +31,20 @@ func TestRepairThumbnailValidation(t *testing.T) {
 				_, _ = w.Write(tc.data)
 			}))
 			defer server.Close()
-			var audit []upstream.RequestAttempt
-			scratch := upstream.New(upstream.Config{Client: server.Client(), Gate: &testGate{}, Attempts: 1, MaxBytes: 1024,
-				Endpoints: upstream.Endpoints{Thumbnail: server.URL}}, func(_ context.Context, a upstream.RequestAttempt) error {
+			var audit []scratch.RequestAttempt
+			client := scratch.New(scratch.Config{Client: server.Client(), Gate: &testGate{}, Attempts: 1, MaxBytes: 1024,
+				Endpoints: scratch.Endpoints{Thumbnail: server.URL}}, func(_ context.Context, a scratch.RequestAttempt) error {
 				audit = append(audit, a)
 				return nil
 			})
 			archive := &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}
-			worker := Worker{collector: Collector{Scratch: scratch, Archive: archive}}
+			worker := Worker{collector: Collector{Scratch: client, Archive: archive}}
 			ref := archiveapi.Object(objectOf(tc.data))
 			body, err := json.Marshal(archiveapi.Publication{RepoID: "scratch-123", Thumbnail: &ref})
 			if err != nil {
 				t.Fatal(err)
 			}
-			ok, err := worker.repairObjects(t.Context(), upstream.RequestKey{Project: 123}, body)
+			ok, err := worker.repairObjects(t.Context(), scratch.RequestKey{Project: 123}, body)
 			if err != nil || ok != tc.valid || len(audit) != 1 || audit[0].Succeeded != tc.valid {
 				t.Fatalf("repair=%v err=%v audit=%+v", ok, err, audit)
 			}

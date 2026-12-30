@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -51,20 +51,20 @@ func TestParallelAssetStageTimes(t *testing.T) {
 			name := strings.Split(r.URL.Path, "/")[1]
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(up.data[name])))}, nil
 		})
-		c := Collector{Scratch: upstream.New(upstream.Config{
+		c := Collector{Scratch: scratch.New(scratch.Config{
 			Client:    &http.Client{Transport: transport},
 			Gate:      &testGate{},
-			Endpoints: upstream.Endpoints{Asset: "https://scratch.invalid"},
+			Endpoints: scratch.Endpoints{Asset: "https://scratch.invalid"},
 			Attempts:  1,
 			MaxBytes:  1024,
-		}, func(context.Context, upstream.RequestAttempt) error { return nil }),
+		}, func(context.Context, scratch.RequestAttempt) error { return nil }),
 			Archive: measuredArchive{delayedUpload{&archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}}}, assetJobs: make(chan assetJob, 2)}
 		var workers sync.WaitGroup
 		for range 2 {
 			workers.Go(func() { c.assetWorker(c.assetJobs) })
 		}
 		start := time.Now()
-		out, err := c.sharedAssets(ctx, upstream.RequestKey{}, "repo", up.names)
+		out, err := c.sharedAssets(ctx, scratch.RequestKey{}, "repo", up.names)
 		close(c.assetJobs)
 		workers.Wait()
 		if err != nil || len(out) != 2 || out[0].err != nil || out[1].err != nil {
@@ -94,16 +94,16 @@ func TestRequestRetryStageTimes(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(up.data[up.names[0]])))}, nil
 		})
-		c := Collector{Scratch: upstream.New(upstream.Config{
+		c := Collector{Scratch: scratch.New(scratch.Config{
 			Client:    &http.Client{Transport: transport},
 			Gate:      &delayedGate{},
-			Endpoints: upstream.Endpoints{Asset: "https://scratch.invalid"},
+			Endpoints: scratch.Endpoints{Asset: "https://scratch.invalid"},
 			Attempts:  2,
 			MaxBytes:  1024,
 			Backoff:   500 * time.Millisecond,
-		}, func(context.Context, upstream.RequestAttempt) error { audits++; return nil }),
+		}, func(context.Context, scratch.RequestAttempt) error { audits++; return nil }),
 			Archive: measuredArchive{&archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}}}
-		if _, _, err := c.asset(ctx, upstream.RequestKey{}, "repo", up.names[0], nil); err != nil || audits != 2 {
+		if _, _, err := c.asset(ctx, scratch.RequestKey{}, "repo", up.names[0], nil); err != nil || audits != 2 {
 			t.Fatalf("audit=%d err=%v", audits, err)
 		}
 		testSample(t, stats, "assets", 1, 500, 500)
@@ -136,7 +136,7 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 			time.Sleep(400 * time.Millisecond)
 			return ProjectState{RepoID: "repo"}, nil
 		}),
-			Scratch: upstream.New(upstream.Config{
+			Scratch: scratch.New(scratch.Config{
 				Client: &http.Client{Transport: stageTransport(func(r *http.Request) (*http.Response, error) {
 					<-r.Context().Done()
 					// 请求退出前可能仍需清理连接，这段时间在预算之外。
@@ -146,9 +146,9 @@ func TestBudgetStagesSurviveSettlement(t *testing.T) {
 				Gate:      &testGate{},
 				Attempts:  1,
 				MaxBytes:  1024,
-				Endpoints: upstream.Endpoints{Project: "https://scratch.invalid/project", ProjectHost: "scratch.invalid"},
-			}, func(context.Context, upstream.RequestAttempt) error { return nil })}
-		task := ProjectTask{ProjectID: 1, deadline: time.Now().Add(time.Second), Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: modified, Modified: &modified}}
+				Endpoints: scratch.Endpoints{Project: "https://scratch.invalid/project", ProjectHost: "scratch.invalid"},
+			}, func(context.Context, scratch.RequestAttempt) error { return nil })}
+		task := ProjectTask{ProjectID: 1, deadline: time.Now().Add(time.Second), Metadata: &scratch.CheckedScratchMetadata{ProjectID: 1, ObservedAt: modified, Modified: &modified}}
 		if err := c.Process(ctx, run, task); !errors.Is(err, errProjectBudgetExceeded) {
 			t.Fatalf("budget error: %v", err)
 		}
@@ -245,7 +245,7 @@ func TestStageCheckpointRollback(t *testing.T) {
 func TestQueueStageBoundaries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stats := &stageStats{queued: time.Now()}
-		task := ProjectTask{ProjectID: 1, stats: stats, Metadata: &upstream.CheckedScratchMetadata{ProjectID: 1, ObservedAt: time.Now()}}
+		task := ProjectTask{ProjectID: 1, stats: stats, Metadata: &scratch.CheckedScratchMetadata{ProjectID: 1, ObservedAt: time.Now()}}
 		c := Collector{MetadataTTL: time.Hour, Planner: stateFunc(func(context.Context, int64) (ProjectState, error) { return ProjectState{RepoID: "repo"}, nil }), assetJobs: make(chan assetJob)}
 		time.Sleep(100 * time.Millisecond)
 		ready := make(chan readyProject)
@@ -261,7 +261,7 @@ func TestQueueStageBoundaries(t *testing.T) {
 		// Keep the asset in the handoff until a worker is available.
 		c.Archive = &archiveFixture{md5: map[string]Object{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {SHA256: "existing"}}}
 		go func() { time.Sleep(300 * time.Millisecond); c.assetWorker(c.assetJobs) }()
-		_, err := c.sharedAssets(ctx, upstream.RequestKey{}, "repo", []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg"})
+		_, err := c.sharedAssets(ctx, scratch.RequestKey{}, "repo", []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg"})
 		close(c.assetJobs)
 		if err != nil {
 			t.Fatal(err)
@@ -275,7 +275,7 @@ func TestQueueStageBoundaries(t *testing.T) {
 		waitCtx, cancel := context.WithTimeout(context.WithValue(t.Context(), statsKey{}, cancelled), 100*time.Millisecond)
 		defer cancel()
 		c.assetJobs = make(chan assetJob)
-		if _, err = c.sharedAssets(waitCtx, upstream.RequestKey{}, "repo", []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg"}); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err = c.sharedAssets(waitCtx, scratch.RequestKey{}, "repo", []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg"}); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
 		testSample(t, cancelled, "waitAssetQueue", 1, 100, 100)

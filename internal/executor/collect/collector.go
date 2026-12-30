@@ -22,8 +22,8 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/executor/plan"
-	"github.com/goplus/rescratch/internal/executor/upstream"
-	"github.com/goplus/rescratch/internal/source/scratch"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
+	sourceScratch "github.com/goplus/rescratch/internal/source/scratch"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -94,7 +94,7 @@ type Collector struct {
 	directMin    int64
 	direct       *uploadQueues
 	directClient *http.Client
-	Scratch      upstream.Scratch
+	Scratch      scratch.Client
 	Archive      Archive
 	Planner      Planner
 	PhaseSetter  PhaseSetter
@@ -146,7 +146,7 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 		}
 		pauseMu.Unlock()
 		// 长暂停作用于整轮，不等待作品按素材顺序汇总错误。
-		cancelRound(&upstream.RetryAfterError{ResumeAt: until})
+		cancelRound(&scratch.RetryAfterError{ResumeAt: until})
 	}
 
 	roundCtx = withDiscussionSource(roundCtx, c.Scratch)
@@ -226,12 +226,12 @@ func (c Collector) RunRound(ctx context.Context, pg Postgres, run uuid.UUID, cap
 	checkers.Wait()
 	close(assetJobs)
 	assetPool.Wait()
-	var pause *upstream.RetryAfterError
+	var pause *scratch.RetryAfterError
 	if errors.As(err, &pause) && pause.ResumeAt.After(resumeAt) {
 		resumeAt = pause.ResumeAt
 	}
 	if !resumeAt.IsZero() && (pause == nil || resumeAt.After(pause.ResumeAt)) {
-		err = errors.Join(&upstream.RetryAfterError{ResumeAt: resumeAt}, err)
+		err = errors.Join(&scratch.RetryAfterError{ResumeAt: resumeAt}, err)
 	}
 	if err != nil {
 		// 中止时仍在检查阶段的作品退回可重领状态；已进入采集的作品沿用恢复流程。
@@ -349,7 +349,7 @@ func budgetError(ctx context.Context, err error) error {
 }
 
 // Check 根据当前元数据决定直接发布或交给下载队列。
-func (c Collector) Check(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *upstream.CheckedScratchMetadata, ProjectState, error) {
+func (c Collector) Check(ctx context.Context, run uuid.UUID, task ProjectTask) (Result, *scratch.CheckedScratchMetadata, ProjectState, error) {
 	ctx, end := measure(ctx, "checking")
 	defer end()
 	stop := archiveTimer(ctx, "state")
@@ -366,7 +366,7 @@ func (c Collector) Check(ctx context.Context, run uuid.UUID, task ProjectTask) (
 	if !c.metadataFresh(task) {
 		var status archiveapi.CollectionResultStatus
 		stop = archiveTimer(ctx, "metadata")
-		metadata, status, err = c.Scratch.Metadata(upstream.WithMeasure(ctx, measure), upstream.RequestKey{Run: run, Project: task.ProjectID})
+		metadata, status, err = c.Scratch.Metadata(scratch.WithMeasure(ctx, measure), scratch.RequestKey{Run: run, Project: task.ProjectID})
 		stop()
 		if err != nil {
 			return result, nil, state, err
@@ -407,7 +407,7 @@ func (c Collector) Check(ctx context.Context, run uuid.UUID, task ProjectTask) (
 	return result, nil, state, nil
 }
 
-func (r *Result) setMetadata(metadata *upstream.CheckedScratchMetadata) {
+func (r *Result) setMetadata(metadata *scratch.CheckedScratchMetadata) {
 	r.Metadata = metadata.Snapshot
 	r.ObservedAt = metadata.ObservedAt
 	r.Modified = metadata.Modified
@@ -443,9 +443,9 @@ func (c Collector) resume(ctx context.Context, run uuid.UUID, job readyProject) 
 	return budgetError(ctx, c.finish(ctx, run, job.ProjectID, result, job.Metadata, state))
 }
 
-func (c Collector) finish(ctx context.Context, run uuid.UUID, id int64, result Result, metadata *upstream.CheckedScratchMetadata, state ProjectState) error {
+func (c Collector) finish(ctx context.Context, run uuid.UUID, id int64, result Result, metadata *scratch.CheckedScratchMetadata, state ProjectState) error {
 	if metadata != nil {
-		if err := c.collect(ctx, upstream.RequestKey{Run: run, Project: id}, metadata, state, &result); err != nil {
+		if err := c.collect(ctx, scratch.RequestKey{Run: run, Project: id}, metadata, state, &result); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -455,7 +455,7 @@ func (c Collector) finish(ctx context.Context, run uuid.UUID, id int64, result R
 	return c.Publisher.Publish(ctx, run, id, result)
 }
 
-func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadata *upstream.CheckedScratchMetadata, state ProjectState, r *Result) error {
+func (c Collector) collect(ctx context.Context, key scratch.RequestKey, metadata *scratch.CheckedScratchMetadata, state ProjectState, r *Result) error {
 	if err := c.Archive.EnsureRepo(ctx, r.RepoID); err != nil {
 		return err
 	}
@@ -572,7 +572,7 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 		id := strconv.FormatInt(key.Project, 10)
 		thumbCtx, endThumb := measure(ctx, "downloading")
 		stop := archiveTimer(ctx, "thumbnail_download")
-		out, err := c.Scratch.Get(upstream.WithMeasure(thumbCtx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
+		out, err := c.Scratch.Get(scratch.WithMeasure(thumbCtx, measure), key, archiveapi.EndpointThumbnail, "project:"+id,
 			strings.TrimRight(c.Scratch.Endpoints.Thumbnail, "/")+"/"+id+"_480x360.png", thumbnailVerdict)
 		stop()
 		endThumb()
@@ -602,15 +602,15 @@ func (c Collector) collect(ctx context.Context, key upstream.RequestKey, metadat
 	return nil
 }
 
-func thumbnailVerdict(data []byte) upstream.Verdict {
-	_, err := scratch.CheckThumbnail(data)
-	if err == nil || errors.Is(err, scratch.ErrUnsupportedThumbnail) {
-		return upstream.VerdictOK
+func thumbnailVerdict(data []byte) scratch.Verdict {
+	_, err := sourceScratch.CheckThumbnail(data)
+	if err == nil || errors.Is(err, sourceScratch.ErrUnsupportedThumbnail) {
+		return scratch.VerdictOK
 	}
-	return upstream.VerdictInvalidFormat
+	return scratch.VerdictInvalidFormat
 }
 
-func (c Collector) source(ctx context.Context, key upstream.RequestKey, metadata *upstream.CheckedScratchMetadata, state ProjectState, r *Result) ([]byte, File, []string, error) {
+func (c Collector) source(ctx context.Context, key scratch.RequestKey, metadata *scratch.CheckedScratchMetadata, state ProjectState, r *Result) ([]byte, File, []string, error) {
 	if pending := state.Pending; pending != nil {
 		if sameModified(pending.Modified, metadata.Modified) {
 			_, available, err := c.Archive.Check(ctx, pending.RepoID, "sha256", pending.SourceSHA256)
@@ -638,13 +638,13 @@ func (c Collector) source(ctx context.Context, key upstream.RequestKey, metadata
 		}
 	}
 	stop := archiveTimer(ctx, "source_download")
-	out, err := c.Scratch.Project(upstream.WithMeasure(ctx, measure), key, metadata)
+	out, err := c.Scratch.Project(scratch.WithMeasure(ctx, measure), key, metadata)
 	stop()
 	if err != nil {
 		return nil, File{}, nil, err
 	}
 	if out.Status == http.StatusForbidden {
-		fresh, status, err := c.Scratch.Metadata(upstream.WithMeasure(ctx, measure), key)
+		fresh, status, err := c.Scratch.Metadata(scratch.WithMeasure(ctx, measure), key)
 		if err != nil {
 			return nil, File{}, nil, err
 		}
@@ -661,7 +661,7 @@ func (c Collector) source(ctx context.Context, key upstream.RequestKey, metadata
 		}
 		r.setMetadata(fresh)
 		stop = archiveTimer(ctx, "source_download")
-		out, err = c.Scratch.Project(upstream.WithMeasure(ctx, measure), key, fresh)
+		out, err = c.Scratch.Project(scratch.WithMeasure(ctx, measure), key, fresh)
 		stop()
 		if err != nil {
 			return nil, File{}, nil, err
@@ -692,7 +692,7 @@ type assetOutcome struct {
 // assetJob 是共享素材池的一个任务，group 汇总同一作品的全部素材。
 type assetJob struct {
 	ctx   context.Context
-	key   upstream.RequestKey
+	key   scratch.RequestKey
 	repo  string
 	index int
 	group *assetGroup
@@ -725,7 +725,7 @@ func (c Collector) assetWorker(jobs <-chan assetJob) {
 
 // assets 处理一个作品的素材，结果按输入顺序返回，便于按原有规则合并缺件。
 // 单轮内素材进全轮共享池；直接调用 Process 时退回作品内固定并发。
-func (c Collector) assets(ctx context.Context, key upstream.RequestKey, repo string, names []string) ([]assetOutcome, error) {
+func (c Collector) assets(ctx context.Context, key scratch.RequestKey, repo string, names []string) ([]assetOutcome, error) {
 	if c.assetJobs != nil {
 		return c.sharedAssets(ctx, key, repo, names)
 	}
@@ -738,7 +738,7 @@ func (c Collector) assets(ctx context.Context, key upstream.RequestKey, repo str
 }
 
 // sharedAssets 把素材投进共享池并等待同一作品的结果，不中断其他作品的素材。
-func (c Collector) sharedAssets(ctx context.Context, key upstream.RequestKey, repo string, names []string) ([]assetOutcome, error) {
+func (c Collector) sharedAssets(ctx context.Context, key scratch.RequestKey, repo string, names []string) ([]assetOutcome, error) {
 	group := &assetGroup{names: names, outcomes: make([]assetOutcome, len(names)), taken: make([]atomic.Bool, len(names)), queued: time.Now()}
 	group.pending.Add(len(names))
 	// 取消时结清尚未开始的素材；已被线程领取的素材自行结束并交回计时结果。
@@ -768,7 +768,7 @@ send:
 }
 
 // inlineAssets 在作品内以固定并发处理素材，供不经过 RunRound 的直接调用使用。
-func (c Collector) inlineAssets(ctx context.Context, key upstream.RequestKey, repo string, names []string) []assetOutcome {
+func (c Collector) inlineAssets(ctx context.Context, key scratch.RequestKey, repo string, names []string) []assetOutcome {
 	outcomes := make([]assetOutcome, len(names))
 	next := make(chan int)
 	var group sync.WaitGroup
@@ -815,7 +815,7 @@ func releaseAssetSlot(slots chan struct{}) {
 	}
 }
 
-func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, name string, expected *Object) (Object, archiveapi.MissingAssetReason, error) {
+func (c Collector) asset(ctx context.Context, key scratch.RequestKey, repo, name string, expected *Object) (Object, archiveapi.MissingAssetReason, error) {
 	digest := name[:32]
 	if expected == nil && c.checkedAssets != nil {
 		if object, found := c.checkedAssets[digest]; found {
@@ -866,9 +866,9 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 			return Object{}, "", err
 		}
 		stop := archiveTimer(ctx, "asset_download")
-		out, err := c.Scratch.Get(upstream.WithMeasure(ctx, measure), key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) upstream.Verdict {
+		out, err := c.Scratch.Get(scratch.WithMeasure(ctx, measure), key, loc.kind, name, strings.TrimRight(loc.base, "/")+"/"+name+"/get/", func(data []byte) scratch.Verdict {
 			if fmt.Sprintf("%x", md5.Sum(data)) != digest || expected != nil && objectOf(data) != *expected {
-				return upstream.VerdictHashMismatch
+				return scratch.VerdictHashMismatch
 			}
 			return ""
 		})
@@ -894,10 +894,10 @@ func (c Collector) asset(ctx context.Context, key upstream.RequestKey, repo, nam
 			}
 			defer releaseAssetSlot(c.uploadSlots)
 			return object, "", c.putFile(ctx, repo, name, object, digest, out.Body)
-		case out.Verdict == upstream.VerdictHashMismatch:
+		case out.Verdict == scratch.VerdictHashMismatch:
 			confirmed++
 			reason = archiveapi.MissingAssetReasonBadHash
-		case out.Status == http.StatusNotFound && out.Verdict == upstream.VerdictOK:
+		case out.Status == http.StatusNotFound && out.Verdict == scratch.VerdictOK:
 			confirmed++
 		}
 	}
@@ -931,7 +931,7 @@ func sourceLayout(data []byte) (string, []string, error) {
 		return "", nil, errors.New("Scratch 2 archive has no project.json")
 	case bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")):
 		var project struct {
-			Targets []scratch.SB3Target
+			Targets []sourceScratch.SB3Target
 			scratch2Target
 		}
 		if err := json.Unmarshal(data, &project); err != nil {
@@ -944,7 +944,7 @@ func sourceLayout(data []byte) (string, []string, error) {
 			}
 			names = project.assetNames(nil)
 		} else {
-			names = scratch.SB3AssetNames(project.Targets)
+			names = sourceScratch.SB3AssetNames(project.Targets)
 		}
 		slices.Sort(names)
 		return "project.json", slices.Compact(names), nil

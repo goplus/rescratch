@@ -10,12 +10,12 @@ import (
 
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	executorapi "github.com/goplus/rescratch/api/executor"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 )
 
 type discussionSource interface {
-	Avatar(context.Context, upstream.RequestKey, int64) ([]byte, error)
-	Comments(context.Context, upstream.RequestKey, string, int) ([]archiveapi.Comment, error)
+	Avatar(context.Context, scratch.RequestKey, int64) ([]byte, error)
+	Comments(context.Context, scratch.RequestKey, string, int) ([]archiveapi.Comment, error)
 }
 
 type discussionArchive interface {
@@ -72,7 +72,7 @@ func (b *discussionBatch) author(ctx context.Context, id int64, fetch func() str
 	}
 }
 
-func (c discussionCollector) avatar(ctx context.Context, key upstream.RequestKey, id int64, save func([]byte) error) string {
+func (c discussionCollector) avatar(ctx context.Context, key scratch.RequestKey, id int64, save func([]byte) error) string {
 	return c.batch.author(ctx, id, func() string {
 		data, err := c.source.Avatar(ctx, key, id)
 		if err != nil {
@@ -99,7 +99,7 @@ func isPublicMetadata(meta *archiveapi.Metadata) bool {
 	return meta != nil && meta.Public != nil && *meta.Public
 }
 
-func (c discussionCollector) collect(ctx context.Context, key upstream.RequestKey, meta *archiveapi.Metadata) executorapi.RelatedCollectionReport {
+func (c discussionCollector) collect(ctx context.Context, key scratch.RequestKey, meta *archiveapi.Metadata) executorapi.RelatedCollectionReport {
 	if c.budget > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.budget)
@@ -139,11 +139,11 @@ func (c discussionCollector) collect(ctx context.Context, key upstream.RequestKe
 	return report
 }
 
-func (c discussionCollector) pages(ctx context.Context, key upstream.RequestKey, username string, report *executorapi.CommentCollectionReport) bool {
+func (c discussionCollector) pages(ctx context.Context, key scratch.RequestKey, username string, report *executorapi.CommentCollectionReport) bool {
 	fail := func(stage, reason string) {
 		report.Failures = append(report.Failures, executorapi.CommentCollectionFailure{Stage: stage, Reason: reason})
 	}
-	for _, offset := range []int{0, upstream.CommentPageSize} {
+	for _, offset := range []int{0, scratch.CommentPageSize} {
 		page, err := c.source.Comments(ctx, key, username, offset)
 		if err != nil {
 			fail("roots_fetch", relatedError(err, "fetch_failed"))
@@ -170,7 +170,7 @@ func (c discussionCollector) pages(ctx context.Context, key upstream.RequestKey,
 			fail("roots_save", "records_skipped")
 		}
 		// 按原始页长判断，不因隐藏、重复或无效记录补抓。
-		if len(page) < upstream.CommentPageSize {
+		if len(page) < scratch.CommentPageSize {
 			break
 		}
 	}
@@ -178,7 +178,7 @@ func (c discussionCollector) pages(ctx context.Context, key upstream.RequestKey,
 }
 
 func relatedError(err error, fallback string) string {
-	var pause *upstream.RetryAfterError
+	var pause *scratch.RetryAfterError
 	switch {
 	case errors.As(err, &pause):
 		return "paused"
@@ -187,7 +187,7 @@ func relatedError(err error, fallback string) string {
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
 	}
-	var failure *upstream.Failure
+	var failure *scratch.Failure
 	if errors.As(err, &failure) {
 		switch failure.Code {
 		case "INVALID_METADATA", "INVALID_THUMBNAIL":
@@ -208,7 +208,7 @@ func relatedError(err error, fallback string) string {
 
 type discussionKey struct{}
 
-func withDiscussionSource(ctx context.Context, source upstream.Scratch) context.Context {
+func withDiscussionSource(ctx context.Context, source scratch.Client) context.Context {
 	c, ok := ctx.Value(discussionKey{}).(discussionCollector)
 	if !ok {
 		return ctx

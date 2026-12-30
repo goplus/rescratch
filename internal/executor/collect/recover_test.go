@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
@@ -84,7 +84,7 @@ func TestRecoverOrphansResetsStaleAndFailsExhausted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	worker := newTestWorker(db, upstream.Config{}, nil, nil)
+	worker := newTestWorker(db, scratch.Config{}, nil, nil)
 	if err := worker.SetPhase(t.Context(), run, 6, "downloading"); err != nil {
 		t.Fatal(err)
 	}

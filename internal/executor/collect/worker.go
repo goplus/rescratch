@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
-	"github.com/goplus/rescratch/internal/executor/upstream"
+	scratch "github.com/goplus/rescratch/internal/executor/upstream/scratch"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -84,12 +84,12 @@ func (w *Worker) ApplyExecutorLimits(projectBudget time.Duration, assetWorkers i
 	}
 }
 
-func NewWorker(db *sql.DB, client upstream.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
+func NewWorker(db *sql.DB, client scratch.Config, archive Archive, publications Catalog, metadataTTL time.Duration) *Worker {
 	w := &Worker{pg: Postgres{DB: db, audits: &auditQueue{db: db}, RetryBackoff: retryBackoff}, archive: archive, catalog: publications}
 	w.discussionArchive, _ = archive.(discussionArchive)
-	scratch := upstream.New(client, w.pg.Audit)
-	scratch.RecordThrottle = w.pg.RecordThrottle
-	w.collector = Collector{Scratch: scratch, Archive: archive, Planner: w, Publisher: w, MetadataTTL: metadataTTL, PhaseSetter: w}
+	scratchClient := scratch.New(client, w.pg.Audit)
+	scratchClient.RecordThrottle = w.pg.RecordThrottle
+	w.collector = Collector{Scratch: scratchClient, Archive: archive, Planner: w, Publisher: w, MetadataTTL: metadataTTL, PhaseSetter: w}
 	if archive != nil {
 		w.collector.Archive = measuredArchive{archive}
 	}
@@ -114,7 +114,7 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 		return err
 	}
 	if resume != nil && resume.After(time.Now()) {
-		return &upstream.RetryAfterError{ResumeAt: *resume}
+		return &scratch.RetryAfterError{ResumeAt: *resume}
 	}
 
 	if w.discussionArchive != nil {
@@ -156,7 +156,7 @@ func (w *Worker) Run(ctx context.Context, run uuid.UUID, capacity, workers int) 
 		if err == nil {
 			continue
 		}
-		var pause *upstream.RetryAfterError
+		var pause *scratch.RetryAfterError
 		if errors.As(err, &pause) {
 			return errors.Join(err, w.pg.recordPause(ctx, run, pause.ResumeAt))
 		}
