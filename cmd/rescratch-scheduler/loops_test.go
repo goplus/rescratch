@@ -71,6 +71,18 @@ func submitOne(t *testing.T, site api.Site, i int) {
 	}
 }
 
+func TestPullSessionsOnlyIncludesVerifiedNodes(t *testing.T) {
+	l := &loops{nodes: map[string]*nodeState{
+		"a": {id: "node-a", session: "session-a"},
+		"b": {id: "node-b"},
+		"c": {},
+	}}
+	sessions := l.pullSessions()
+	if len(sessions) != 1 || sessions["node-a"] != "session-a" {
+		t.Fatalf("pull sessions = %#v", sessions)
+	}
+}
+
 func TestBoundedDispatchDuringSlowReports(t *testing.T) {
 	gate := make(chan struct{})
 	arrivals := make(chan string, 32)

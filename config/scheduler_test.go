@@ -14,7 +14,7 @@ func TestSchedulerConfig(t *testing.T) {
 	}
 	if len(cfg.ResourcePools) != 3 || len(cfg.SchedulingGroups) != 6 || cfg.SchedulingGroups[2].ID != "scratch-rescan" || cfg.ResourcePools[1].Window != 24*time.Hour ||
 		cfg.SchedulingGroups[1].Name != "scratch-refresh" || *cfg.SchedulingGroups[1].AgingAfter != time.Minute ||
-		cfg.TaskTypes["scratch.project.metadata.v1"].DefaultUsage["worker_ms"] != 240 {
+		cfg.TaskTypes["scratch.project.metadata.v1"].DefaultUsage["worker_ms"] != 240 || cfg.ReadyQueue.Enabled || cfg.ReadyQueue.LowWatermark != 2000 || cfg.ReadyQueue.TargetWatermark != 5000 || cfg.ReadyQueue.BatchSize != 256 || cfg.ReadyQueue.MaxSize != 10000 {
 		t.Fatal(cfg)
 	}
 	path := writeConfig(t, t.TempDir(), "minimal.yaml", `scheduler:
@@ -58,6 +58,10 @@ func TestSchedulerRejectsInvalidSettings(t *testing.T) {
 		"http_requests: 1":                       "cpu_millis: 10",
 		"worker_ms: 240":                         "worker_ms: 0.5",
 		"default_duration_ms: 500":               "default_duration_ms: -1",
+		"low_watermark: 2000":                    "low_watermark: -1",
+		"target_watermark: 5000":                 "target_watermark: 1000",
+		"batch_size: 256":                        "batch_size: 0",
+		"max_size: 10000":                        "max_size: 100",
 		"[scratch-rps,":                          "[missing,",
 		"scheduler:":                             "scheduler:\n  extra: true",
 	} {
