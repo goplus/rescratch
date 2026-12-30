@@ -22,7 +22,7 @@ type attemptInput struct {
 }
 
 // 仅传递预留参数，不重复编码任务载荷。按任务编号关联 RETURNING，不能假设数据库按输入顺序返回。
-func (c *Core) writeReservations(ctx context.Context, tx *sql.Tx, r scheduler.Round, picks []*scheduler.Choice, tasks map[string]scheduler.Task) ([]*scheduler.Delivery, []event, error) {
+func (c *Core) writeReservations(ctx context.Context, tx *sql.Tx, r scheduler.Round, picks []*scheduler.Choice, tasks map[string]scheduler.Task, ready bool) ([]*scheduler.Delivery, []event, error) {
 	nodes := map[string]scheduler.Executor{}
 	for _, e := range r.Executors {
 		nodes[e.ID] = e.Executor
@@ -96,8 +96,20 @@ func (c *Core) writeReservations(ctx context.Context, tx *sql.Tx, r scheduler.Ro
 	var events []event
 	for i, ch := range picks {
 		d := ds[i].Dispatch
-		events = append(events, event{task: ch.TaskID, attempt: d.AttemptID, executor: ch.ExecutorID, kind: "attempt_dispatched", status: api.TaskLeased,
+		status := api.TaskLeased
+		if ready {
+			status = api.TaskReady
+		}
+		events = append(events, event{task: ch.TaskID, attempt: d.AttemptID, executor: ch.ExecutorID, kind: "attempt_dispatched", status: status,
 			detail: map[string]any{"dispatch_id": d.DispatchID, "tier": ch.Tier, "jump": ch.Jump, "heartbeat_sequence": nodes[ch.ExecutorID].LatestSnapshot.Sequence, "load": ch.Load, "slot_ms": ch.Effective.DurationMS}})
+	}
+	if ready {
+		for _, d := range ds {
+			if err := tx.QueryRowContext(ctx, `UPDATE scheduler.tasks SET status='ready', ready_sequence=nextval('scheduler.ready_sequence_seq'), ready_at=clock_timestamp()
+ WHERE id=$1 AND status='leased' RETURNING id`, d.Dispatch.TaskID).Scan(new(string)); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	return ds, events, nil
 }

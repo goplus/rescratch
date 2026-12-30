@@ -97,6 +97,7 @@ type TaskStatus string
 
 const (
 	TaskQueued    TaskStatus = "queued"
+	TaskReady     TaskStatus = "ready"
 	TaskLeased    TaskStatus = "leased"
 	TaskRunning   TaskStatus = "running"
 	TaskSucceeded TaskStatus = "succeeded"

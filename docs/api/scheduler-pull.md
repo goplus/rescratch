@@ -1,0 +1,38 @@
+# Scheduler Executor Pull
+
+Scheduler Core 提供项目级任务领取接口。任务在进入内存 Ready Queue 前已经完成调度排序和资源预留，Executor 的 Pull 请求只执行队列领取，不访问数据库。
+
+## 请求
+
+```http
+POST /internal/v1/scheduler/executor/pull
+Authorization: Bearer <executor-token>
+X-Executor-Session: <session-id>
+Idempotency-Key: <pull-request-id>
+Content-Type: application/json
+```
+
+```json
+{"max_items":32,"wait_ms":1000}
+```
+
+`max_items` 必须在 1 到 256 之间，`wait_ms` 必须在 0 到 5000 之间。执行器身份由 Bearer 令牌绑定，不能放在请求体中。
+
+## 响应
+
+```json
+{
+  "items": [{
+    "item_id": "item-uuid-1",
+    "project_id": 84001,
+    "task_type": "scratch.project.archive.v1",
+    "payload": {"version_key":"obs:12345"},
+    "lease_id": "lease-uuid-1",
+    "lease_expires_at": "2026-12-30T01:05:00Z"
+  }],
+  "queue_depth": 1024,
+  "next_poll_after_ms": 200
+}
+```
+
+相同执行器、会话和 `Idempotency-Key` 的请求会返回第一次的完整响应。相同 Key 使用不同请求体返回 `409 IDEMPOTENCY_KEY_REUSED`。幂等记录在内存中保留至少 10 分钟，Core 重启后由 Executor 使用新 Key 重新领取恢复出的 ready 任务。
