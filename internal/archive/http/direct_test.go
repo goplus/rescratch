@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -67,7 +69,8 @@ func (s *stagedStore) Discard(_ context.Context, keys []string) error {
 func TestExampleDirectUpload(t *testing.T) {
 	ctx := t.Context()
 	db := testpostgres.New(t, "../../../migrations")
-	local, err := blob.OpenLocal(t.TempDir())
+	dir := t.TempDir()
+	local, err := blob.OpenLocal(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +184,30 @@ func TestExampleDirectUpload(t *testing.T) {
 	if hit := prepare(repo); hit.State != "ready" {
 		t.Fatal("verified content not reused", hit.State)
 	}
+	// An unrelated repository loses its physical object after the second grant.
+	lost := x
+	lost.Repo = ""
+	lost.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("xyz")))
+	original, err := c.PrepareUpload(ctx, repo, []api.UploadIntent{lost})
+	if err != nil || original[0].State != "upload" {
+		t.Fatal(original, err)
+	}
+	b.upload(t, ctx, original[0].Key, []byte("xyz"))
+	if r, e := c.CompleteUpload(ctx, repo, []api.UploadConfirmation{{ID: original[0].ID}}); e != nil || r[0].State != "ready" {
+		t.Fatal(r, e)
+	}
+	replacement, err := c.PrepareUpload(ctx, y.Repo, []api.UploadIntent{lost})
+	if err != nil || replacement[0].State != "upload" {
+		t.Fatal(replacement, err)
+	}
+	b.upload(t, ctx, replacement[0].Key, []byte("xyz"))
+	if err = os.Remove(filepath.Join(dir, original[0].Key)); err != nil {
+		t.Fatal(err)
+	}
+	if r, e := c.CompleteUpload(ctx, y.Repo, []api.UploadConfirmation{{ID: replacement[0].ID}}); e != nil || r[0].State != "ready" {
+		t.Fatal(r, e)
+	}
+
 	// A legacy writer and a direct writer can converge on the same physical key.
 	other := prepare("scratch-42")
 	if other.State != "upload" {
@@ -199,12 +226,18 @@ func TestExampleDirectUpload(t *testing.T) {
 	if err = objects.CleanUploads(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := b.staged.Load(replacement[0].Key); !ok {
+		t.Fatal("cleanup discarded the verified replacement")
+	}
 	_, a := b.staged.Load(grants[0].Key)
 	_, d := b.staged.Load(grants[1].Key)
 	if a == d {
 		t.Fatal("expected one surviving object")
 	}
 	for _, r := range []string{x.Repo, y.Repo} {
+		if body, ok, e := c.Read(ctx, r, lost.SHA256); e != nil || !ok || string(body) != "xyz" {
+			t.Fatal("missing shared object after cleanup", r, ok, e)
+		}
 		if body, ok, e := c.Read(ctx, r, x.SHA256); e != nil || !ok || string(body) != "abc" {
 			t.Fatal(r, ok, e)
 		}

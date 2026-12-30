@@ -139,14 +139,35 @@ func (s *Objects) CompleteUpload(ctx context.Context, caller, repo, id string) (
 		return empty, err
 	}
 	r := &objectWrite{ctx: ctx, repo: repo, sha: in.SHA256, md5: in.MD5, size: in.Size, uploadID: id, key: directKey(id)}
-	if err = s.directWrites.submit(r, s.snapshots.db, adoptUploads); err != nil {
+	err = s.directWrites.submit(r, s.snapshots.db, adoptUploads)
+	var existing *existingKey
+	if errors.As(err, &existing) {
+		// The first transaction rolled back. Check storage without holding locks.
+		r.checkedKey = existing.key
+		err = s.backend.Check(ctx, r.checkedKey, r.size)
+		if errors.Is(err, fs.ErrNotExist) {
+			r.replaceMissing = true
+		} else if err != nil {
+			return empty, err
+		}
+		err = s.directWrites.submit(r, s.snapshots.db, adoptUploads)
+	}
+	if err != nil {
 		return empty, err
 	}
 	return ready, nil
 }
 
+// Split a mixed batch so only the conflicting upload needs a storage check.
+type existingKey struct {
+	key string
+}
+
+func (*existingKey) Error() string { return "existing object needs a storage check" }
+func (*existingKey) Unwrap() error { return errObjectConflict }
+
 // Bind the verified key, register the reference and close the ticket atomically.
-// Losing a race never changes the winner's key. No network I/O under row locks.
+// Keep a live winner's key. No network I/O under row locks.
 func adoptUploads(ctx context.Context, tx *sql.Tx, items []*objectWrite) error {
 	var ids, shas, keys []string
 	var sizes []int64
@@ -177,22 +198,34 @@ func adoptUploads(ctx context.Context, tx *sql.Tx, items []*objectWrite) error {
 	}
 	// A concurrent legacy PUT may have reserved a pending blob. Never promote
 	// unverified bytes at that key. Its writer must finish first.
-	rows, err := tx.QueryContext(ctx, `SELECT i.n,b.blob_id FROM unnest($1::text[],$2::bigint[]) WITH ORDINALITY i(sha,sz,n)
+	rows, err := tx.QueryContext(ctx, `SELECT i.n,b.blob_id,b.object_key FROM unnest($1::text[],$2::bigint[]) WITH ORDINALITY i(sha,sz,n)
  JOIN mirror.blobs b ON b.blob_kind='repository' AND b.hash_algorithm='sha256' AND b.content_hash=i.sha
  WHERE b.byte_size=i.sz AND b.storage_encoding='identity' AND b.verification_status='verified'
  ORDER BY b.blob_id FOR UPDATE OF b`, pq.Array(shas), pq.Array(sizes))
 	if err != nil {
 		return err
 	}
+	var repairs []*objectWrite
 	n := 0
 	for rows.Next() {
 		var index int
 		var id int64
-		if err = rows.Scan(&index, &id); err != nil {
+		var key string
+		if err = rows.Scan(&index, &id, &key); err != nil {
 			rows.Close()
 			return err
 		}
-		items[index-1].id = id
+		r := items[index-1]
+		r.id = id
+		if key != r.key {
+			if key != r.checkedKey {
+				rows.Close()
+				return &existingKey{key}
+			}
+			if r.replaceMissing {
+				repairs = append(repairs, r)
+			}
+		}
 		n++
 	}
 	rows.Close()
@@ -201,6 +234,13 @@ func adoptUploads(ctx context.Context, tx *sql.Tx, items []*objectWrite) error {
 	}
 	if n != len(items) {
 		return errObjectConflict
+	}
+	// The locked row still points to the missing key. Preserve its blob ID
+	// so every repository sees the verified replacement at commit.
+	for _, r := range repairs {
+		if _, err = tx.ExecContext(ctx, `UPDATE mirror.blobs SET object_key=$1 WHERE blob_id=$2 AND object_key=$3`, r.key, r.id, r.checkedKey); err != nil {
+			return err
+		}
 	}
 	if err = publishObjects(ctx, tx, items); err != nil {
 		return err
