@@ -64,8 +64,10 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 			result.Code = pushCode(err)
 			response.Rejected = append(response.Rejected, result)
 		} else if id {
+			c.ready.Finish(report.ItemID)
 			response.Duplicate = append(response.Duplicate, result)
 		} else {
+			c.ready.Finish(report.ItemID)
 			response.Accepted = append(response.Accepted, result)
 		}
 	}

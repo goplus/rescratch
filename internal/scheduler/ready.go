@@ -165,6 +165,17 @@ func (q *ReadyQueue) Inflight(itemID string) (ReadyItem, bool) {
 	return v, ok
 }
 
+// Contains 判断项目是否已经在队列或领取中，用于数据库恢复时跳过已存在的派发。
+func (q *ReadyQueue) Contains(itemID string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, ok := q.queued[itemID]; ok {
+		return true
+	}
+	_, ok := q.inflight[itemID]
+	return ok
+}
+
 // Finish 删除已结算的在途项。重复调用安全，供后续 Push 结算层使用。
 func (q *ReadyQueue) Finish(itemID string) {
 	q.mu.Lock()

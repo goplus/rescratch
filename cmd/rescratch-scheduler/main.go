@@ -147,7 +147,15 @@ func refillReady(ctx context.Context, core *schedulerpg.Core, cfg config.ReadyQu
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if _, err := core.RefillReady(ctx, cfg.LowWatermark, cfg.TargetWatermark, cfg.BatchSize, cfg.MaxSize, nil); err != nil {
+			sessions, sessionErr := core.ActiveSessions(ctx)
+			if sessionErr != nil {
+				if errors.Is(sessionErr, schedulerpg.ErrFenced) {
+					return sessionErr
+				}
+				slog.Warn("读取可用 Executor 会话失败", "error", sessionErr)
+				continue
+			}
+			if _, err := core.RefillReady(ctx, cfg.LowWatermark, cfg.TargetWatermark, cfg.BatchSize, cfg.MaxSize, sessions); err != nil {
 				if errors.Is(err, schedulerpg.ErrFenced) {
 					return err
 				}

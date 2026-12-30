@@ -89,6 +89,15 @@ func (c *Core) restoreReady(ctx context.Context) error {
 		if err := rows.Scan(&item.ItemID, &item.Payload, &item.TaskType, &item.LeaseID, &item.LeaseExpiresAt); err != nil {
 			return err
 		}
+		if c.ready.Contains(item.ItemID) {
+			continue
+		}
+		var body struct {
+			ProjectID int64 `json:"project_id"`
+		}
+		if json.Unmarshal(item.Payload, &body) == nil {
+			item.ProjectID = body.ProjectID
+		}
 		if err := c.ready.Push(item); err != nil {
 			return err
 		}
