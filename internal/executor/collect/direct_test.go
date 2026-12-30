@@ -94,7 +94,7 @@ func TestDirectDataAndControl(t *testing.T) {
 	}))
 	defer bucket.Close()
 	old := directClient
-	directClient = &http.Client{Transport: ArchiveTransport{Base: bucket.Client().Transport}}
+	directClient = &http.Client{Transport: http.DefaultTransport}
 	defer func() { directClient = old }()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer publisher" {
@@ -118,7 +118,7 @@ func TestDirectDataAndControl(t *testing.T) {
 	}))
 	defer server.Close()
 	a := api.RepositoryClient{Client: server.Client(), BaseURL: server.URL, Token: "publisher", MaxObjectBytes: 64 << 20}
-	c := Collector{Archive: measuredArchive{a}, directMin: 1}
+	c := Collector{Archive: measuredArchive{a}, directMin: 1, directClient: &http.Client{Transport: ArchiveTransport{Base: bucket.Client().Transport}}}
 	m := new(meter)
 	timing := new(archiveTiming)
 	ctx := context.WithValue(context.WithValue(t.Context(), archiveTimingKey{}, timing), meterKey{}, m)

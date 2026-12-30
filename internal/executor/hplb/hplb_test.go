@@ -247,6 +247,19 @@ func TestInvalidConfigAndClass(t *testing.T) {
 	}
 }
 
+func TestClassTransportAssignsClass(t *testing.T) {
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if got := ClassOf(req); got != ClassArchive {
+			return nil, errors.New("unexpected class: " + string(got))
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})
+	client := ClassTransport{Base: base, Class: ClassArchive}
+	if _, err := client.RoundTrip(testRequest(t, context.Background(), http.MethodGet, nil)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGetBodyIsWrapped(t *testing.T) {
 	var mu sync.Mutex
 	var reads int

@@ -80,6 +80,24 @@ type Transport struct {
 	classNames []Class
 }
 
+// ClassTransport assigns one HPLB class to every request sent through Base.
+// It is useful when an SDK does not expose a request-context hook.
+type ClassTransport struct {
+	Base  http.RoundTripper
+	Class Class
+}
+
+func (t ClassTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil {
+		return nil, ErrInvalidRequest
+	}
+	base := t.Base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(WithClass(req, t.Class))
+}
+
 // NewTransport wraps base with the configured process-level limits. A nil
 // base uses http.DefaultTransport.
 func NewTransport(base http.RoundTripper, cfg Config) (*Transport, error) {

@@ -91,14 +91,15 @@ type Publisher interface {
 }
 
 type Collector struct {
-	directMin   int64
-	direct      *uploadQueues
-	Scratch     upstream.Scratch
-	Archive     Archive
-	Planner     Planner
-	PhaseSetter PhaseSetter
-	Publisher   Publisher
-	MetadataTTL time.Duration
+	directMin    int64
+	direct       *uploadQueues
+	directClient *http.Client
+	Scratch      upstream.Scratch
+	Archive      Archive
+	Planner      Planner
+	PhaseSetter  PhaseSetter
+	Publisher    Publisher
+	MetadataTTL  time.Duration
 	// ProjectBudget 从首次检查开始，覆盖后续排队、采集和发布。零值表示不限制。
 	ProjectBudget time.Duration
 	// Checkers 是并发检查元数据的数量；AssetWorkers 是共享素材池的并发数。
