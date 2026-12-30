@@ -172,6 +172,25 @@ func (q *ReadyQueue) Finish(itemID string) {
 	delete(q.inflight, itemID)
 }
 
+// Return 将尚未完成数据库领取的项目放回队首，避免事务失败时丢失内存项。
+func (q *ReadyQueue) Return(items []ReadyItem) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range items {
+		if _, ok := q.inflight[item.ItemID]; !ok {
+			return ErrReadyItemDuplicate
+		}
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		delete(q.inflight, item.ItemID)
+		q.items = append([]ReadyItem{item}, q.items...)
+		q.queued[item.ItemID] = struct{}{}
+	}
+	q.signal()
+	return nil
+}
+
 // Reset 清空派生队列。接管 Core 时先清理旧内存，再从数据库恢复 ready 行。
 func (q *ReadyQueue) Reset() {
 	q.mu.Lock()

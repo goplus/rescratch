@@ -82,3 +82,9 @@ type PushResponse struct {
 	Duplicate []PushItemResult `json:"duplicate"`
 	Rejected  []PushItemResult `json:"rejected"`
 }
+
+type PullLease struct {
+	ItemID     string
+	LeaseID    string
+	DispatchID string
+}
