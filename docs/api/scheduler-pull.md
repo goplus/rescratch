@@ -1,6 +1,6 @@
 # Scheduler Executor Pull
 
-Scheduler Core 提供项目级任务领取接口。任务在进入内存 Ready Queue 前已经完成调度排序和资源预留，Executor 的 Pull 请求只执行队列领取，不访问数据库。
+Scheduler Core 提供项目级任务领取接口。任务在进入内存 Ready Queue 前已经完成调度排序和资源预留。Pull 请求从内存队列领取后，会在数据库事务内把任务从 `ready` 转为 `leased`，并核对预留时绑定的执行器和会话。
 
 ## 请求
 
@@ -35,7 +35,7 @@ Content-Type: application/json
 }
 ```
 
-相同执行器、会话和 `Idempotency-Key` 的请求会返回第一次的完整响应。相同 Key 使用不同请求体返回 `409 IDEMPOTENCY_KEY_REUSED`。幂等记录在内存中保留至少 10 分钟，Core 重启后由 Executor 使用新 Key 重新领取恢复出的 ready 任务。
+相同执行器、会话和 `Idempotency-Key` 的请求会返回第一次的完整响应。相同 Key 使用不同请求体返回 `409 IDEMPOTENCY_KEY_REUSED`。幂等记录只在当前进程内保留 10 分钟，Core 重启后仅恢复数据库中仍为 `ready` 的任务，已经领取为 `leased` 的任务由租约恢复流程处理。
 
 ## Push
 

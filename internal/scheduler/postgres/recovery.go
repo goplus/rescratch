@@ -97,6 +97,18 @@ func (c *Core) restoreReady(ctx context.Context) error {
 	return rows.Err()
 }
 
+// RecoverReadyLeases 处理 Core 重启时已经领取但尚未结算的租约。
+// 未过期租约保留给原 Executor 对账，已过期租约回到 queued，等待新的 Ready 调度。
+func (c *Core) RecoverReadyLeases(ctx context.Context) error {
+	_, err := c.db.ExecContext(ctx, `WITH expired AS (
+ UPDATE scheduler.task_attempts a SET status='expired',settled_at=clock_timestamp(),error_code='LEASE_EXPIRED'
+ FROM scheduler.tasks t WHERE a.task_id=t.id AND a.settled_at IS NULL AND t.status IN ('ready','leased','running')
+ AND a.lease_expires_at<=clock_timestamp() RETURNING t.id
+ ) UPDATE scheduler.tasks t SET status='queued',retry_at=NULL,ready_at=NULL,ready_sequence=NULL,updated_at=clock_timestamp()
+ WHERE t.id IN (SELECT id FROM expired) AND t.status IN ('ready','leased','running')`)
+	return err
+}
+
 // 按原派发引用还原未结清的余额。窗口累计已在每次进度事务内入账，不重放。
 func restoreAccounting(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `WITH pending AS (

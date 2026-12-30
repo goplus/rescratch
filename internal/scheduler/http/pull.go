@@ -1,6 +1,7 @@
 package schedulerhttp
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,10 @@ import (
 
 // ExecutorPullConfig 绑定执行器令牌与内存 Ready Queue。
 type ExecutorPullConfig struct {
-	Queue    *scheduler.ReadyQueue
+	Queue  *scheduler.ReadyQueue
+	Puller interface {
+		Pull(context.Context, api.PullIdentity, api.PullRequest, string) (api.PullResponse, error)
+	}
 	Tokens   map[string]string // 令牌到稳定 Executor ID
 	Sessions *ExecutorSessions // 可选，执行器 ID 到当前会话
 }
@@ -50,9 +54,9 @@ func (s *ExecutorSessions) Valid(executorID, sessionID string) bool {
 	return expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(sessionID)) == 1
 }
 
-// NewExecutorPullHandler 提供 Pull 热路径。它不访问数据库，也不执行调度算法。
+// NewExecutorPullHandler 负责认证和请求解码，领取与租约持久化由 Puller 完成。
 func NewExecutorPullHandler(cfg ExecutorPullConfig) (http.Handler, error) {
-	if cfg.Queue == nil || len(cfg.Tokens) == 0 {
+	if cfg.Queue == nil && cfg.Puller == nil || len(cfg.Tokens) == 0 {
 		return nil, errors.New("ready queue and executor tokens are required")
 	}
 	for token, id := range cfg.Tokens {
@@ -95,7 +99,11 @@ func NewExecutorPullHandler(cfg ExecutorPullConfig) (http.Handler, error) {
 			return
 		}
 		key := r.Header.Get("Idempotency-Key")
-		response, err := cfg.Queue.PullItems(r.Context(), identity, request, key)
+		puller := cfg.Puller
+		if puller == nil {
+			puller = cfg.Queue
+		}
+		response, err := puller.Pull(r.Context(), identity, request, key)
 		if errors.Is(err, scheduler.ErrPullIdempotencyReuse) {
 			writePullError(w, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED")
 			return
