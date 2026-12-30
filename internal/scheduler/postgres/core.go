@@ -112,7 +112,7 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 	if c.queue != nil && end == c.cursor {
 		return nil
 	}
-	query := selectTask + ` WHERE status='queued'`
+	query := selectTask + ` WHERE status IN ('queued','ready')`
 	var args []any
 	if c.queue == nil {
 		var err error
@@ -130,6 +130,9 @@ func (c *Core) refresh(ctx context.Context, tx *sql.Tx) error {
 		t, err := scanTask(row)
 		if err != nil {
 			return err
+		}
+		if t.Status == api.TaskReady {
+			return nil
 		}
 		c.indexTask(ctx, t, c.forecasts[t.Spec.TaskType])
 		return nil
