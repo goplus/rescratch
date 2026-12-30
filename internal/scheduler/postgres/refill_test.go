@@ -25,7 +25,7 @@ func TestRefillReadyQueuesReservedTask(t *testing.T) {
 	c, site := fixture(t)
 	h := ready(t, c)
 	submit(t, site, "refill-task")
-	n, err := c.RefillReady(t.Context(), 0, 1, 1, 2, map[string]string{"node": h.SessionID})
+	n, err := c.RefillReady(t.Context(), 1, 1, 1, 2, map[string]string{"node": h.SessionID})
 	if err != nil || n != 1 {
 		t.Fatalf("refill = %d %v", n, err)
 	}
