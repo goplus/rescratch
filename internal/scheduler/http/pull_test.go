@@ -64,3 +64,46 @@ func TestExecutorPullHandlerRejectsReusedKey(t *testing.T) {
 		t.Fatalf("reuse status = %d", got)
 	}
 }
+
+func TestExecutorPullHandlerValidationBranches(t *testing.T) {
+	q := scheduler.NewReadyQueue()
+	if _, err := NewExecutorPullHandler(ExecutorPullConfig{}); err == nil {
+		t.Fatal("empty config accepted")
+	}
+	if _, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"": "e"}}); err == nil {
+		t.Fatal("empty token accepted")
+	}
+	sessions := NewExecutorSessions()
+	sessions.Set("e", "session-1")
+	if sessions.Valid("e", "wrong") || !sessions.Valid("e", "session-1") || !sessions.Valid("other", "any") {
+		t.Fatal("session validation mismatch")
+	}
+	h, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"secret": "e"}, Sessions: sessions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, auth, session, key, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, api.ExecutorPullPath, strings.NewReader(body))
+		r.Header.Set("Authorization", auth)
+		r.Header.Set("X-Executor-Session", session)
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if request(http.MethodGet, "Bearer secret", "session-1", "k", "{}").Code != http.StatusNotFound {
+		t.Fatal("method accepted")
+	}
+	if request(http.MethodPost, "Basic secret", "session-1", "k", "{}").Code != http.StatusUnauthorized {
+		t.Fatal("basic auth accepted")
+	}
+	if request(http.MethodPost, "Bearer secret", "wrong", "k", "{}").Code != http.StatusUnauthorized {
+		t.Fatal("wrong session accepted")
+	}
+	if request(http.MethodPost, "Bearer secret", "session-1", "k", "{}").Code != http.StatusBadRequest {
+		t.Fatal("invalid pull body accepted")
+	}
+	if request(http.MethodPost, "Bearer secret", "session-1", "", `{"max_items":1}`).Code != http.StatusBadRequest {
+		t.Fatal("missing idempotency key accepted")
+	}
+}

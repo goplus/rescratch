@@ -12,6 +12,7 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
+	"github.com/goplus/rescratch/internal/scheduler"
 )
 
 type siteStub struct {
@@ -125,5 +126,25 @@ func TestHandlerRejectsInvalidConfiguration(t *testing.T) {
 	}
 	if !errors.Is(api.ErrCursorExpired, api.ErrCursorExpired) {
 		t.Fatal("cursor error must remain comparable")
+	}
+}
+
+func TestHandlerWithPullRoutesAndRejectsInvalidPullConfig(t *testing.T) {
+	q := scheduler.NewReadyQueue()
+	h, err := NewHandlerWithPull(siteStub{}, siteTestToken, ExecutorPullConfig{Queue: q, Tokens: map[string]string{"executor-token": "executor"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, api.ExecutorPullPath, strings.NewReader(`{"max_items":1,"wait_ms":0}`))
+	r.Header.Set("Authorization", "Bearer executor-token")
+	r.Header.Set("X-Executor-Session", "session")
+	r.Header.Set("Idempotency-Key", "pull")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("pull route status = %d %s", w.Code, w.Body.String())
+	}
+	if _, err := NewHandlerWithPull(siteStub{}, siteTestToken, ExecutorPullConfig{}); err == nil {
+		t.Fatal("invalid pull config accepted")
 	}
 }

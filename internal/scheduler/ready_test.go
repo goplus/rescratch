@@ -61,3 +61,36 @@ func TestReadyQueueRejectsDuplicate(t *testing.T) {
 		t.Fatalf("duplicate error = %v", err)
 	}
 }
+
+func TestReadyQueueValidationAndLifecycle(t *testing.T) {
+	q := NewReadyQueue()
+	bad := readyTestItem("bad")
+	bad.Payload = json.RawMessage(`{"broken"`)
+	if err := q.Push(bad); err == nil {
+		t.Fatal("invalid payload accepted")
+	}
+	if err := q.Push(readyTestItem("a"), readyTestItem("a")); !errors.Is(err, ErrReadyItemDuplicate) {
+		t.Fatalf("same batch duplicate = %v", err)
+	}
+	if err := q.Push(readyTestItem("a")); err != nil {
+		t.Fatal(err)
+	}
+	identity := api.PullIdentity{ExecutorID: "e", SessionID: "s"}
+	if _, err := q.Pull(t.Context(), identity, api.PullRequest{MaxItems: 1}, "key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := q.Inflight("a"); !ok {
+		t.Fatal("item not inflight")
+	}
+	q.Finish("a")
+	if _, ok := q.Inflight("a"); ok {
+		t.Fatal("finished item remains inflight")
+	}
+	if err := q.Push(readyTestItem("b")); err != nil {
+		t.Fatal(err)
+	}
+	q.Reset()
+	if q.Depth() != 0 {
+		t.Fatalf("reset depth = %d", q.Depth())
+	}
+}
