@@ -5,12 +5,17 @@
 .trend-toolbar button:hover, .trend-toolbar button[aria-pressed="true"] { background: var(--surface-secondary); color: var(--text); }
 .trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
 .trend-grid figure { min-width: 0; margin: 0; padding: var(--space-3); border: var(--line) solid var(--border); border-radius: var(--radius-card); }
-.trend-grid strong { margin-inline-end: auto; font-size: var(--text-card); font-variant-numeric: tabular-nums; }
-.trend-grid time, .trend-axis, .trend-grid p { font-size: var(--text-meta); color: var(--text-muted); }
+.trend-grid figure { --trend-color: light-dark(#3975ab, #87bef1); }
+.trend-grid [data-metric="loves"] { --trend-color: light-dark(#ce5368, #ff91a1); }
+.trend-grid [data-metric="favorites"] { --trend-color: light-dark(#b77912, #efbb60); }
+.trend-grid figcaption span { display: inline-flex; align-items: center; gap: var(--space-2); }
+.trend-grid figcaption svg { width: 1.125rem; height: 1.125rem; color: var(--trend-color); }
+.trend-grid strong { font-size: var(--text-card); font-variant-numeric: tabular-nums; }
+.trend-grid .increase { color: light-dark(#187646, #79dba2); }
+.trend-grid .decrease { color: light-dark(#bd3737, #ff9393); }
+.trend-axis, .project-trends p { font-size: var(--text-meta); color: var(--text-muted); }
 .trend-grid p { text-align: center; padding-block: var(--space-5); }
-.trend-grid svg { display: block; width: 100%; margin-block: var(--space-2); color: var(--sky-ink); }
-.trend-grid [data-metric="loves"] svg { color: var(--rose-ink); }
-.trend-grid [data-metric="favorites"] svg { color: var(--oat-ink); }
-.trend-grid line { stroke: currentColor; stroke-width: 2; }
-.trend-grid circle { fill: currentColor; }
-.trend-grid g:hover circle { r: 4px; }
+.trend-plot { display: block; width: 100%; margin-block: var(--space-1); color: var(--trend-color); }
+.trend-plot line { stroke: currentColor; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.trend-plot circle { fill: currentColor; opacity: 0; pointer-events: none; }
+.trend-plot g:last-child circle, .trend-plot g:hover circle { opacity: 1; }

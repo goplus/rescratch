@@ -24,6 +24,7 @@ def verify(page, base):
                  createdAt="2026-12-10T10:30:00Z", isProjectAuthor=False)
     calls = Counter()
     external = []
+    samples = {40: (15, 0, 12), 9: (10, 0, 11), 6: (12, 0, 8), 5: (16, 0, None), 0: (14, 0, 5)}
     page.on("request", lambda request: external.append(request.url) if not request.url.startswith(base) else None)
 
     def serve(route):
@@ -67,8 +68,10 @@ def verify(page, base):
             for i in range(days):
                 day = str(date(2026, 12, 10) - timedelta(days=days-i-1))
                 point = dict(date=day, sampledAt=None, loves=None, favorites=None, views=None)
-                if i in (0, 1, days-1):
-                    point.update(sampledAt=day+"T10:00:00+08:00", loves=12, favorites=0)
+                age = days - i - 1
+                if age in samples:
+                    loves, favorites, views = samples[age]
+                    point.update(sampledAt=day+"T10:00:00+08:00", loves=loves, favorites=favorites, views=views)
                 points.append(point)
             body = dict(projectId=int(path.split("/")[-2]), days=days, timeZone="Asia/Shanghai", points=points)
         elif path == f"{api}/projects/101/comments":
@@ -128,13 +131,22 @@ def verify(page, base):
     expect(discussion.locator("time").first).to_contain_text("02:30")
     expect(discussion.get_by_text("展开", exact=False)).to_have_count(0)
     trends = page.get_by_role("region", name="互动趋势")
-    for days in (7, 30, 90):
+    for days, change in [(7, "+2"), (30, "+4"), (90, "−1")]:
         trends.get_by_role("button", name=f"近 {days} 天").click()
         expect(trends.locator("figure")).to_have_count(3)
-        expect(trends.locator("figure").first.locator("circle")).to_have_count(3)
-        expect(trends.locator("figure").first.locator("line")).to_have_count(1)
-        expect(trends.locator("figure").nth(1).locator("strong")).to_have_text("0")
-        expect(trends.get_by_text("暂无采样")).to_be_visible()
+        expect(trends.locator("figure").first.locator("strong")).to_have_text(change)
+        expect(trends.locator("figure").nth(1).locator("figcaption")).to_have_text("收藏")
+    trends.get_by_role("button", name="近 7 天").click()
+    loves = trends.locator("figure").first
+    expect(loves.locator("line")).to_have_count(2)
+    expect(loves.locator("line").last).to_have_css("stroke-dasharray", "none")
+    expect(loves.locator("rect title").last).to_contain_text("10:00（上海时间） · 点赞 14 · 较上次 −2")
+    expect(loves.locator("circle").first).to_have_css("opacity", "0")
+    loves.locator("rect").nth(1).hover()
+    expect(loves.locator("circle").nth(1)).to_have_css("opacity", "1")
+    expect(loves.locator("circle").last).to_have_css("opacity", "1")
+    expect(trends.locator("figure").nth(1).locator("line")).to_have_count(2)
+    expect(trends.locator("figure").last.locator("strong")).to_have_text("−3")
     assert not any("/replies" in path for path, _ in calls)
     discussion.get_by_role("button", name="加载更多评论").click()
     expect(discussion.get_by_text("Older comment")).to_be_visible()
@@ -156,6 +168,19 @@ def verify(page, base):
     assert calls[f"{api}/projects", "works+/="] == 1
     page.get_by_role("heading", name="Second work").get_by_role("link").click()
     expect(discussion.get_by_text("暂未收录评论")).to_be_visible()
+
+    samples = {8: (1, None, None), 0: (2, 0, None)}
+    page.goto(base + "/projects/100", wait_until="networkidle")
+    expect(trends.get_by_text("近 7 天采样不足", exact=False)).to_be_visible()
+    trends.get_by_role("button", name="近 30 天").click()
+    expect(trends.locator("strong")).to_have_text("+1")
+    expect(trends.locator("figure").nth(1).get_by_text("采样不足")).to_be_visible()
+    expect(trends.get_by_text("暂无采样")).to_be_visible()
+    for samples in ({0: (0, 0, 1)}, {}):
+        page.goto(base + "/projects/100", wait_until="networkidle")
+        expect(page.get_by_role("heading", name="First work")).to_be_visible()
+        expect(trends).to_have_count(0)
+        expect(page.get_by_role("alert")).to_have_count(0)
 
     for path in ("/projects/100/history", "/projects/102"):
         before = calls.copy()

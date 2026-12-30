@@ -4,11 +4,12 @@ Start Vite, then run:
 python web/e2e/detail_e2e.py http://127.0.0.1:5173
 The supplied URL is used only to load the local frontend.
 """
+from datetime import date, timedelta
 import io
 import json
 import sys
 import zipfile
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -67,8 +68,10 @@ def verify(page, base):
         url = urlsplit(route.request.url)
         path = url.path.removeprefix(PREFIX)
         if path == "/trends":
-            points = [dict(date=f"2026-12-0{i}", sampledAt=None, loves=None, favorites=None, views=None) for i in range(1, 8)]
-            return route.fulfill(json=dict(projectId=100, timeZone="Asia/Shanghai", days=7, points=points))
+            days = int(parse_qs(url.query)["days"][0])
+            points = [dict(date=str(date(2026, 12, 7) - timedelta(days=i)), sampledAt=None,
+                           loves=None, favorites=None, views=None) for i in reversed(range(days))]
+            return route.fulfill(json=dict(projectId=100, timeZone="Asia/Shanghai", days=days, points=points))
         if path == "/comments":
             return route.fulfill(json=dict(items=[], limit=20, collectedCommentCount=0))
         requests.append((path, url.query))
