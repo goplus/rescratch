@@ -1,11 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
+import { IconBookmark, IconEye, IconHeart } from "../icons";
 import { getTrends, type TrendDays, type TrendPoint } from "./api";
 import { RequestFailure } from "./presentation";
-import { formatDate, metrics } from "./projectDisplay";
+import { formatDate } from "./projectDisplay";
 import "./trends.css";
 
-const series = [metrics[1], metrics[2], metrics[0]] as const;
+const series = [
+  ["loves", "点赞", IconHeart],
+  ["favorites", "收藏", IconBookmark],
+  ["views", "浏览量", IconEye],
+] as const;
 
 function samplesFor(points: TrendPoint[], key: typeof series[number][0]) {
   return points.flatMap((point, index) => point[key] === null ? [] : [
@@ -80,23 +85,26 @@ export function ProjectTrends({ projectId }: { projectId: string }) {
   const query = useQuery({
     queryKey: ["project-trends", projectId, 90],
     queryFn: ({ signal }) => getTrends(projectId, 90, signal),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
-  if (query.isError) return <RequestFailure error={query.error} retry={() => void query.refetch()} />;
   const history = query.data?.data.points;
-  if (!history || !series.some(([key]) => samplesFor(history, key).length >= 2)) return null;
+  if (history && !query.isError && !series.some(([key]) => samplesFor(history, key).length >= 2)) return null;
 
-  const points = history.slice(-days);
+  const points = history?.slice(-days) ?? [];
   const charts = series.map(metric => ({ metric, samples: samplesFor(points, metric[0]) }));
   return <section className="project-trends" aria-labelledby="trends-title">
     <div className="trend-toolbar">
       <h2 id="trends-title">互动趋势</h2>
-      <div role="group" aria-label="趋势时间范围">
+      {history && <div role="group" aria-label="趋势时间范围">
         {([7, 30, 90] as const).map(range => <button key={range} type="button" aria-pressed={days === range}
           onClick={() => setDays(range)}>近 {range} 天</button>)}
-      </div>
+      </div>}
     </div>
-    {charts.some(({ samples }) => samples.length >= 2) ? <div className="trend-grid">
+    {query.isPending && <p role="status">正在读取趋势…</p>}
+    {query.isError && <RequestFailure error={query.error} retry={() => void query.refetch()} />}
+    {history && (charts.some(({ samples }) => samples.length >= 2) ? <div className="trend-grid">
       {charts.map(({ metric, samples }) => <TrendChart key={metric[0]} metric={metric} points={points} samples={samples} />)}
-    </div> : <p>近 {days} 天采样不足，请选择更长的时间范围。</p>}
+    </div> : <p>近 {days} 天采样不足，请选择更长的时间范围。</p>)}
   </section>;
 }

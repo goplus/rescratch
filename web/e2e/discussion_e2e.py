@@ -10,6 +10,8 @@ from playwright.sync_api import expect, sync_playwright
 def verify(page, base):
     api = "/api/v1"
     comments = f"{api}/projects/100/comments"
+    trend_path = f"{api}/projects/100/trends"
+    pending_trends = []
     avatar = f"{api}/users/22/avatar"
     creator = dict(userId=22, username="creator", avatarPath=avatar)
     reader = dict(userId=21, username="reader")
@@ -62,6 +64,9 @@ def verify(page, base):
             body = (dict(items=[dict(first, commentId=500, content="Older comment")], limit=20)
                     if marker else dict(items=[first], limit=20, collectedCommentCount=2, nextMarker="roots+/="))
         elif path.endswith("/trends"):
+            if path == trend_path and calls[path, None] == 1:
+                pending_trends.append(route)
+                return
             days = int(params["days"][0])
             from datetime import date, timedelta
             points = []
@@ -131,6 +136,14 @@ def verify(page, base):
     expect(discussion.locator("time").first).to_contain_text("02:30")
     expect(discussion.get_by_text("展开", exact=False)).to_have_count(0)
     trends = page.get_by_role("region", name="互动趋势")
+    expect(trends.get_by_role("status")).to_have_text("正在读取趋势…")
+    pending_trends.pop().fulfill(status=503, json={"code": "STORAGE_UNAVAILABLE"})
+    expect(trends.get_by_role("alert")).to_contain_text("请求失败")
+    trends.get_by_role("button", name="重试").click()
+    expect(trends.locator("figcaption span")).to_have_text(["点赞", "收藏", "浏览量"])
+    page.get_by_role("link", name="版本与文件", exact=True).click()
+    expect(trends).to_have_count(0)
+    page.get_by_role("link", name="作品信息", exact=True).click()
     for days, change in [(7, "+2"), (30, "+4"), (90, "−1")]:
         trends.get_by_role("button", name=f"近 {days} 天").click()
         expect(trends.locator("figure")).to_have_count(3)
@@ -147,6 +160,7 @@ def verify(page, base):
     expect(loves.locator("circle").last).to_have_css("opacity", "1")
     expect(trends.locator("figure").nth(1).locator("line")).to_have_count(2)
     expect(trends.locator("figure").last.locator("strong")).to_have_text("−3")
+    assert calls[trend_path, None] == 2
     assert not any("/replies" in path for path, _ in calls)
     discussion.get_by_role("button", name="加载更多评论").click()
     expect(discussion.get_by_text("Older comment")).to_be_visible()
