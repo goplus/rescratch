@@ -34,6 +34,7 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
 	}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
+		c.forgetPull(identity, key, response)
 		items := make([]scheduler.ReadyItem, 0, len(response.Items))
 		for _, pending := range response.Items {
 			items = append(items, scheduler.ReadyItem{ItemID: pending.ItemID, ProjectID: pending.ProjectID, TaskType: pending.TaskType, Payload: pending.Payload, LeaseID: pending.LeaseID, LeaseExpiresAt: pending.LeaseExpiresAt})
@@ -48,14 +49,11 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
  SET ready_at=NULL WHERE t.id=$1 AND t.status='ready'
  RETURNING true`, item.ItemID).Scan(&ok)
 		if errors.Is(err, sql.ErrNoRows) {
-			items := make([]scheduler.ReadyItem, 0, len(response.Items))
-			for _, pending := range response.Items {
-				items = append(items, scheduler.ReadyItem{ItemID: pending.ItemID, ProjectID: pending.ProjectID, TaskType: pending.TaskType, Payload: pending.Payload, LeaseID: pending.LeaseID, LeaseExpiresAt: pending.LeaseExpiresAt})
-			}
-			_ = c.ready.Return(items)
+			c.forgetPull(identity, key, response)
 			return api.PullResponse{}, errors.New("ready task is no longer available")
 		}
 		if err != nil {
+			c.forgetPull(identity, key, response)
 			return api.PullResponse{}, err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE scheduler.task_attempts SET status='accepted',reservation_refs=jsonb_set(reservation_refs,'{target,session_id}',to_jsonb($2::text),true)
@@ -64,6 +62,7 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
 		}
 	}
 	if err = tx.Commit(); err != nil {
+		c.forgetPull(identity, key, response)
 		return api.PullResponse{}, err
 	}
 	for _, item := range response.Items {
@@ -76,6 +75,14 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
 	c.pullIdem[keyFor(identity, key)] = pullResult{digest: pullRequestDigest(request), response: response}
 	c.pushMu.Unlock()
 	return response, nil
+}
+
+func (c *Core) forgetPull(identity api.PullIdentity, key string, response api.PullResponse) {
+	items := make([]scheduler.ReadyItem, 0, len(response.Items))
+	for _, pending := range response.Items {
+		items = append(items, scheduler.ReadyItem{ItemID: pending.ItemID, ProjectID: pending.ProjectID, TaskType: pending.TaskType, Payload: pending.Payload, LeaseID: pending.LeaseID, LeaseExpiresAt: pending.LeaseExpiresAt})
+	}
+	_ = c.ready.ForgetPull(identity, key, items)
 }
 
 type pullResult struct {
