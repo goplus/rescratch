@@ -349,21 +349,6 @@ func TestExecutorConfiguredConcurrency(t *testing.T) {
 	}
 }
 
-func TestAssetStageLimits(t *testing.T) {
-	for _, key := range []string{"asset_check_workers", "asset_upload_workers"} {
-		for _, v := range []string{"-1", "9", "1.5", "0", "3"} {
-			cfg, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {asset_workers: 8, "+key+": "+v+"}"))
-			if v == "0" || v == "3" {
-				if err != nil || v == "3" && cfg.Collection.AssetCheckWorkers+cfg.Collection.AssetUploadWorkers != 3 {
-					t.Fatal(key, v, err)
-				}
-			} else if err == nil {
-				t.Fatal(key, v)
-			}
-		}
-	}
-}
-
 func TestAssetBufferBytes(t *testing.T) {
 	for _, v := range []string{"-1", "67108863", "1.5", "0", "67108864", "4294967296"} {
 		cfg, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {asset_buffer_bytes: "+v+"}"))
@@ -380,15 +365,10 @@ func TestAssetBufferBytes(t *testing.T) {
 	}
 }
 
-func TestDirectUploadLimits(t *testing.T) {
-	for _, v := range []string{"-1", "67108865"} {
-		_, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {direct_upload_min_bytes: "+v+"}"))
-		if err == nil || !strings.Contains(err.Error(), "direct_upload_min_bytes") {
-			t.Fatal(v, err)
+func TestRetiredUploadOptions(t *testing.T) {
+	for _, key := range []string{"direct_upload_min_bytes", "asset_check_workers", "asset_upload_workers"} {
+		if _, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {"+key+": 1}")); err == nil {
+			t.Fatal(key)
 		}
-	}
-	_, err := LoadArchive(writeConfig(t, t.TempDir(), "archive.yaml", "storage: {driver: kodo, kodo: {verify_workers: -1}}"))
-	if err == nil || !strings.Contains(err.Error(), "verify_workers") {
-		t.Fatal(err)
 	}
 }

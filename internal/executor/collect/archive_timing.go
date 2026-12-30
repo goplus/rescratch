@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-// 只在 Executor 的作品归档任务上采样。各素材并发累加，独立记录整组墙钟时间。
-// 与旧整轮采集的事务统计分开，失败尝试也能观测，不增加数据库写入。
+// 汇总作品归档请求耗时，包含失败尝试。
 type archiveTimingKey struct{}
 type archiveTiming struct {
 	mu     sync.Mutex
@@ -85,4 +84,8 @@ func (w *archiveWindow) record(start time.Time, task *archiveTiming, failed bool
 	w.start = time.Now()
 	w.mu.Unlock()
 	slog.Info("作品归档耗时", "window_ms", elapsed.Milliseconds(), "stages", out)
+}
+
+func measure(ctx context.Context, key string) (context.Context, func()) {
+	return ctx, archiveTimer(ctx, key)
 }

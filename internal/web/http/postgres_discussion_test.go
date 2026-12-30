@@ -48,7 +48,7 @@ func TestPostgreSQLDiscussion(t *testing.T) {
  SELECT 100,observed_at,observation_id,12,0,5 FROM samples ORDER BY observed_at LIMIT 1;
  INSERT INTO mirror.observations(project_id,result,observed_at,metrics)
  SELECT 100,'error',(((now() AT TIME ZONE 'Asia/Shanghai')::date - n)+time '15:00') AT TIME ZONE 'Asia/Shanghai',payload
- FROM (VALUES (2,'{"loves":12,"favorites":0}'::jsonb),(1,'{"loves":null,"comments":99}'::jsonb)) d(n,payload)`)
+ FROM (VALUES (2,'{"loves":23,"favorites":0}'::jsonb),(1,'{"loves":null,"comments":99}'::jsonb)) d(n,payload)`)
 
 	var pngData bytes.Buffer
 	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
@@ -61,6 +61,11 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 	archiveHits := make(chan string, 10)
 	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const prefix = "/internal/v1/repos/scratch-100/objects/"
+		if strings.HasSuffix(r.URL.Path, "/metadata") {
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"code":"OBJECT_NOT_FOUND"}`)
+			return
+		}
 		archiveHits <- r.URL.Path
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer web-test" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -91,6 +96,7 @@ func TestPostgreSQLDiscussion(t *testing.T) {
  INSERT INTO mirror.repositories(repo_id) VALUES ('private');
  INSERT INTO mirror.repository_objects(repo_id,sha256,blob_id)
  SELECT 'private',sha256,blob_id FROM mirror.repository_objects r JOIN mirror.users u ON u.avatar_blob_id = r.blob_id WHERE u.user_id = 22;`)
+	exec(`INSERT INTO archive.projects(project_id,author) SELECT project_id,author_username FROM mirror.projects`)
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +106,7 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reader.Client = archiveapi.WorkClient{RepositoryClient: archiveapi.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: "web-test"}}
 	ports := testPorts(reader, archiveapi.RepositoryClient{Client: archive.Client(), BaseURL: archive.URL, Token: "web-test"})
 	ports.Discussion = reader
 	h, err := NewHandler(ports, false)
@@ -198,8 +205,8 @@ func TestPostgreSQLDiscussion(t *testing.T) {
 		if trend.Days != days || trend.TimeZone != "Asia/Shanghai" || len(trend.Points) != days || strings.Contains(raw, "comments") {
 			t.Fatal(raw)
 		}
-		for _, p := range trend.Points[days-4 : days-2] {
-			if p.SampledAt == nil || p.Date != p.SampledAt.Format("2006-01-02") || p.Loves == nil || *p.Loves != 12 || p.Favorites == nil || *p.Favorites != 0 || p.Views != nil {
+		for i, p := range trend.Points[days-4 : days-2] {
+			if p.SampledAt == nil || p.Date != p.SampledAt.Format("2006-01-02") || p.Loves == nil || *p.Loves != []int64{12, 23}[i] || p.Favorites == nil || *p.Favorites != 0 || p.Views != nil {
 				t.Fatalf("sample: %+v", p)
 			}
 		}

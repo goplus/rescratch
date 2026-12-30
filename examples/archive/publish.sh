@@ -68,5 +68,7 @@ if not state["version"]:
     assert call("POST", work + "/publish", commit) == state
 current = call("GET", work)
 assert current["version"] == version and not current.get("source_missing") and not current["missing_assets"]
+# An unrelated asset must never count as a successful repair.
+assert call("GET", work + "/versions/" + version + "/assets/" + "0" * 32 + ".svg") is False
 print(project, version, current["revision"])
 PY

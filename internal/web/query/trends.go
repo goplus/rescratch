@@ -14,23 +14,22 @@ func (s *Reader) GetTrends(ctx context.Context, id int64, days int) (api.TrendsR
  SELECT (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date - n AS day
  FROM generate_series(0,$2::int-1) n
  WHERE EXISTS(SELECT 1 FROM mirror.projects WHERE project_id=$1 AND status='active')
- ) SELECT to_char(d.day,'YYYY-MM-DD'),o.observed_at,m.loves,m.favorites,m.views
+ ) SELECT to_char(d.day,'YYYY-MM-DD'),o.observed_at,o.loves,o.favorites,o.views
  FROM dates d LEFT JOIN LATERAL (
- SELECT observed_at FROM mirror.observations obs WHERE obs.project_id=$1
+ SELECT observed_at,
+ CASE WHEN metrics IS NULL THEN h.loves ELSE (metrics->>'loves')::bigint END AS loves,
+ CASE WHEN metrics IS NULL THEN h.favorites ELSE (metrics->>'favorites')::bigint END AS favorites,
+ CASE WHEN metrics IS NULL THEN h.views ELSE (metrics->>'views')::bigint END AS views
+ FROM mirror.observations obs
+ LEFT JOIN mirror.project_metric_history h ON obs.metrics IS NULL
+ AND h.project_id=obs.project_id AND h.source_observation_id=obs.observation_id
+ WHERE obs.project_id=$1
  AND (COALESCE(metrics->>'loves',metrics->>'favorites',metrics->>'views') IS NOT NULL
- OR (metrics IS NULL AND EXISTS (
-   SELECT 1 FROM mirror.project_metric_history h
-   WHERE h.project_id=obs.project_id AND h.source_observation_id=obs.observation_id
-   AND COALESCE(h.loves,h.favorites,h.views) IS NOT NULL
- )))
+ OR COALESCE(h.loves,h.favorites,h.views) IS NOT NULL)
  AND observed_at >= (d.day::timestamp AT TIME ZONE 'Asia/Shanghai')
  AND observed_at < ((d.day+1)::timestamp AT TIME ZONE 'Asia/Shanghai') AND observed_at <= statement_timestamp()
  ORDER BY observed_at DESC,observation_id DESC LIMIT 1
- ) o ON true LEFT JOIN LATERAL (
- SELECT loves,favorites,views FROM mirror.project_metric_history WHERE project_id=$1
- AND valid_from<=o.observed_at AND (valid_to IS NULL OR valid_to>o.observed_at)
- ORDER BY valid_from DESC LIMIT 1
- ) m ON true ORDER BY d.day`, id, days)
+ ) o ON true ORDER BY d.day`, id, days)
 	if err != nil {
 		return result, err
 	}

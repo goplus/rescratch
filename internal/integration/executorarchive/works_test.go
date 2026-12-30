@@ -118,6 +118,20 @@ func testWorkDirectSource(t *testing.T, format string, source []byte, external b
 			t.Fatal(w, err)
 		}
 	}
+	check := api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}
+	if _, err := check.Ensure(t.Context(), 1); err == nil {
+		t.Fatal("read token could write")
+	}
+	if external {
+		for version, want := range map[string]bool{objectOf(source).SHA256: true, strings.Repeat("b", 64): false} {
+			if got, err := check.HasAsset(t.Context(), 1, version, executorAsset); err != nil || got != want {
+				t.Fatal(version, got, err)
+			}
+		}
+		if got, err := check.HasAsset(t.Context(), 1, objectOf(source).SHA256, strings.Repeat("f", 32)+".svg"); err != nil || got {
+			t.Fatal("unrelated asset", err)
+		}
+	}
 	if f.uploads.Load() != 1 {
 		t.Fatal(f.uploads.Load())
 	}
@@ -191,5 +205,38 @@ func TestExampleWorks(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v", out, err)
 		}
+	}
+}
+
+func TestWorkMetadataRollback(t *testing.T) {
+	f := newExecutionFixture(t)
+	c := f.reader
+	c.Repository.Token = "publisher"
+	ctx := t.Context()
+	const body = `{"repoId":"scratch-101","observedAt":"2026-01-01T00:00:00Z","result":"metadata","collectionStatus":"metadata","metadata":{"id":101,"public":true,"title":"sample"},"metrics":{"views":1}}`
+	if _, err := f.db.Exec("ALTER TABLE mirror.catalog_publication_operations ADD CONSTRAINT simulate_failure CHECK(publication_id <> 'rollback')"); err != nil {
+		t.Fatal(err)
+	}
+	for key, raw := range map[string]string{"rollback": body, "private": strings.Replace(body, "true", "false", 1), "negative": strings.Replace(body, `"views":1`, `"views":-1`, 1)} {
+		if _, err := c.Publish(ctx, 101, key, []byte(raw)); err == nil {
+			t.Fatalf("%s unexpectedly succeeded", key)
+		}
+	}
+	var count int
+	if err := f.db.QueryRow(`SELECT (SELECT count(*) FROM archive.projects WHERE project_id=101)+(SELECT count(*) FROM mirror.observations WHERE project_id=101)+(SELECT count(*) FROM mirror.projects WHERE project_id=101)`).Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	if _, err := c.Publish(ctx, 101, "saved", []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Publish(ctx, 101, "saved", []byte(strings.Replace(body, "sample", "changed", 1))); err == nil {
+		t.Fatal("reused key with different metadata")
+	}
+	if _, err := c.Publish(ctx, 101, "gone", []byte(`{"repoId":"scratch-101","observedAt":"2026-01-02T00:00:00Z","result":"gone","collectionStatus":"inaccessible"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := f.db.QueryRow("SELECT status FROM mirror.projects WHERE project_id=101").Scan(&status); err != nil || status != "gone" {
+		t.Fatal(status, err)
 	}
 }

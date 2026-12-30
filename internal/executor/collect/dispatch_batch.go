@@ -117,7 +117,7 @@ func (x *execution) executeMember(ctx context.Context, b d.BatchItem) (d.ItemRes
 	itemCtx := ctx
 	if x.w.ProjectBudget > 0 {
 		var cancel context.CancelFunc
-		itemCtx, cancel = withBudget(ctx, x.w.collector.projectDeadline())
+		itemCtx, cancel = withBudget(ctx, x.w.projectDeadline())
 		defer cancel()
 	}
 	var collect func() (d.CollectionResult, error)

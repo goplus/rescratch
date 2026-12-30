@@ -16,7 +16,7 @@ import (
 	"github.com/goplus/rescratch/config"
 	"github.com/goplus/rescratch/internal/postgres"
 	"github.com/goplus/rescratch/internal/server"
-	"github.com/goplus/rescratch/internal/web/http"
+	web "github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
 	"golang.org/x/sync/errgroup"
 )
@@ -49,16 +49,6 @@ func run(ctx context.Context, args []string) error {
 	}
 	opts := []web.HandlerOption{web.WithAdminAuthorizer(admin)}
 	if cfg.Fixture.Path == "" {
-		token := os.Getenv(cfg.Archive.ReaderTokenEnv)
-		if token == "" {
-			return errors.New("archive reader token is required")
-		}
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.MaxIdleConnsPerHost = 32
-		defer transport.CloseIdleConnections()
-		objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Archive.URL, Token: token}
-		reader.Objects = objects
-		reader.Files.(*query.WorkReader).Client = archiveapi.WorkClient{RepositoryClient: objects}
 		slog.Info("Web upstreams", "archive_url", cfg.Archive.URL, "executor_url", cfg.Executor.URL)
 		server.WarnInsecureHTTP("archive", cfg.Archive.URL)
 		if cfg.Executor.URL != "" {
@@ -100,8 +90,7 @@ func openReader(ctx context.Context, cfg config.WebConfig) (web.Ports, func(), e
 	if err != nil {
 		return web.Ports{}, nil, err
 	}
-	catalog, err := query.New(db)
-	reader := &query.WorkReader{Reader: catalog}
+	reader, err := query.New(db)
 	if err == nil {
 		check, cancel := context.WithTimeout(ctx, cfg.Database.ConnectTimeout)
 		defer cancel()
@@ -117,7 +106,17 @@ func openReader(ctx context.Context, cfg config.WebConfig) (web.Ports, func(), e
 		_ = db.Close()
 		return web.Ports{}, nil, fmt.Errorf("project database is unavailable or mirror schema is not ready: %w", err)
 	}
-	return web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, ArchiveEvents: reader, Discussion: reader}, func() { _ = db.Close() }, nil
+	token := os.Getenv(cfg.Archive.ReaderTokenEnv)
+	if token == "" {
+		_ = db.Close()
+		return web.Ports{}, nil, errors.New("archive reader token is required")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 32
+
+	objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Archive.URL, Token: token}
+	reader.Client = archiveapi.WorkClient{RepositoryClient: objects}
+	return web.Ports{ProjectReader: reader, Objects: objects, Files: reader, Marker: reader, Exports: reader, ArchiveEvents: reader, Discussion: reader}, func() { transport.CloseIdleConnections(); _ = db.Close() }, nil
 }
 
 func administratorAuthorizer(env string) (web.AdminAuthorizer, error) {

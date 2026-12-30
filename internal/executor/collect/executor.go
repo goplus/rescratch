@@ -22,7 +22,7 @@ import (
 	"github.com/goplus/rescratch/internal/executor/upstream"
 )
 
-// Operations 复用旧采集组件，不启动整轮编排，也不从一类操作直接触发下一类。
+// Operations 提供独立的派发任务入口。
 func (w *Worker) Operations() handler.Operations {
 	return handler.Operations{
 		Batch: w.executeBatch,
@@ -85,7 +85,7 @@ func (x *execution) avatar(ctx context.Context, a d.AvatarPayload) (d.Collection
 		return out, err
 	}
 	if state.MissingAvatar {
-		author.Avatar, err = x.w.collector.Scratch.Avatar(ctx, upstream.RequestKey{Run: x.run, Project: id}, a.UserID)
+		author.Avatar, err = x.w.scratch.Avatar(ctx, upstream.RequestKey{Run: x.run, Project: id}, a.UserID)
 		if err != nil {
 			return out, err
 		}
@@ -197,7 +197,7 @@ func (w *Worker) runItems(ctx context.Context, p executor.Progress, kind api.Tas
 	parent := ctx
 	if !batch && w.ProjectBudget > 0 && kind != api.ProjectMetadata {
 		var cancel context.CancelFunc
-		ctx, cancel = withBudget(ctx, w.collector.projectDeadline())
+		ctx, cancel = withBudget(ctx, w.projectDeadline())
 		defer cancel()
 	}
 	err = fn(ctx, x)

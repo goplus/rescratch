@@ -18,12 +18,6 @@ import (
 	pack "github.com/goplus/rescratch/internal/web/export"
 )
 
-// WorkReader reads immutable versions from Archive. Metadata and discussions remain owned by the catalog.
-type WorkReader struct {
-	*Reader
-	Client archive.WorkClient
-}
-
 var workHTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func OpenWorkFile(ctx context.Context, location string, size int64) (io.ReadCloser, error) {
@@ -43,7 +37,7 @@ func OpenWorkFile(ctx context.Context, location string, size int64) (io.ReadClos
 	return resp.Body, nil
 }
 
-func (s WorkReader) versions(ctx context.Context, id int64) ([]archive.WorkVersion, error) {
+func (s *Reader) versions(ctx context.Context, id int64) ([]archive.WorkVersion, error) {
 	var versions []archive.WorkVersion
 	marker := ""
 	for {
@@ -79,7 +73,7 @@ func historyKey(v string) int64 {
 	return n + 1
 }
 
-func (s WorkReader) ListProjectVersions(ctx context.Context, id int64, f HistoryFilter) ([]HistoryItem, error) {
+func (s *Reader) ListProjectVersions(ctx context.Context, id int64, f HistoryFilter) ([]HistoryItem, error) {
 	versions, err := s.versions(ctx, id)
 	if err != nil {
 		return nil, err
@@ -102,7 +96,7 @@ func (s WorkReader) ListProjectVersions(ctx context.Context, id int64, f History
 	return out, nil
 }
 
-func (s WorkReader) GetHistoryEvent(ctx context.Context, id, key int64) (api.ProjectHistoryDetailResponse, error) {
+func (s *Reader) GetHistoryEvent(ctx context.Context, id, key int64) (api.ProjectHistoryDetailResponse, error) {
 	out := api.ProjectHistoryDetailResponse{ProjectID: id, MissingAssets: []api.MissingAssetResponse{}}
 	versions, err := s.versions(ctx, id)
 	if err != nil {
@@ -123,7 +117,7 @@ func (s WorkReader) GetHistoryEvent(ctx context.Context, id, key int64) (api.Pro
 	return out, nil
 }
 
-func (s WorkReader) ResolveRevision(ctx context.Context, id int64, rev Revision) (api.ResolveRevisionResponse, error) {
+func (s *Reader) ResolveRevision(ctx context.Context, id int64, rev Revision) (api.ResolveRevisionResponse, error) {
 	out := api.ResolveRevisionResponse{ProjectID: id}
 	if rev.Prefix == "" && rev.At == nil && rev.Offset == 0 {
 		row, err := s.Client.Current(ctx, id)
@@ -163,7 +157,7 @@ func (s WorkReader) ResolveRevision(ctx context.Context, id int64, rev Revision)
 	return out, nil
 }
 
-func (s WorkReader) source(ctx context.Context, id int64, prefix string, h int64) (string, archive.WorkFile, error) {
+func (s *Reader) source(ctx context.Context, id int64, prefix string, h int64) (string, archive.WorkFile, error) {
 	if !archive.ValidWorkVersion(prefix) {
 		v, err := s.ResolveRevision(ctx, id, Revision{Prefix: prefix})
 		if err != nil {
@@ -185,7 +179,7 @@ func (s WorkReader) source(ctx context.Context, id int64, prefix string, h int64
 	return prefix, f, nil
 }
 
-func (s WorkReader) GetVersionSource(ctx context.Context, id int64, prefix string, h int64) (SourceReference, error) {
+func (s *Reader) GetVersionSource(ctx context.Context, id int64, prefix string, h int64) (SourceReference, error) {
 	v, f, err := s.source(ctx, id, prefix, h)
 	if err != nil {
 		return SourceReference{}, err
@@ -193,7 +187,7 @@ func (s WorkReader) GetVersionSource(ctx context.Context, id int64, prefix strin
 	return SourceReference{VersionID: v, Format: f.Format, ByteSize: f.Size, File: &FileReference{DownloadURL: f.URL, Path: scratch.SourcePath(f.Format), SHA256: v, ByteSize: f.Size, VerificationStatus: "verified"}}, nil
 }
 
-func (s WorkReader) inventory(ctx context.Context, id int64, prefix string, h int64, only string) (*versionSnapshot, map[string]archive.WorkFile, error) {
+func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64, only string) (*versionSnapshot, map[string]archive.WorkFile, error) {
 	v, f, err := s.source(ctx, id, prefix, h)
 	if err != nil {
 		return nil, nil, err
@@ -218,7 +212,7 @@ func (s WorkReader) inventory(ctx context.Context, id int64, prefix string, h in
 		}
 		names = []string{only}
 	}
-	snap := &versionSnapshot{Version: v, Format: f.Format, Observed: f.Uploaded, Size: f.Size, AssetCount: len(names), Files: map[string]archive.RepositoryFile{path: {Path: path, SHA256: v, Size: f.Size}}, States: map[string]string{v: "verified", "": "verified"}}
+	snap := &versionSnapshot{Version: v, Format: f.Format, Observed: f.Uploaded, Size: f.Size, Files: map[string]archive.RepositoryFile{path: {Path: path, SHA256: v, Size: f.Size}}}
 	files := map[string]archive.WorkFile{path: f}
 	for group := range slices.Chunk(names, 64) {
 		stored, err := s.Client.AssetFiles(ctx, id, group)
@@ -238,7 +232,7 @@ func (s WorkReader) inventory(ctx context.Context, id int64, prefix string, h in
 	return snap, files, nil
 }
 
-func (s WorkReader) GetVersionAsset(ctx context.Context, id int64, prefix, name string, h int64) (FileReference, error) {
+func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name string, h int64) (FileReference, error) {
 	_, files, err := s.inventory(ctx, id, prefix, h, name)
 	if err != nil {
 		return FileReference{}, err
@@ -250,7 +244,7 @@ func (s WorkReader) GetVersionAsset(ctx context.Context, id int64, prefix, name 
 	return FileReference{DownloadURL: f.URL, Path: name, ByteSize: f.Size, VerificationStatus: "verified"}, nil
 }
 
-func (s WorkReader) GetVersion(ctx context.Context, id int64, prefix string, h int64) (api.ProjectVersionDetailResponse, error) {
+func (s *Reader) GetVersion(ctx context.Context, id int64, prefix string, h int64) (api.ProjectVersionDetailResponse, error) {
 	snap, _, err := s.inventory(ctx, id, prefix, h, "")
 	if err != nil {
 		return api.ProjectVersionDetailResponse{}, err
@@ -258,7 +252,7 @@ func (s WorkReader) GetVersion(ctx context.Context, id int64, prefix string, h i
 	return snap.detail(id, h), nil
 }
 
-func (s WorkReader) GetExportPlan(ctx context.Context, id int64, prefix string, h int64) (pack.Plan, error) {
+func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, h int64) (pack.Plan, error) {
 	snap, files, err := s.inventory(ctx, id, prefix, h, "")
 	if err != nil {
 		return pack.Plan{}, err
@@ -270,9 +264,9 @@ func (s WorkReader) GetExportPlan(ctx context.Context, id int64, prefix string, 
 	return plan, nil
 }
 
-func (s WorkReader) CheckHistory(ctx context.Context) error { return s.Check(ctx) }
+func (s *Reader) CheckHistory(ctx context.Context) error { return s.Check(ctx) }
 
-func (s WorkReader) CheckExport(ctx context.Context) error { return s.Check(ctx) }
+func (s *Reader) CheckExport(ctx context.Context) error { return s.Check(ctx) }
 
 // Drive the list from archive.projects so source-only publications are visible.
 // The catalog supplies visibility and author identity during the transition.
@@ -283,6 +277,7 @@ FROM (
  FROM archive.projects a LEFT JOIN mirror.projects c USING(project_id)
  WHERE a.version IS NOT NULL OR c.project_id IS NOT NULL
 ) p
+LEFT JOIN mirror.users author ON author.user_id=p.author_user_id AND p.status='active'
 LEFT JOIN LATERAL (
  SELECT encode(p.version,'hex') AS version_id,p.format AS format,
  p.source_size AS byte_size,p.archived_at AS first_seen_at,p.asset_count,
@@ -292,16 +287,16 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (SELECT p.modified_at AS upstream_modified_at) modified ON true
 `
 
-const workFields = `SELECT jsonb_strip_nulls(jsonb_build_object(
+var workFields = `SELECT jsonb_strip_nulls(jsonb_build_object(
  'projectId',p.project_id,'status',p.status,'title',p.title,'authorUsername',p.author_username,
- 'authorId',CASE WHEN p.status='active' THEN p.author_user_id END,
+ 'authorId',author.user_id, 'authorAvatarPath', ` + avatarPath("author") + `,
  'lastObservedAt',p.last_observed_at,
 ` + currentVersionProjection
 
-const workDetail = workFields + `'firstSeenAt',p.first_seen_at))` + workJoins
-const workList = workFields + `'versionCount',p.version_count))` + workJoins
+var workDetail = workFields + `'firstSeenAt',p.first_seen_at))` + workJoins
+var workList = workFields + `'versionCount',p.version_count))` + workJoins
 
-func (s WorkReader) GetProject(ctx context.Context, id int64) (api.ProjectResponse, error) {
+func (s *Reader) GetProject(ctx context.Context, id int64) (api.ProjectResponse, error) {
 	out, err := s.project(ctx, id, workDetail)
 	if err != nil || out.Status != "active" {
 		return out, err
@@ -324,11 +319,11 @@ func (s WorkReader) GetProject(ctx context.Context, id int64) (api.ProjectRespon
 	return out, nil
 }
 
-func (s WorkReader) ListProjects(ctx context.Context, f ProjectFilter) ([]api.ProjectListItemResponse, error) {
+func (s *Reader) ListProjects(ctx context.Context, f ProjectFilter) ([]api.ProjectListItemResponse, error) {
 	return s.projects(ctx, f, workList)
 }
 
-func (s WorkReader) Check(ctx context.Context) error {
+func (s *Reader) Check(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, workDetail+" WHERE false")
 	if err != nil {
 		return err

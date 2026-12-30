@@ -60,7 +60,7 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objects := storage.NewObjects(storage.NewSnapshots(f.db), backend)
+	objects := storage.NewObjects(f.db, backend)
 	t.Cleanup(func() { objects.Close() })
 	h, err := archivehttp.NewArchive(storage.NewWorkCatalog(f.db, objects), objects, storage.Works{DB: f.db}, fixtureObjects{f}, "publisher", "reader")
 	if err != nil {
@@ -175,7 +175,7 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 	t.Cleanup(scratch.Close)
 	f.worker = collect.NewWorker(f.db, upstream.Config{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20,
 		Endpoints: upstream.Endpoints{ProjectHost: "127.0.0.1", Metadata: scratch.URL + "/meta", Project: scratch.URL + "/source",
-			Asset: scratch.URL + "/asset", Backup: scratch.URL + "/backup", Thumbnail: scratch.URL + "/thumb"}}, repos, archiveapi.Client{Repository: repos}, time.Minute)
+			Asset: scratch.URL + "/asset", Backup: scratch.URL + "/backup", Thumbnail: scratch.URL + "/thumb"}}, repos, archiveapi.Client{Repository: repos})
 	f.runtime = &executor.Runtime{Store: &executor.PostgresStore{DB: f.db, ExecutorID: "node"}, Handlers: handler.Registry(f.worker.Operations())}
 	return f
 }

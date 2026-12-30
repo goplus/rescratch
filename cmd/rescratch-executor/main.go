@@ -46,10 +46,8 @@ func serviceConfig(cfg config.ExecutorConfig) syncservice.Config {
 		Scratch: syncservice.Scratch{FixtureURL: cfg.Scratch.FixtureURL},
 		Collection: syncservice.Collection{
 			Workers: cfg.Collection.Workers, MetadataWorkers: cfg.Collection.MetadataWorkers,
-			DirectUploadMinBytes: cfg.Collection.DirectUploadMinBytes,
-			AssetBufferBytes:     cfg.Collection.AssetBufferBytes,
-			AssetCheckWorkers:    cfg.Collection.AssetCheckWorkers, AssetUploadWorkers: cfg.Collection.AssetUploadWorkers,
-			AssetWorkers: cfg.Collection.AssetWorkers, RequestsPerSecond: cfg.Collection.RequestsPerSecond,
+			AssetBufferBytes: cfg.Collection.AssetBufferBytes,
+			AssetWorkers:     cfg.Collection.AssetWorkers, RequestsPerSecond: cfg.Collection.RequestsPerSecond,
 			ProjectTimeBudget: cfg.Collection.ProjectTimeBudget,
 		},
 		OpenDatabase: func() (*sql.DB, error) { return postgres.Open(cfg.Database, false) },

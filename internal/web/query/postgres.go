@@ -7,13 +7,14 @@ import (
 	"errors"
 	"strconv"
 
+	archive "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
 )
 
-// Reader 读取已有 mirror 业务表，不建表、不迁移、不写入。
-// 项目查询使用一条 SQL 完成关联，避免一个响应混读多个数据库快照。
+// Reader 查询当前作品状态，按需通过 Archive 读取对象。
 type Reader struct {
-	db projectDB
+	db     projectDB
+	Client archive.WorkClient
 }
 
 type projectDB interface {
@@ -37,83 +38,6 @@ const currentVersionProjection = `
     'complete', v.complete) END,
 `
 
-var projectCurrentJoins = `
-FROM mirror.projects p
-LEFT JOIN mirror.users author ON author.user_id = p.author_user_id
- AND (p.status = 'active' OR ` + visibleUser("author") + `)
-LEFT JOIN mirror.project_attribute_history thumb
-  ON thumb.project_id=p.project_id AND thumb.valid_to IS NULL
-LEFT JOIN mirror.project_versions v
-  ON v.project_id = p.project_id AND v.version_id = p.current_version_id
-LEFT JOIN LATERAL (
-  SELECT o.upstream_modified_at FROM mirror.observations o
-  WHERE o.project_id = p.project_id AND o.version_id = p.current_version_id AND o.result = 'ok'
-  ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1
-) modified ON true
-`
-
-var projectAuthorProjection = `
-  'authorId', author.user_id,
-  'authorAvatarPath', ` + avatarPath("author") + `,
-`
-
-var projectListProjection = `
-SELECT jsonb_strip_nulls(jsonb_build_object(
-  'projectId', p.project_id, 'title', p.title,
-  'authorUsername', p.author_username, 'status', p.status,
-` + projectAuthorProjection + `
-  'lastObservedAt', p.last_observed_at,
-  'thumbnailPath', CASE WHEN thumb.thumbnail_blob_id IS NULL THEN NULL ELSE
-    '/api/v1/projects/'||p.project_id||'/thumbnail' END,
-` + currentVersionProjection + `
-  'versionCount', (SELECT count(*) FROM mirror.project_versions cv WHERE cv.project_id = p.project_id)
-))
-` + projectCurrentJoins
-
-var projectDetailProjection = `
-SELECT jsonb_strip_nulls(jsonb_build_object(
-  'projectId', p.project_id, 'title', p.title,
-  'description', p.description, 'instructions', p.instructions,
-  'authorUsername', p.author_username,
-` + projectAuthorProjection + `
-  'remixParentId', p.remix_parent_id, 'remixRootId', p.remix_root_id,
-  'createdAt', p.created_at, 'sharedAt', p.shared_at,
-  'firstSeenAt', p.first_seen_at, 'lastObservedAt', p.last_observed_at,
-  'status', p.status,
-  'thumbnailPath', CASE WHEN thumb.thumbnail_blob_id IS NULL THEN NULL ELSE
-    '/api/v1/projects/'||p.project_id||'/thumbnail' END,
-` + currentVersionProjection + `
-  'metrics', CASE WHEN m.metric_id IS NULL THEN NULL ELSE jsonb_build_object(
-    'observedAt', mo.observed_at,
-    'views', m.views, 'loves', m.loves, 'favorites', m.favorites,
-    'remixes', m.remixes, 'comments', m.comments) END
-))
-` + projectCurrentJoins + `
-LEFT JOIN mirror.project_metric_history m ON m.project_id = p.project_id AND m.valid_to IS NULL
-LEFT JOIN mirror.observations mo ON mo.observation_id = m.source_observation_id
-`
-
-func (s *Reader) Check(ctx context.Context) error {
-	// 不只是 Ping：基础业务 schema 未准备好时不能报告就绪。
-	for _, projection := range []string{projectListProjection, projectDetailProjection} {
-		rows, err := s.db.QueryContext(ctx, projection+" WHERE false")
-		if err != nil {
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Reader) GetProject(ctx context.Context, id int64) (api.ProjectResponse, error) {
-	return s.project(ctx, id, projectDetailProjection)
-}
-
 func (s *Reader) project(ctx context.Context, id int64, projection string) (api.ProjectResponse, error) {
 	var raw []byte
 	err := s.db.QueryRowContext(ctx, projection+" WHERE p.project_id = $1", id).Scan(&raw)
@@ -128,10 +52,6 @@ func (s *Reader) project(ctx context.Context, id int64, projection string) (api.
 		return api.ProjectResponse{}, err
 	}
 	return result, nil
-}
-
-func (s *Reader) ListProjects(ctx context.Context, filter ProjectFilter) ([]api.ProjectListItemResponse, error) {
-	return s.projects(ctx, filter, projectListProjection)
 }
 
 func (s *Reader) projects(ctx context.Context, filter ProjectFilter, projection string) ([]api.ProjectListItemResponse, error) {

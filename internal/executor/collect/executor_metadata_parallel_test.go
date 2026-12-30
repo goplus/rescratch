@@ -160,7 +160,7 @@ func TestRefreshCheckpointFailure(t *testing.T) {
 }
 
 func TestRefreshMetadataDispatch(t *testing.T) {
-	db, run, cfg, a, c := workerWithPorts(t)
+	db, run, cfg, c := workerWithPorts(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var calls atomic.Int32
@@ -176,7 +176,7 @@ func TestRefreshMetadataDispatch(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("failed"))}, nil
 	})
-	w := newTestWorker(db, cfg, a, c)
+	w := NewWorker(db, cfg, nil, c)
 	w.Checkers = 2
 	w.ApplyExecutorLimits(time.Minute, 1)
 	op := handler.Registry(w.Operations())[api.ProjectMetadata]

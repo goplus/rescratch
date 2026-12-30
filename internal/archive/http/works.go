@@ -42,16 +42,16 @@ type workHandler struct {
 }
 
 func NewWorks(db WorkStore, objects WorkObjects, publisher, reader string) (http.Handler, error) {
-	if err := validateToken("publisher", publisher); err != nil {
+	if err := validateToken("auth.publisher_token_env", publisher); err != nil {
 		return nil, err
 	}
-	if err := validateToken("reader", reader); err != nil {
+	if err := validateToken("auth.reader_token_env", reader); err != nil {
 		return nil, err
 	}
 	if publisher == reader {
 		return nil, errors.New("tokens must differ")
 	}
-	access := NewAccess(map[string]string{"sync": publisher, "reader": reader}, nil, nil)
+	access := NewAccess(map[string]string{"sync": publisher, "reader": reader})
 	h := workHandler{db, objects, make(chan struct{}, 64)}
 	mux := http.NewServeMux()
 	const base = api.WorksPath + "{id}"
@@ -60,7 +60,7 @@ func NewWorks(db WorkStore, objects WorkObjects, publisher, reader string) (http
 		"POST " + base + "/assets", "POST " + base + "/files",
 		"POST " + base + "/source", "POST " + base + "/publish", "POST " + base + "/repair",
 		"GET " + base + "/versions", "GET " + base + "/versions/{version}",
-		"POST " + api.CurrentVersionsPath,
+		"GET " + base + "/versions/{version}/assets/{name}", "POST " + api.CurrentVersionsPath,
 	} {
 		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
 			caller := access.Authenticate(w, r)
@@ -194,6 +194,22 @@ func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error)
 			return nil, archive.ErrInvalidArgument
 		}
 		return h.assets(ctx, names, true)
+	case "GET " + base + "/versions/{version}/assets/{name}":
+		v, name := r.PathValue("version"), r.PathValue("name")
+		if !api.ValidWorkVersion(v) || !scratch.ValidMD5Ext(name) {
+			return nil, archive.ErrInvalidArgument
+		}
+		cur, err := h.db.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if cur.Version != v {
+			return false, nil
+		}
+		if _, missing := cur.Missing[name]; missing {
+			return false, nil
+		}
+		return h.hasAsset(ctx, cur, name)
 	case "POST " + base + "/repair":
 		var q struct{ Version, Name string }
 		if !ReadJSON(w, r, &q) || !api.ValidWorkVersion(q.Version) || !scratch.ValidMD5Ext(q.Name) {
@@ -208,15 +224,12 @@ func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error)
 		}
 		if _, ok := cur.Missing[q.Name]; !ok {
 			// A repeated repair must still belong to this version.
-			valid, err := h.objects.References(ctx, cur, q.Name)
+			valid, err := h.hasAsset(ctx, cur, q.Name)
 			if err != nil {
 				return nil, err
 			}
 			if !valid {
 				return nil, errStaleWork
-			}
-			if err := h.objects.Asset(ctx, q.Name, false); err != nil {
-				return nil, err
 			}
 			return cur, nil
 		}
@@ -356,4 +369,13 @@ func (h workHandler) assets(ctx context.Context, names []string, fetch bool) (ma
 	}
 	wg.Wait()
 	return missing, ctx.Err()
+}
+
+func (h workHandler) hasAsset(ctx context.Context, row api.Work, name string) (bool, error) {
+	valid, err := h.objects.References(ctx, row, name)
+	if err != nil || !valid {
+		return false, err
+	}
+	err = h.objects.Asset(ctx, name, false)
+	return err == nil, err
 }

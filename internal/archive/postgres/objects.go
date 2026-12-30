@@ -11,13 +11,11 @@ import (
 	"io"
 	"io/fs"
 	"regexp"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
-	"github.com/lib/pq"
 )
 
 var (
@@ -30,31 +28,22 @@ var (
 	errObjectDigest     = errors.New("archived object digest mismatch")
 )
 
+var ErrInvalidArgument = archive.ErrInvalidArgument
+var ErrRepoNotFound = archive.ErrRepoAbsent
+var sha256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// Objects retains attachment reads and independent avatar uploads.
 type Objects struct {
-	directSlots                              chan struct{}
-	snapshots                                *Snapshots
-	backend                                  objectBackend
-	uploads                                  sync.RWMutex
-	closed                                   bool
-	reservations, publications, directWrites objectQueue
+	db                         *sql.DB
+	backend                    archive.Backend
+	uploads                    sync.RWMutex
+	closed                     bool
+	reservations, publications objectQueue
 }
 
-type objectBackend = archive.Backend
-
-func NewObjects(snapshots *Snapshots, backend archive.Backend) *Objects {
-	return NewObjectsWithVerifyWorkers(snapshots, backend, 0)
+func NewObjects(db *sql.DB, backend archive.Backend) *Objects {
+	return &Objects{db: db, backend: backend}
 }
-func NewObjectsWithVerifyWorkers(snapshots *Snapshots, backend archive.Backend, workers int) *Objects {
-	if workers <= 0 {
-		workers = 32
-	}
-	return &Objects{snapshots: snapshots, backend: backend, directSlots: make(chan struct{}, workers)}
-}
-func (s *Objects) Snapshots() archive.RepositorySnapshots { return s.snapshots }
-func (s *Objects) CheckScoped(ctx context.Context, repoID string, queries []ObjectQuery, repos []string, prefix string) (ObjectCheck, error) {
-	return s.checkScoped(ctx, repoID, queries, repos, prefix)
-}
-
 func (s *Objects) Close() error {
 	s.uploads.Lock()
 	defer s.uploads.Unlock()
@@ -65,224 +54,11 @@ func (s *Objects) Close() error {
 	return s.backend.Close()
 }
 
-type ObjectQuery = archive.ObjectQuery
-type AvailableObject = archive.AvailableObject
-type ObjectCheck = archive.ObjectCheckResponse
-
-const maxCheckObjects = 256
-
-func validObjectQuery(q ObjectQuery) bool {
-	return (q.Algorithm == archivebase.HashAlgorithmMD5 && archive.ValidMD5(q.Digest)) ||
-		(q.Algorithm == archivebase.HashAlgorithmSHA256 && sha256Pattern.MatchString(q.Digest))
-}
-
-func (s *Objects) Check(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string) (ObjectCheck, error) {
-	return s.checkScoped(ctx, repoID, queries, readableRepos, "")
-}
-
-func (s *Objects) checkScoped(ctx context.Context, repoID string, queries []ObjectQuery, readableRepos []string, numericRepoPrefix string) (ObjectCheck, error) {
-	result := ObjectCheck{Available: []AvailableObject{}, Missing: []ObjectQuery{}}
-	if queries == nil || len(queries) > maxCheckObjects {
-		return ObjectCheck{}, ErrInvalidArgument
-	}
-	for _, query := range queries {
-		if !validObjectQuery(query) {
-			return ObjectCheck{}, ErrInvalidArgument
-		}
-	}
-	if _, err := s.snapshots.MainHead(ctx, repoID); err != nil {
-		return ObjectCheck{}, err
-	}
-	// PostgreSQL substring 返回匹配的编号，未开启范围时用布尔开关显式关闭。
-	var numberedRegex string
-	if numericRepoPrefix != "" {
-		numberedRegex = "^" + regexp.QuoteMeta(numericRepoPrefix) + "([1-9][0-9]{0,18})$"
-	}
-	numberedEnabled := numberedRegex != ""
-	if len(queries) > 1 && !slices.ContainsFunc(queries, func(q ObjectQuery) bool { return q.Algorithm != archivebase.HashAlgorithmMD5 }) {
-		return s.checkAssets(ctx, repoID, queries, readableRepos, numberedEnabled, numberedRegex)
-	}
-	for _, query := range queries {
-		candidate, err := s.reuse(ctx, repoID, query, readableRepos, numberedEnabled, numberedRegex)
-		if err != nil {
-			return ObjectCheck{}, err
-		}
-		if candidate != nil {
-			result.Available = append(result.Available, *candidate)
-		} else {
-			result.Missing = append(result.Missing, query)
-		}
-	}
-	return result, nil
-}
-
 type indexedObject struct {
 	id         int64
 	key        string
 	size       int64
 	verifiedAt sql.NullTime
-}
-
-// 两条查询共用参数：$1 摘要、$2 目标仓库、$3 可读仓库、$4 是否允许编号仓库、$5 编号仓库正则。
-const reuseSelect = `
-SELECT repo_id, sha256, blob_id, object_key, byte_size, last_verified_at
-FROM (
-    SELECT DISTINCT ON (blob.blob_id)
-           object.repo_id, object.sha256, blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at`
-
-const reuseScopeAndOrder = `
-      AND (object.repo_id = $2 OR object.repo_id = ANY($3::text[])
-           OR ($4::boolean AND (substring(object.repo_id FROM $5::text))::numeric <= 9223372036854775807))
-    ORDER BY blob.blob_id, (object.repo_id = $2) DESC, object.repo_id, object.sha256
-) AS candidates
-ORDER BY (repo_id = $2) DESC, repo_id, sha256, blob_id`
-
-// SHA-256 可直接定位仓库对象。
-const reuseSHA256SQL = reuseSelect + `
-    FROM mirror.repository_objects AS object
-    JOIN mirror.blobs AS blob USING (blob_id)
-    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
-      AND object.sha256 = $1` + reuseScopeAndOrder
-
-// MD5 分别从两处摘要记录取得候选 blob_id，再查仓库引用，避免跨表 OR 导致整表扫描（#75）。
-// 热门素材可被数万个仓库引用。每个候选分别点查目标仓库、按索引顺序
-// 查首个可读来源，避免排序全部引用。保留所有候选以检查 MD5 歧义。
-const reuseMD5SQL = `
-SELECT object.repo_id, object.sha256, blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
-    FROM (
-        SELECT blob_id FROM mirror.blobs
-        WHERE blob_kind = 'asset' AND hash_algorithm = 'md5' AND content_hash = $1
-        UNION
-        SELECT blob_id FROM mirror.blob_digests WHERE algorithm = 'md5' AND digest = $1
-    ) AS candidate
-    JOIN mirror.blobs AS blob USING (blob_id)
-    JOIN LATERAL (
-        (SELECT repo_id, sha256, 0 AS priority FROM mirror.repository_objects
-         WHERE blob_id = blob.blob_id AND repo_id = $2
-         ORDER BY sha256 LIMIT 1)
-        UNION ALL
-        (SELECT repo_id, sha256, 1 AS priority FROM mirror.repository_objects
-         WHERE blob_id = blob.blob_id AND repo_id <> $2
-           AND (repo_id = ANY($3::text[])
-                OR ($4::boolean AND (substring(repo_id FROM $5::text))::numeric <= 9223372036854775807))
-         ORDER BY repo_id, sha256 LIMIT 1)
-        ORDER BY priority LIMIT 1
-    ) AS object ON true
-    WHERE blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
-    ORDER BY (object.repo_id = $2) DESC, object.repo_id, object.sha256, blob.blob_id`
-
-func reuseStatement(algorithm archivebase.HashAlgorithm) (string, error) {
-	switch algorithm {
-	case archivebase.HashAlgorithmSHA256:
-		return reuseSHA256SQL, nil
-	case archivebase.HashAlgorithmMD5:
-		return reuseMD5SQL, nil
-	default:
-		return "", ErrInvalidArgument
-	}
-}
-
-func (s *Objects) reuse(ctx context.Context, repoID string, query ObjectQuery, readableRepos []string, numberedEnabled bool, numberedRegex string) (*AvailableObject, error) {
-	statement, err := reuseStatement(query.Algorithm)
-	if err != nil {
-		return nil, err
-	}
-	db := s.snapshots.db
-	rows, err := db.QueryContext(ctx, statement, query.Digest, repoID, pq.Array(readableRepos), numberedEnabled, numberedRegex)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	type reuseCandidate struct {
-		AvailableObject
-		indexedObject
-		origin string
-	}
-	var candidates []reuseCandidate
-	for rows.Next() {
-		var candidate reuseCandidate
-		if err := rows.Scan(&candidate.origin, &candidate.SHA256, &candidate.id, &candidate.key, &candidate.size, &candidate.verifiedAt); err != nil {
-			return nil, err
-		}
-		candidate.ObjectQuery = query
-		candidate.Size = candidate.size
-		candidates = append(candidates, candidate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if query.Algorithm == archivebase.HashAlgorithmMD5 {
-		for _, candidate := range candidates {
-			if candidate.SHA256 != candidates[0].SHA256 {
-				return nil, nil
-			}
-		}
-	}
-	for _, candidate := range candidates {
-		available, err := s.checkIndexedObject(ctx, candidate.indexedObject)
-		if err != nil {
-			return nil, err
-		}
-		if !available {
-			continue
-		}
-		if candidate.origin == repoID {
-			return &candidate.AvailableObject, nil
-		}
-		// 已有目标引用优先，避免协商时改写旧快照所依赖的对象映射。
-		// 发布路径先锁 repository 再锁 blob；复用也遵循相同顺序，避免
-		// 外键检查反向持有 blob 锁时与并发发布形成死锁。CTE 必须物化，
-		// 确保目标仓库在写入引用前已被锁定。
-		result, err := db.ExecContext(ctx, `
-WITH target_repo AS MATERIALIZED (
-    SELECT repo_id FROM mirror.repositories WHERE repo_id = $1 FOR UPDATE
-)
-INSERT INTO mirror.repository_objects (repo_id, sha256, blob_id)
-SELECT repo_id, $2, $3 FROM target_repo
-ON CONFLICT (repo_id, sha256) DO NOTHING`, repoID, candidate.SHA256, candidate.id)
-		if err != nil {
-			return nil, err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return nil, err
-		}
-		if count == 1 {
-			return &candidate.AvailableObject, nil
-		}
-		var target indexedObject
-		err = db.QueryRowContext(ctx, `
-SELECT blob.blob_id, blob.object_key, blob.byte_size, blob.last_verified_at
-FROM mirror.repository_objects AS object JOIN mirror.blobs AS blob USING (blob_id)
-WHERE object.repo_id = $1 AND object.sha256 = $2
-  AND blob.verification_status = 'verified' AND blob.storage_encoding = 'identity'
-  AND ($3 <> 'md5' OR (blob.blob_kind='asset' AND blob.hash_algorithm='md5' AND blob.content_hash=$4)
-       OR EXISTS (SELECT 1 FROM mirror.blob_digests d WHERE d.blob_id=blob.blob_id AND d.algorithm='md5' AND d.digest=$4))`,
-			repoID, candidate.SHA256, query.Algorithm, query.Digest).Scan(&target.id, &target.key, &target.size, &target.verifiedAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		available, err = s.checkIndexedObject(ctx, target)
-		if err != nil {
-			return nil, err
-		}
-		if available {
-			candidate.Size = target.size
-			return &candidate.AvailableObject, nil
-		}
-	}
-	return nil, nil
-}
-
-func (s *Objects) checkIndexedObject(ctx context.Context, object indexedObject) (bool, error) {
-	err := s.backend.Check(ctx, object.key, object.size)
-	if err == nil {
-		return true, nil
-	}
-	return false, s.recordObjectFailure(ctx, object, err)
 }
 
 func (s *Objects) recordObjectFailure(ctx context.Context, object indexedObject, cause error) error {
@@ -298,15 +74,11 @@ func (s *Objects) recordObjectFailure(ctx context.Context, object indexedObject,
 		return cause
 	}
 	// 读取或协商期间若已有补传发布，旧结果不能覆盖新的验证状态。
-	_, err := s.snapshots.db.ExecContext(ctx, `
+	_, err := s.db.ExecContext(ctx, `
 UPDATE mirror.blobs SET verification_status = $2
 WHERE blob_id = $1 AND verification_status = 'verified'
   AND last_verified_at IS NOT DISTINCT FROM $3::timestamptz`, object.id, status, object.verifiedAt)
 	return err
-}
-
-func (s *Objects) Upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader) (bool, error) {
-	return s.upload(ctx, repoID, digest, md5Digest, size, body, archivebase.BlobKindRepository)
 }
 
 func (s *Objects) upload(ctx context.Context, repoID, digest, md5Digest string, size int64, body io.Reader, kind archivebase.BlobKind) (bool, error) {
@@ -317,9 +89,6 @@ func (s *Objects) upload(ctx context.Context, repoID, digest, md5Digest string, 
 	}
 	if !sha256Pattern.MatchString(digest) || (md5Digest != "" && !archive.ValidMD5(md5Digest)) || size < 0 {
 		return false, ErrInvalidArgument
-	}
-	if _, err := s.snapshots.MainHead(ctx, repoID); err != nil {
-		return false, err
 	}
 	file, cleanup, err := s.backend.Stage()
 	if err != nil {
@@ -369,13 +138,13 @@ func (s *Objects) install(ctx context.Context, repoID, digest, md5Digest, temp s
 		switch {
 		case err == nil:
 			var verified bool
-			if err := s.snapshots.db.QueryRowContext(ctx, `
+			if err := s.db.QueryRowContext(ctx, `
 SELECT verification_status = 'verified' FROM mirror.blobs WHERE blob_id = $1`, blobID).Scan(&verified); err != nil {
 				return false, err
 			}
 			if verified {
 				if md5Digest != "" {
-					_, err = s.snapshots.db.ExecContext(ctx, `INSERT INTO mirror.blob_digests (blob_id,algorithm,digest,verified_at) VALUES ($1,'md5',$2,now()) ON CONFLICT DO NOTHING`, blobID, md5Digest)
+					_, err = s.db.ExecContext(ctx, `INSERT INTO mirror.blob_digests (blob_id,algorithm,digest,verified_at) VALUES ($1,'md5',$2,now()) ON CONFLICT DO NOTHING`, blobID, md5Digest)
 				}
 				return false, err
 			}
@@ -423,13 +192,13 @@ func (s *Objects) verifyStoredObject(ctx context.Context, key, digest string, si
 
 func (s *Objects) reserveBlob(ctx context.Context, repoID, digest string, size int64, kind archivebase.BlobKind) (int64, string, bool, error) {
 	r := &objectWrite{ctx: ctx, repo: repoID, sha: digest, size: size, kind: string(kind)}
-	err := s.reservations.submit(r, s.snapshots.db, reserveObjects)
+	err := s.reservations.submit(r, s.db, reserveObjects)
 	return r.id, r.key, r.verified, err
 }
 
 func (s *Objects) publishBlob(ctx context.Context, repoID, digest string, blobID int64, md5Digest string) (bool, error) {
 	r := &objectWrite{ctx: ctx, repo: repoID, sha: digest, id: blobID, md5: md5Digest}
-	err := s.publications.submit(r, s.snapshots.db, publishObjects)
+	err := s.publications.submit(r, s.db, publishObjects)
 	return err == nil && r.created, err
 }
 
@@ -440,7 +209,7 @@ func (s *Objects) OpenObject(ctx context.Context, repoID, digest string) (io.Rea
 	var key, encoding, status *string
 	var id, size *int64
 	var verifiedAt sql.NullTime
-	err := s.snapshots.db.QueryRowContext(ctx, `
+	err := s.db.QueryRowContext(ctx, `
 SELECT blob.blob_id, blob.object_key, blob.byte_size, blob.storage_encoding, blob.verification_status, blob.last_verified_at
 FROM mirror.repositories AS repo
 LEFT JOIN mirror.repository_objects AS object ON object.repo_id = repo.repo_id AND object.sha256 = $2
@@ -470,27 +239,4 @@ WHERE repo.repo_id = $1`, repoID, digest).Scan(&id, &key, &size, &encoding, &sta
 		return nil, 0, ErrObjectUnverified
 	}
 	return s.verifiedReader(ctx, object, digest, file)
-}
-
-func (s *Objects) OpenFile(ctx context.Context, repoID, commitID, filename string) (io.ReadCloser, int64, error) {
-	if !archive.ValidPath(filename) {
-		return nil, 0, ErrInvalidArgument
-	}
-	files, err := s.snapshots.ListFiles(ctx, repoID, commitID)
-	if err != nil {
-		return nil, 0, err
-	}
-	index, found := slices.BinarySearchFunc(files, filename, func(file archive.File, name string) int {
-		if file.Path < name {
-			return -1
-		}
-		if file.Path > name {
-			return 1
-		}
-		return 0
-	})
-	if !found {
-		return nil, 0, ErrFileNotFound
-	}
-	return s.OpenObject(ctx, repoID, files[index].SHA256)
 }

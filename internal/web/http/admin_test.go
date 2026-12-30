@@ -221,3 +221,5 @@ func TestPublicCollectionStatus(t *testing.T) {
 	assertError(t, request(t, h, "GET", detail+"/request-stats"), 404, "ROUTE_NOT_FOUND")
 	assertError(t, request(t, h, "GET", "/api/v1/admin/collection-runs/"+run1+"/request-stats"), 401, "UNAUTHENTICATED")
 }
+
+const run1 = "00000000-0000-0000-0000-000000000001"

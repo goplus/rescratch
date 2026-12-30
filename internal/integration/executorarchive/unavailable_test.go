@@ -13,7 +13,7 @@ import (
 	"github.com/goplus/rescratch/internal/archive"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	archivepg "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/web/http"
+	web "github.com/goplus/rescratch/internal/web/http"
 	"github.com/goplus/rescratch/internal/web/query"
 )
 
@@ -39,7 +39,7 @@ func TestDatabaseConnectionRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, err := archivehttp.NewHandler(archivepg.NewCatalog(db, nil), nil, "test", "", nil)
+	private, err := archivehttp.NewArchive(archivepg.NewWorkCatalog(db, nil), nil, nil, nil, "test", "reader")
 	if err != nil {
 		t.Fatal(err)
 	}

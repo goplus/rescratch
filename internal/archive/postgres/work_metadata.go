@@ -16,7 +16,11 @@ import (
 // NewWorkCatalog retains observation receipts and Discovery's metrics during cutover.
 // Only the private Archive service has access to the metadata bucket.
 func NewWorkCatalog(db *sql.DB, objects *Objects) *Service {
-	return &Service{db: db, repository: objects, metadata: objects.backend}
+	s := &Service{db: db, objects: objects}
+	if objects != nil {
+		s.metadata = objects.backend
+	}
+	return s
 }
 
 type metadataRef struct {

@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -57,8 +58,8 @@ func (x *execution) archive(ctx context.Context, p handler.ProjectArchivePayload
 	if x.w.Works == nil {
 		return out, failure("ARCHIVE_UNAVAILABLE")
 	}
-	c := WorkCollector{x.w.Works, x.w.collector.Scratch, x.w.collector.Scratch.Client}
-	release, err := x.w.collector.sourceBudget(ctx)
+	c := WorkCollector{x.w.Works, x.w.scratch, x.w.scratch.Client}
+	release, err := x.w.sourceBudget(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -124,11 +125,11 @@ func (c WorkCollector) Collect(ctx context.Context, key upstream.RequestKey, ope
 		}
 		return w, failure("SOURCE_UNAVAILABLE")
 	}
-	obj := objectOf(source.Body)
-	if expectedVersion != "" && obj.SHA256 != expectedVersion {
+	obj := api.SourceIntent{Version: fmt.Sprintf("%x", sha256.Sum256(source.Body)), Size: int64(len(source.Body)), Format: w.Format}
+	if expectedVersion != "" && obj.Version != expectedVersion {
 		return w, failure("VERSION_CHANGED")
 	}
-	in := api.WorkCommit{Operation: operation, Revision: w.Revision, Modified: meta.Modified, SourceIntent: api.SourceIntent{Format: w.Format, Version: obj.SHA256, Size: obj.Size}, Assets: []string{}}
+	in := api.WorkCommit{Operation: operation, Revision: w.Revision, Modified: meta.Modified, SourceIntent: obj, Assets: []string{}}
 	var info api.Metadata
 	if json.Unmarshal(meta.Snapshot, &info) != nil {
 		return w, failure("INVALID_METADATA")
@@ -139,7 +140,7 @@ func (c WorkCollector) Collect(ctx context.Context, key upstream.RequestKey, ope
 	if info.Author.Username != nil {
 		in.Author = *info.Author.Username
 	}
-	if w.Version == obj.SHA256 {
+	if w.Version == obj.Version {
 		if !w.SourceMissing && len(w.Missing) == 0 && w.Title == in.Title && w.Author == in.Author && (w.Modified == nil && meta.Modified == nil || sameModified(w.Modified, meta.Modified)) {
 			return w, nil
 		}
@@ -221,3 +222,5 @@ func (x *execution) repair(ctx context.Context, p handler.AssetRepairPayload) (d
 	}
 	return out, nil
 }
+
+func sameModified(a, b *time.Time) bool { return a != nil && b != nil && a.Equal(*b) }

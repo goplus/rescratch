@@ -17,7 +17,7 @@ func TestReadMetricsStatusesAndCursor(t *testing.T) {
 VALUES (100,now(),now(),now(),'active'),(101,now(),now(),now(),'active'),(102,now(),now(),now(),'gone')`); err != nil {
 		t.Fatal(err)
 	}
-	service := NewCatalog(db, nil)
+	service := NewWorkCatalog(db, nil)
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	for i, at := range []time.Time{base, base.Add(time.Minute)} {
 		metrics, _ := json.Marshal(map[string]int64{"views": int64(i + 1), "loves": 2, "favorites": 3})

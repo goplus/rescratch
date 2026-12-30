@@ -9,6 +9,8 @@
 - 分开配置 `RESCRATCH_STORAGE_TOKEN` 和 `RESCRATCH_READ_TOKEN`。使用受保护的内部网络。不得记录上传凭证、带签名的地址或 Scratch 项目令牌。
 - 该路径不读取原有仓库文件。切换前须离线迁移现存对象与当前指针，逐版本验证下载并安排回滚。不能直接在存量环境切换。
 
+旧版 CLI 的 `repo`、`init`、`pull`、`push` 和 `import` 仍可连接旧协议服务。当前 Archive 不提供通用仓库写入、提交、快照或导入令牌入口。旧附件可通过只读对象接口访问。升级 Executor 前按[开发说明](../开发说明.md)移除旧上传配置。
+
 ## 元数据与回执
 
 Executor 使用发布令牌向 `PUT /internal/v1/catalog/projects/{projectId}/publications/{publicationId}` 提交白名单元数据和指标（`result=metadata`），或用 `gone` 记录不可见状态。沿用请求字段 `repoId=scratch-{projectId}`。同一次提交重试时复用 publicationId 和请求体，用同路径 GET 查询回执。源码、缩略图和原始响应不能放在此请求中。常规任务不额外采集作者资料和评论，头像补采需显式启用。
@@ -29,10 +31,11 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 | POST /repair | Executor | 提交 version 和 name，只修复当前版本缺件 |
 | GET /versions?marker= | 读方 | 列举已保存源码，即使空页也按响应 marker 翻页，直到 marker 为空 |
 | GET /versions/{sha256} | 读方 | 获取本次读取的短期签名 URL、format、大小和上传时间 |
+| GET /versions/{sha256}/assets/{md5ext} | Discovery | 核对当前版本、源码引用与素材摘要，不触发抓取。返回布尔值，404 也视为未确认 |
 | POST /files | 读方 | 按 1 至 64 个素材名批量取签名地址和大小，不触发抓取 |
 
 1. 一次任务使用稳定的 operation。重试时若当前 operation 与本次一致，直接返回已提交结果。
-2. 计算原始文件字节 的完整小写 SHA256。同版且完整、元数据未变则结束。同版缺件仅同步缺项。新版按下表提取外部素材，排序去重并分批同步。
+2. 计算原始文件字节的完整小写 SHA256。同版且完整、元数据未变则结束。同版缺件仅同步缺项。新版按下表提取外部素材，排序去重并分批同步。
 3. 对新源码申请上传。获得 upload 时以 multipart 表单将 token、key、file 发往指定 HTTPS endpoint。只允许向该临时键写入指定大小的源码。不得向上传域名发送 Archive 服务令牌。
 4. 提交 operation、revision、format、version、size、title、author、modified_at、assets。上传过临时对象时携带 upload 字段，值为凭证 id。新版 assets 包括成功和失败的素材，零素材传空数组。Archive 只持久化缺件和计数。版本冲突返回 409，重新读取状态，禁止无条件覆盖。
 5. Discovery 继续使用 `POST /internal/v1/catalog/current-versions/batch-read`，每批最多 64 个不同的正整数 ID。返回顺序与请求一致，缺件包含原因。

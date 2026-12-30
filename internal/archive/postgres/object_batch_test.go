@@ -8,14 +8,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goplus/rescratch/internal/testpostgres"
+
 	"github.com/lib/pq"
 )
 
 func TestObjectBatchReservationAndPublication(t *testing.T) {
-	db := newSnapshotTestDB(t)
+	db := testpostgres.New(t, "../../../migrations")
 	ctx := t.Context()
 	for _, repo := range []string{"a", "b"} {
-		if _, err := NewSnapshots(db).CreateRepository(ctx, repo); err != nil {
+		if _, err := db.ExecContext(ctx, "INSERT INTO mirror.repositories(repo_id) VALUES ($1) ON CONFLICT DO NOTHING", repo); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -80,7 +82,7 @@ func TestObjectBatchReservationAndPublication(t *testing.T) {
 }
 
 func TestObjectQueueCoalescesAndCancels(t *testing.T) {
-	db := newSnapshotTestDB(t)
+	db := testpostgres.New(t, "../../../migrations")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var q objectQueue
@@ -138,20 +140,20 @@ func TestObjectQueueCoalescesAndCancels(t *testing.T) {
 		t.Fatalf("batch sizes %v", sizes)
 	}
 
-	objects, err := OpenLocalObjects(NewSnapshots(db), t.TempDir())
+	objects, err := openAttachments(db, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = objects.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = objects.Upload(ctx, "a", strings.Repeat("a", 64), "", 0, strings.NewReader("")); !errors.Is(err, ErrUnavailable) {
+	if _, err = objects.upload(ctx, "a", strings.Repeat("a", 64), "", 0, strings.NewReader(""), "avatar"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("after close: %v", err)
 	}
 }
 
 func TestObjectQueueRepositoryLock(t *testing.T) {
-	db := newSnapshotTestDB(t)
+	db := testpostgres.New(t, "../../../migrations")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var q objectQueue
@@ -159,7 +161,7 @@ func TestObjectQueueRepositoryLock(t *testing.T) {
 	a := &objectWrite{ctx: ctx, repo: "a", sha: strings.Repeat("a", 64)}
 	b := &objectWrite{ctx: ctx, repo: "b", sha: strings.Repeat("c", 64)}
 	for _, r := range []*objectWrite{a, b} {
-		if _, err := NewSnapshots(db).CreateRepository(ctx, r.repo); err != nil {
+		if _, err := db.ExecContext(ctx, "INSERT INTO mirror.repositories(repo_id) VALUES ($1) ON CONFLICT DO NOTHING", r.repo); err != nil {
 			t.Fatal(err)
 		}
 		r.kind = "repository"
@@ -207,7 +209,7 @@ func TestObjectQueueRepositoryLock(t *testing.T) {
 }
 
 func TestObjectBatchFailureIsolation(t *testing.T) {
-	db := newSnapshotTestDB(t)
+	db := testpostgres.New(t, "../../../migrations")
 	ctx := t.Context()
 	request := func(ctx context.Context) *objectWrite { return &objectWrite{ctx: ctx, done: make(chan error, 1)} }
 	canceled, cancel := context.WithCancel(ctx)
@@ -250,7 +252,7 @@ func TestObjectBatchFailureIsolation(t *testing.T) {
 }
 
 func TestObjectQueueWorkerLimit(t *testing.T) {
-	db := newSnapshotTestDB(t)
+	db := testpostgres.New(t, "../../../migrations")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var q objectQueue

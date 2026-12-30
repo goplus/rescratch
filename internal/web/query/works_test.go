@@ -101,7 +101,7 @@ func testWorkExport(t *testing.T, format string) {
 		}
 	}))
 	defer srv.Close()
-	s := WorkReader{Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
+	s := Reader{Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
 	plan, err := s.GetExportPlan(ctx, 1, v[:12], 0)
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestWorkList(t *testing.T) {
 		fmt.Fprint(w, `{"id":1,"public":true,"description":"from Kodo","stats":{"views":42}}`)
 	}))
 	defer server.Close()
-	s := WorkReader{Reader: &Reader{db: db}, Client: api.WorkClient{RepositoryClient: api.RepositoryClient{BaseURL: server.URL, Client: server.Client(), Token: "reader"}}}
+	s := Reader{db: db, Client: api.WorkClient{RepositoryClient: api.RepositoryClient{BaseURL: server.URL, Client: server.Client(), Token: "reader"}}}
 	items, err := s.ListProjects(t.Context(), ProjectFilter{Limit: 10, Source: "complete"})
 	if err != nil || len(items) != 1 || items[0].VersionCount != 2 || items[0].CurrentVersion == nil || items[0].CurrentVersion.Format != "scratch2_json" {
 		t.Fatal(items, err)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,25 +19,9 @@ import (
 	"github.com/goplus/rescratch/internal/executor/upstream"
 )
 
-func TestExecutorAssetLimit(t *testing.T) {
-	up := newParallelUpstream(t, 3, 10*time.Millisecond)
-	server := httptest.NewTLSServer(up.handler(t))
-	defer server.Close()
-	w := Worker{collector: up.collector(server, &archiveFixture{sha: map[string][]byte{}, md5: map[string]Object{}}, nil)}
-	w.ApplyExecutorLimits(time.Second, 1)
-	out, err := w.collector.assets(t.Context(), upstream.RequestKey{Project: parallelProject}, "repo", up.names)
-	if err != nil || len(out) != 3 || up.peak.Load() != 1 {
-		t.Fatal(out, err, up.peak.Load())
-	}
-	for _, v := range out {
-		if v.err != nil || v.object.SHA256 == "" {
-			t.Fatal(v)
-		}
-	}
-}
 func TestExecutorBudget(t *testing.T) {
-	db, run, cfg, a, c := workerWithPorts(t)
-	w := newTestWorker(db, cfg, a, c)
+	db, run, cfg, c := workerWithPorts(t)
+	w := NewWorker(db, cfg, nil, c)
 	w.ApplyExecutorLimits(10*time.Millisecond, 1)
 	p := executor.Progress{TaskID: uuid.NewString(), DispatchID: run.String(), Save: func(executor.Result) error { return nil }}
 	r, err := w.execute(t.Context(), p, api.ProjectArchive, nil, func(ctx context.Context, _ *execution) error {
@@ -99,8 +82,8 @@ func TestExecutorInvalidInputs(t *testing.T) {
 }
 
 func TestExecutorRejectsInconsistentResults(t *testing.T) {
-	db, run, cfg, a, c := workerWithPorts(t)
-	w := newTestWorker(db, cfg, a, c)
+	db, run, cfg, c := workerWithPorts(t)
+	w := NewWorker(db, cfg, nil, c)
 	ctx := t.Context()
 	p := executor.Progress{TaskID: uuid.NewString(), DispatchID: run.String(), Save: func(executor.Result) error { return executor.ErrStaleRun }}
 	p.Previous.Checkpoint = []byte(`{"source":"` + uuid.NewString() + `"}`)
@@ -206,14 +189,14 @@ func TestExecutorRepairRecoveryReusesStoredObject(t *testing.T) {
 
 func TestExecutorFrozenMetadataAndReceipt(t *testing.T) {
 	ctx := t.Context()
-	db, run, cfg, a, c := workerWithPorts(t)
-	x := execution{w: newTestWorker(db, cfg, a, c), source: run, run: run, progress: executor.Progress{TaskID: uuid.NewString()}}
+	db, run, cfg, c := workerWithPorts(t)
+	x := execution{w: NewWorker(db, cfg, nil, c), source: run, run: run, progress: executor.Progress{TaskID: uuid.NewString()}}
 	raw := []byte(`{"sampled":"2026-01-01T00:00:00Z","status":"metadata","metadata":{"id":382035329,"public":true}}`)
 	id := d.ProjectID(workerProject)
 	c.publish = func(int64, string, json.RawMessage) (archive.Receipt, error) {
-		return archive.Receipt{}, errArchiveUnavailable
+		return archive.Receipt{}, archive.ErrUnavailable
 	}
-	if _, err := x.observeMetadata(ctx, id, raw, handler.ProjectMetadataPayload{}); !errors.Is(err, errArchiveUnavailable) {
+	if _, err := x.observeMetadata(ctx, id, raw, handler.ProjectMetadataPayload{}); !errors.Is(err, archive.ErrUnavailable) {
 		t.Fatal(err)
 	}
 	for _, missing := range []bool{false, true} {
@@ -233,8 +216,8 @@ func TestExecutorFrozenMetadataAndReceipt(t *testing.T) {
 }
 
 func TestDispatchAssetMembers(t *testing.T) {
-	db, run, cfg, a, c := workerWithPorts(t)
-	w := newTestWorker(db, cfg, a, c)
+	db, run, cfg, c := workerWithPorts(t)
+	w := NewWorker(db, cfg, nil, c)
 	w.Works = repairAPI{}
 	var items []d.BatchItem
 	for _, v := range []string{"a", "b"} {
@@ -261,8 +244,8 @@ func TestDispatchAssetMembers(t *testing.T) {
 }
 
 func TestMetadataCheckpointAudit(t *testing.T) {
-	db, run, cfg, a, c := workerWithPorts(t)
-	w := newTestWorker(db, cfg, a, c)
+	db, run, cfg, c := workerWithPorts(t)
+	w := NewWorker(db, cfg, nil, c)
 	p := executor.Progress{DispatchID: run.String(), Save: func(r executor.Result) error {
 		if r.ActualUsage[api.HTTPRequests] != 1 || r.ActualUsage[api.DownloadBytes] != 17 {
 			t.Fatal(r.ActualUsage)
@@ -425,8 +408,8 @@ func TestCommentRefillStopsOnFailure(t *testing.T) {
 }
 
 func TestParallelCommentResume(t *testing.T) {
-	db, run, cfg, a, c := workerWithPorts(t)
-	w := newTestWorker(db, cfg, a, c)
+	db, run, cfg, c := workerWithPorts(t)
+	w := NewWorker(db, cfg, nil, c)
 	var calls atomic.Int32
 	w.discussionArchive = discussionFixture{savePage: func(page archive.CommentPage) (archive.PageResult, error) {
 		calls.Add(1)

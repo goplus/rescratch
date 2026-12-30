@@ -46,7 +46,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("open archive storage: %w", err)
 	}
-	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
+	objects := storage.NewObjects(db, backend)
 	defer objects.Close()
 	handler, err := archivehttp.NewArchive(storage.NewWorkCatalog(db, objects), objects, storage.Works{DB: db}, backend, os.Getenv(cfg.Auth.PublisherTokenEnv), os.Getenv(cfg.Auth.ReaderTokenEnv))
 	if err != nil {

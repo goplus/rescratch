@@ -156,7 +156,7 @@ func (x *execution) metadataItem(ctx context.Context, id d.ProjectID, p handler.
 	}
 	if !saved {
 		measured := m.measureItem()
-		itemCtx, cancel := withBudget(ctx, x.w.collector.projectDeadline())
+		itemCtx, cancel := withBudget(ctx, x.w.projectDeadline())
 		item, err := x.observeMetadata(itemCtx, id, raw, p)
 		if item.Outcome != d.OutcomeSaved && errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
 			err = failure("COLLECTION_BUDGET_EXCEEDED")
@@ -243,7 +243,7 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 			return out, failure("INVALID_SAVED_OBSERVATION")
 		}
 	} else {
-		meta, status, err := x.w.collector.Scratch.Metadata(ctx, upstream.RequestKey{Run: x.run, Project: int64(id)})
+		meta, status, err := x.w.scratch.Metadata(ctx, upstream.RequestKey{Run: x.run, Project: int64(id)})
 		if err != nil {
 			var upstreamFailure *upstream.Failure
 			if errors.As(err, &upstreamFailure) {

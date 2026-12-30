@@ -27,7 +27,7 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 	if !ReadJSON(w, r, &p) {
 		return archive.ErrInvalidArgument
 	}
-	if h.metadataOnly && (p.Source != nil || p.Snapshot != nil || p.RawMetadata != nil || p.Thumbnail != nil ||
+	if len(p.Assets) > 0 || (p.Source != nil || p.Snapshot != nil || p.RawMetadata != nil || p.Thumbnail != nil ||
 		(p.Result != "metadata" && (p.Result != "gone" || p.Metadata != nil || p.Metrics != nil))) {
 		return archive.ErrInvalidArgument
 	}
