@@ -572,3 +572,19 @@ func TestArchiveManifestLateRepair(t *testing.T) {
 		t.Fatal(outcome, err)
 	}
 }
+
+func TestArchiveOnDemandStopsWithoutRepairs(t *testing.T) {
+	s, e, now := archiveChecks(t, 2)
+	s.CurrentArchive = func(context.Context, d.ProjectID, time.Time) (*d.ArchiveResult, error) {
+		return &d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), OnDemand: true}, nil
+	}
+	for _, want := range []bool{true, true, false} {
+		if got, err := e.Step(t.Context(), now); err != nil || got != want {
+			t.Fatal(got, want, err)
+		}
+	}
+	var n int
+	if err := s.DB.QueryRow("SELECT count(*) FROM discovery.targets WHERE task_type=$1", d.TaskRepair).Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}

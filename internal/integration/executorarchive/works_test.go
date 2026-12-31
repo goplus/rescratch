@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,7 @@ import (
 
 type directFixture struct {
 	fixtureObjects
+	mirror   bool
 	endpoint string
 	uploads  atomic.Int32
 	fetched  atomic.Bool
@@ -42,6 +44,9 @@ func (f *directFixture) Asset(ctx context.Context, name string, fetch bool) erro
 	}
 	if fetch {
 		f.fetched.Store(true)
+	}
+	if f.mirror {
+		return fs.ErrNotExist
 	}
 	return nil
 }
@@ -66,13 +71,13 @@ func TestWorkDirectSourceOnly(t *testing.T) {
 		{"scratch2_json", []byte(`{"objName":"Stage","children":[{"objName":"Sprite","costumes":[{"baseLayerMD5":"` + executorAsset + `"}]}]}`), true},
 		{"scratch3_json", scratchFixture(t, "project-a.json"), true},
 	} {
-		t.Run(tc.format, func(t *testing.T) { testWorkDirectSource(t, tc.format, tc.source, tc.external) })
+		t.Run(tc.format, func(t *testing.T) { testWorkDirectSource(t, tc.format, tc.source, tc.external, false) })
 	}
 }
 
-func testWorkDirectSource(t *testing.T, format string, source []byte, external bool) {
+func testWorkDirectSource(t *testing.T, format string, source []byte, external, mirror bool) {
 	db := testpostgres.New(t, "../../../migrations")
-	f := &directFixture{fixtureObjects: fixtureObjects{&executionFixture{}}}
+	f := &directFixture{mirror: mirror, fixtureObjects: fixtureObjects{&executionFixture{}}}
 
 	scratch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -81,7 +86,7 @@ func testWorkDirectSource(t *testing.T, format string, source []byte, external b
 		case "/project/1":
 			w.Write(source)
 		case "/":
-			if f.fetched.Load() != external || r.Method != "POST" || r.FormValue("key") != "pending" || r.FormValue("token") != "one-file" || r.Header.Get("Authorization") != "" {
+			if f.fetched.Load() != (external && !mirror) || r.Method != "POST" || r.FormValue("key") != "pending" || r.FormValue("token") != "one-file" || r.Header.Get("Authorization") != "" {
 				t.Error("invalid upload or order")
 			}
 			file, _, err := r.FormFile("file")
@@ -114,9 +119,13 @@ func testWorkDirectSource(t *testing.T, format string, source []byte, external b
 		Upload:  scratch.Client(),
 		Scratch: upstream.New(upstream.Config{Client: scratch.Client(), Gate: upstreamGate(t), Attempts: 1, MaxBytes: 1 << 20, Backoff: time.Millisecond, Endpoints: upstream.Endpoints{Metadata: scratch.URL + "/metadata", Project: scratch.URL + "/project", ProjectHost: "127.0.0.1"}}, func(context.Context, upstream.RequestAttempt) error { return nil }),
 	}
+	wantStatus := "COMPLETE"
+	if mirror && external {
+		wantStatus = "ON_DEMAND"
+	}
 	for _, op := range []string{"first", "first", "again"} {
 		w, err := c.Collect(t.Context(), upstream.RequestKey{Run: uuid.New(), Project: 1}, op, "", nil)
-		if err != nil || w.Format != format || w.Revision != 1 || w.Status() != "COMPLETE" || w.Version != objectOf(source).SHA256 {
+		if err != nil || w.Format != format || w.Revision != 1 || w.Status() != wantStatus || w.Version != objectOf(source).SHA256 {
 			t.Fatal(w, err)
 		}
 	}
@@ -124,8 +133,17 @@ func testWorkDirectSource(t *testing.T, format string, source []byte, external b
 	if _, err := check.Ensure(t.Context(), 1); err == nil {
 		t.Fatal("read token could write")
 	}
+	if mirror {
+		states, err := (api.Client{Repository: check.RepositoryClient}).CurrentVersions(t.Context(), []int64{1})
+		if err != nil || states[0].Current == nil || !states[0].Current.OnDemand || states[0].Current.Complete {
+			t.Fatal(states, err)
+		}
+		if img, err := check.Image(t.Context(), 1, "avatar"); err != nil || !img.OnDemand || img.URL != "https://image.test/avatar" {
+			t.Fatal(img, err)
+		}
+	}
 	if external {
-		for version, want := range map[string]bool{objectOf(source).SHA256: true, strings.Repeat("b", 64): false} {
+		for version, want := range map[string]bool{objectOf(source).SHA256: !mirror, strings.Repeat("b", 64): false} {
 			if got, err := check.HasAsset(t.Context(), 1, version, executorAsset); err != nil || got != want {
 				t.Fatal(version, got, err)
 			}
@@ -156,7 +174,7 @@ func TestWorkMetadataHistory(t *testing.T) {
 	reader := api.WorkClient{RepositoryClient: f.reader.Repository}
 	publish := func(key string, day, views int) api.Receipt {
 		t.Helper()
-		body := fmt.Sprintf(`{"repoId":"scratch-101","observedAt":"2026-01-%02dT00:00:00Z","result":"metadata","collectionStatus":"metadata","metadata":{"id":101,"public":true,"title":"sample %d","description":"only in Kodo"},"metrics":{"views":%d,"remixes":10}}`, day, day, views)
+		body := fmt.Sprintf(`{"repoId":"scratch-101","observedAt":"2026-01-%02dT00:00:00Z","result":"metadata","collectionStatus":"metadata","metadata":{"id":101,"public":true,"title":"sample %d","description":"indexed description"},"metrics":{"views":%d,"loves":%[3]d,"favorites":0,"remixes":10}}`, day, day, views)
 		receipt, err := c.Publish(ctx, 101, key, []byte(body))
 		if err != nil || receipt.ObservationID == nil {
 			t.Fatal(receipt, err)
@@ -181,12 +199,21 @@ func TestWorkMetadataHistory(t *testing.T) {
 	}
 	publish("two", 2, 20)
 	m, err := reader.LatestMetadata(ctx, 101)
-	if err != nil || m.Stats.Views == nil || *m.Stats.Views != 33 || m.Description == nil || *m.Description != "only in Kodo" || *m.Stats.Remixes != 10 {
+	if err != nil || m.Stats.Views == nil || *m.Stats.Views != 33 || m.Description == nil || *m.Description != "indexed description" || *m.Stats.Remixes != 10 {
 		t.Fatal(m, err)
 	}
 	current, err := s.Get(ctx, 101)
 	if err != nil || current.Revision != 2 || current.Version != in.Version || current.Title != "sample 3" {
 		t.Fatal(current, err)
+	}
+	var description string
+	var count int
+	if err := f.db.QueryRow("SELECT description,version_count FROM archive.projects WHERE project_id=101").Scan(&description, &count); err != nil || description != "indexed description" || count != 1 {
+		t.Fatal(description, count, err)
+	}
+	var valid bool
+	if err := f.db.QueryRow("SELECT views=33 AND loves=33 AND favorites=0 AND remixes=10 AND metrics_observed_at=last_observed_at FROM archive.projects WHERE project_id=101").Scan(&valid); err != nil || !valid {
+		t.Fatal(valid, err)
 	}
 	var snapshots, legacy, duplicated int
 	err = f.db.QueryRow(`SELECT count(distinct attributes#>>'{snapshot,key}'),
@@ -204,15 +231,23 @@ func TestWorkMetadataHistory(t *testing.T) {
 
 // The fixture reports an existing source. TestWorkDirectSourceOnly covers multipart uploads.
 func TestExampleWorks(t *testing.T) {
-	f := newExecutionFixture(t)
-	srv := httptest.NewServer(f.handler)
-	defer srv.Close()
-	for range 2 {
-		cmd := exec.CommandContext(t.Context(), "bash", "../../../examples/archive/publish.sh")
-		cmd.Env = append(os.Environ(), "ARCHIVE_URL="+srv.URL, "PROJECT_ID=84002", "RESCRATCH_STORAGE_TOKEN=publisher", "RESCRATCH_READ_TOKEN=reader")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v", out, err)
-		}
+	for _, mode := range []string{"0", "1", "two"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("MIRROR_DEMO", mode)
+			f := newExecutionFixtureMode(t, mode == "1")
+			srv := httptest.NewServer(f.handler)
+			defer srv.Close()
+			for range 2 {
+				cmd := exec.CommandContext(t.Context(), "bash", "../../../examples/archive/publish.sh")
+				if mode == "two" {
+					cmd = exec.CommandContext(t.Context(), "python3", "../../../web/e2e/collection_status_publish.py", srv.URL)
+				}
+				cmd.Env = append(os.Environ(), "ARCHIVE_URL="+srv.URL, "PROJECT_ID=84002", "RESCRATCH_STORAGE_TOKEN=publisher", "RESCRATCH_READ_TOKEN=reader")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v", out, err)
+				}
+			}
+		})
 	}
 }
 
@@ -243,8 +278,11 @@ func TestWorkMetadataRollback(t *testing.T) {
 	if _, err := c.Publish(ctx, 101, "gone", []byte(`{"repoId":"scratch-101","observedAt":"2026-01-02T00:00:00Z","result":"gone","collectionStatus":"inaccessible"}`)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.Publish(ctx, 101, "late", []byte(strings.Replace(body, "sample", "late", 1))); err != nil {
+		t.Fatal(err)
+	}
 	var status string
-	if err := f.db.QueryRow("SELECT status FROM mirror.projects WHERE project_id=101").Scan(&status); err != nil || status != "gone" {
+	if err := f.db.QueryRow("SELECT a.status FROM archive.projects a JOIN mirror.projects m USING(project_id) WHERE a.project_id=101 AND a.status=m.status AND a.title='sample' AND a.last_observed_at=m.last_observed_at").Scan(&status); err != nil || status != "gone" {
 		t.Fatal(status, err)
 	}
 }
@@ -330,6 +368,10 @@ func TestWorkRepairReplay(t *testing.T) {
 	}
 }
 
-func (f *directFixture) Versions(context.Context, int64, string) (api.VersionPage, error) {
-	return api.VersionPage{}, errors.New("history listing unavailable")
+func (f *directFixture) MirrorEnabled() bool { return f.mirror }
+func (f *directFixture) ImageURL(kind string, id int64) (string, error) {
+	return "https://image.test/" + kind, nil
+}
+func TestMirrorPublication(t *testing.T) {
+	testWorkDirectSource(t, "scratch3_json", scratchFixture(t, "project-a.json"), true, true)
 }

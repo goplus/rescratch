@@ -1,4 +1,4 @@
-import { Download, Play, Search } from "lucide-react";
+import { Download, Eye, Play, Search } from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
@@ -12,9 +12,21 @@ import { ApiError, getProject, getVersionAssets, versionHistoryQuery } from "./a
 import { ArchiveImage } from "./ArchiveImage";
 import { contentUrl } from "./contentUrl";
 import { ExportVersion } from "./ExportVersion";
+import { formatLabels } from "./projectDisplay";
 import { RequestFailure } from "./presentation";
 
-const statusLabels = { ok: "已归档", missing: "缺失", bad_hash: "校验失败", lost: "已丢失" };
+const statusLabels = { ok: "已归档", on_demand: "按需读取", missing: "缺失", bad_hash: "校验失败", lost: "已丢失" };
+
+function MirrorImage({ path, name }: { path: string; name: string }) {
+  if (!contentUrl(path)) return null;
+  return <Dialog>
+    <DialogTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={`预览 ${name}`}><Eye /></Button></DialogTrigger>
+    <DialogContent>
+      <DialogHeader><DialogTitle>图片预览</DialogTitle><DialogDescription>{name}</DialogDescription></DialogHeader>
+      <ArchiveImage className="max-h-[60vh] max-w-full" path={path} fallback={<p role="status">图片不可用。</p>} />
+    </DialogContent>
+  </Dialog>;
+}
 
 function AssetAudio({ src, name }: { src: string; name: string }) {
   const [failed, setFailed] = useState(false);
@@ -71,25 +83,28 @@ export function VersionAssets({ projectId, versionId, historyId, missing }: { pr
       <ExportVersion key={`${projectId}/${version.versionId}`} projectId={projectId} version={version} historyId={historyId} current={missing === undefined && version.versionId === project.data?.data.currentVersion?.versionId} />
       </div>
     </div>
+    <p>{formatLabels[version.format] ?? version.format} · 源码 {version.byteSize} 字节 · 引用素材 {version.assetCount} 个</p>
     {project.isError && !missing && <RequestFailure error={project.error} retry={() => void project.refetch()} />}
     {assets.length === 0 ? <p>该版本未引用外部素材。</p> :
     !visible.length ? <p>没有符合条件的文件。</p> : <Table className="version-assets" aria-label="版本素材清单">
       <TableHeader><TableRow><TableHead scope="col">文件名</TableHead><TableHead scope="col">类型</TableHead><TableHead scope="col">大小</TableHead><TableHead scope="col">现在归档状态</TableHead>{missing && <TableHead scope="col">当时</TableHead>}</TableRow></TableHeader>
       <TableBody>{visible.map(asset => {
-        const path = asset.status === "ok" && asset.downloadPath ===
+        const path = (asset.status === "ok" || asset.status === "on_demand") && asset.downloadPath ===
           `/api/v1/projects/${projectId}/versions/${version.versionId}/assets/${asset.md5ext}${versionHistoryQuery(historyId)}` ? asset.downloadPath : undefined;
         const audio = asset.contentType?.startsWith("audio/") ? contentUrl(path) : undefined;
         return (
         <TableRow key={asset.md5ext}>
-          <TableCell><div className="asset-file">{asset.contentType?.startsWith("image/") && <ArchiveImage className="asset-thumb" path={path} />}
+          <TableCell><div className="asset-file">{asset.contentType?.startsWith("image/") && (asset.status === "on_demand" && path
+            ? <MirrorImage path={path} name={asset.md5ext} />
+            : <ArchiveImage className="asset-thumb" path={path} />)}
             {path ? <a href={path} download={asset.md5ext} aria-label={`下载素材 ${asset.md5ext}`}><code>{asset.md5ext}</code></a>
               : <code>{asset.md5ext}</code>}
             {audio && <AssetAudio key={audio} src={audio} name={asset.md5ext} />}</div>
           </TableCell>
           <TableCell>{asset.contentType ?? "未记录"}</TableCell>
           <TableCell>{asset.byteSize === undefined ? "未记录" : `${asset.byteSize} 字节`}</TableCell>
-          <TableCell><Badge variant={asset.status === "ok" ? "secondary" : "destructive"}>{statusLabels[asset.status]}</Badge></TableCell>
-          {missing && <TableCell>{frozenMissing.has(asset.md5ext) ? "当时缺失" : "当时已归档"}</TableCell>}
+          <TableCell><Badge variant={(asset.status === "ok" || asset.status === "on_demand") ? "secondary" : "destructive"}>{statusLabels[asset.status]}</Badge></TableCell>
+          {missing && <TableCell>{frozenMissing.has(asset.md5ext) ? "当时缺失" : "无缺件记录"}</TableCell>}
         </TableRow>
       );})}</TableBody>
     </Table>}

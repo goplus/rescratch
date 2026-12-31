@@ -181,29 +181,29 @@ func TestWebStartup(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err := db.Exec("GRANT USAGE ON SCHEMA mirror, archive TO " + role + "; GRANT SELECT ON ALL TABLES IN SCHEMA mirror, archive TO " + role); err != nil {
+	if _, err := db.Exec("GRANT USAGE ON SCHEMA archive TO " + role + "; GRANT SELECT ON ALL TABLES IN SCHEMA archive TO " + role); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Database.User = role
 	t.Setenv(cfg.Database.PasswordEnv, password)
 	save()
-	const publicationTable = "mirror.catalog_publication_operations"
-	revokeArchiveRead := "REVOKE SELECT ON " + publicationTable + " FROM " + role
-	grantArchiveRead := "GRANT SELECT (project_id, receipt_json, published_at, observation_id, source_run_id) ON " + publicationTable + " TO " + role
+	const versionTable = "archive.project_versions"
+	revokeArchiveRead := "REVOKE SELECT ON " + versionTable + " FROM " + role
+	grantArchiveRead := "GRANT SELECT ON " + versionTable + " TO " + role
 	if _, err := db.Exec(revokeArchiveRead); err != nil {
 		t.Fatal(err)
 	}
 	limited, cancel := context.WithTimeout(ctx, 2*time.Second)
 	err = run(limited, nil)
 	cancel()
-	if err == nil || !strings.Contains(err.Error(), "check archive events") {
-		t.Fatalf("missing archive events grant: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "project database is unavailable") {
+		t.Fatalf("missing version grant: %v", err)
 	}
 	if _, err := db.Exec(grantArchiveRead); err != nil {
 		t.Fatal(err)
 	}
 	startAndCheck(func() {
-		if _, err := db.Exec("REVOKE SELECT (receipt_json) ON " + publicationTable + " FROM " + role); err != nil {
+		if _, err := db.Exec("REVOKE SELECT ON " + versionTable + " FROM " + role); err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
@@ -245,7 +245,7 @@ func TestWebStartup(t *testing.T) {
 	if _, err := db.Exec("REVOKE SELECT(run_id) ON sync.collection_runs FROM " + role); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("GRANT INSERT(project_id) ON mirror.projects TO " + role); err != nil {
+	if _, err := db.Exec("GRANT INSERT(project_id) ON archive.projects TO " + role); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(ctx, nil); err == nil || !strings.Contains(err.Error(), "write privileges") {

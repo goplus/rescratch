@@ -6,7 +6,6 @@ const optionalText = v.optional(v.string());
 const decimal = v.pipe(v.string(), v.regex(/^-?\d+$/));
 const optionalDecimal = v.optional(decimal);
 const positiveId = v.pipe(v.string(), v.regex(/^[1-9]\d*$/));
-const count = v.pipe(v.string(), v.regex(/^\d+$/));
 const version = v.object({
   versionId: v.string(),
   format: v.string(),
@@ -16,6 +15,7 @@ const version = v.object({
   assetCount: v.pipe(v.number(), v.integer()),
   missingAssetCount: v.pipe(v.number(), v.integer()),
   complete: v.boolean(),
+  onDemand: v.optional(v.boolean()),
 });
 const metrics = v.object({
   observedAt: v.string(),
@@ -36,7 +36,7 @@ const project = {
   currentVersion: v.optional(version),
   lastObservedAt: optionalText,
 };
-const listItem = v.object({ ...project, versionCount: decimal });
+const listItem = v.object({ ...project, metrics: v.optional(metrics), versionCount: decimal });
 const page = v.object({
   items: v.array(listItem),
   limit: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(200)),
@@ -74,10 +74,12 @@ export class ApiError extends Error {
   readonly requestId?: string;
 
   readonly source: string | null;
+  readonly missingCount?: number;
 
-  constructor(status: number, message: string, code?: string, requestId?: string, source: string | null = null) {
+  constructor(status: number, message: string, code?: string, requestId?: string, source: string | null = null, missingCount?: number) {
     super(message);
     this.name = "ApiError";
+    this.missingCount = missingCount;
     this.status = status;
     this.source = source;
     this.code = code;
@@ -112,6 +114,7 @@ async function fetchResponse(url: string, accept: string, signal?: AbortSignal) 
       typeof error?.code === "string" ? error.code : undefined,
       typeof error?.requestId === "string" ? error.requestId : response.headers.get("X-Request-ID") ?? undefined,
       response.headers.get("X-Rescratch-Data-Source"),
+      error?.code === "VERSION_INCOMPLETE" && error.details ? Object.keys(error.details).length : undefined,
     );
   }
   return response;
@@ -154,57 +157,6 @@ export function getProject(projectId: string, signal?: AbortSignal) {
   return request(`${projectsPath}/${encodeURIComponent(projectId)}`, detail, signal);
 }
 
-const userIdentity = v.object({ userId: positiveId, username: v.string(), avatarPath: optionalText });
-const author = v.object({ ...userIdentity.entries, projectCount: count });
-const authors = v.object({ ...page.entries, items: v.array(author) });
-
-const rootComment = v.object({
-  commentId: positiveId,
-  author: userIdentity,
-  content: v.string(),
-  createdAt: v.pipe(v.string(), v.isoTimestamp()),
-  isProjectAuthor: v.boolean(),
-});
-const commentPage = v.object({
-  ...page.entries,
-  items: v.array(rootComment),
-  collectedCommentCount: v.optional(count),
-});
-
-export type RootComment = v.InferOutput<typeof rootComment>;
-
-export function listAuthors(marker?: string, signal?: AbortSignal) {
-  return request(`/api/v1/users?${pageQuery(marker)}`, authors, signal);
-}
-
-export function getUser(userId: string, signal?: AbortSignal) {
-  return request(`/api/v1/users/${encodeURIComponent(userId)}`, author, signal);
-}
-
-function pageQuery(marker?: string) {
-  const params = new URLSearchParams({ limit: "20" });
-  if (marker) params.set("marker", marker);
-  return params;
-}
-
-export function listComments(projectId: string, marker?: string, signal?: AbortSignal) {
-  return request(`${projectsPath}/${encodeURIComponent(projectId)}/comments?${pageQuery(marker)}`, commentPage, signal);
-}
-
-const trendPoint = v.object({
-  date: v.pipe(v.string(), v.isoDate()),
-  sampledAt: v.nullable(v.pipe(v.string(), v.isoTimestamp())),
-  loves: v.nullable(count), favorites: v.nullable(count), views: v.nullable(count),
-});
-export type TrendPoint = v.InferOutput<typeof trendPoint>;
-export type TrendDays = 7 | 30 | 90;
-
-export function getTrends(projectId: string, days: TrendDays, signal?: AbortSignal) {
-  return request(`${projectsPath}/${encodeURIComponent(projectId)}/trends?days=${days}`, v.object({
-    projectId: positiveId, days: v.literal(days), timeZone: v.literal("Asia/Shanghai"),
-    points: v.pipe(v.array(trendPoint), v.length(days)),
-  }), signal);
-}
 
 const historyEvent = v.object({
   historyId: project.projectId,
@@ -233,11 +185,19 @@ export function getHistory(projectId: string, historyId: string, signal?: AbortS
   return request(`${projectsPath}/${encodeURIComponent(projectId)}/history/${encodeURIComponent(historyId)}`, historyDetail, signal);
 }
 
+export function resolveVersion(projectId: string, prefix: string, signal?: AbortSignal) {
+  const params = new URLSearchParams({ rev: "@" + prefix });
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/resolve?${params}`, v.object({
+    versionId: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
+    observedAt: v.string(),
+  }), signal);
+}
+
 const versionAssets = v.object({
   version,
   assets: v.array(v.object({
     md5ext: v.string(),
-    status: v.picklist(["ok", "missing", "bad_hash", "lost"]),
+    status: v.picklist(["ok", "on_demand", "missing", "bad_hash", "lost"]),
     contentType: optionalText,
     downloadPath: optionalText,
     byteSize: optionalDecimal,

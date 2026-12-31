@@ -222,6 +222,7 @@ type CollectionResult struct {
 }
 
 type ArchiveResult struct {
+	OnDemand bool                         `json:",omitempty"` // 已归档源码，外部素材按需校验
 	Version  VersionID                    // 实际源码指纹
 	Complete bool                         // 源码和引用文件均已保存
 	Missing  []AssetMD5Ext                // 仍缺失的去重前清单

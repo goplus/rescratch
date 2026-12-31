@@ -46,13 +46,13 @@ func (s *historyTestReader) ListProjectVersions(_ context.Context, id int64, f H
 	}
 	items := []HistoryItem{}
 	for _, event := range s.events {
-		if f.BeforeObservationID > 0 && (event.ObservedAt.After(f.BeforeAt) || event.ObservedAt.Equal(f.BeforeAt) && event.HistoryID >= f.BeforeObservationID) {
+		if f.BeforeVersion != "" && (event.ObservedAt.After(f.BeforeAt) || event.ObservedAt.Equal(f.BeforeAt) && event.VersionID >= f.BeforeVersion) {
 			continue
 		}
 		if f.Date != "" && event.ObservedAt.UTC().Format("2006-01-02") != f.Date {
 			continue
 		}
-		items = append(items, HistoryItem{VersionHistoryItemResponse: event, ObservationID: event.HistoryID})
+		items = append(items, event)
 		if len(items) == f.Limit {
 			break
 		}

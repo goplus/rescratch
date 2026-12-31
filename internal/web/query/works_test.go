@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,16 +70,6 @@ func testWorkExport(t *testing.T, format string) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		enc := json.NewEncoder(w)
 		switch r.URL.Path {
-		case api.WorksPath + "1/versions":
-			if r.URL.Query().Get("marker") == "" {
-				// A Kodo page containing only metadata must not truncate history.
-				enc.Encode(api.VersionPage{Marker: "after-metadata"})
-				return
-			}
-			if r.URL.Query().Get("marker") != "after-metadata" {
-				t.Error(r.URL)
-			}
-			enc.Encode(api.VersionPage{Versions: []api.WorkVersion{{Version: prev, Uploaded: now.Add(-time.Hour)}, {Version: v, Uploaded: now}}})
 		case api.WorksPath + "1/versions/" + prev:
 			enc.Encode(api.WorkFile{Format: "scratch3_json", URL: objects.URL + "/previous", Size: int64(len(previous)), Uploaded: now.Add(-time.Hour)})
 		case api.WorksPath + "1/versions/" + v:
@@ -104,7 +93,15 @@ func testWorkExport(t *testing.T, format string) {
 		}
 	}))
 	defer srv.Close()
-	s := Reader{Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
+	db := testpostgres.New(t, "../../../migrations")
+	if _, err := db.Exec("INSERT INTO archive.projects(project_id) VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO archive.project_versions(project_id,version,format,archived_at)
+ VALUES(1,decode($1,'hex'),$2,$3),(1,decode($4,'hex'),'scratch3_json',$5)`, v, format, now, prev, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	s := Reader{db: db, Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
 	plan, err := s.GetExportPlan(ctx, 1, v[:12], 0)
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +119,9 @@ func testWorkExport(t *testing.T, format string) {
 	}
 	var buf bytes.Buffer
 	err = bundle.WriteScratch(ctx, &buf, func(ctx context.Context, f pack.File) (io.ReadCloser, error) {
+		if f.Data != nil {
+			return io.NopCloser(bytes.NewReader(f.Data)), nil
+		}
 		return OpenWorkFile(ctx, f.DownloadURL, f.ByteSize)
 	})
 	if err != nil {
@@ -163,7 +163,7 @@ func testWorkExport(t *testing.T, format string) {
 		t.Fatal(older, err)
 	}
 	oldPlan, err := s.GetExportPlan(ctx, 1, prev[:12], older.HistoryID)
-	if err != nil || oldPlan.Manifest.Format != "scratch3_json" || len(oldPlan.Files) != 1 || oldPlan.Files[0].DownloadURL != objects.URL+"/previous" {
+	if err != nil || oldPlan.Manifest.Format != "scratch3_json" || len(oldPlan.Files) != 1 || !bytes.Equal(oldPlan.Files[0].Data, previous) || oldPlan.Files[0].DownloadURL != "" {
 		t.Fatal(oldPlan, err)
 	}
 	missing = true
@@ -179,21 +179,42 @@ func TestWorkList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/internal/v1/catalog/projects/1/metadata" || r.Header.Get("Authorization") != "Bearer reader" {
-			t.Error(r.URL)
-		}
-		fmt.Fprint(w, `{"id":1,"public":true,"description":"from Kodo","stats":{"views":42}}`)
-	}))
-	defer server.Close()
-	s := Reader{db: db, Client: api.WorkClient{RepositoryClient: api.RepositoryClient{BaseURL: server.URL, Client: server.Client(), Token: "reader"}}}
+	if _, err = db.Exec(`UPDATE archive.projects SET description='from SQL',author_id=22,remix_root_id=3`); err != nil {
+		t.Fatal(err)
+	}
+	s := Reader{db: db}
 	items, err := s.ListProjects(t.Context(), ProjectFilter{Limit: 10, Source: "complete"})
 	if err != nil || len(items) != 1 || items[0].VersionCount != 2 || items[0].CurrentVersion == nil || items[0].CurrentVersion.Format != "scratch2_json" {
 		t.Fatal(items, err)
 	}
 	detail, err := s.GetProject(t.Context(), 1)
-	if err != nil || detail.CurrentVersion == nil || detail.CurrentVersion.Format != "scratch2_json" || detail.CurrentVersion.AssetCount != 10 || detail.Description == nil || *detail.Description != "from Kodo" || detail.Metrics == nil || *detail.Metrics.Views != 42 {
+	if err != nil || detail.CurrentVersion == nil || detail.CurrentVersion.Format != "scratch2_json" || detail.CurrentVersion.AssetCount != 10 || detail.Description == nil || *detail.Description != "from SQL" || *detail.AuthorID != 22 || *detail.RemixRootID != 3 || detail.Metrics != nil {
 		t.Fatal(detail, err)
+	}
+}
+
+func TestProjectCounters(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	_, err := db.Exec(`INSERT INTO archive.projects(project_id,status,last_observed_at,metrics_observed_at,loves,favorites,views,remixes)
+ VALUES (1,'active',now(),now(),0,9,42,5),(2,'gone',now(),now(),2,3,4,5),
+ (3,'active',now(),now(),NULL,NULL,NULL,NULL),(4,'active',now(),now(),NULL,NULL,0,NULL)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Reader{db: db}
+	items, err := s.ListProjects(t.Context(), ProjectFilter{Limit: 10})
+	if err != nil || len(items) != 4 || items[0].Metrics == nil || items[1].Metrics != nil || items[2].Metrics != nil {
+		t.Fatal(items, err)
+	}
+	if m := items[3].Metrics; m == nil || m.Views == nil || *m.Views != 0 || m.Remixes != nil {
+		t.Fatal(m)
+	}
+	detail, err := s.GetProject(t.Context(), 1)
+	if err != nil || detail.Metrics == nil || detail.Metrics.Loves == nil || *detail.Metrics.Loves != 0 || detail.Metrics.Favorites == nil || *detail.Metrics.Favorites != 9 || detail.Metrics.ObservedAt.IsZero() {
+		t.Fatal(detail, err)
+	}
+	if m := detail.Metrics; m.Views == nil || *m.Views != 42 || m.Remixes == nil || *m.Remixes != 5 {
+		t.Fatal(m)
 	}
 }
 
@@ -203,31 +224,28 @@ func TestWorkHistoryNavigation(t *testing.T) {
 	older := at.Add(-24 * time.Hour)
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	c := b[:13] + strings.Repeat("c", 51)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		enc := json.NewEncoder(w)
-		switch r.URL.Path {
-		case api.WorksPath + "1":
-			// The current pointer can move back to an earlier upload.
-			enc.Encode(api.Work{ID: 1, Version: a})
-		case api.WorksPath + "2":
-			enc.Encode(api.Work{ID: 2, Version: b, SourceMissing: true})
-		case api.WorksPath + "1/versions":
-			enc.Encode(api.VersionPage{Versions: []api.WorkVersion{{Version: a, Uploaded: older}, {Version: b, Uploaded: at}}})
-		case api.WorksPath + "2/versions":
-			enc.Encode(api.VersionPage{Versions: []api.WorkVersion{{Version: b, Uploaded: at}, {Version: c, Uploaded: older}}})
-		case api.WorksPath + "3/versions":
-			enc.Encode(api.VersionPage{Marker: "stuck"})
-		default:
-			w.WriteHeader(404)
-		}
-	}))
+	db := testpostgres.New(t, "../../../migrations")
+	if _, err := db.Exec(`INSERT INTO archive.projects(project_id) VALUES(1),(2);
+ UPDATE archive.projects SET version=decode(repeat('a',64),'hex'),format='scratch3_json',archived_at=now() WHERE project_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO archive.project_versions(project_id,version,format,archived_at)
+ VALUES(1,decode($1,'hex'),'scratch3_json',$4),(1,decode($2,'hex'),'scratch3_json',$5),
+ (2,decode($2,'hex'),'scratch3_json',$5),(2,decode($3,'hex'),'scratch3_json',$5)`, a, b, c, older, at); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
-	reader := Reader{Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
+	reader := Reader{db: db, Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
+	sameTime, err := reader.ListProjectVersions(ctx, 2, HistoryFilter{Limit: 1, BeforeAt: at, BeforeVersion: c})
+	if err != nil || len(sameTime) != 1 || sameTime[0].VersionID != b {
+		t.Fatal(sameTime, err)
+	}
 	first, err := reader.ListProjectVersions(ctx, 1, HistoryFilter{Limit: 1})
 	if err != nil || len(first) != 1 || first[0].VersionID != b {
 		t.Fatal(first, err)
 	}
-	next, err := reader.ListProjectVersions(ctx, 1, HistoryFilter{Limit: 1, BeforeAt: first[0].ObservedAt, BeforeObservationID: first[0].ObservationID})
+	next, err := reader.ListProjectVersions(ctx, 1, HistoryFilter{Limit: 1, BeforeAt: first[0].ObservedAt, BeforeVersion: first[0].VersionID})
 	if err != nil || len(next) != 1 || next[0].VersionID != a {
 		t.Fatal(next, err)
 	}
@@ -260,7 +278,7 @@ func TestWorkHistoryNavigation(t *testing.T) {
 		{1, Revision{}, a, nil}, {1, Revision{At: &at}, b, nil}, {1, Revision{At: &older}, a, nil},
 		{1, Revision{Offset: 1}, a, nil}, {1, Revision{Offset: 2}, "", ErrVersionNotFound},
 		{1, Revision{Prefix: b[:12]}, b, nil}, {2, Revision{}, "", ErrVersionNotFound},
-		{2, Revision{Prefix: b[:13]}, "", ErrAmbiguousVersion}, {3, Revision{Offset: 1}, "", ErrStorageUnavailable},
+		{2, Revision{Prefix: b[:13]}, "", ErrAmbiguousVersion}, {3, Revision{Offset: 1}, "", ErrVersionNotFound},
 	} {
 		got, err := reader.ResolveRevision(ctx, tc.id, tc.rev)
 		if !errors.Is(err, tc.err) || err == nil && got.VersionID != tc.want {
@@ -269,55 +287,12 @@ func TestWorkHistoryNavigation(t *testing.T) {
 	}
 }
 
-func TestWorkHistoryCacheRevision(t *testing.T) {
-	db := testpostgres.New(t, "../../../migrations")
-	if _, err := db.Exec("INSERT INTO archive.projects(project_id) VALUES(1)"); err != nil {
-		t.Fatal(err)
-	}
-	var calls atomic.Int32
-	a, b, c := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		page := api.VersionPage{}
-		switch r.URL.Query().Get("marker") {
-		case "":
-			page.Marker = "next"
-			page.Versions = []api.WorkVersion{{Version: a, Uploaded: time.Unix(1, 0)}}
-		case "next":
-			page.Versions = []api.WorkVersion{{Version: b, Uploaded: time.Unix(2, 0)}}
-			if calls.Load() > 2 {
-				page.Versions = append(page.Versions, api.WorkVersion{Version: c, Uploaded: time.Unix(3, 0)})
-			}
-		default:
-			t.Error(r.URL)
-		}
-		json.NewEncoder(w).Encode(page)
-	}))
-	defer srv.Close()
-	s := Reader{db: db, Client: api.WorkClient{RepositoryClient: api.RepositoryClient{Client: srv.Client(), BaseURL: srv.URL, Token: "reader"}}}
-	first, err := s.ListProjectVersions(t.Context(), 1, HistoryFilter{Limit: 1})
-	if err != nil || len(first) != 1 || first[0].VersionID != b {
-		t.Fatal(first, err)
-	}
-	next, err := s.ListProjectVersions(t.Context(), 1, HistoryFilter{Limit: 1, BeforeAt: first[0].ObservedAt, BeforeObservationID: first[0].ObservationID})
-	if err != nil || len(next) != 1 || next[0].VersionID != a || calls.Load() != 2 {
-		t.Fatal(next, err, calls.Load())
-	}
-	if _, err = db.Exec("UPDATE archive.projects SET revision=revision+1 WHERE project_id=1"); err != nil {
-		t.Fatal(err)
-	}
-	latest, err := s.ListProjectVersions(t.Context(), 1, HistoryFilter{Limit: 1})
-	if err != nil || len(latest) != 1 || latest[0].VersionID != c || calls.Load() != 4 {
-		t.Fatal(latest, err, calls.Load())
-	}
-}
-
 func TestWorkCacheBounds(t *testing.T) {
 	var c workCache[string]
 	loads := 0
 	load := func(key string, size int, ttl time.Duration) {
 		t.Helper()
-		got, err := c.load(t.Context(), key, 2, ttl, func() (string, int, error) { loads++; return key, size, nil })
+		got, err := c.load(t.Context(), key, 2, ttl, func(context.Context) (string, int, error) { loads++; return key, size, nil })
 		if err != nil || got != key {
 			t.Fatal(got, err)
 		}

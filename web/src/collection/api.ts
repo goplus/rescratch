@@ -51,7 +51,7 @@ const archiveEvents = v.object({
     projectId,
     versionId: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)),
     publishedAt: dateTime,
-    collectionStatus: v.picklist(["complete", "partial", "failed"]),
+    collectionStatus: v.literal("archived"),
   })),
   limit,
   nextMarker,

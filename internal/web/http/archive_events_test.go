@@ -11,10 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
-	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/internal/web/query"
 )
@@ -37,32 +35,24 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 		t.Fatal(err)
 	}
 	const project int64 = 9007199254740993
-	runID := uuid.New()
-	// Historical event feeds read immutable receipts from before the cutover.
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
-	seed := func(id int64, key, version, status string, run *uuid.UUID) archive.PublicationReceipt {
+	seed := func(id int64, version string) api.ArchiveEvent {
 		t.Helper()
 		at = at.Add(time.Second)
-		if _, err := db.Exec(`INSERT INTO mirror.projects(project_id,status_since,first_seen_at,last_observed_at) VALUES($1,now(),now(),now()) ON CONFLICT DO NOTHING`, id); err != nil {
-			t.Fatal(err)
-		}
-		var obs int64
-		if err := db.QueryRow(`INSERT INTO mirror.observations(project_id,observed_at,result) VALUES($1,$2,'error') RETURNING observation_id`, id, at).Scan(&obs); err != nil {
-			t.Fatal(err)
-		}
 		v := fmt.Sprintf("%x", sha256.Sum256([]byte(version)))
-		receipt := archive.PublicationReceipt{PublishedAt: at, ObservationID: &obs, VersionID: &v, CommitID: &key, Status: status}
-		raw, _ := json.Marshal(receipt)
-		if _, err := db.Exec(`INSERT INTO mirror.catalog_publication_operations(publisher_id,publication_id,project_id,request_sha256,source_run_id,observation_id,receipt_json,published_at) VALUES('sync',$1,$2,$3,$4,$5,$6,$7)`, key, id, v, run, obs, string(raw), at); err != nil {
+		if _, err := db.Exec(`INSERT INTO archive.projects(project_id) VALUES($1) ON CONFLICT DO NOTHING`, id); err != nil {
 			t.Fatal(err)
 		}
-		return receipt
+		if _, err := db.Exec(`INSERT INTO archive.project_versions(project_id,version,format,archived_at)
+ VALUES($1,decode($2,'hex'),'scratch3_json',$3) ON CONFLICT DO NOTHING`, id, v, at); err != nil {
+			t.Fatal(err)
+		}
+		return api.ArchiveEvent{ProjectID: id, VersionID: v, PublishedAt: at}
 	}
-	original := seed(project, "a", "a", "partial", &runID)
-	second := seed(project, "b", "b", "complete", nil)
-	seed(project, "a-again", "a", "partial", nil)
-	seed(project, "a-repaired", "a", "complete", nil)
-	third := seed(42, "thumbnail", "c", "failed", nil)
+	original := seed(project, "a")
+	second := seed(project, "b")
+	seed(project, "a")
+	seed(42, "c")
 
 	get := func(path, credential string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -95,14 +85,14 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 	}
 	first := load(admin+"?kind=first_archive", token)
 	if first.From != nil || len(first.Items) != 2 || first.Items[0].ProjectID != 42 ||
-		first.Items[0].CollectionStatus != "failed" || first.Items[1].ProjectID != project ||
-		first.Items[1].VersionID != *original.VersionID || !first.Items[1].PublishedAt.Equal(original.PublishedAt) ||
-		first.Items[1].CollectionStatus != "partial" || first.Items[1].RunID == nil || *first.Items[1].RunID != runID {
+		first.Items[0].CollectionStatus != "archived" || first.Items[1].ProjectID != project ||
+		first.Items[1].VersionID != original.VersionID || !first.Items[1].PublishedAt.Equal(original.PublishedAt) ||
+		first.Items[1].CollectionStatus != "archived" || first.Items[1].RunID != nil {
 		t.Fatalf("first archives: %+v", first)
 	}
 	from := url.QueryEscape(original.PublishedAt.Add(time.Nanosecond).Format(time.RFC3339Nano))
 	newVersions := load(admin+"?kind=new_version&from="+from, token)
-	if len(newVersions.Items) != 1 || newVersions.Items[0].VersionID != *second.VersionID || newVersions.Items[0].RunID != nil {
+	if len(newVersions.Items) != 1 || newVersions.Items[0].VersionID != second.VersionID || newVersions.Items[0].RunID != nil {
 		t.Fatalf("new versions: %+v", newVersions)
 	}
 	to := url.QueryEscape(second.PublishedAt.Format(time.RFC3339Nano))
@@ -111,11 +101,8 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 		t.Fatalf("exclusive upper bound: %+v", empty)
 	}
 
-	if _, err := db.Exec("UPDATE mirror.catalog_publication_operations SET published_at=$1 WHERE publication_id='thumbnail'", original.PublishedAt); err != nil {
+	if _, err := db.Exec("UPDATE archive.project_versions SET archived_at=$1 WHERE project_id=42", original.PublishedAt); err != nil {
 		t.Fatal(err)
-	}
-	if third.ObservationID == nil || original.ObservationID == nil || *third.ObservationID <= *original.ObservationID {
-		t.Fatal("test requires ordered observation IDs")
 	}
 	publicPage := get(public+"?kind=first_archive&limit=2", "")
 	var publicFields api.ArchiveEventsPage[map[string]json.RawMessage]
@@ -130,8 +117,8 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 	}
 	one := load(public+"?kind=first_archive&limit=1", "")
 	two := load(public+"?kind=first_archive&marker="+one.NextMarker, "")
-	if one.NextMarker == "" || len(one.Items) != 1 || one.Items[0].ProjectID != 42 || len(two.Items) != 1 ||
-		two.Items[0].ProjectID != project || two.Limit != 50 || two.NextMarker != "" || !one.To.Equal(two.To) ||
+	if one.NextMarker == "" || len(one.Items) != 1 || one.Items[0].ProjectID != project || len(two.Items) != 1 ||
+		two.Items[0].ProjectID != 42 || two.Limit != 50 || two.NextMarker != "" || !one.To.Equal(two.To) ||
 		one.From == nil || two.From == nil || !one.From.Equal(one.To.Add(-24*time.Hour)) || !one.From.Equal(*two.From) {
 		t.Fatalf("pagination: %+v %+v", one, two)
 	}
@@ -144,8 +131,8 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 	assertError(t, get(public+"?kind=first_archive&marker="+one.NextMarker+"&to="+to, ""), 400, "INVALID_MARKER")
 
 	cursor := archiveEventsCursor{
-		Version: 1, Resource: "archive-events", Kind: "first_archive", To: one.To,
-		PublishedAt: one.Items[0].PublishedAt, ObservationID: *third.ObservationID,
+		Version: 2, Resource: "archive-events", Kind: "first_archive", To: one.To,
+		PublishedAt: one.Items[0].PublishedAt, ProjectID: project, VersionID: original.VersionID,
 	}
 	for _, from := range []*time.Time{nil, new(one.To.Add(-48 * time.Hour))} {
 		cursor.From = from
@@ -157,16 +144,26 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 		assertError(t, get(public+"?kind=first_archive&marker="+marker, ""), 400, "INVALID_MARKER")
 	}
 
-	if _, err := db.Exec("UPDATE mirror.catalog_publication_operations SET published_at=$1 WHERE publication_id='a'", one.To.Add(-48*time.Hour)); err != nil {
+	if _, err := db.Exec("UPDATE archive.project_versions SET archived_at=$1 WHERE version=decode($2,'hex')", one.To.Add(-48*time.Hour), original.VersionID); err != nil {
 		t.Fatal(err)
 	}
 	recentFirst := load(public+"?kind=first_archive&to="+pinnedTo, "")
 	recentVersions := load(public+"?kind=new_version&to="+pinnedTo, "")
 	if len(recentFirst.Items) != 1 || recentFirst.Items[0].ProjectID != 42 ||
-		len(recentVersions.Items) != 1 || recentVersions.Items[0].VersionID != *second.VersionID {
+		len(recentVersions.Items) != 1 || recentVersions.Items[0].VersionID != second.VersionID {
 		t.Fatalf("classification across window: %+v %+v", recentFirst, recentVersions)
 	}
 
+	// Two new versions of the same project in one microsecond need the digest as a tie-breaker.
+	third := seed(project, "third")
+	if _, err := db.Exec(`UPDATE archive.project_versions SET archived_at=$1 WHERE version=decode($2,'hex')`, second.PublishedAt, third.VersionID); err != nil {
+		t.Fatal(err)
+	}
+	firstPage := load(public+"?kind=new_version&limit=1", "")
+	nextPage := load(public+"?kind=new_version&limit=1&marker="+firstPage.NextMarker, "")
+	if firstPage.NextMarker == "" || len(firstPage.Items) != 1 || len(nextPage.Items) != 1 || nextPage.NextMarker != "" || firstPage.Items[0].VersionID <= nextPage.Items[0].VersionID {
+		t.Fatal(firstPage, nextPage)
+	}
 	ports.ArchiveEvents = nil
 	unavailable, err := NewHandler(ports, false)
 	if err != nil {

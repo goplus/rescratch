@@ -43,9 +43,13 @@ storage:
   # 作品归档必须配置实际 Kodo 空间及支持 qhash 的私有 HTTPS 域名。
   driver: kodo
   kodo:
-    hash_domain: "https://archive.example.invalid"
-    bucket: "example-archive"
+    origin_domain: "https://rescratch.kodo-us-north-1.qiniucs.com"
+    bucket: "rescratch"
     region: "na0"
     prefix: "rescratch"
+    # 同时设置以下三个字段启用双空间模式。使用素材空间绑定的 HTTPS 域名，不能填写 Scratch 源站。
+    # image_domain: "https://rescratch.gopluscdn.com"
+    # asset_bucket: "rescratch-asset"
+    # asset_domain: "https://rescratch-asset.gopluscdn.com"
     access_key_env: QINIU_ACCESS_KEY
     secret_key_env: QINIU_SECRET_KEY

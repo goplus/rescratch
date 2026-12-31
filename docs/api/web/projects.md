@@ -11,19 +11,20 @@
 | `projectId` | integer(int64) | 是 | Scratch 项目 ID |
 | `title` | string | 否 | 当前标题；未知省略，已知空字符串保留 |
 | `authorUsername` | string | 否 | 最近确认的作者名 |
-| `authorId` | integer(int64) | 否 | 可访问的本地作者主页对应的用户 ID |
-| `authorAvatarPath` | string | 否 | 本地头像路径，见[用户与评论](discussion.md) |
+| `authorId` | integer(int64) | 否 | 可见作品的作者 ID |
+| `authorAvatarPath` | string | 否 | 本地头像路径，见[作者头像](discussion.md) |
 | `status` | string | 是 | `active` / `gone` / `error`，最近上游检查状态 |
 | `currentVersion` | object | 否 | [ProjectVersionResponse](#projectversionresponse)，未存源码时省略 |
-| `versionCount` | integer(int64) | 是 | 不同源码内容版本数，A→B→A 为 2。后台统计完成前可能短暂滞后 |
+| `versionCount` | integer(int64) | 是 | 不同源码内容版本数，A→B→A 为 2。与当前版本在同一事务更新 |
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
-| `thumbnailPath` | string | 否 | 当前属性有归档缩略图时返回本 API 路径；调用说明见[文件与预览](files.md) |
+| `metrics` | object | 否 | 公开作品最近一次元数据的 `observedAt`、浏览量 `views`、点赞数 `loves`、收藏数 `favorites` 和被改编数 `remixes`。未知计数省略，保留 0，四项均未知时省略整个对象 |
+| `thumbnailPath` | string | 否 | 开启 `mirror_images` 后公开作品返回本 API 路径，缺图时读取返回 404。调用说明见[文件与预览](files.md) |
 
 active 只表示上游元数据可访问，不表示源码/素材完整；gone 表示最近上游元数据返回 404 或已确认作品非公开；error 表示最近上游检查失败。gone/error 的已收录元数据仍可通过本 API 返回 200。
 
 ### ProjectResponse
 
-详情不返回列表专用 versionCount，也不暴露原始元数据或 Kodo key。
+详情从 `archive.projects` 读取基础字段，无需读取 Kodo 快照。详情不返回列表专用 versionCount，也不暴露原始元数据或 Kodo key。
 
 | 字段 | JSON 类型 | 必定返回 | 说明 |
 | --- | --- | --- | --- |
@@ -42,8 +43,8 @@ active 只表示上游元数据可访问，不表示源码/素材完整；gone �
 | `firstSeenAt` | string(date-time) | 否 | 首次元数据成功的观察时间 |
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
 | `currentVersion` | object | 否 | 当前源码版本；尚无源码时省略 |
-| `metrics` | object | 否 | [ProjectMetricsResponse](#projectmetricsresponse)，无快照时省略 |
-| `thumbnailPath` | string | 否 | 当前归档缩略图路径，生成规则同列表 |
+| `metrics` | object | 否 | 公开作品最近一次元数据的 `observedAt`、浏览量 `views`、点赞数 `loves`、收藏数 `favorites` 和被改编数 `remixes`。未知计数省略，保留 0，四项均未知时省略整个对象 |
+| `thumbnailPath` | string | 否 | 当前封面路径，生成规则同列表 |
 
 ### ProjectVersionResponse
 
@@ -56,20 +57,8 @@ active 只表示上游元数据可访问，不表示源码/素材完整；gone �
 | `sourceModifiedAt` | string(date-time) | 否 | 当前版本最近成功观察中的上游 modified |
 | `assetCount` | integer(int32) | 是 | 不同引用素材数，含缺件 |
 | `missingAssetCount` | integer(int32) | 是 | 当前不可用素材数 |
+| `onDemand` | boolean | 否 | 源码已保存，外部素材按需读取。此时 complete 为 false，未检查的素材不计入缺件 |
 | `complete` | boolean | 是 | 业务库登记的当前完整性；不表示 Git 发布已验证 |
-
-### ProjectMetricsResponse
-
-| 字段 | JSON 类型 | 必定返回 | 说明 |
-| --- | --- | --- | --- |
-| `observedAt` | string(date-time) | 是 | 当前指标区间的来源观察时间，不是请求时间 |
-| `views` | integer(int64) | 否 | 浏览数 |
-| `loves` | integer(int64) | 否 | 喜欢数 |
-| `favorites` | integer(int64) | 否 | 收藏数 |
-| `remixes` | integer(int64) | 否 | 改编数 |
-| `comments` | integer(int64) | 否 | 上游评论计数，未采到则省略。本地收录数量见[评论列表](discussion.md#一级评论) |
-
-未知指标省略，真实 0 返回 0。可空字符串同样区分未知和已知空字符串。
 
 ## API
 
@@ -85,8 +74,8 @@ GET /api/v1/projects
 | --- | --- | --- | --- | --- |
 | `q` | string | 否 | 去首尾空白后最多 512 个 UTF-8 字节 | 标题不区分大小写的字面子串；同时匹配十进制 ID 完整文本。空值等同省略，% 和 _ 不是通配符 |
 | `status` | string | 否 | active / gone / error | 与 q 同时过滤，空值等同省略；partial 不是上游状态，不接受 |
-| `authorId` | integer(int64) | 否 | 正整数 | 按作品记录中的作者 ID 过滤，与其他参数同时生效。作者主页使用 `authorId=22&status=active`，包含仅有元数据的作品 |
-| `source` | string | 否 | complete / partial / unarchived | 当前源码完整、缺件或尚未归档 |
+| `authorId` | integer(int64) | 否 | 正整数 | 按作品记录中的作者 ID 过滤，与其他参数同时生效。例如  `authorId=22&status=active`，包含仅有元数据的作品 |
+| `source` | string | 否 | complete / on_demand / partial / unarchived | 当前源码完整、按需读取、缺件或尚未归档 |
 | `sort` | string | 否 | 默认 id，可选 observed | ID 升序或最近观察降序 |
 | `limit` | integer | 否 | 默认 50，1～200 | 显式空值、符号或小数无效，不静默截断 |
 | `marker` | string | 否 | 最多 4096 字符 | 首次省略或为空，后续原样使用 nextMarker |
@@ -170,7 +159,7 @@ GET /api/v1/projects/{projectId}
 
 不支持查询参数，没有请求正文。成功 `200 ProjectResponse`，没有源码或指标快照时省略对应字段。
 
-历史记录仍可包含 `authorUsername`。只有可访问的本地用户资料才生成 `authorId`，客户端据此提供主页链接。作品处于 `gone` 或 `error` 时隐藏评论入口。
+仅 active 作品返回作者信息和图片路径。按作者筛选仅返回可见作品。
 
 请求示例：
 
@@ -198,16 +187,11 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100'
     "assetCount": 2,
     "missingAssetCount": 0,
     "complete": true
-  },
-  "metrics": {
-    "observedAt": "2026-12-02T02:00:00Z",
-    "views": 0,
-    "loves": 10
   }
 }
 ```
 
-其中 views=0 返回，未知 comments 省略。只有元数据的项目 ID 400 返回：
+只有元数据的项目 ID 400 返回：
 
 ```json
 {"projectId": 400, "title": "Fixture: Metadata Only", "status": "error"}

@@ -14,7 +14,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +22,7 @@ import (
 	archiveapi "github.com/goplus/rescratch/api/archive"
 	d "github.com/goplus/rescratch/api/executor"
 	api "github.com/goplus/rescratch/api/scheduler"
+	"github.com/goplus/rescratch/internal/archive"
 	"github.com/goplus/rescratch/internal/archive/blob"
 	archivehttp "github.com/goplus/rescratch/internal/archive/http"
 	storage "github.com/goplus/rescratch/internal/archive/postgres"
@@ -37,7 +37,7 @@ import (
 const executorAsset = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
 
 type executionFixture struct {
-	versions                                   sync.Map
+	mirror                                     bool
 	db                                         *sql.DB
 	runtime                                    *executor.Runtime
 	worker                                     *collect.Worker
@@ -55,10 +55,24 @@ type executionFixture struct {
 
 func newExecutionFixture(t *testing.T) *executionFixture {
 	t.Helper()
-	f := &executionFixture{db: testpostgres.New(t, "../../../migrations")}
+	return newExecutionFixtureMode(t, false)
+}
+
+type mirrorBackend struct{ archive.Backend }
+
+func (mirrorBackend) MirrorEnabled() bool                       { return true }
+func (f fixtureObjects) MirrorEnabled() bool                    { return f.mirror }
+func (f fixtureObjects) ImageURL(string, int64) (string, error) { return "", fs.ErrNotExist }
+
+func newExecutionFixtureMode(t *testing.T, mirror bool) *executionFixture {
+	t.Helper()
+	f := &executionFixture{mirror: mirror, db: testpostgres.New(t, "../../../migrations")}
 	backend, err := blob.OpenLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if mirror {
+		backend = mirrorBackend{backend}
 	}
 	objects := storage.NewObjects(f.db, backend)
 	t.Cleanup(func() { objects.Close() })
@@ -224,6 +238,19 @@ func attempt(request api.Dispatch, prev executor.Run) api.Dispatch {
 	request.DispatchID, request.AttemptID, request.LeaseID = uuid.NewString(), uuid.NewString(), uuid.NewString()
 	request.Checkpoint, request.CheckpointVersion = prev.Checkpoint, prev.CheckpointVersion
 	return request
+}
+
+func TestMirrorMetadataSkipsAvatar(t *testing.T) {
+	f := newExecutionFixtureMode(t, true)
+	r := f.execute(t, operationDispatch(api.ProjectMetadata, d.MetadataPayload{CollectAvatar: true, ProjectIDs: []d.ProjectID{101}}), executor.RunSucceeded)
+	item := f.result(t, r, 0, 1).Items[0]
+	if item.Outcome != d.OutcomeSaved || item.Avatar != nil || f.authorCalls.Load() != 0 || r.Result.ActualUsage[api.HTTPRequests] != 1 {
+		t.Fatal(item, r.Result.ActualUsage, f.authorCalls.Load())
+	}
+	var username string
+	if err := f.db.QueryRow("SELECT author FROM archive.projects WHERE author_id=22 AND NOT EXISTS(SELECT FROM mirror.users WHERE user_id=22)").Scan(&username); err != nil || username != "creator" {
+		t.Fatal(username, err)
+	}
 }
 
 func TestAvatarMaterial(t *testing.T) {
@@ -449,11 +476,6 @@ func TestExecutorArchiveWithoutModifiedAndRetry(t *testing.T) {
 	}
 }
 
-type fixtureVersion struct {
-	id      int64
-	version string
-}
-
 type fixtureObjects struct {
 	*executionFixture
 }
@@ -468,25 +490,13 @@ func (f fixtureObjects) PrepareSource(context.Context, int64, archiveapi.SourceI
 	return archiveapi.UploadGrant{State: "stored"}, nil
 }
 func (f fixtureObjects) StoreSource(ctx context.Context, id int64, in archiveapi.WorkCommit) error {
-	f.versions.Store(fixtureVersion{id, in.Version}, archiveapi.WorkVersion{Version: in.Version, Size: in.Size, Format: in.Format})
 	return nil
 }
 
-func (f fixtureObjects) Versions(ctx context.Context, id int64, marker string) (archiveapi.VersionPage, error) {
-	var page archiveapi.VersionPage
-	f.versions.Range(func(key, value any) bool {
-		k := key.(fixtureVersion)
-		if k.id == id {
-			page.Versions = append(page.Versions, value.(archiveapi.WorkVersion))
-		}
-		return true
-	})
-	return page, nil
-}
 func (f fixtureObjects) AssetFiles(context.Context, []string) (map[string]archiveapi.WorkFile, error) {
 	return nil, fs.ErrNotExist
 }
-func (f fixtureObjects) Download(context.Context, int64, string) (archiveapi.WorkFile, error) {
+func (f fixtureObjects) Download(context.Context, int64, archiveapi.WorkVersion) (archiveapi.WorkFile, error) {
 	return archiveapi.WorkFile{}, fs.ErrNotExist
 }
 func TestMetadataSaveOnlyAfterLostReceipt(t *testing.T) {

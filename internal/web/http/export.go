@@ -7,6 +7,9 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/goplus/rescratch/internal/source/scratch"
 	"github.com/goplus/rescratch/internal/web/blobstream"
 	pack "github.com/goplus/rescratch/internal/web/export"
+	"github.com/goplus/rescratch/internal/web/query"
 )
 
 // ExportReader 必须在一个读视图中固定内容身份、文件引用及缺件，随后结束查询。
@@ -22,6 +26,9 @@ type ExportReader interface {
 	GetExportPlan(context.Context, int64, string, int64) (pack.Plan, error)
 	CheckExport(context.Context) error
 }
+
+// Hold a slot through streaming so slow clients cannot pin unlimited temp files.
+var exportSlots = make(chan struct{}, 3)
 
 func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	if !getOnly(w, r) {
@@ -56,6 +63,14 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
+	// Planning already downloads and retains the source. Bound it alongside staging.
+	select {
+	case exportSlots <- struct{}{}:
+		defer func() { <-exportSlots }()
+	default:
+		s.readError(w, r, ErrStorageUnavailable)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
 	plan, err := s.exports.GetExportPlan(ctx, id, prefix, historyID)
 	cancel()
@@ -66,6 +81,21 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	if plan.Manifest.ProjectID != id || !strings.HasPrefix(plan.Manifest.VersionID, prefix) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
+	}
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(130 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.readError(w, r, ErrStorageUnavailable)
+		return
+	}
+	mirrorCtx, stopMirror := context.WithTimeout(r.Context(), 2*time.Minute)
+	dir, err := prepareMirrors(mirrorCtx, &plan, query.CopyMirrorAsset)
+	stopMirror()
+	if err != nil {
+		s.readError(w, r, err)
+		return
+	}
+	if dir != "" {
+		defer os.RemoveAll(dir)
 	}
 	archive, err := pack.Prepare(plan)
 	if err != nil {
@@ -105,7 +135,6 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(304)
 		return
 	}
-	controller := http.NewResponseController(w)
 	if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
@@ -120,7 +149,25 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fmt.Sprintf("%d-%s.%s", id, plan.Manifest.VersionID[:12], ext)}))
 	err = write(streamCtx, writer, func(ctx context.Context, file pack.File) (io.ReadCloser, error) {
-		body, e := s.openFile(ctx, FileReference{DownloadURL: file.DownloadURL, RepoID: file.RepoID, SHA256: file.SHA256, ByteSize: file.ByteSize})
+		if file.Staged {
+			return openPrepared(dir, file)
+		}
+		ref := FileReference{Data: file.Data, DownloadURL: file.DownloadURL, RepoID: file.RepoID, SHA256: file.SHA256, ByteSize: file.ByteSize}
+		// Cold assets are already staged. A slow client may outlive a stored asset's signature.
+		if file.DownloadURL != "" && scratch.ValidMD5Ext(file.Path) && expiresSoon(file.DownloadURL) {
+			if s.history == nil {
+				return nil, ErrStorageUnavailable
+			}
+			fresh, err := s.history.GetVersionAsset(ctx, id, plan.Manifest.VersionID, file.Path, historyID)
+			if err != nil {
+				return nil, err
+			}
+			if fresh.Path != file.Path || fresh.ByteSize != file.ByteSize || checkFile(fresh) != nil {
+				return nil, ErrStorageUnavailable
+			}
+			ref = fresh
+		}
+		body, e := s.openFile(ctx, ref)
 		if e != nil {
 			return nil, e
 		}
@@ -147,6 +194,15 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		}
 		s.readError(w, r, err)
 	}
+}
+
+func expiresSoon(location string) bool {
+	u, err := url.Parse(location)
+	if err != nil {
+		return true
+	}
+	deadline, err := strconv.ParseInt(u.Query().Get("e"), 10, 64)
+	return err == nil && deadline <= time.Now().Add(15*time.Second).Unix()
 }
 
 type exportResponseWriter struct {

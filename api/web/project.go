@@ -13,6 +13,7 @@ type APIErrorResponse struct {
 
 // ProjectVersionResponse 是当前去重源码版本摘要。
 type ProjectVersionResponse struct {
+	OnDemand          bool       `json:"onDemand,omitempty"`
 	VersionID         string     `json:"versionId"`
 	Format            string     `json:"format"`
 	ByteSize          int64      `json:"byteSize"`
@@ -56,6 +57,7 @@ type ProjectResponse struct {
 
 // ProjectListItemResponse 是列表投影；VersionCount 按不同源码内容计数。
 type ProjectListItemResponse struct {
+	Metrics          *ProjectMetricsResponse `json:"metrics,omitempty"`
 	ProjectID        int64                   `json:"projectId"`
 	Title            *string                 `json:"title,omitempty"`
 	AuthorUsername   *string                 `json:"authorUsername,omitempty"`

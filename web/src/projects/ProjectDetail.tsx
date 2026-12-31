@@ -5,24 +5,15 @@ import { Button } from "../components/ui/button";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "../components/ui/accordion";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/card";
 import { type MouseEvent, useEffect, useId, useRef, useState } from "react";
-import { metrics, formatDate } from "./projectDisplay";
+import { formatDate, formatLabels } from "./projectDisplay";
 import { useQuery } from "@tanstack/react-query";
 
 import { ArchiveImage } from "./ArchiveImage";
 import { AuthorIdentity } from "./GalleryMedia";
-import { ProjectTrends } from "./ProjectTrends";
-import { ProjectComments } from "./ProjectComments";
+import { ProjectStats } from "./ProjectStats";
 import { ProjectThumb } from "../ProjectThumb";
-import { ApiError, getHistory, getVersionAssets, getProject } from "./api";
+import { ApiError, getHistory, resolveVersion, getProject } from "./api";
 import { DataSource, RequestFailure, projectTitle, statusLabels } from "./presentation";
-
-const formatLabels: Record<string, string> = {
-  scratch3_json: "Scratch 3 · JSON",
-  scratch2_json: "Scratch 2 · JSON",
-  sb2_zip: "Scratch 2 · SB2 压缩包",
-  scratch1_binary: "Scratch 1.x · 二进制文件",
-  unknown: "未知",
-};
 
 function detailPath(base: string, files: boolean, historyId?: string, versionId?: string) {
   const suffix = files ? "" : "/info";
@@ -52,9 +43,9 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
   const snapshot = historical.data?.data;
   const sourceId = snapshot?.event.versionId ?? versionId;
   const selectedVersion = useQuery({
-    queryKey: ["project-version-assets", projectId, sourceId, historyId],
-    queryFn: ({signal}) => getVersionAssets(projectId, sourceId!, signal, historyId),
-    enabled: Boolean(sourceId),
+    queryKey: ["project-revision", projectId, versionId],
+    queryFn: ({signal}) => resolveVersion(projectId, versionId!, signal),
+    enabled: Boolean(versionId) && !files,
   });
   if (query.isPending) {
     return <p className="query-state" role="status">正在读取作品详情…</p>;
@@ -93,18 +84,18 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
     <><RequestFailure error={historical.error} retry={() => void historical.refetch()} /><a href={base + "/history"}>返回历史列表</a></> :
     <p role="status">正在读取历史记录…</p>}</>;
   const project = snapshot ? { ...current, title: snapshot.attributes?.title, thumbnailPath: snapshot.attributes?.thumbnailPath,
-    description: snapshot.attributes?.description, instructions: snapshot.attributes?.instructions, metrics: snapshot.metrics } : current;
+    description: snapshot.attributes?.description, instructions: snapshot.attributes?.instructions } : current;
   const useCurrentCover = Boolean(snapshot && !project.thumbnailPath && current.thumbnailPath);
-  const version = sourceId ? selectedVersion.data?.data.version : current.currentVersion;
-  const hash = snapshot?.event.versionId ?? version?.versionId;
+  const resolved = selectedVersion.data?.data;
+  const hash = sourceId ? snapshot?.event.versionId ?? resolved?.versionId : current.currentVersion?.versionId;
+  const version = hash === current.currentVersion?.versionId ? current.currentVersion : undefined;
   const modifiedAt = snapshot ? snapshot.event.sourceModifiedAt : version?.sourceModifiedAt;
-  const missingCount = snapshot ? snapshot.missingAssets?.length : version?.missingAssetCount;
+  const missingCount = snapshot ? snapshot.event.observedComplete === null ? undefined : snapshot.missingAssets?.length : version?.missingAssetCount;
   const captureTimes = [
     ["镜像首次收录", project.firstSeenAt],
-    ["首次观察到此版本", version?.firstObservedAt],
+    ["首次观察到此版本", resolved?.observedAt ?? version?.firstObservedAt],
     ["本次采集", snapshot?.event.observedAt],
     ["镜像最近观察", project.lastObservedAt === latestCapture?.observedAt ? undefined : project.lastObservedAt],
-    ["互动指标采集于", project.metrics?.observedAt],
   ] as const;
   const fileVersionId = sourceId ?? version?.versionId;
   const parent = project.remixParentId;
@@ -124,25 +115,14 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
               <span aria-hidden="true">·</span> #{project.projectId}
             </p>
             {snapshot && !project.thumbnailPath && <small>{useCurrentCover ? "当前作品封面（当时未记录）" : "当时未记录封面"}</small>}
-            {versionId && <p>作品信息来自当前归档。选择采集记录可查看当时的作品信息。</p>}
             {(parent || root) && <p>{parent && parent !== root ? <>改编自作品 <SourceId id={parent} />{root && <> · 原作 <SourceId id={root} /></>}</> : <>改编自原作 <SourceId id={(root ?? parent)!} /></>}</p>}
           </div>
         </div>
         <div className="batch-header-actions">
-          <div className="detail-action-row">
-            {project.metrics ? (
-              <dl className="batch-stats" aria-label="归档互动统计">
-                {metrics.map(([key, label, Icon]) => (
-                  <div key={key}><dt><Icon />{label}</dt><dd data-unknown={project.metrics?.[key] === undefined}>{formatCount(project.metrics?.[key])}</dd></div>
-                ))}
-              </dl>
-            ) : <span>互动数据尚未采集。</span>}
-          </div>
+          {!versionId && <ProjectStats metrics={snapshot ? snapshot.metrics : current.metrics} />}
           <DataSource source={source} />
         </div>
       </header>
-      {!files && !historyId && !versionId && project.status === "active" &&
-        <ProjectTrends key={`trends-${projectId}`} projectId={projectId} />}
       <div className="project-tab-row">{selector}
       <nav className="project-sections" aria-label="作品导航">
         {(["作品信息", "版本与文件"] as const).map((label, index) => {
@@ -152,7 +132,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
         })}
       </nav>
       </div>
-      {files ? (fileVersionId ? <VersionAssets key={historyId ?? fileVersionId} projectId={projectId} versionId={fileVersionId} historyId={historyId} missing={snapshot?.missingAssets ?? undefined} /> : <p>尚未归档源码。</p>) : <div className="batch-overview">
+      {files ? (fileVersionId ? <VersionAssets key={historyId ?? fileVersionId} projectId={projectId} versionId={fileVersionId} historyId={historyId} missing={snapshot?.missingAssets ?? undefined} /> : <p>尚未归档</p>) : <div className="batch-overview">
         <Accordion className="overview-accordion" type="multiple" defaultValue={["description", "instructions"]}>
           {([["description", "作品介绍"], ["instructions", "使用说明"]] as const).map(([field, title]) => (
             <AccordionItem key={field} value={field}>
@@ -169,14 +149,15 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
                 <div><dt>{snapshot ? "当前上游状态" : "上游状态"}</dt><dd>{statusLabels[project.status]}</dd></div>
               </dl>
               <dl>
-                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete === null ? "完整性未知" : snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>}
+                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete === null ? "完整性未知" : snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.onDemand ? "已存源码" : version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档"}</dd></div>}
+                {sourceId && hash && !version && <div><dt>文件信息</dt><dd>请在“版本与文件”中查看</dd></div>}
                 {version && <>
                   <div><dt>文件格式</dt><dd>{formatLabels[version.format] ?? version.format}</dd></div>
                   <div><dt>源码大小</dt><dd>{version.byteSize} 字节</dd></div>
                   <div><dt>引用素材</dt><dd>{version.assetCount} 个</dd></div>
                 </>}
                 {modifiedAt && <div><dt>上游修改于</dt><dd>{formatDate(modifiedAt)}</dd></div>}
-                {missingCount !== undefined && <div><dt>{snapshot ? "当时缺少素材" : "缺少素材"}</dt><dd>{missingCount} 个</dd></div>}
+                {missingCount !== undefined && !version?.onDemand && <div><dt>{snapshot ? "当时缺少素材" : "缺少素材"}</dt><dd>{missingCount} 个</dd></div>}
                 {hash && <div className="archive-hash">
                     <dt>SHA-256
                       <Button type="button" variant="ghost" size="icon-sm"
@@ -194,8 +175,8 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
                     </dd>
                 </div>}
               </dl>
-              {sourceId && selectedVersion.isPending && <p role="status">正在读取源码版本…</p>}
-              {sourceId && selectedVersion.isError && <RequestFailure error={selectedVersion.error} retry={() => void selectedVersion.refetch()} />}
+              {versionId && selectedVersion.isPending && <p role="status">正在查询版本索引…</p>}
+              {versionId && selectedVersion.isError && <RequestFailure error={selectedVersion.error} retry={() => void selectedVersion.refetch()} />}
               <dl>
                 <div><dt>作品创建</dt><dd>{formatDate(project.createdAt)}</dd></div>
                 <div><dt>作品公开</dt><dd>{formatDate(project.sharedAt)}</dd></div>
@@ -217,8 +198,6 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
           </Card>
         </aside>
       </div>}
-      {!files && !historyId && !versionId && project.status === "active" &&
-        <ProjectComments key={projectId} projectId={projectId} />}
     </article>
   );
 }
@@ -250,10 +229,6 @@ function ProjectProse({ text }: { text: string }) {
     {(expanded || overflow) && <button type="button" className="batch-copy-toggle" aria-controls={id}
       aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "收起全文" : "展开全文"}</button>}
   </>;
-}
-
-function formatCount(value?: string) {
-  return value === undefined ? "未记录" : BigInt(value).toLocaleString("en-US");
 }
 
 function SourceId({ id }: { id: string }) {

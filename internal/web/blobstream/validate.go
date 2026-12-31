@@ -1,7 +1,10 @@
 package blobstream
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 )
 
@@ -11,6 +14,8 @@ type ValidatedReader struct {
 	reader    io.Reader
 	remaining int64
 	done      bool
+	digest    hash.Hash
+	want      string
 }
 
 func (r *ValidatedReader) Read(p []byte) (int, error) {
@@ -31,6 +36,12 @@ func (r *ValidatedReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	r.remaining -= int64(n)
+	if r.digest != nil {
+		r.digest.Write(p[:n])
+		if r.remaining == 0 && hex.EncodeToString(r.digest.Sum(nil)) != r.want {
+			return 0, errors.New("source digest mismatch")
+		}
+	}
 	if err == io.EOF {
 		if r.remaining != 0 {
 			return 0, io.ErrUnexpectedEOF
@@ -62,4 +73,9 @@ func (r *ValidatedReader) Finish() error {
 
 func Validate(reader io.Reader, size int64) *ValidatedReader {
 	return &ValidatedReader{reader: reader, remaining: size}
+}
+
+// ValidateSource withholds the last chunk until the version digest matches.
+func ValidateSource(reader io.Reader, size int64, version string) *ValidatedReader {
+	return &ValidatedReader{reader: reader, remaining: size, digest: sha256.New(), want: version}
 }

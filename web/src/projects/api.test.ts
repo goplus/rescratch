@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { getHistory, getProject, getUser, getVersionAssets, getVersionExport, listComments, listHistory, listProjects } from "./api";
+import { getHistory, getProject, getVersionAssets, getVersionExport, listHistory, listProjects, resolveVersion } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,45 +23,16 @@ it("keeps author IDs exact and binds filtered project pages to the same author",
   const author = `"authorId":${authorId},"authorAvatarPath":"${avatarPath}","authorUsername":"creator"`;
   const fetch = vi.fn()
     .mockResolvedValueOnce(new Response(`{"items":[{"projectId":100,"status":"active","versionCount":0,${author}}],"limit":20}`))
-    .mockResolvedValueOnce(new Response(`{"projectId":100,"status":"active",${author}}`))
-    .mockResolvedValueOnce(new Response(`{"userId":${authorId},"username":"creator","avatarPath":"${avatarPath}","bio":"","projectCount":0}`));
+    .mockResolvedValueOnce(new Response(`{"projectId":100,"status":"active",${author}}`));
   vi.stubGlobal("fetch", fetch);
   const { data: projects } = await listProjects({ authorId, limit: 20, marker: "a+b/=", status: "active" });
   const { data: project } = await getProject("100");
-  const { data: profile } = await getUser(authorId);
   expect(projects.items[0]).toMatchObject({ authorId, authorAvatarPath: avatarPath });
   expect(project).toMatchObject({ authorId, authorAvatarPath: avatarPath });
-  expect(profile).toEqual({ userId: authorId, username: "creator", avatarPath, projectCount: "0" });
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     `/api/v1/projects?status=active&authorId=${authorId}&limit=20&marker=a%2Bb%2F%3D`,
     "/api/v1/projects/100",
-    `/api/v1/users/${authorId}`,
   ]);
-});
-
-it("reads archived top-level comments with an opaque cursor and a first-page total", async () => {
-  const commentId = "9223372036854775807";
-  const createdAt = "2026-12-10T18:30:00.123456789+08:00";
-  const reader = { userId: 21, username: "reader" };
-  const fetch = vi.fn()
-    .mockResolvedValueOnce(new Response(JSON.stringify({
-      items: [{ commentId: "root", author: reader, content: "<b>text</b>\nnext", createdAt, isProjectAuthor: false }],
-      collectedCommentCount: 3, limit: 20, nextMarker: "root+/=",
-    }).replace('"root"', commentId)))
-    .mockResolvedValueOnce(Response.json({ items: [], limit: 20 }));
-  vi.stubGlobal("fetch", fetch);
-  const { signal } = new AbortController();
-  const { data: first } = await listComments("100", undefined, signal);
-  const { data: next } = await listComments("100", first.nextMarker, signal);
-
-  expect(first.collectedCommentCount).toBe("3");
-  expect(first.items[0]).toMatchObject({ commentId, content: "<b>text</b>\nnext", isProjectAuthor: false });
-  expect(next).toEqual({ items: [], limit: 20 });
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-    "/api/v1/projects/100/comments?limit=20",
-    "/api/v1/projects/100/comments?limit=20&marker=root%2B%2F%3D",
-  ]);
-  expect(fetch.mock.calls.every(([, options]) => options.signal === signal)).toBe(true);
 });
 
 it("preserves int64 IDs and metrics, known zero, unknown fields and fixture provenance", async () => {
@@ -161,4 +132,20 @@ it("passes the selected history ID to the version detail and incomplete export r
     `${path}?historyId=7`,
     `${path}/export?allowIncomplete=true&historyId=7`,
   ]);
+});
+
+it("preserves zero likes and unknown favorites on project cards", async () => {
+  const item = { projectId: 10128407, status: "active", versionCount: 1,
+    metrics: { observedAt: "2026-12-31T00:00:00Z", loves: 0 } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ items: [item], limit: 20 })));
+  const { data } = await listProjects({}, new AbortController().signal);
+  expect(data.items[0].metrics).toEqual({ observedAt: item.metrics.observedAt, loves: "0" });
+});
+
+it("resolves a version prefix from the index without loading its file list", async () => {
+  const versionId = "a".repeat(64);
+  const fetch = vi.fn().mockResolvedValue(Response.json({ versionId, observedAt: "2026-12-02T00:00:00Z" }));
+  vi.stubGlobal("fetch", fetch);
+  expect((await resolveVersion("100", versionId.slice(0, 8))).data.versionId).toBe(versionId);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/v1/projects/100/resolve?rev=%40aaaaaaaa"]);
 });

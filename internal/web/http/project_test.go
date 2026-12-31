@@ -74,12 +74,12 @@ func TestProjectListAndPagination(t *testing.T) {
 	}
 }
 
-func TestProjectDetailsAndUnknownMetrics(t *testing.T) {
+func TestProjectDetailsWithoutMetrics(t *testing.T) {
 	h := fixtureHandler(t)
 	w := request(t, h, "GET", "/api/v1/projects/100")
 	var result api.ProjectResponse
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Metrics == nil || result.Metrics.Views == nil || *result.Metrics.Views != 0 || result.Metrics.Comments != nil {
-		t.Fatalf("zero and unknown metrics differ: %s", w.Body.String())
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Metrics != nil || result.CurrentVersion == nil {
+		t.Fatalf("unexpected project detail: %s", w.Body.String())
 	}
 	if strings.Contains(w.Body.String(), `"comments"`) || strings.Contains(w.Body.String(), "project_token") || strings.Contains(w.Body.String(), "object_key") {
 		t.Fatal("unknown or internal fields leaked")

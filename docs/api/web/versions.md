@@ -6,6 +6,8 @@
 
 下面的 ID、hash 和时间来自自动化测试的合成场景，不表示生产数据库已有这些项目。Web 的 `fixture.path` 模式没有装配历史 reader；这些路由仍已注册，合法请求返回 `503 SERVICE_UNAVAILABLE`，不是 404。参数和方法校验仍正常执行。fixture 的 `/health/ready` 只检查基础样例 reader，仍可返回 200，不能据此判断历史或文件能力已就绪。
 
+作品列表和作品详情的 `currentVersion.onDemand` 表示归档时采用的素材策略。指定版本的文件清单按查询时的对象状态计算 `onDemand` 和 `complete`。如果全部素材已有校验通过的主空间副本，清单可显示完整，作品的归档策略仍保持按需读取。
+
 ## 实体
 
 ### VersionHistoryItemResponse
@@ -15,12 +17,12 @@
 | `historyId` | integer(int64) | 源码摘要派生的历史标识 |
 | `versionId` | string | 完整源码 SHA-256 |
 | `previousVersionId` | string，可省略 | 旧协议字段，当前省略 |
-| `observedAt` | string(date-time) | 源码对象上传时间，排序第一关键字 |
+| `observedAt` | string(date-time) | 源码首次归档时间，排序第一关键字 |
 | `sourceModifiedAt` | string(date-time)，可省略 | 旧协议字段，当前省略 |
 | `reason` | string | `source` |
 | `observedComplete` | boolean 或 null | 当前返回 null |
 
-A→B→A 只展示 A 和 B 两个源码对象，按上传时间和 historyId 倒序排列。当前版本由数据库指针决定，可能与首条不同。
+A→B→A 只展示 A 和 B 两个源码对象，按首次归档时间和完整 versionId 倒序排列。当前版本由数据库指针决定，可能与首条不同。
 
 ### ProjectHistoryDetailResponse
 
@@ -29,8 +31,6 @@ A→B→A 只展示 A 和 B 两个源码对象，按上传时间和 historyId �
 | `projectId` | integer(int64) | 作品 ID |
 | `event` | VersionHistoryItemResponse | 选中的历史事件 |
 | `runId` | string(uuid) 或 null | 触发事件的运行，直接导入时为 null |
-| `attributes` | object，可省略 | 事件时间点的 title、description、instructions、thumbnailPath |
-| `metrics` | object，可省略 | [ProjectMetricsResponse](projects.md#projectmetricsresponse)，事件时间点有效的指标 |
 | `missingAssets` | object[] 或 null | 当前历史条目返回 []，实际缺件见版本详情 |
 
 历史条目不关联采集运行、属性或指标。当前作品详情读取最近一次已提交的公开元数据。
@@ -51,12 +51,12 @@ assets 每项为：
 | 字段 | JSON 类型 | 说明 |
 | --- | --- | --- |
 | `md5ext` | string | 上游素材名 |
-| `status` | string | `ok` / `missing` / `bad_hash` / `lost` |
+| `status` | string | `ok` / `on_demand` / `missing` / `bad_hash` / `lost` |
 | `byteSize` | integer(int64)，可省略 | 已登记的对象原始大小 |
 | `contentType` | string，可省略 | 可用素材按扩展名白名单得到的 MIME |
-| `downloadPath` | string，可省略 | ok 素材的本 API 相对路径，使用完整 versionId |
+| `downloadPath` | string，可省略 | ok 和 on_demand 素材的本 API 相对路径，使用完整 versionId |
 
-缺件没有 downloadPath。路径表示该版本引用该素材，正文能否取得还取决于 Storage 装配和对象可用性；已确认对象存储不可用时返回 503，不重定向到 Kodo 或 Scratch。
+按需素材省略 byteSize，查询清单不触发素材回源。缺件没有 downloadPath。路径表示该版本引用该素材，正文能否取得还取决于 Storage 装配和对象可用性；已确认对象存储不可用时返回 503，不重定向到 Kodo 或 Scratch。
 
 ## 查询源码历史
 
@@ -68,7 +68,7 @@ GET /api/v1/projects/{projectId}/versions
 | --- | --- | --- | --- |
 | `date` | string | 可选，YYYY-MM-DD | 按 UTC 当日零点（含）到次日零点（不含）过滤；显式空值无效 |
 | `limit` | integer | 默认 50，1～200 | 非整数、显式空值、越界返回 400 |
-| `marker` | string | 可选，最多 4096 字符 | 首次省略；后续原样使用 nextMarker |
+| `marker` | string | 可选，最多 4096 字符 | 首次省略，后续原样使用 nextMarker。升级至版本索引后旧游标失效，收到 INVALID_MARKER 时从首页重查 |
 
 成功返回 `200`：
 
@@ -102,9 +102,9 @@ GET /api/v1/projects/{projectId}/resolve?rev=
 | rev | 含义 |
 | --- | --- |
 | 省略、空串、`~0` | 数据库指向的当前源码 |
-| `~N` | 按上传时间降序跳过 N 个源码对象，N 为非负 int64 |
+| `~N` | 按首次归档时间降序跳过 N 个源码对象，N 为非负 int64 |
 | `@hash` | 匹配源码 hash，返回对应的源码版本 |
-| `@{RFC3339时间}` | 不晚于指定时间的最近上传的源码，必须包含时间和时区 |
+| `@{RFC3339时间}` | 不晚于指定时间的最近首次归档的源码，必须包含时间和时区 |
 
 成功返回 `200`：
 

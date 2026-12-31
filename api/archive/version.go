@@ -3,6 +3,7 @@ package archive
 import "time"
 
 type Version struct {
+	OnDemand  bool             `json:"onDemand,omitempty"`
 	VersionID string           `json:"versionId"`
 	CommitID  string           `json:"commitId"`
 	Modified  *time.Time       `json:"upstreamModifiedAt"`

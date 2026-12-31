@@ -22,6 +22,7 @@ type projectService interface {
 }
 
 type catalogHTTP struct {
+	mirror  bool
 	service projectService
 	access  *Access
 }

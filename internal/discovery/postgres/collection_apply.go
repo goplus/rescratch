@@ -195,11 +195,11 @@ func (s *Store) applyCollection(ctx context.Context, event d.InboxEvent, result 
 				facts.Success = new(false)
 			}
 			if a := result.Archive; a != nil && result.Receipt != nil {
-				if !a.Version.Valid() || a.Complete && len(a.Missing) > 0 {
+				if !a.Version.Valid() || a.OnDemand && !a.SourceReady() || a.Complete && len(a.Missing) > 0 {
 					return d.ErrConflict
 				}
-				if a.Complete || len(a.Missing) > 0 {
-					facts.Success = &a.Complete
+				if a.SourceReady() || len(a.Missing) > 0 {
+					facts.Success = new(a.SourceReady())
 					manifest := *a
 					if len(a.Missing) > 0 && s.VerifyReferences != nil {
 						if late == nil {
@@ -392,7 +392,7 @@ func saveVersion(ctx context.Context, tx *sql.Tx, id d.ProjectID, a d.ArchiveRes
 	res, err := tx.ExecContext(ctx, `INSERT INTO discovery.targets AS t(project_id,task_type,item_key,applied_version_id,status,last_success_at,last_observed_at)
  VALUES($1,$2,$3,CASE WHEN $5 THEN $4::text END,CASE WHEN $5 THEN 'done' ELSE 'blocked' END,CASE WHEN $5 THEN $6::timestamptz END,$6)
  ON CONFLICT(project_id,task_type,item_key) DO UPDATE SET status=excluded.status,applied_version_id=excluded.applied_version_id,last_success_at=coalesce(excluded.last_success_at,t.last_success_at),last_observed_at=excluded.last_observed_at
- WHERE t.last_observed_at<excluded.last_observed_at`, id, d.TaskArchive, key, a.Version, a.Complete, at)
+ WHERE t.last_observed_at<excluded.last_observed_at`, id, d.TaskArchive, key, a.Version, a.SourceReady(), at)
 	if err != nil {
 		return false, err
 	}

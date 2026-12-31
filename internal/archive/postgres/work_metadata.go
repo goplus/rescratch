@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
@@ -29,8 +30,12 @@ type metadataRef struct {
 	SHA256 string `json:"sha256"`
 }
 
+func workMetadata(p archive.ProjectPublication) api.WorkMetadata {
+	return api.WorkMetadata{Metadata: api.Metadata(*p.Metadata), Stats: api.Metrics(*p.Metrics), ObservedAt: p.ObservedAt}
+}
+
 func (s *Service) storeMetadata(ctx context.Context, id int64, p archive.ProjectPublication) (metadataRef, error) {
-	data, err := json.Marshal(api.WorkMetadata{Metadata: api.Metadata(*p.Metadata), Stats: api.Metrics(*p.Metrics), ObservedAt: p.ObservedAt})
+	data, err := json.Marshal(workMetadata(p))
 	if err != nil || len(data) > 16<<20 {
 		return metadataRef{}, ErrInvalidArgument
 	}
@@ -67,6 +72,11 @@ func (s *Service) LatestMetadata(ctx context.Context, id int64) (api.WorkMetadat
 	if err != nil {
 		return out, err
 	}
+	return s.readSnapshot(ctx, id, raw)
+}
+
+func (s *Service) readSnapshot(ctx context.Context, id int64, raw []byte) (api.WorkMetadata, error) {
+	var out api.WorkMetadata
 	var ref metadataRef
 	if json.Unmarshal(raw, &ref) != nil || ref.Size < 1 || ref.Size > 16<<20 {
 		return out, ErrUnavailable
@@ -83,8 +93,8 @@ func (s *Service) LatestMetadata(ctx context.Context, id int64) (api.WorkMetadat
 	return out, nil
 }
 
-// Keep just the observation reference, avatar backfill hint and the three
-// counters consumed by Discovery. Do not materialize attribute/metric timelines.
+// Keep just the observation reference, avatar backfill hint and public counters
+// used by Discovery. Do not materialize attribute/metric timelines.
 func workObservation(ref metadataRef, p archive.ProjectPublication) (json.RawMessage, json.RawMessage, error) {
 	a, m := p.Metadata.Author, p.Metrics
 	attributes, err := json.Marshal(map[string]any{"snapshot": ref, "author": map[string]any{"id": a.ID, "avatarAvailable": a.AvatarAvailable}})
@@ -95,24 +105,39 @@ func workObservation(ref metadataRef, p archive.ProjectPublication) (json.RawMes
 	return attributes, metrics, err
 }
 
-func (s *Service) indexMetadata(ctx context.Context, id int64, p archive.ProjectPublication) error {
-	m := p.Metadata
-	if m == nil {
-		return nil
+type projectState struct {
+	status      string
+	first, last time.Time
+}
+
+func writeProjectState(ctx context.Context, tx *sql.Tx, id int64, state projectState) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO archive.projects AS p(project_id,status,first_seen_at,last_observed_at)
+ VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO UPDATE SET
+ status=excluded.status,first_seen_at=excluded.first_seen_at,last_observed_at=excluded.last_observed_at
+ WHERE (p.status,p.first_seen_at,p.last_observed_at) IS DISTINCT FROM
+ (excluded.status,excluded.first_seen_at,excluded.last_observed_at)`, id, state.status, state.first, state.last)
+	return err
+}
+
+func writeProjectMetadata(ctx context.Context, tx *sql.Tx, m api.WorkMetadata, state projectState) error {
+	var parent, root *int64
+	if m.Remix != nil {
+		parent, root = m.Remix.Parent, m.Remix.Root
 	}
-	// A late sample is still available for history, but cannot roll back the index.
-	res, err := s.tx.ExecContext(ctx, `UPDATE mirror.projects SET title=$3,author_user_id=$4,author_username=$5
- WHERE project_id=$1 AND last_observed_at=$2`, id, p.ObservedAt, m.Title, m.Author.ID, m.Author.Username)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil || n == 0 {
-		return err
-	}
-	_, err = s.tx.ExecContext(ctx, `INSERT INTO archive.projects(project_id,title,author)
- VALUES($1,coalesce($2,''),coalesce($3,'')) ON CONFLICT(project_id) DO UPDATE
- SET title=excluded.title,author=excluded.author,revision=projects.revision+1
- WHERE (projects.title,projects.author) IS DISTINCT FROM (excluded.title,excluded.author)`, id, m.Title, m.Author.Username)
+	_, err := tx.ExecContext(ctx, `INSERT INTO archive.projects AS p
+ (project_id,title,author,author_id,description,instructions,remix_parent_id,remix_root_id,created_at,shared_at,status,first_seen_at,last_observed_at,views,loves,favorites,remixes,metrics_observed_at)
+ VALUES ($1,coalesce($2,''),coalesce($3,''),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+ ON CONFLICT(project_id) DO UPDATE SET
+ status=excluded.status,first_seen_at=excluded.first_seen_at,last_observed_at=excluded.last_observed_at,
+ views=excluded.views,loves=excluded.loves,favorites=excluded.favorites,remixes=excluded.remixes,
+ metrics_observed_at=excluded.metrics_observed_at,
+ title=excluded.title,author=excluded.author,author_id=excluded.author_id,
+ description=excluded.description,instructions=excluded.instructions,
+ remix_parent_id=excluded.remix_parent_id,remix_root_id=excluded.remix_root_id,
+ created_at=excluded.created_at,shared_at=excluded.shared_at,revision=p.revision+CASE WHEN (p.title,p.author,p.author_id,p.description,p.instructions,p.remix_parent_id,p.remix_root_id,p.created_at,p.shared_at)
+ IS DISTINCT FROM (excluded.title,excluded.author,excluded.author_id,excluded.description,excluded.instructions,
+ excluded.remix_parent_id,excluded.remix_root_id,excluded.created_at,excluded.shared_at) THEN 1 ELSE 0 END`,
+		m.ID, m.Title, m.Author.Username, m.Author.ID, m.Description, m.Instructions, parent, root, m.History.Created, m.History.Shared, state.status, state.first, state.last,
+		m.Stats.Views, m.Stats.Loves, m.Stats.Favorites, m.Stats.Remixes, m.ObservedAt)
 	return err
 }

@@ -9,9 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	archive "github.com/goplus/rescratch/api/archive"
@@ -39,52 +37,6 @@ func OpenWorkFile(ctx context.Context, location string, size int64) (io.ReadClos
 	return resp.Body, nil
 }
 
-func (s *Reader) versions(ctx context.Context, id int64) ([]archive.WorkVersion, error) {
-	// Every committed publication advances revision, including a switch back to an older digest.
-	var revision int64
-	if s.db != nil {
-		err := s.db.QueryRowContext(ctx, "SELECT revision FROM archive.projects WHERE project_id=$1", id).Scan(&revision)
-		if errors.Is(err, sql.ErrNoRows) {
-			return s.listVersions(ctx, id)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	key := fmt.Sprintf("%d/%d", id, revision)
-	return s.historyIndex.load(ctx, key, 100000, time.Minute, func() ([]archive.WorkVersion, int, error) {
-		versions, err := s.listVersions(ctx, id)
-		return versions, len(versions), err
-	})
-}
-
-func (s *Reader) listVersions(ctx context.Context, id int64) ([]archive.WorkVersion, error) {
-	var versions []archive.WorkVersion
-	marker := ""
-	for {
-		page, err := s.Client.Versions(ctx, id, marker)
-		if err != nil {
-			return nil, err
-		}
-		versions = append(versions, page.Versions...)
-		if page.Marker == "" {
-			break
-		}
-		if page.Marker == marker {
-			return nil, ErrStorageUnavailable
-		}
-		marker = page.Marker
-	}
-	sort.Slice(versions, func(i, j int) bool {
-		a, b := versions[i], versions[j]
-		if a.Uploaded.Equal(b.Uploaded) {
-			return historyKey(a.Version) > historyKey(b.Version)
-		}
-		return a.Uploaded.After(b.Uploaded)
-	})
-	return versions, nil
-}
-
 // History identifiers must fit exactly in a browser number. Ambiguous identifiers are rejected on lookup.
 func historyKey(v string) int64 {
 	if !archive.ValidWorkVersion(v) {
@@ -95,86 +47,91 @@ func historyKey(v string) int64 {
 }
 
 func (s *Reader) ListProjectVersions(ctx context.Context, id int64, f HistoryFilter) ([]HistoryItem, error) {
-	versions, err := s.versions(ctx, id)
+	var day, before *time.Time
+	if f.Date != "" {
+		d, err := time.Parse(time.DateOnly, f.Date)
+		if err != nil {
+			return nil, err
+		}
+		day = &d
+	}
+	if !f.BeforeAt.IsZero() {
+		before = &f.BeforeAt
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT encode(version,'hex'),archived_at
+ FROM archive.project_versions WHERE project_id=$1
+ AND ($2::timestamptz IS NULL OR (archived_at >= $2 AND archived_at < $2 + interval '24 hours'))
+ AND ($3::timestamptz IS NULL OR (archived_at,version)<($3,decode($4,'hex')))
+ ORDER BY archived_at DESC,version DESC LIMIT $5`, id, day, before, f.BeforeVersion, f.Limit)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var out []HistoryItem
-	for _, v := range versions {
-		at := v.Uploaded.UTC()
-		key := historyKey(v.Version)
-		if f.Date != "" && at.Format("2006-01-02") != f.Date {
-			continue
+	for rows.Next() {
+		var item HistoryItem
+		if err := rows.Scan(&item.VersionID, &item.ObservedAt); err != nil {
+			return nil, err
 		}
-		if !f.BeforeAt.IsZero() && (at.After(f.BeforeAt) || at.Equal(f.BeforeAt) && key >= f.BeforeObservationID) {
-			continue
-		}
-		out = append(out, HistoryItem{ObservationID: key, VersionHistoryItemResponse: api.VersionHistoryItemResponse{HistoryID: key, ObservedAt: at, VersionID: v.Version, Reason: "source"}})
-		if len(out) == f.Limit {
-			break
-		}
+		item.ObservedAt = item.ObservedAt.UTC()
+		item.HistoryID = historyKey(item.VersionID)
+		item.Reason = "source"
+		out = append(out, item)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Reader) GetHistoryEvent(ctx context.Context, id, key int64) (api.ProjectHistoryDetailResponse, error) {
 	out := api.ProjectHistoryDetailResponse{ProjectID: id, MissingAssets: []api.MissingAssetResponse{}}
-	versions, err := s.versions(ctx, id)
+	if key < 1 || key > 1<<52 {
+		return out, ErrHistoryNotFound
+	}
+	v, err := s.ResolveRevision(ctx, id, Revision{Prefix: fmt.Sprintf("%013x", key-1)})
+	if errors.Is(err, ErrVersionNotFound) {
+		return out, ErrHistoryNotFound
+	}
 	if err != nil {
 		return out, err
 	}
-	for _, v := range versions {
-		if historyKey(v.Version) != key {
-			continue
-		}
-		if out.Event.VersionID != "" {
-			return out, ErrAmbiguousVersion
-		}
-		out.Event = api.VersionHistoryItemResponse{HistoryID: key, ObservedAt: v.Uploaded, VersionID: v.Version, Reason: "source"}
-	}
-	if out.Event.VersionID == "" {
-		return out, ErrHistoryNotFound
-	}
+	out.Event = api.VersionHistoryItemResponse{HistoryID: key, ObservedAt: v.ObservedAt, VersionID: v.VersionID, Reason: "source"}
 	return out, nil
 }
 
 func (s *Reader) ResolveRevision(ctx context.Context, id int64, rev Revision) (api.ResolveRevisionResponse, error) {
 	out := api.ResolveRevisionResponse{ProjectID: id}
-	if rev.Prefix == "" && rev.At == nil && rev.Offset == 0 {
-		row, err := s.Client.Current(ctx, id)
-		if err != nil {
-			return out, err
+	const fields = `SELECT encode(v.version,'hex'),v.archived_at FROM archive.project_versions v `
+	var err error
+	switch {
+	case rev.Prefix != "":
+		rows, e := s.db.QueryContext(ctx, fields+`WHERE project_id=$1 AND version BETWEEN
+ decode(rpad($2,64,'0'),'hex') AND decode(rpad($2,64,'f'),'hex') LIMIT 2`, id, rev.Prefix)
+		if e != nil {
+			return out, e
 		}
-		if row.Version == "" || row.SourceMissing {
-			return out, ErrVersionNotFound
+		defer rows.Close()
+		for rows.Next() {
+			if out.VersionID != "" {
+				return out, ErrAmbiguousVersion
+			}
+			if err = rows.Scan(&out.VersionID, &out.ObservedAt); err != nil {
+				return out, err
+			}
 		}
-		rev.Prefix = row.Version
+		err = rows.Err()
+	case rev.At == nil && rev.Offset == 0:
+		err = s.db.QueryRowContext(ctx, fields+`JOIN archive.projects USING(project_id,version) WHERE project_id=$1`, id).Scan(&out.VersionID, &out.ObservedAt)
+	default:
+		err = s.db.QueryRowContext(ctx, fields+`WHERE project_id=$1 AND ($2::timestamptz IS NULL OR archived_at<=$2)
+ ORDER BY archived_at DESC,version DESC LIMIT 1 OFFSET $3`, id, rev.At, rev.Offset).Scan(&out.VersionID, &out.ObservedAt)
 	}
-	versions, err := s.versions(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && out.VersionID == "" {
+		return out, ErrVersionNotFound
+	}
 	if err != nil {
 		return out, err
 	}
-	for _, v := range versions {
-		if !strings.HasPrefix(v.Version, rev.Prefix) || rev.At != nil && v.Uploaded.After(*rev.At) {
-			continue
-		}
-		if rev.Offset > 0 {
-			rev.Offset--
-			continue
-		}
-		if out.VersionID != "" {
-			return out, ErrAmbiguousVersion
-		}
-		out.VersionID = v.Version
-		out.HistoryID = historyKey(v.Version)
-		out.ObservedAt = v.Uploaded
-		if rev.Prefix == "" {
-			break
-		}
-	}
-	if out.VersionID == "" {
-		return out, ErrVersionNotFound
-	}
+	out.HistoryID = historyKey(out.VersionID)
+	out.ObservedAt = out.ObservedAt.UTC()
 	return out, nil
 }
 
@@ -213,12 +170,12 @@ func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64
 	if err != nil {
 		return nil, nil, err
 	}
-	names, err := sourceReferences(ctx, v, f)
+	raw, names, err := sourceReferences(ctx, v, f)
 	if err != nil {
 		return nil, nil, err
 	}
 	path := scratch.SourcePath(f.Format)
-	snap := &versionSnapshot{Version: v, Format: f.Format, Observed: f.Uploaded, Size: f.Size, Files: map[string]archive.RepositoryFile{path: {Path: path, SHA256: v, Size: f.Size}}}
+	snap := &versionSnapshot{Source: raw, Version: v, Format: f.Format, Observed: f.Uploaded, Size: f.Size, Files: map[string]archive.RepositoryFile{path: {Path: path, SHA256: v, Size: f.Size}}}
 	files := map[string]archive.WorkFile{path: f}
 	for group := range slices.Chunk(names, 64) {
 		stored, err := s.Client.AssetFiles(ctx, id, group)
@@ -231,6 +188,12 @@ func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64
 				snap.Missing = append(snap.Missing, api.MissingAssetResponse{MD5Ext: name, Reason: "missing"})
 				continue
 			}
+			if item.OnDemand {
+				if snap.Pending == nil {
+					snap.Pending = map[string]bool{}
+				}
+				snap.Pending[name] = true
+			}
 			files[name] = item
 			snap.Files[name] = archive.RepositoryFile{Path: name, Size: item.Size}
 		}
@@ -238,21 +201,21 @@ func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64
 	return snap, files, nil
 }
 
-func sourceReferences(ctx context.Context, v string, f archive.WorkFile) ([]string, error) {
+func sourceReferences(ctx context.Context, v string, f archive.WorkFile) ([]byte, []string, error) {
 	body, err := OpenWorkFile(ctx, f.URL, f.Size)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer body.Close()
 	raw, err := io.ReadAll(io.LimitReader(body, f.Size+1))
 	if err != nil || int64(len(raw)) != f.Size || fmt.Sprintf("%x", sha256.Sum256(raw)) != v {
-		return nil, ErrStorageUnavailable
+		return nil, nil, ErrStorageUnavailable
 	}
 	format, names, err := scratch.InspectSource(raw)
 	if err != nil || format != f.Format {
-		return nil, ErrStorageUnavailable
+		return nil, nil, ErrStorageUnavailable
 	}
-	return names, nil
+	return raw, names, nil
 }
 
 func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name string, h int64) (FileReference, error) {
@@ -261,8 +224,8 @@ func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name str
 		return FileReference{}, err
 	}
 	key := fmt.Sprintf("%s/%s/%d", v, source.Format, source.Size)
-	names, err := s.assetIndex.load(ctx, key, 200000, 10*time.Minute, func() ([]string, int, error) {
-		names, err := sourceReferences(ctx, v, source)
+	names, err := s.assetIndex.load(ctx, key, 200000, 10*time.Minute, func(fetchCtx context.Context) ([]string, int, error) {
+		_, names, err := sourceReferences(fetchCtx, v, source)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -288,6 +251,13 @@ func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name str
 	if !ok {
 		return FileReference{}, ErrArchivedObjectLost
 	}
+	if f.OnDemand {
+		data, err := ReadMirrorAsset(ctx, f.URL, name)
+		if err != nil {
+			return FileReference{}, err
+		}
+		return FileReference{Data: data, Path: name, ByteSize: int64(len(data)), VerificationStatus: "verified"}, nil
+	}
 	return FileReference{DownloadURL: f.URL, Path: name, ByteSize: f.Size, VerificationStatus: "verified"}, nil
 }
 
@@ -306,7 +276,13 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, h i
 	}
 	plan := snap.export(id)
 	for i, f := range plan.Files {
+		if f.Path == scratch.SourcePath(snap.Format) {
+			// Reuse the bytes already checked while parsing the inventory.
+			plan.Files[i].Data = snap.Source
+			continue
+		}
 		plan.Files[i].DownloadURL = files[f.Path].URL
+		plan.Files[i].OnDemand = files[f.Path].OnDemand
 	}
 	return plan, nil
 }
@@ -316,62 +292,56 @@ func (s *Reader) CheckHistory(ctx context.Context) error { return s.Check(ctx) }
 func (s *Reader) CheckExport(ctx context.Context) error { return s.Check(ctx) }
 
 // Drive the list from archive.projects so source-only publications are visible.
-// The catalog supplies visibility and author identity during the transition.
 const workJoins = `
 FROM (
- SELECT a.*, a.author AS author_username, c.author_user_id, coalesce(c.status,'active') AS status,
- coalesce(c.last_observed_at,a.archived_at) AS last_observed_at,c.first_seen_at
- FROM archive.projects a LEFT JOIN mirror.projects c USING(project_id)
- WHERE a.version IS NOT NULL OR c.project_id IS NOT NULL
+ SELECT a.*,coalesce(a.last_observed_at,a.archived_at) AS observed_at
+ FROM archive.projects a
+ WHERE a.status IS NOT NULL AND (a.version IS NOT NULL OR a.last_observed_at IS NOT NULL)
 ) p
-LEFT JOIN mirror.users author ON author.user_id=p.author_user_id AND p.status='active'
+LEFT JOIN archive.project_versions first_version ON first_version.project_id=p.project_id AND first_version.version=p.version
 LEFT JOIN LATERAL (
  SELECT encode(p.version,'hex') AS version_id,p.format AS format,
- p.source_size AS byte_size,p.archived_at AS first_seen_at,p.asset_count,
+ p.source_size AS byte_size,coalesce(first_version.archived_at,p.archived_at) AS first_seen_at,p.asset_count,
  (SELECT count(*) FROM jsonb_object_keys(p.missing_assets)) AS missing_asset_count,
- p.missing_assets='{}' AS complete WHERE p.version IS NOT NULL
+ p.missing_assets='{}' AND NOT p.on_demand AS complete WHERE p.version IS NOT NULL
 ) v ON true
 LEFT JOIN LATERAL (SELECT p.modified_at AS upstream_modified_at) modified ON true
 `
 
-var workFields = `SELECT jsonb_strip_nulls(jsonb_build_object(
- 'projectId',p.project_id,'status',p.status,'title',p.title,'authorUsername',p.author_username,
- 'authorId',author.user_id, 'authorAvatarPath', ` + avatarPath("author") + `,
- 'lastObservedAt',p.last_observed_at,
-` + currentVersionProjection
-
-var workDetail = workFields + `'firstSeenAt',p.first_seen_at))` + workJoins
-var workList = workFields + `'versionCount',p.version_count))` + workJoins
+func (s *Reader) projection(detail bool) string {
+	fields := `'versionCount',p.version_count`
+	if detail {
+		fields = `'firstSeenAt',p.first_seen_at,
+ 'description',CASE WHEN p.status='active' THEN p.description END,
+ 'instructions',CASE WHEN p.status='active' THEN p.instructions END,
+ 'createdAt',CASE WHEN p.status='active' THEN p.created_at END,
+ 'sharedAt',CASE WHEN p.status='active' THEN p.shared_at END,
+ 'remixParentId',CASE WHEN p.status='active' THEN p.remix_parent_id END,
+ 'remixRootId',CASE WHEN p.status='active' THEN p.remix_root_id END`
+	}
+	if s.MirrorImages {
+		fields += `, 'thumbnailPath', CASE WHEN p.status='active' THEN '/api/v1/projects/'||p.project_id||'/thumbnail' END,
+ 'authorAvatarPath', CASE WHEN p.status='active' THEN '/api/v1/users/'||p.author_id||'/avatar' END`
+	}
+	return `SELECT jsonb_strip_nulls(jsonb_build_object(
+ 'projectId',p.project_id,'status',p.status,'title',p.title,'authorUsername',CASE WHEN p.status='active' THEN p.author END,
+ 'authorId',CASE WHEN p.status='active' THEN p.author_id END,
+ 'lastObservedAt',p.observed_at,
+ 'metrics',CASE WHEN p.status='active' AND p.metrics_observed_at IS NOT NULL AND coalesce(p.views,p.loves,p.favorites,p.remixes) IS NOT NULL
+ THEN jsonb_build_object('observedAt',p.metrics_observed_at,'views',p.views,'loves',p.loves,'favorites',p.favorites,'remixes',p.remixes) END,
+` + currentVersionProjection + fields + "))" + workJoins
+}
 
 func (s *Reader) GetProject(ctx context.Context, id int64) (api.ProjectResponse, error) {
-	out, err := s.project(ctx, id, workDetail)
-	if err != nil || out.Status != "active" {
-		return out, err
-	}
-	m, err := s.Client.LatestMetadata(ctx, id)
-	var remote *archive.ResponseError
-	if errors.As(err, &remote) && remote.Status == 404 && remote.Code == "OBJECT_NOT_FOUND" {
-		return out, nil
-	}
-	if err != nil || m.ID != id || m.Public == nil || !*m.Public {
-		return out, ErrStorageUnavailable
-	}
-	out.Title, out.Description, out.Instructions = m.Title, m.Description, m.Instructions
-	out.AuthorID, out.AuthorUsername = m.Author.ID, m.Author.Username
-	out.CreatedAt, out.SharedAt = m.History.Created, m.History.Shared
-	if m.Remix != nil {
-		out.RemixParentID, out.RemixRootID = m.Remix.Parent, m.Remix.Root
-	}
-	out.Metrics = &api.ProjectMetricsResponse{ObservedAt: m.ObservedAt, Views: m.Stats.Views, Loves: m.Stats.Loves, Favorites: m.Stats.Favorites, Remixes: m.Stats.Remixes, Comments: m.Stats.Comments}
-	return out, nil
+	return s.project(ctx, id, s.projection(true))
 }
 
 func (s *Reader) ListProjects(ctx context.Context, f ProjectFilter) ([]api.ProjectListItemResponse, error) {
-	return s.projects(ctx, f, workList)
+	return s.projects(ctx, f, s.projection(false))
 }
 
 func (s *Reader) Check(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, workDetail+" WHERE false")
+	rows, err := s.db.QueryContext(ctx, s.projection(true)+" WHERE false")
 	if err != nil {
 		return err
 	}

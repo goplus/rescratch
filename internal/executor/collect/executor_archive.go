@@ -68,7 +68,7 @@ func (x *execution) archive(ctx context.Context, p handler.ProjectArchivePayload
 	if err != nil {
 		return out, err
 	}
-	a := &d.ArchiveResult{Version: d.VersionID(w.Version), Complete: len(w.Missing) == 0, Errors: map[d.AssetMD5Ext]d.RepairReason{}}
+	a := &d.ArchiveResult{Version: d.VersionID(w.Version), OnDemand: w.OnDemand, Complete: w.Status() == "COMPLETE", Errors: map[d.AssetMD5Ext]d.RepairReason{}}
 	for _, name := range slices.Sorted(maps.Keys(w.Missing)) {
 		reason := d.RepairReason(w.Missing[name])
 		if !reason.Valid() {
@@ -162,9 +162,11 @@ func (c WorkCollector) Collect(ctx context.Context, key upstream.RequestKey, ope
 	}
 	slices.Sort(in.Assets)
 	in.Assets = slices.Compact(in.Assets)
-	for names := range slices.Chunk(in.Assets, 64) {
-		if err = c.Archive.SyncAssets(ctx, id, names); err != nil {
-			return w, err
+	if !w.MirrorEnabled || w.Version == in.Version && len(w.Missing) > 0 {
+		for names := range slices.Chunk(in.Assets, 64) {
+			if err = c.Archive.SyncAssets(ctx, id, names); err != nil {
+				return w, err
+			}
 		}
 	}
 	if expectedModified != nil {

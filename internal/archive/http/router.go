@@ -24,7 +24,7 @@ func NewArchive(service workCatalog, objects objectService, db WorkStore, store 
 		return nil, err
 	}
 	access := NewAccess(map[string]string{"sync": token, "reader": reader})
-	h := catalogHTTP{service: service, access: access}
+	h := catalogHTTP{mirror: mirrors(store), service: service, access: access}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+CatalogPrefix+"{projectId}/metadata", h.handle(10*time.Second, func(w http.ResponseWriter, r *http.Request, id int64, _ string) error {
 		m, err := service.LatestMetadata(r.Context(), id)

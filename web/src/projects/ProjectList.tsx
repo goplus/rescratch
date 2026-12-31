@@ -106,7 +106,7 @@ export function ProjectList() {
           </form>
           <ListSelect label="上游状态" options={{ "": "全部", ...statusLabels }} value={state.status}
             onChange={status => change({ status })} />
-          <ListSelect label="当前源码" options={{ "": "全部", complete: "完整", partial: "缺素材", unarchived: "尚未归档" }}
+          <ListSelect label="当前源码" options={{ "": "全部", complete: "完整", on_demand: "按需读取", partial: "缺素材", unarchived: "尚未归档" }}
             value={state.source} onChange={source => change({ source })} />
           <ListSelect label="排序" options={{ id: "作品 ID", observed: "最近观察" }} value={state.sort}
             onChange={sort => change({ sort })} />

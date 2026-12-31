@@ -79,7 +79,7 @@ func checkReadOnly(ctx context.Context, db *sql.DB) error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, "SET TRANSACTION READ WRITE"); err == nil {
-		_, err = tx.ExecContext(ctx, "UPDATE mirror.projects SET project_id = project_id WHERE false")
+		_, err = tx.ExecContext(ctx, "UPDATE archive.projects SET project_id = project_id WHERE false")
 	}
 	if err == nil {
 		return errors.New("web requires a read-only database user: write probe succeeded")
@@ -98,7 +98,7 @@ func checkReadOnly(ctx context.Context, db *sql.DB) error {
 	// The probe covers projects. Also reject partial write grants on other application tables.
 	var writable, syncReadable bool
 	err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname IN ('mirror','sync') AND c.relkind IN ('r','p','v')
+  WHERE n.nspname IN ('archive','mirror','sync') AND c.relkind IN ('r','p','v')
   AND (has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(c.oid, 'INSERT,UPDATE'))),
  EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = 'sync' AND c.relkind IN ('r','p','v','m','f') AND has_any_column_privilege(c.oid, 'SELECT'))`).Scan(&writable, &syncReadable)

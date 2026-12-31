@@ -12,8 +12,9 @@ import (
 )
 
 type ArchivePosition struct {
-	PublishedAt   time.Time
-	ObservationID int64
+	PublishedAt time.Time
+	ProjectID   int64
+	VersionID   string
 }
 
 type ArchiveEventFilter struct {
@@ -26,39 +27,24 @@ type ArchiveEventFilter struct {
 
 type ArchiveEventRow struct {
 	api.AdminArchiveEvent
-	ObservationID int64
 }
 
 const archiveEventSQL = `
-WITH source_publications AS NOT MATERIALIZED (
- SELECT project_id, receipt_json->>'versionId' AS version_id, published_at,
-        observation_id, receipt_json->>'collectionStatus' AS collection_status, source_run_id
- FROM mirror.catalog_publication_operations
- WHERE observation_id IS NOT NULL
-   AND receipt_json->>'versionId' IS NOT NULL
-   AND receipt_json->>'commitId' IS NOT NULL
-)
-SELECT p.project_id, p.version_id, p.published_at, p.observation_id, p.collection_status, p.source_run_id
-FROM source_publications p
-WHERE ($1::timestamptz IS NULL OR p.published_at >= $1)
-  AND p.published_at < $2
-  AND ($3::timestamptz IS NULL OR (p.published_at, p.observation_id) < ($3, $4::bigint))
-  AND NOT EXISTS (
-    SELECT 1 FROM source_publications earlier
-    WHERE earlier.project_id = p.project_id AND earlier.version_id = p.version_id
-      AND (earlier.published_at, earlier.observation_id) < (p.published_at, p.observation_id)
-  )
-  AND ($5 = 'new_version') = EXISTS (
-    SELECT 1 FROM source_publications earlier
+SELECT p.project_id,encode(p.version,'hex'),p.archived_at
+FROM archive.project_versions p
+WHERE ($1::timestamptz IS NULL OR p.archived_at >= $1)
+  AND p.archived_at < $2
+  AND ($3::timestamptz IS NULL OR (p.archived_at,p.project_id,p.version) < ($3,$4::bigint,decode($5,'hex')))
+  AND ($6 = 'new_version') = EXISTS (
+    SELECT 1 FROM archive.project_versions earlier
     WHERE earlier.project_id = p.project_id
-      AND (earlier.published_at, earlier.observation_id) < (p.published_at, p.observation_id)
+      AND (earlier.archived_at,earlier.version) < (p.archived_at,p.version)
   )
-ORDER BY p.published_at DESC, p.observation_id DESC
-LIMIT $6`
+ORDER BY p.archived_at DESC,p.project_id DESC,p.version DESC
+LIMIT $7`
 
 func (s *Reader) CheckArchiveEvents(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT project_id, receipt_json, published_at, observation_id, source_run_id
-FROM mirror.catalog_publication_operations WHERE false`)
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id, version, archived_at FROM archive.project_versions WHERE false`)
 	if err != nil {
 		return err
 	}
@@ -67,12 +53,13 @@ FROM mirror.catalog_publication_operations WHERE false`)
 
 func (s *Reader) ListArchiveEvents(ctx context.Context, filter ArchiveEventFilter) ([]ArchiveEventRow, error) {
 	var before *time.Time
-	var observationID int64
+	var projectID int64
+	var version string
 	if filter.Before != nil {
 		before = &filter.Before.PublishedAt
-		observationID = filter.Before.ObservationID
+		projectID, version = filter.Before.ProjectID, filter.Before.VersionID
 	}
-	rows, err := s.db.QueryContext(ctx, archiveEventSQL, filter.From, filter.To, before, observationID, filter.Kind, filter.Limit)
+	rows, err := s.db.QueryContext(ctx, archiveEventSQL, filter.From, filter.To, before, projectID, version, filter.Kind, filter.Limit)
 	if err != nil {
 		return nil, archiveEventReadError(ctx, err)
 	}
@@ -80,9 +67,10 @@ func (s *Reader) ListArchiveEvents(ctx context.Context, filter ArchiveEventFilte
 	items := make([]ArchiveEventRow, 0, filter.Limit)
 	for rows.Next() {
 		item := ArchiveEventRow{}
-		if err := rows.Scan(&item.ProjectID, &item.VersionID, &item.PublishedAt, &item.ObservationID, &item.CollectionStatus, &item.RunID); err != nil {
+		if err := rows.Scan(&item.ProjectID, &item.VersionID, &item.PublishedAt); err != nil {
 			return nil, err
 		}
+		item.CollectionStatus = "archived"
 		item.Kind = filter.Kind
 		item.PublishedAt = item.PublishedAt.UTC()
 		items = append(items, item)

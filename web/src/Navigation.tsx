@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, Layers, Moon, Settings, Sun, Users } from "lucide-react";
+import { Activity, Layers, Moon, Settings, Sun } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail } from "./components/ui/sidebar";
 
 type Theme = "light" | "dark" | "system";
@@ -23,9 +23,8 @@ function applyTheme(preference: Theme) {
 const initialPreference = savedTheme();
 const initialTheme = applyTheme(initialPreference);
 
-export function AppSidebar({ section, onList }: { section: "projects" | "authors" | "collection"; onList: boolean }) {
+export function AppSidebar({ section, onList }: { section: "projects" | "collection"; onList: boolean }) {
   const onCollectionStatus = section === "collection";
-  const onAuthors = section === "authors";
   const [preference, setPreference] = useState(initialPreference);
   const [theme, setTheme] = useState(initialTheme);
 
@@ -56,9 +55,6 @@ export function AppSidebar({ section, onList }: { section: "projects" | "authors
         <SidebarMenu>
           <SidebarMenuItem><SidebarMenuButton asChild isActive={section === "projects"} tooltip="作品">
             <a href="/" aria-label="作品" aria-current={section !== "projects" ? undefined : onList ? "page" : "location"}><Layers /><span>作品</span></a>
-          </SidebarMenuButton></SidebarMenuItem>
-          <SidebarMenuItem><SidebarMenuButton asChild isActive={onAuthors} tooltip="作者">
-            <a href="/users" aria-current={!onAuthors ? undefined : onList ? "page" : "location"}><Users /><span>作者</span></a>
           </SidebarMenuButton></SidebarMenuItem>
           <SidebarMenuItem><SidebarMenuButton asChild isActive={onCollectionStatus} tooltip="采集状态">
             <a href="/collection-status" aria-current={onCollectionStatus ? "page" : undefined}><Activity /><span>采集状态</span></a>

@@ -63,24 +63,16 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if matchesETag(r.Header.Values("If-None-Match"), etag) {
-		// 304 不能只看清单里的摘要：对象可能已被标记损坏，此时按不可用处理。
-		if source.File.CommitID != "" {
-			if s.marker != nil {
-				checkCtx, checkCancel := context.WithTimeout(r.Context(), s.queryTimeout)
-				state, checkErr := s.marker.FileStatus(checkCtx, source.File.RepoID, source.File.SHA256)
-				checkCancel()
-				if checkErr != nil || state != "verified" {
-					s.readError(w, r, ErrStorageUnavailable)
-					return
-				}
-			}
-		}
+		// The immutable version identifies the bytes already held by the client.
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	name, kind := sourceFile(source.Format)
 	s.sendFile(w, r, *source.File, fmt.Sprintf("%d-%s-%s", id, source.VersionID[:12], name), kind, false, "", false)
 }
+
+// Cold previews may fetch both the source and an asset before sending headers.
+const previewTimeout = 25 * time.Second
 
 func (s *server) assetFile(w http.ResponseWriter, r *http.Request) {
 	id, prefix, historyID, ok := s.versionRequest(w, r)
@@ -96,7 +88,7 @@ func (s *server) assetFile(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), previewTimeout)
 	ref, err := s.history.GetVersionAsset(ctx, id, prefix, name, historyID)
 	cancel()
 	if err != nil {
@@ -129,7 +121,7 @@ func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), previewTimeout)
 	ref, err := s.history.GetThumbnail(ctx, id, historyID)
 	cancel()
 	if err != nil {
@@ -143,13 +135,16 @@ func checkFile(ref FileReference) error {
 	if ref.VerificationStatus == "missing" {
 		return ErrArchivedObjectLost
 	}
-	if (ref.DownloadURL == "" && (ref.RepoID == "" || ref.SHA256 == "")) || ref.ByteSize < 0 || ref.VerificationStatus != "verified" {
+	if (ref.Data == nil && ref.DownloadURL == "" && (ref.RepoID == "" || ref.SHA256 == "")) || ref.ByteSize < 0 || ref.VerificationStatus != "verified" {
 		return ErrStorageUnavailable
 	}
 	return nil
 }
 
 func (s *server) openFile(ctx context.Context, ref FileReference) (io.ReadCloser, error) {
+	if ref.Data != nil {
+		return io.NopCloser(bytes.NewReader(ref.Data)), nil
+	}
 	if ref.DownloadURL != "" {
 		return query.OpenWorkFile(ctx, ref.DownloadURL, ref.ByteSize)
 	}
@@ -221,7 +216,11 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	defer closeBody()
 	stopClose := context.AfterFunc(ctx, closeBody)
 	defer stopClose()
-	reader := blobstream.Validate(blobstream.Reader(ctx, body, touch), ref.ByteSize)
+	stream := blobstream.Reader(ctx, body, touch)
+	reader := blobstream.Validate(stream, ref.ByteSize)
+	if ref.DownloadURL != "" && ref.SHA256 != "" {
+		reader = blobstream.ValidateSource(stream, ref.ByteSize, ref.SHA256)
+	}
 	// 头像需完整解码，其他文件先预读签名并捕获首段读取失败。
 	prefixSize := min(ref.ByteSize, 512)
 	if avatar {

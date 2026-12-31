@@ -78,3 +78,15 @@ func TestCurrentArchives(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestOnDemandState(t *testing.T) {
+	v := &archive.Version{VersionID: strings.Repeat("a", 64), OnDemand: true}
+	got, err := versionResult(v)
+	if err != nil || !got.SourceReady() || got.Complete {
+		t.Fatal(got, err)
+	}
+	v.Complete = true
+	if _, err := versionResult(v); err == nil {
+		t.Fatal("ambiguous state")
+	}
+}

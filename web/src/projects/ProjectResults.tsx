@@ -3,6 +3,7 @@ import type { ProjectListItem, ProjectVersion } from "./api";
 import { ArchiveImage } from "./ArchiveImage";
 import { AuthorIdentity, CoverFallback } from "./GalleryMedia";
 import { projectTitle, statusLabels } from "./presentation";
+import { ProjectStats } from "./ProjectStats";
 import "./project-results.css";
 
 interface ResultsProps {
@@ -35,6 +36,7 @@ function ObservedTime({ value, relativeTo }: { value?: string; relativeTo?: numb
 
 function SourceTag({ version }: { version?: ProjectVersion }) {
   if (!version) return <span className="gallery-tag" data-status="neutral">尚未归档</span>;
+  if (version.onDemand) return <span className="gallery-tag">已存源码</span>;
   if (version.complete) return <span className="gallery-tag" data-status="active">完整</span>;
   return <span className="gallery-tag" data-status="partial">缺 {version.missingAssetCount} 个素材</span>;
 }
@@ -46,15 +48,16 @@ function StatusTag({ status }: { status: ProjectListItem["status"] }) {
 function WorkCard({ project, search, now }: { project: ProjectListItem; search: string; now: number }) {
   const title = projectTitle(project.title);
   const version = project.currentVersion;
+  const showSource = !version || (!version.complete && !version.onDemand);
   const href = `/projects/${project.projectId}${search}`;
   return (
     <article className="gallery-card">
       <a className="gallery-cover-wrap" href={href} aria-label={title} tabIndex={-1}>
         <ArchiveImage className="gallery-archive-cover" path={project.thumbnailPath} fallback={<CoverFallback projectId={project.projectId} title={project.title}
           unavailable={project.status === "gone"} />} />
-        {(project.status !== "active" || !version || !version.complete) && <div className="gallery-card-tags">
+        {(project.status !== "active" || showSource) && <div className="gallery-card-tags">
           {project.status !== "active" && <StatusTag status={project.status} />}
-          {(!version || !version.complete) && <SourceTag version={version} />}
+          {showSource && <SourceTag version={version} />}
         </div>}
       </a>
       <div className="gallery-card-body">
@@ -62,6 +65,7 @@ function WorkCard({ project, search, now }: { project: ProjectListItem; search: 
         <div className="gallery-card-author">
           <AuthorIdentity username={project.authorUsername} userId={project.authorId} avatarPath={project.authorAvatarPath} />
         </div>
+        <ProjectStats metrics={project.metrics} compact />
         <div className="gallery-card-foot">
           <ObservedTime value={project.lastObservedAt} relativeTo={now} />
           <span className="gallery-card-id" title={`作品 ID ${project.projectId}，${project.versionCount} 个版本`}>
@@ -108,6 +112,7 @@ function WorkTable({ items, sort, search }: Pick<ResultsProps, "items" | "sort" 
               <div className="gallery-table-author">
                 <AuthorIdentity username={project.authorUsername} userId={project.authorId} avatarPath={project.authorAvatarPath} />
               </div>
+              <ProjectStats metrics={project.metrics} compact />
             </td>
             <td className="gallery-table-id">{project.versionCount}</td>
             <td><StatusTag status={project.status} /></td>

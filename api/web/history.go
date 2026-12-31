@@ -6,7 +6,7 @@ import (
 	historyapi "github.com/goplus/rescratch/api/history"
 )
 
-// VersionHistoryItemResponse 表示一次内容切换，回到旧内容仍保留独立事件。
+// VersionHistoryItemResponse 表示一份不同的源码，回到旧内容时复用已有版本。
 type VersionHistoryItemResponse struct {
 	HistoryID         int64      `json:"historyId"`
 	VersionID         string     `json:"versionId"`
@@ -17,7 +17,7 @@ type VersionHistoryItemResponse struct {
 	ObservedComplete  *bool      `json:"observedComplete"`
 }
 
-// ListProjectVersionsResponse 按观察时间、触发观察 ID 倒序分页，HistoryID 仅标识事件。
+// ListProjectVersionsResponse 按首次归档时间、完整源码摘要倒序分页。
 type ListProjectVersionsResponse struct {
 	Items      []VersionHistoryItemResponse `json:"items"`
 	Limit      int                          `json:"limit"`

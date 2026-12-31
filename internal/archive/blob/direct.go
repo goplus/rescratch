@@ -21,7 +21,7 @@ import (
 
 func validDomain(domain string) bool {
 	u, err := url.Parse(domain)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" && !u.ForceQuery && u.RawQuery == "" && !strings.Contains(domain, "#")
 }
 
 func (b *kodoBackend) Grant(ctx context.Context, key string, size int64, expires time.Time) (api.UploadGrant, error) {
@@ -101,7 +101,7 @@ func (b *kodoBackend) VerifyDirect(ctx context.Context, key string, in api.Uploa
 	return nil
 }
 func (b *kodoBackend) checkHash(ctx context.Context, key, algo, want string, size int64) error {
-	signed := kodo.MakePrivateURLv2WithQueryString(b.credentials, b.config.HashDomain, key, "qhash/"+algo, time.Now().Add(time.Minute).Unix())
+	signed := kodo.MakePrivateURLv2WithQueryString(b.credentials, b.config.OriginDomain, key, "qhash/"+algo, time.Now().Add(time.Minute).Unix())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signed, nil)
 	if err != nil {
 		return archive.ErrUnavailable

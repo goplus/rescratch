@@ -8,14 +8,14 @@
 | --- | --- | --- |
 | Scheduler Core | [Executor Pull/Push](scheduler-pull.md) · [站点 Go 接口](../开发说明.md#core-的六个调度组) | 任务领取、任务提交、查询、事件订阅及按任务类型读取默认用量 |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
-| Web Server | [作者与评论](web/discussion.md) | 作者列表、用户资料、头像、一级评论分页和互动趋势 |
+| Web Server | [作者头像](web/discussion.md) | 查询可见作品的作者头像 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 通过 archive 读取原始项目文件、素材、当前与历史缩略图 |
 | Web Server | [单版本导出](web/export.md) | ZIP 归档、原生 Scratch 作品、缺件说明与弱 ETag |
 | Web Server | [采集状态与运行管理](web/collection-runs.md) | 公开查询采集状态、跨轮次结果和最近收录，Bearer 管理接口提供内部请求标识及请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Executor | [私有执行接口](executor.md) | 旧版执行器的采集任务，查询执行历史、发布回执和请求统计 |
-| Archive | [Scratch 1、2、3 作品归档](archive-integration.md) | 源码直传、Kodo Fetch、版本查询与缺件补偿 |
+| Archive | [Scratch 1、2、3 作品归档](archive-integration.md) | 源码直传、双空间按需回源、版本查询与缺件补偿 |
 | Archive | [原仓库协议参考](archive.md) | 仅供迁移时对照，作品归档以新接入指南为准 |
 
 Discovery 通过 Scheduler Core 提交任务，Executor 向 [Archive](archive-integration.md) 上传对象并发布作品。Web 用只读账号查询作品，向 archive 请求文件，向 Executor 查询执行历史。第三方可按[接入指南](archive-integration.md)完成元数据发布、源码直传和回执查询。独立内容域见[开发说明](../开发说明.md#11-web-server-第三阶段)。
@@ -31,7 +31,7 @@ Discovery 通过 Scheduler Core 提交任务，Executor 向 [Archive](archive-in
 - marker 是不透明分页位置，原样回传，不解析或自行构造。
 - 公开项目和采集状态 GET 均可匿名访问。`/api/v1/admin/*` 先进行 Bearer 认证，返回 401/403/503 的规则见管理专题。未设置 RESCRATCH_ADMIN_TOKEN 时管理查询拒绝访问。
 - 已注册接口使用 GET 以外方法（含 HEAD）返回 `405 METHOD_NOT_ALLOWED`，并带 `Allow: GET`；未注册路径返回 `404 ROUTE_NOT_FOUND`。管理前缀 `/api/v1/admin/*` 先鉴权：未认证时优先返回 401，认证通过后才适用上述 404/405 规则。
-- 业务查询及文件定位查询上限 10 秒，就绪依赖查询上限 3 秒。文件正文使用独立的流上下文，按读写进度刷新 30 秒空闲超时，不受查询的 10 秒或普通响应的 30 秒总写入期限截断；客户端断开仍会取消读取。
+- 普通业务查询和源码定位上限 10 秒，素材、缩略图及头像定位与预读取上限 25 秒，就绪依赖查询上限 3 秒。文件正文使用独立的流上下文，按读写进度刷新 30 秒空闲超时，不受查询的 10 秒或普通响应的 30 秒总写入期限截断；客户端断开仍会取消读取。
 - 不要求请求正文，不触发 Scratch 请求、文件版本写入或自动补件。
 
 ### 响应头

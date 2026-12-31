@@ -101,11 +101,18 @@ type CollectionResult struct {
 	Repair       *RepairResult  // 单文件校验结果
 }
 type ArchiveResult struct {
+	OnDemand bool                         `json:",omitempty"` // 已归档源码，外部素材按需校验
 	Version  VersionID                    // 实际源码指纹
 	Complete bool                         // 源码和引用文件均已保存
 	Missing  []AssetMD5Ext                // 仍缺失的去重前清单
 	Errors   map[AssetMD5Ext]RepairReason // 每个缺件的已知失败原因
 }
+
+// SourceReady indicates that no additional collection work is required.
+func (a ArchiveResult) SourceReady() bool {
+	return a.Complete != a.OnDemand && len(a.Missing) == 0 && a.Version.Valid()
+}
+
 type RepairResult struct {
 	Asset      AssetMD5Ext       // 本次核验的文件
 	Stored     *bool             // Archive 已持久化并返回有效回执

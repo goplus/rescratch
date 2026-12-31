@@ -9,7 +9,10 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,29 +132,47 @@ func TestWorkPublicationChecksSourceInventory(t *testing.T) {
 
 func TestWorkDownloadFormats(t *testing.T) {
 	v := strings.Repeat("b", 64)
+	var calls atomic.Int32
 	hash := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if !strings.HasPrefix(r.URL.RawQuery, "qhash/sha256") {
+			t.Error("expected SHA-256 query")
+		}
 		fmt.Fprintf(w, `{"hash":%q,"fsize":42}`, v)
 	}))
 	defer hash.Close()
 	old := hashClient
 	hashClient = hash.Client()
 	defer func() { hashClient = old }()
-	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", HashDomain: hash.URL}, "key", "secret")
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", OriginDomain: hash.URL}, "key", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := store.(*kodoBackend)
 	for format, suffix := range map[string]string{"scratch1_binary": ".sb", "sb2_zip": ".sb2", "scratch2_json": ".sb2.json", "scratch3_json": ".json"} {
 		key := "p/projects/42/" + v + suffix
-		b.listWorks = func(ctx context.Context, r *apis.GetObjectsRequest, _ *apis.Options) (*apis.GetObjectsResponse, error) {
-			if r.Prefix != "p/projects/42/"+v+"." {
-				t.Fatal(r.Prefix)
+		b.batch = func(_ context.Context, r *apis.BatchOpsRequest, _ *apis.Options) (*apis.BatchOpsResponse, error) {
+			if len(r.Operations) != 1 || r.Operations[0] != b.bucket.Object(key).Stat().String() {
+				t.Error("unexpected stat")
 			}
-			return &apis.GetObjectsResponse{Items: get_objects.ListedObjects{{Key: key, Size: 42, PutTime: 10000000}}}, nil
+			return &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{{Code: 200, Data: batch_ops.OperationResponseData{Hash: "etag", Size: 42}}}}, nil
 		}
-		f, err := b.Download(t.Context(), 42, v)
+		before := calls.Load()
+		start := time.Now()
+		f, err := b.Download(t.Context(), 42, api.WorkVersion{Version: v, Format: format, Uploaded: time.Unix(1, 0)})
 		if err != nil || f.Format != format || f.Uploaded.Unix() != 1 || !strings.Contains(f.URL, key+"?") {
-			t.Fatal(format, f, err)
+			t.Fatal(format, err)
+		}
+		u, err := url.Parse(f.URL)
+		if err != nil || !strings.HasPrefix(f.URL, hash.URL+"/") || calls.Load() != before {
+			t.Fatal("indexed read should sign the origin without qhash")
+		}
+		deadline, err := strconv.ParseInt(u.Query().Get("e"), 10, 64)
+		if err != nil || deadline < start.Add(5*time.Minute).Unix() || deadline > time.Now().Add(5*time.Minute).Unix() {
+			t.Fatal("unexpected origin signature lifetime")
+		}
+		if err := b.VerifySource(t.Context(), 42, api.WorkVersion{Version: v, Format: format, Size: 42}); err != nil || calls.Load() != before+1 {
+			t.Fatal("backfill must verify digest", err)
 		}
 	}
 }
@@ -161,14 +182,7 @@ func TestWorkSourceUploadReplay(t *testing.T) {
 	const name = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
 	raw := `{"targets":[{"costumes":[{"md5ext":"` + name + `"}]}]}`
 	in := api.WorkCommit{SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))), Size: int64(len(raw))}, Assets: []string{name}}
-	hash := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"hash":%q,"fsize":%d}`, in.Version, in.Size)
-	}))
-	defer hash.Close()
-	old := hashClient
-	hashClient = hash.Client()
-	defer func() { hashClient = old }()
-	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", HashDomain: hash.URL}, "key", "secret")
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", OriginDomain: "https://origin.invalid"}, "key", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +251,7 @@ func TestWorkSourceUploadReplay(t *testing.T) {
 
 func TestWorkBatchAvailability(t *testing.T) {
 	ctx := t.Context()
-	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", HashDomain: "https://objects.example"}, "key", "secret")
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Prefix: "p", Region: "na0", OriginDomain: "https://objects.example"}, "key", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,5 +289,63 @@ func TestWorkBatchAvailability(t *testing.T) {
 	}
 	if _, err := b.AssetFiles(ctx, names); !errors.Is(err, archive.ErrUnavailable) {
 		t.Fatal("outage treated as missing asset", err)
+	}
+}
+
+func TestMirrorPaths(t *testing.T) {
+	cfg := KodoConfig{Bucket: "rescratch", Prefix: "rescratch", Region: "na0", OriginDomain: "https://works.example", ImageDomain: "https://images.example", AssetBucket: "rescratch-asset", AssetDomain: "https://assets.example"}
+	for _, bad := range []string{"", cfg.OriginDomain, cfg.AssetDomain, "https://example.org/path"} {
+		x := cfg
+		x.ImageDomain = bad
+		if _, err := OpenWorkStorage(x, "access", "secret"); err == nil {
+			t.Errorf("accepted image domain %s", bad)
+		}
+	}
+	for _, bad := range []string{"", cfg.ImageDomain, cfg.OriginDomain, "http://example.org", "https://example.org/path", "https://example.org?", "https://example.org#"} {
+		x := cfg
+		x.AssetDomain = bad
+		if _, err := OpenWorkStorage(x, "access", "secret"); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	b, err := OpenWorkStorage(cfg, "access", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, path := range map[string]string{"avatar": "user/17_90x90.png", "thumbnail": "project/17_480x360.png"} {
+		u, err := b.ImageURL(kind, 17)
+		if err != nil || !strings.HasPrefix(u, cfg.ImageDomain+"/get_image/"+path+"?") || !strings.Contains(u, "token=") {
+			t.Error("bad image URL", kind)
+		}
+	}
+	if _, err := b.ImageURL("other", 1); err == nil {
+		t.Fatal("kind")
+	}
+	if _, err := b.ImageURL("avatar", -1); err == nil {
+		t.Fatal("id")
+	}
+	const name = "bcf454acf82e4504149f7ffe07081dbc.svg"
+	const old = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
+	b.batch = func(context.Context, *apis.BatchOpsRequest, *apis.Options) (*apis.BatchOpsResponse, error) {
+		return &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{{Code: 612}, {Code: 200, Data: batch_ops.OperationResponseData{Hash: "etag", Size: 45, Md5: old[:32]}}}}, nil
+	}
+	files, err := b.AssetFiles(t.Context(), []string{name, old})
+	if err != nil || !files[name].OnDemand || !strings.HasPrefix(files[name].URL, cfg.AssetDomain+"/"+name+"?") || files[old].OnDemand || !strings.HasPrefix(files[old].URL, cfg.OriginDomain+"/rescratch/assets/"+old+"?") {
+		t.Fatal("wrong object location", err)
+	}
+	hash := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"hash":%q,"fsize":45}`, old[:32])
+	}))
+	defer hash.Close()
+	prev := hashClient
+	hashClient = hash.Client()
+	defer func() { hashClient = prev }()
+	b.config.OriginDomain = hash.URL
+	b.batch = func(context.Context, *apis.BatchOpsRequest, *apis.Options) (*apis.BatchOpsResponse, error) {
+		return &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{{Code: 200, Data: batch_ops.OperationResponseData{Hash: "etag", Size: 45}}}}, nil
+	}
+	files, err = b.AssetFiles(t.Context(), []string{name})
+	if err != nil || !files[name].OnDemand {
+		t.Fatal("qhash mismatch should fall back to mirror", err)
 	}
 }

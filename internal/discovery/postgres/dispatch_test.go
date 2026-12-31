@@ -385,7 +385,7 @@ func TestDispatchCompleteArchive(t *testing.T) {
 	for _, m := range spec.Payload.(d.BatchPayload).Members {
 		id := m.Payload.(d.ArchivePayload).ProjectID
 		reader.results = append(reader.results, d.ItemResult{Key: m.WorkKey, ProjectID: id, Measured: &d.ItemUsage{Usage: d.Usage{DownloadBytes: ptr(d.ByteCount(13)), HTTPRequests: ptr(d.RequestCount(1)), UploadBytes: ptr(d.ByteCount(2)), WorkerMS: ptr(d.Milliseconds(3))}, Duration: 5},
-			Result: &d.CollectionResult{ProjectID: id, Receipt: ptr(d.ReceiptRef("ok")), Archive: &d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), Complete: true}}})
+			Result: &d.CollectionResult{ProjectID: id, Receipt: ptr(d.ReceiptRef("ok")), Archive: &d.ArchiveResult{Version: d.VersionID(strings.Repeat("a", 64)), Complete: id%2 == 0, OnDemand: id%2 != 0}}})
 	}
 	complete(core, spec.WorkKey, nil)
 	e.Results = reader
@@ -433,7 +433,7 @@ func TestDispatchArchiveCachedVersions(t *testing.T) {
 				out := make(map[d.ProjectID]*d.ArchiveResult)
 				for id := range modified {
 					if int(id) <= hits {
-						out[id] = &d.ArchiveResult{Complete: true, Version: d.VersionID(strings.Repeat("a", 64))}
+						out[id] = &d.ArchiveResult{Complete: id%2 == 0, OnDemand: id%2 != 0, Version: d.VersionID(strings.Repeat("a", 64))}
 					}
 				}
 				return out, nil
