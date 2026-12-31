@@ -108,9 +108,6 @@ func TestResultsPullAckAndReplay(t *testing.T) {
 	if err != nil || len(nonTerminal.Items) != 1 || nonTerminal.Items[0].Code != "NOT_TERMINAL" {
 		t.Fatalf("non-terminal ack=%+v err=%v", nonTerminal, err)
 	}
-	if n, err := core.ReserveReadyBatch(t.Context(), ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatalf("reserve=%d err=%v", n, err)
-	}
 	identity := api.PullIdentity{ExecutorID: "executor-a", SessionID: "session-a"}
 	pulled, err := core.Pull(t.Context(), identity, api.PullRequest{MaxItems: 1}, "handoff-pull")
 	if err != nil || len(pulled.Items) != 1 {

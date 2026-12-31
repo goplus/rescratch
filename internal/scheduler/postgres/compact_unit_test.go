@@ -110,12 +110,6 @@ func TestCompactValidationBranches(t *testing.T) {
 	if _, err := s.WatchEvents(context.Background(), api.EventCursor{}); err == nil {
 		t.Fatal("非法事件订阅未被拒绝")
 	}
-	if _, err := c.ReserveReadyBatch(context.Background(), ReserveOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.RefillReady(context.Background(), -1, 0, 1, 1); err == nil {
-		t.Fatal("非法水位未被拒绝")
-	}
 	if err := c.Report(context.Background(), api.ExecutionReport{}); err == nil {
 		t.Fatal("非法回执未被拒绝")
 	}
@@ -180,46 +174,6 @@ func TestCompactConfigurationStorageIsReadOnly(t *testing.T) {
 	}
 	if _, err := store.Pool(t.Context(), "scratch-daily"); err == nil {
 		t.Fatal("pool unexpectedly loaded from database")
-	}
-}
-
-func TestCompactPullRollbackAndObserverPaths(t *testing.T) {
-	core := &Core{ready: scheduler.NewReadyQueue()}
-	item := scheduler.ReadyItem{ItemID: "rollback", LeaseID: "lease", DispatchID: "dispatch", AttemptID: "attempt", TaskType: "kind", Payload: json.RawMessage(`{"id":1}`)}
-	if err := core.ready.Push(item); err != nil {
-		t.Fatal(err)
-	}
-	identity := api.PullIdentity{ExecutorID: "executor", SessionID: "session"}
-	response, err := core.ready.Pull(t.Context(), identity, api.PullRequest{MaxItems: 1}, "rollback-key")
-	if err != nil || len(response.Items) != 1 {
-		t.Fatalf("ready pull = %#v, %v", response, err)
-	}
-	core.forgetPull(identity, "rollback-key", response)
-	if core.ready.Depth() != 1 {
-		t.Fatalf("rollback depth = %d", core.ready.Depth())
-	}
-	marked := false
-	observer(func(string, time.Time) { marked = true }).mark("reserve", time.Now())
-	if !marked {
-		t.Fatal("observer was not called")
-	}
-}
-
-func TestCompactRefillWatermarkBranches(t *testing.T) {
-	db, err := sql.Open("postgres", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	core := &Core{db: db, ready: scheduler.NewReadyQueue()}
-	if got, err := core.RefillReady(t.Context(), 0, 1, 1, 1); err != nil || got != 0 {
-		t.Fatalf("zero low watermark = %d, %v", got, err)
-	}
-	if err := core.ready.Push(scheduler.ReadyItem{ItemID: "ready", LeaseID: "lease", DispatchID: "dispatch", AttemptID: "attempt", TaskType: "kind", Payload: json.RawMessage(`{"id":1}`)}); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := core.RefillReady(t.Context(), 1, 2, 1, 2); err != nil || got != 0 {
-		t.Fatalf("full queue = %d, %v", got, err)
 	}
 }
 

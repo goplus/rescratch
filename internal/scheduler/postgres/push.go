@@ -34,7 +34,7 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 	raw, _ := json.Marshal(request)
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
-	idem := identity.ExecutorID + "\x00" + identity.SessionID + "\x00" + key
+	idem := keyFor(identity, key)
 	value, err, _ := c.pushes.Do(idem, func() (any, error) {
 		return c.pushReports(ctx, identity, request, idem, digest)
 	})
@@ -49,9 +49,9 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 }
 
 func (c *Core) pushReports(ctx context.Context, identity api.PullIdentity, request api.PushRequest, idem, digest string) (pushResult, error) {
-	c.pushMu.Lock()
+	c.idemMu.Lock()
 	old, ok := c.pushIdem[idem]
-	c.pushMu.Unlock()
+	c.idemMu.Unlock()
 	if ok && time.Since(old.created) < 10*time.Minute {
 		return old, nil
 	}
@@ -74,9 +74,9 @@ func (c *Core) pushReports(ctx context.Context, identity api.PullIdentity, reque
 	}
 	record := pushResult{digest: digest, value: response, created: time.Now()}
 	if !transient {
-		c.pushMu.Lock()
+		c.idemMu.Lock()
 		c.pushIdem[idem] = record
-		c.pushMu.Unlock()
+		c.idemMu.Unlock()
 	}
 	return record, nil
 }
@@ -178,13 +178,22 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 	if n != 1 {
 		return false, errLeaseExpired
 	}
-	return false, tx.Commit()
+	err = tx.Commit()
+	if err == nil && nextStatus == api.TaskQueued {
+		c.noteQueued(1)
+	}
+	return false, err
 }
 
-// 由维护循环定期回收，避免在每次上报时扫描整个缓存。
-func (c *Core) prunePushes(now time.Time) {
-	c.pushMu.Lock()
-	defer c.pushMu.Unlock()
+// 由维护循环定期回收，避免在每次请求时扫描整个缓存。
+func (c *Core) pruneRequests(now time.Time) {
+	c.idemMu.Lock()
+	defer c.idemMu.Unlock()
+	for key, v := range c.pullIdem {
+		if now.Sub(v.created) >= 10*time.Minute {
+			delete(c.pullIdem, key)
+		}
+	}
 	for key, v := range c.pushIdem {
 		if now.Sub(v.created) >= 10*time.Minute {
 			delete(c.pushIdem, key)

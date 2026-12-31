@@ -15,7 +15,6 @@ type dispatchRecord struct {
 	settled, resumed bool
 	group            string
 	duration         int64
-	holds            []poolHold
 }
 
 func (c *Core) Lookup(ctx context.Context, id string) (*scheduler.Delivery, error) {

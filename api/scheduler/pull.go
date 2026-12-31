@@ -9,7 +9,7 @@ import (
 
 const ExecutorPullPath = "/internal/v1/scheduler/executor/pull"
 
-// PullRequest 控制一次批量领取。领取只读取内存 Ready Queue，不触发重新排序。
+// PullRequest 控制一次批量领取。Core 按到期顺序原子领取可执行任务。
 type PullRequest struct {
 	MaxItems int `json:"max_items"`
 	WaitMS   int `json:"wait_ms"`
@@ -41,7 +41,7 @@ type PullItem struct {
 
 type PullResponse struct {
 	Items           []PullItem `json:"items"`
-	QueueDepth      int        `json:"queue_depth"`
+	QueueDepth      int        `json:"queue_depth"` // 本进程估算值，不能用于判定队列为空
 	NextPollAfterMS int        `json:"next_poll_after_ms"`
 }
 

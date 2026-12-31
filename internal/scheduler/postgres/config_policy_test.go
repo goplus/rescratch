@@ -17,8 +17,7 @@ func TestPolicyFromConfigUsesConfiguredGroups(t *testing.T) {
 		ResourcePools:  []config.ResourcePool{{ID: "slots", Resource: "slots", Unit: "task", Mode: "concurrency", ScopeID: "all", Capacity: 12}},
 		TaskTypes:      map[string]config.TaskType{"scratch.project.collect.v1": {ResourcePoolIDs: []string{"slots"}, DefaultUsage: map[string]int64{"worker_ms": 100}, DefaultDurationMS: ptr(100)}},
 		FairnessWindow: time.Hour, EmergencyRatio: .05, EmergencyCredit: 1, EmergencyCreditLimit: 19,
-		Estimator:  config.Estimator{Alpha: .2, RatioMin: .25, RatioMax: 4},
-		ReadyQueue: config.ReadyQueueConfig{LowWatermark: 1, TargetWatermark: 2, BatchSize: 1, MaxSize: 2},
+		Estimator: config.Estimator{Alpha: .2, RatioMin: .25, RatioMax: 4},
 	}
 	p, err := PolicyFromConfig(cfg, time.Minute)
 	if err != nil {
@@ -37,7 +36,7 @@ func TestPolicyFromConfigUsesConfiguredGroups(t *testing.T) {
 
 func TestPolicyFromConfigRejectsMissingTaskType(t *testing.T) {
 	cfg := config.SchedulerConfig{SchedulingGroups: []config.SchedulingGroup{{ID: "g", Weight: 1, MaxConcurrency: 1}}, FairnessWindow: time.Hour,
-		EmergencyRatio: .05, EmergencyCreditLimit: 1, Estimator: config.Estimator{Alpha: .2, RatioMin: .25, RatioMax: 4}, ReadyQueue: config.ReadyQueueConfig{LowWatermark: 1, TargetWatermark: 1, BatchSize: 1, MaxSize: 1}}
+		EmergencyRatio: .05, EmergencyCreditLimit: 1, Estimator: config.Estimator{Alpha: .2, RatioMin: .25, RatioMax: 4}}
 	if _, err := PolicyFromConfig(cfg, time.Minute); err == nil {
 		t.Fatal("缺少任务类型时不应成功")
 	}

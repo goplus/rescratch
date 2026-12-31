@@ -12,7 +12,6 @@ import (
 	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
-	"github.com/goplus/rescratch/internal/scheduler"
 )
 
 type siteStub struct {
@@ -162,8 +161,8 @@ func TestHandlerRejectsInvalidConfiguration(t *testing.T) {
 }
 
 func TestHandlerWithPullRoutesAndRejectsInvalidPullConfig(t *testing.T) {
-	q := scheduler.NewReadyQueue()
-	h, err := NewHandlerWithPull(siteStub{}, siteTestToken, ExecutorPullConfig{Queue: q, Tokens: map[string]string{"executor-token": "executor"}})
+	q := testPuller{}
+	h, err := NewHandlerWithPull(siteStub{}, siteTestToken, ExecutorPullConfig{Puller: q, Tokens: map[string]string{"executor-token": "executor"}})
 	if err != nil {
 		t.Fatal(err)
 	}

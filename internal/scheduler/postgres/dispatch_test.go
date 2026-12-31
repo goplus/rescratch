@@ -78,24 +78,14 @@ func dbNow(t testing.TB, c *Core) time.Time {
 	return now.UTC()
 }
 
-// 测试中通过真实预留和领取事务构造已领取的尝试。
+// 使用实际领取接口构造租约。
 func (c *Core) claimOne(ctx context.Context) (*scheduler.Delivery, error) {
-	ds, err := c.reserveBatch(ctx, ReserveOptions{Limit: 1})
-	if len(ds) == 0 {
-		return nil, err
-	}
-	d := ds[0]
-	if err != nil {
-		return d, err
-	}
-	if err = c.enqueueReady(ds); err != nil {
-		return nil, err
-	}
 	id := api.PullIdentity{ExecutorID: "node", SessionID: "session"}
-	if _, err = c.Pull(ctx, id, api.PullRequest{MaxItems: 1}, d.Dispatch.DispatchID); err != nil {
+	p, err := c.Pull(ctx, id, api.PullRequest{MaxItems: 1}, fmt.Sprint(time.Now().UnixNano()))
+	if err != nil || len(p.Items) == 0 {
 		return nil, err
 	}
-	return c.Lookup(ctx, d.Dispatch.DispatchID)
+	return c.Lookup(ctx, p.Items[0].DispatchID)
 }
 
 func checkHolds(t *testing.T, db *sql.DB, count int) {
@@ -241,5 +231,12 @@ func TestInvalidPolicy(t *testing.T) {
 	c.policy.Types[kind] = scheduler.TypePolicy{ResourcePoolIDs: []string{"x", "x"}}
 	if _, err := NewCore(c.db, c.policy); err == nil {
 		t.Fatal("accepted duplicate pool binding")
+	}
+}
+
+func batchSQL(t *testing.T, c *Core, q string) {
+	t.Helper()
+	if _, err := c.db.ExecContext(t.Context(), q); err != nil {
+		t.Fatal(err)
 	}
 }

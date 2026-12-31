@@ -2,12 +2,13 @@ package postgres
 
 import (
 	"errors"
-	api "github.com/goplus/rescratch/api/scheduler"
-	"github.com/goplus/rescratch/internal/scheduler"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
+
+	api "github.com/goplus/rescratch/api/scheduler"
+	"github.com/goplus/rescratch/internal/scheduler"
 )
 
 func TestLeaseReplayAndLimit(t *testing.T) {
@@ -29,12 +30,6 @@ func TestLeaseReplayAndLimit(t *testing.T) {
 		}
 		return p
 	}
-	reserve := func() {
-		if n, e := c.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); e != nil || n != 1 {
-			t.Fatal(n, e)
-		}
-	}
-	reserve()
 	first := pull("one")
 	restart := func() {
 		fresh, e := NewCore(c.db, c.policy)
@@ -46,12 +41,15 @@ func TestLeaseReplayAndLimit(t *testing.T) {
 		}
 		c = fresh
 	}
-	restart()
 	if got := pull("one"); !reflect.DeepEqual(got, first) {
 		t.Fatal(got, first)
 	}
 	if _, e := c.Pull(ctx, who, api.PullRequest{MaxItems: 2}, "one"); !errors.Is(e, scheduler.ErrPullIdempotencyReuse) {
 		t.Fatal(e)
+	}
+	restart()
+	if got, e := c.Pull(ctx, who, req, "one"); e != nil || len(got.Items) != 0 {
+		t.Fatal(got, e)
 	}
 	push := func(key string, p api.PullResponse) api.PushResponse {
 		v := p.Items[0]
@@ -67,12 +65,16 @@ func TestLeaseReplayAndLimit(t *testing.T) {
 	if out := push("expired", first); len(out.Rejected) != 1 || out.Rejected[0].Code != "LEASE_EXPIRED" {
 		t.Fatal(out)
 	}
-	if e := c.RecoverReadyLeases(ctx); e != nil {
+	if e := c.RecoverLeases(ctx); e != nil {
 		t.Fatal(e)
 	}
 	for _, k := range []string{"two", "three"} {
-		reserve()
 		p := pull(k)
+		if k == "two" {
+			if out := push("old-lease", first); len(out.Rejected) != 1 || out.Rejected[0].Code != "LEASE_MISMATCH" {
+				t.Fatal(out)
+			}
+		}
 		if out := push(k, p); len(out.Accepted) != 1 {
 			t.Fatal(out)
 		}
@@ -80,30 +82,20 @@ func TestLeaseReplayAndLimit(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	if n, e := c.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); e != nil || n != 0 {
-		t.Fatal(n, e)
+	if got, e := c.Pull(ctx, who, req, "four"); e != nil || len(got.Items) != 0 {
+		t.Fatal(got, e)
 	}
 	v, e := s.GetTask(ctx, r.Items[0].TaskID)
 	if e != nil || v.Status != api.TaskFailed || v.ErrorCode != "MAX_ATTEMPTS_EXCEEDED" || v.OccurredAt == nil {
 		t.Fatal(v, e)
 	}
-	c.prunePushes(time.Now().Add(11 * time.Minute))
-	if len(c.pushIdem) != 0 {
+	c.pruneRequests(time.Now().Add(11 * time.Minute))
+	if len(c.pushIdem) != 0 || len(c.pullIdem) != 0 {
 		t.Fatal("cache not reclaimed")
 	}
 	restart()
-	if got := pull("one"); !reflect.DeepEqual(got, first) {
-		t.Fatal(got)
-	}
-	if _, e = c.db.ExecContext(ctx, "UPDATE scheduler.tasks SET pull_receipts_until=now()-interval '1 second'"); e != nil {
-		t.Fatal(e)
-	}
-	if e = c.CleanupAcknowledged(ctx); e != nil {
-		t.Fatal(e)
-	}
-	var cleared bool
-	if e = c.db.QueryRowContext(ctx, "SELECT pull_receipts IS NULL FROM scheduler.tasks").Scan(&cleared); e != nil || !cleared {
-		t.Fatal(e)
+	if got, e := c.Pull(ctx, who, req, "one"); e != nil || len(got.Items) != 0 {
+		t.Fatal(got, e)
 	}
 }
 
@@ -115,17 +107,14 @@ func TestWaitingExpiry(t *testing.T) {
 	a.EligibleAt = time.Now().Add(-time.Hour)
 	z.EligibleAt = a.EligibleAt
 	submitProjects(t, b, "scratch-discovery", "prefix", a, z)
-	if n, e := c.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); e != nil || n != 1 {
-		t.Fatal(n, e)
-	}
 	if _, e := c.db.ExecContext(ctx, "UPDATE scheduler.tasks SET expires_at=now()-interval '1 minute'"); e != nil {
 		t.Fatal(e)
 	}
-	if e := c.RecoverReadyLeases(ctx); e != nil {
+	if e := c.RecoverLeases(ctx); e != nil {
 		t.Fatal(e)
 	}
 	page, e := b.PullResults(ctx, api.ResultsPullRequest{Limit: 10})
-	if e != nil || len(page.Items) != 2 || c.ready.Depth() != 0 {
+	if e != nil || len(page.Items) != 2 {
 		t.Fatal(page, e)
 	}
 	for _, v := range page.Items {
@@ -141,9 +130,6 @@ func TestConcurrentTerminalPush(t *testing.T) {
 	ref, e := s.SubmitTask(ctx, handoffSpec("race"))
 	if e != nil {
 		t.Fatal(e)
-	}
-	if n, e := c.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); e != nil || n != 1 {
-		t.Fatal(n, e)
 	}
 	who := api.PullIdentity{ExecutorID: "e", SessionID: "s"}
 	p, e := c.Pull(ctx, who, api.PullRequest{MaxItems: 1}, "one")

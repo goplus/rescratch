@@ -233,3 +233,41 @@ func TestDiscoveryHTTPAdmission(t *testing.T) {
 		t.Fatal(ack, err)
 	}
 }
+
+func TestResultRotationIsReadOnlyAndBounded(t *testing.T) {
+	c, s := handoffCore(t)
+	b := s.(api.BatchSite)
+	ctx := t.Context()
+	finish := func(id int) {
+		r := submitProjects(t, b, "scratch-discovery", "prefix", projectItem(fmt.Sprint(id), id))
+		if _, err := c.db.ExecContext(ctx, "UPDATE scheduler.tasks SET status='succeeded',finished_at=clock_timestamp() WHERE id=$1", r.Items[0].TaskID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish(1)
+	finish(2)
+	pull := func(client api.BatchSite) string {
+		p, err := client.PullResults(ctx, api.ResultsPullRequest{Limit: 1})
+		if err != nil || len(p.Items) != 1 {
+			t.Fatal(p, err)
+		}
+		return p.Items[0].WorkKey
+	}
+	batchSQL(t, c, `CREATE FUNCTION reject_rewrite() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'result delivery must be read only'; END $$;
+ CREATE TRIGGER reject_rewrite BEFORE UPDATE ON scheduler.tasks FOR EACH ROW
+ WHEN (OLD.status='succeeded') EXECUTE FUNCTION reject_rewrite()`)
+	for i, want := range []string{"1", "2", "1", "2", "3"} {
+		if got := pull(b); got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+		finish(i + 3)
+	}
+	other, err := c.Site("scratch", "restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pull(other.(api.BatchSite)); got != "1" {
+		t.Fatal(got)
+	}
+}

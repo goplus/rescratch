@@ -99,7 +99,7 @@ func schedulerDatabase(t *testing.T) (*sql.DB, string) {
 	return db, cfgPath
 }
 
-func TestReadyRefillLoop(t *testing.T) {
+func TestTaskMaintenanceLoop(t *testing.T) {
 	db, _ := schedulerDatabase(t)
 	schedulerCfg, err := config.LoadScheduler(filepath.Join("..", "..", "config", "scheduler.example.yaml"))
 	if err != nil {
@@ -113,11 +113,10 @@ func TestReadyRefillLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queueCfg := config.ReadyQueueConfig{LowWatermark: 1, TargetWatermark: 2, BatchSize: 1, MaxSize: 2}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- refillReady(ctx, core, queueCfg) }()
+	go func() { done <- maintainTasks(ctx, core) }()
 	time.Sleep(150 * time.Millisecond)
 	cancel()
 	if err := <-done; err != nil {

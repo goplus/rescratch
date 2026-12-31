@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,14 +24,23 @@ func validateID(id string) error {
 }
 
 type site struct {
-	db           *sql.DB
-	policy       *scheduler.Policy
-	submitter    string
-	subscription string
+	notify           func(int)
+	resultMu         sync.Mutex
+	afterTime, until time.Time
+	afterID          string
+	db               *sql.DB
+	policy           *scheduler.Policy
+	submitter        string
+	subscription     string
 }
 
-func (c *Core) Site(submitter, subscription string) (api.Site, error) {
-	return newSite(c.db, &c.policy, submitter, subscription)
+func (c *Core) Site(submitter, subscription string) (api.ConfiguredSite, error) {
+	s, err := newSite(c.db, &c.policy, submitter, subscription)
+	if err != nil {
+		return nil, err
+	}
+	s.notify = c.noteQueued
+	return s, nil
 }
 
 func newSite(db *sql.DB, policy *scheduler.Policy, submitter, subscription string) (*site, error) {
@@ -62,6 +72,9 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 		ref, err := (Store{DB: s.db}).RegisterTask(ctx, spec)
 		if errors.Is(err, scheduler.ErrInputConflict) {
 			return zero, &api.PermanentRejectError{Code: "INPUT_CONFLICT", Cause: err}
+		}
+		if err == nil && !ref.Reused && s.notify != nil {
+			s.notify(1)
 		}
 		return ref, err
 	}

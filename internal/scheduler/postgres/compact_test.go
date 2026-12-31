@@ -11,7 +11,7 @@ import (
 	"github.com/goplus/rescratch/internal/testpostgres"
 )
 
-// 紧凑库回归测试覆盖任务提交、预调度、Pull 租约、Push 结果和重启恢复。
+// 紧凑库回归测试覆盖任务提交、Pull 租约、Push 结果和重启恢复。
 func TestCompactTaskLifecycle(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
 	loaded, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
@@ -39,9 +39,6 @@ func TestCompactTaskLifecycle(t *testing.T) {
 	ref, err := site.SubmitTask(t.Context(), api.TaskSpec{Submitter: "scratch", WorkKey: "compact-1", TaskType: string(api.ProjectMetadata), Group: "scratch-discovery", ExpectedValue: 1, Payload: json.RawMessage(`{"project_id":42}`), EligibleAt: time.Now().Add(-time.Second)})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if n, err := core.ReserveReadyBatch(t.Context(), ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatalf("reserve=%d err=%v", n, err)
 	}
 	identity := api.PullIdentity{ExecutorID: "executor-a", SessionID: "session-a"}
 	pulled, err := core.Pull(t.Context(), identity, api.PullRequest{MaxItems: 1}, "pull-1")

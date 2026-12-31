@@ -38,7 +38,7 @@ func (s *site) queueCapacity(ctx context.Context, db rowQueryer, group string) (
 	}
 	var count int64
 	err := db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler.tasks
-		WHERE group_id=$1 AND status IN ('queued','ready','leased','running')`, group).Scan(&count)
+		WHERE group_id=$1 AND status IN ('queued','leased','running')`, group).Scan(&count)
 	return int64(cap) - count, true, err
 }
 
@@ -50,28 +50,44 @@ func (s *site) PullResults(ctx context.Context, request api.ResultsPullRequest) 
 	if err := request.Validate(); err != nil {
 		return api.ResultsPullResponse{}, err
 	}
-	// 按上次投递时间轮转，首次投递使用终态时间。并发消费者跳过已锁行。
-	rows, err := s.db.QueryContext(ctx, `WITH picked AS (
-        SELECT id,coalesce(result_delivered_at,finished_at,created_at) AS priority
-        FROM scheduler.tasks
-        WHERE submitter=$1 AND status IN ('succeeded','failed','cancelled','expired')
-            AND result_accepted_at IS NULL
-        ORDER BY priority,id LIMIT $2 FOR UPDATE SKIP LOCKED
-    ), delivered AS (
-        UPDATE scheduler.tasks t SET result_delivered_at=clock_timestamp()
-        FROM picked p WHERE t.id=p.id
-        RETURNING t.id,t.work_key,t.task_type,t.group_id,t.payload,t.status,t.finished_at,t.actual_usage,
-            coalesce(t.result_ref,'') AS result_ref,coalesce(t.error_code,'') AS error_code,t.result,t.duration_ms,p.priority
-    )
-    SELECT id,work_key,task_type,group_id,payload,status,finished_at,actual_usage,result_ref,error_code,result,duration_ms
-        FROM delivered ORDER BY priority,id`, s.submitter, request.Limit)
+	// 每轮固定数据库时间上界，持续新增的结果不会阻止未确认项再次投递。
+	s.resultMu.Lock()
+	defer s.resultMu.Unlock()
+	page, err := s.resultPage(ctx, request.Limit)
+	if err == nil && len(page.Items) == 0 && s.afterID != "" {
+		// 上一页之后的结果可能已被其他调用方确认，立即回绕一次。
+		s.resetResults()
+		return s.resultPage(ctx, request.Limit)
+	}
+	return page, err
+}
+
+func (s *site) resetResults() {
+	s.afterTime, s.until, s.afterID = time.Time{}, time.Time{}, ""
+}
+
+func (s *site) resultPage(ctx context.Context, limit int) (api.ResultsPullResponse, error) {
+	var upper any
+	if s.afterID != "" {
+		upper = s.until
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,work_key,task_type,group_id,payload,status,finished_at,actual_usage,
+ coalesce(result_ref,''),coalesce(error_code,''),result,duration_ms,
+ coalesce(finished_at,created_at),coalesce($5::timestamptz,statement_timestamp())
+ FROM scheduler.tasks
+ WHERE submitter=$1 AND status IN ('succeeded','failed','cancelled','expired')
+ AND result_accepted_at IS NULL
+ AND (coalesce(finished_at,created_at),id)>($3,coalesce(NULLIF($4,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid))
+ AND coalesce(finished_at,created_at)<=coalesce($5::timestamptz,statement_timestamp())
+ ORDER BY coalesce(finished_at,created_at),id LIMIT $2`, s.submitter, limit, s.afterTime, s.afterID, upper)
 	if err != nil {
 		return api.ResultsPullResponse{}, err
 	}
 	defer rows.Close()
-	response := api.ResultsPullResponse{Items: make([]api.TaskSnapshot, 0, request.Limit)}
+	response := api.ResultsPullResponse{Items: make([]api.TaskSnapshot, 0, limit)}
+	var last, until time.Time
 	for rows.Next() {
-		v, err := scanTaskSnapshot(rows)
+		v, err := scanTaskSnapshot(rows, &last, &until)
 		if err != nil {
 			return api.ResultsPullResponse{}, err
 		}
@@ -82,6 +98,10 @@ func (s *site) PullResults(ctx context.Context, request api.ResultsPullRequest) 
 	}
 	if len(response.Items) == 0 {
 		response.NextPollAfterMS = 1000
+	} else if len(response.Items) < limit {
+		s.resetResults()
+	} else {
+		s.afterTime, s.until, s.afterID = last, until, response.Items[len(response.Items)-1].TaskID
 	}
 	return response, nil
 }
@@ -149,14 +169,8 @@ func (s *site) AckResults(ctx context.Context, request api.ResultsAckRequest) (a
 
 // CleanupAcknowledged 限量回收。未来才可执行但提前取消的任务也需覆盖原单有效期。
 func (c *Core) CleanupAcknowledged(ctx context.Context) error {
-	c.prunePushes(time.Now())
-	_, err := c.db.ExecContext(ctx, `UPDATE scheduler.tasks SET pull_receipts=NULL,pull_receipts_until=NULL
-        WHERE id IN (SELECT id FROM scheduler.tasks WHERE pull_receipts_until<=statement_timestamp()
-        ORDER BY pull_receipts_until LIMIT 10000 FOR UPDATE SKIP LOCKED)`)
-	if err != nil {
-		return err
-	}
-	_, err = c.db.ExecContext(ctx, `DELETE FROM scheduler.tasks WHERE id IN (
+	c.pruneRequests(time.Now())
+	_, err := c.db.ExecContext(ctx, `DELETE FROM scheduler.tasks WHERE id IN (
         SELECT id FROM scheduler.tasks WHERE result_accepted_at IS NOT NULL
             AND greatest(result_accepted_at,eligible_at)<statement_timestamp()-$1*interval '1 second'
         ORDER BY greatest(result_accepted_at,eligible_at),id LIMIT 10000 FOR UPDATE SKIP LOCKED)`, (replayWindow + time.Minute).Seconds())
@@ -165,10 +179,11 @@ func (c *Core) CleanupAcknowledged(ctx context.Context) error {
 
 type rowScanner interface{ Scan(...any) error }
 
-func scanTaskSnapshot(row rowScanner) (api.TaskSnapshot, error) {
+func scanTaskSnapshot(row rowScanner, extra ...any) (api.TaskSnapshot, error) {
 	var v api.TaskSnapshot
 	var usage, result, payload []byte
-	if err := row.Scan(&v.TaskID, &v.WorkKey, &v.TaskType, &v.Group, &payload, &v.Status, &v.OccurredAt, &usage, &v.ResultRef, &v.ErrorCode, &result, &v.ActualDurationMS); err != nil {
+	dest := []any{&v.TaskID, &v.WorkKey, &v.TaskType, &v.Group, &payload, &v.Status, &v.OccurredAt, &usage, &v.ResultRef, &v.ErrorCode, &result, &v.ActualDurationMS}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return api.TaskSnapshot{}, err
 	}
 	v.Payload = json.RawMessage(payload)

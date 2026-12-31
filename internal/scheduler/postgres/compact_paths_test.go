@@ -10,28 +10,19 @@ import (
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
-func TestCompactReserveReportAndLookupPaths(t *testing.T) {
+func TestCompactReportAndLookupPaths(t *testing.T) {
 	core, site := handoffCore(t)
 	ctx := t.Context()
-	if n, err := core.ReserveReadyBatch(ctx, ReserveOptions{Limit: 0}); err != nil || n != 0 {
-		t.Fatalf("zero reserve = %d %v", n, err)
-	}
 	future := handoffSpec("future")
 	future.Payload = json.RawMessage(`{"project_id":43}`)
 	future.EligibleAt = time.Now().Add(time.Hour)
 	if _, err := site.SubmitTask(ctx, future); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := core.ReserveReadyBatch(ctx, ReserveOptions{Limit: ReserveBatchSize + 1}); err != nil || n != 0 {
-		t.Fatalf("future reserve = %d %v", n, err)
-	}
 	spec := handoffSpec("report")
 	ref, err := site.SubmitTask(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if n, err := core.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatalf("reserve = %d %v", n, err)
 	}
 	identity := api.PullIdentity{ExecutorID: "executor-report", SessionID: "session-report"}
 	pulled, err := core.Pull(ctx, identity, api.PullRequest{MaxItems: 1}, "report-pull")
@@ -51,9 +42,6 @@ func TestCompactReserveReportAndLookupPaths(t *testing.T) {
 	lookup, err := core.Lookup(ctx, item.DispatchID)
 	if err != nil || lookup.Dispatch.TaskID != ref.TaskID || lookup.Dispatch.LeaseID != item.LeaseID {
 		t.Fatalf("lookup = %+v %v", lookup, err)
-	}
-	if err := core.enqueueReady(nil); err != nil {
-		t.Fatal(err)
 	}
 	snapshot, err := site.GetTask(ctx, ref.TaskID)
 	if err != nil || snapshot.Status != api.TaskSucceeded || snapshot.WorkKey != "report" {
@@ -75,9 +63,6 @@ func TestCompactReserveReportAndLookupPaths(t *testing.T) {
 	if err = core.refresh(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if core.ReadyQueue() == nil {
-		t.Fatal("missing ready queue")
-	}
 }
 
 func TestCompactRecoveryRetryAndFailurePaths(t *testing.T) {
@@ -87,9 +72,6 @@ func TestCompactRecoveryRetryAndFailurePaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := core.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatal(n, err)
-	}
 	identity := api.PullIdentity{ExecutorID: "executor-recover", SessionID: "session-recover"}
 	if _, err = core.Pull(ctx, identity, api.PullRequest{MaxItems: 1}, "recover-pull"); err != nil {
 		t.Fatal(err)
@@ -98,15 +80,12 @@ func TestCompactRecoveryRetryAndFailurePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	core.policy.MaxAttempts = 3
-	if err = core.RecoverReadyLeases(ctx); err != nil {
+	if err = core.RecoverLeases(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var status string
 	if err = core.db.QueryRowContext(ctx, `SELECT status FROM scheduler.tasks WHERE id=$1`, ref.TaskID).Scan(&status); err != nil || status != string(api.TaskQueued) {
 		t.Fatalf("retry status = %s %v", status, err)
-	}
-	if n, err := core.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatal(n, err)
 	}
 	if _, err = core.Pull(ctx, identity, api.PullRequest{MaxItems: 1}, "recover-pull-2"); err != nil {
 		t.Fatal(err)
@@ -115,7 +94,7 @@ func TestCompactRecoveryRetryAndFailurePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	core.policy.MaxAttempts = 1
-	if err = core.RecoverReadyLeases(ctx); err != nil {
+	if err = core.RecoverLeases(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var code string
@@ -134,9 +113,6 @@ func TestCompactPushAndCompatibilityHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := core.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatal(n, err)
-	}
 	identity := api.PullIdentity{ExecutorID: "executor-push", SessionID: "session-push"}
 	pulled, err := core.Pull(ctx, identity, api.PullRequest{MaxItems: 1}, "push-pull")
 	if err != nil || len(pulled.Items) != 1 {
@@ -151,9 +127,6 @@ func TestCompactPushAndCompatibilityHelpers(t *testing.T) {
 	retry, err := core.Push(ctx, identity, "push-retry", api.PushRequest{Reports: []api.PushReport{{ItemID: ref.TaskID, LeaseID: item.LeaseID, State: api.PushRetryableFailed, RetryAt: &retryAt}}})
 	if err != nil || len(retry.Accepted) != 1 {
 		t.Fatalf("retry push = %+v %v", retry, err)
-	}
-	if n, err := core.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatal(n, err)
 	}
 	pulled, err = core.Pull(ctx, identity, api.PullRequest{MaxItems: 1}, "push-pull-2")
 	if err != nil || len(pulled.Items) != 1 {
@@ -193,14 +166,11 @@ type fakeSQLResult struct{ affected int64 }
 func (f fakeSQLResult) LastInsertId() (int64, error) { return 0, nil }
 func (f fakeSQLResult) RowsAffected() (int64, error) { return f.affected, nil }
 
-func TestCompactReadyRecoveryAndNoopHelpers(t *testing.T) {
+func TestCompactPendingAfterRestart(t *testing.T) {
 	core, site := handoffCore(t)
 	ctx := t.Context()
 	if _, err := site.SubmitTask(ctx, handoffSpec("restore")); err != nil {
 		t.Fatal(err)
-	}
-	if n, err := core.ReserveReadyBatch(ctx, ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatal(n, err)
 	}
 	other, err := NewCore(core.db, core.policy)
 	if err != nil {
@@ -209,35 +179,22 @@ func TestCompactReadyRecoveryAndNoopHelpers(t *testing.T) {
 	if err = other.Takeover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if other.ReadyQueue().Depth() != 1 {
-		t.Fatalf("restored depth = %d", other.ReadyQueue().Depth())
-	}
-	if err = other.restoreReady(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err = other.enqueuePersistedReady(ctx); err != nil {
-		t.Fatal(err)
+	got, err := other.Pull(ctx, api.PullIdentity{ExecutorID: "e", SessionID: "s"}, api.PullRequest{MaxItems: 1}, "restart")
+	if err != nil || len(got.Items) != 1 {
+		t.Fatal(got, err)
 	}
 }
 
-func TestCompactReserveBatchAndFinalBatch(t *testing.T) {
+func TestCompactFinalBatch(t *testing.T) {
 	core, site := handoffCore(t)
 	ctx := t.Context()
 	first, err := site.SubmitTask(ctx, handoffSpec("reserve-batch"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	deliveries, err := core.reserveBatch(ctx, ReserveOptions{Limit: 1})
-	if err != nil || len(deliveries) != 1 || deliveries[0].Dispatch.TaskID != first.TaskID {
-		t.Fatalf("reserve batch = %#v, %v", deliveries, err)
-	}
-	core.ready.Reset()
-	if err := core.enqueueReady([]*scheduler.Delivery{nil, deliveries[0]}); err != nil {
-		t.Fatal(err)
-	}
 	identity := api.PullIdentity{ExecutorID: "executor-final", SessionID: "session-final"}
 	pulled, err := core.Pull(ctx, identity, api.PullRequest{MaxItems: 1}, "final-pull")
-	if err != nil || len(pulled.Items) != 1 {
+	if err != nil || len(pulled.Items) != 1 || pulled.Items[0].ItemID != first.TaskID {
 		t.Fatalf("pull final task = %#v, %v", pulled, err)
 	}
 	item := pulled.Items[0]
@@ -274,9 +231,6 @@ func TestCompactCommitReports(t *testing.T) {
 	ref, err := site.SubmitTask(t.Context(), handoffSpec("commit-report"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if n, err := core.ReserveReadyBatch(t.Context(), ReserveOptions{Limit: 1}); err != nil || n != 1 {
-		t.Fatalf("reserve = %d, %v", n, err)
 	}
 	identity := api.PullIdentity{ExecutorID: "executor-commit", SessionID: "session-commit"}
 	pulled, err := core.Pull(t.Context(), identity, api.PullRequest{MaxItems: 1}, "commit-pull")

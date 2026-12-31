@@ -209,6 +209,9 @@ func (s *site) BatchSubmit(ctx context.Context, r api.BatchSubmitRequest) (api.B
 	if err = tx.Commit(); err != nil {
 		return zero, err
 	}
+	if len(accepted) > 0 && s.notify != nil {
+		s.notify(len(accepted))
+	}
 	if bounded {
 		remaining = max(0, remaining)
 		out.RemainingCapacity = &remaining

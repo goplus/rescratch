@@ -52,11 +52,6 @@ func testExecutorPullAndReplay(t *testing.T, payload string) {
 	check(err)
 	ref, err := site.SubmitTask(ctx, api.TaskSpec{Submitter: "scratch", Group: "scratch-discovery", TaskType: string(api.ProjectMetadata), WorkKey: "pull-test", ExpectedValue: 10, Payload: json.RawMessage(payload), EligibleAt: time.Now().Add(-time.Minute)})
 	check(err)
-	n, err := core.RefillReady(ctx, 1, 2, 2, 2)
-	check(err)
-	if n != 1 {
-		t.Fatal(n)
-	}
 	const token = "executor-test-token-123"
 	routes, err := schedulerhttp.NewHandlerWithExecutor(site, "discovery-test-token", schedulerhttp.ExecutorPullConfig{Puller: core, Tokens: map[string]string{token: cfg.Executor.ID}}, core)
 	check(err)

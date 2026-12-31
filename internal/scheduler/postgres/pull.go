@@ -2,19 +2,15 @@ package postgres
 
 import (
 	"context"
-	"crypto/sha256"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"slices"
 	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
-// Pull 从内存队列取出项目后，在数据库内一次性把 ready 项目转为 leased。
+// Pull 在当前进程合并同键请求，租约由数据库原子分配。
 func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.PullRequest, key string) (api.PullResponse, error) {
 	if key == "" {
 		return api.PullResponse{}, errors.New("missing pull key")
@@ -28,91 +24,20 @@ func (c *Core) Pull(ctx context.Context, identity api.PullIdentity, request api.
 	// 同一会话的同键重试共用一次事务，不阻塞其他执行器的长轮询。
 	value, err, _ := c.pulls.Do(keyFor(identity, key), func() (any, error) {
 		response, err := c.claim(ctx, identity, request, key)
-		return pullResult{response: response, digest: pullRequestDigest(request)}, err
+		return pullResult{response: response, request: request}, err
 	})
 	if err != nil {
 		return api.PullResponse{}, err
 	}
 	result := value.(pullResult)
-	if result.digest != pullRequestDigest(request) {
+	if result.request != request {
 		return api.PullResponse{}, scheduler.ErrPullIdempotencyReuse
 	}
 	return result.response, nil
 }
 
-func (c *Core) claim(ctx context.Context, identity api.PullIdentity, request api.PullRequest, key string) (api.PullResponse, error) {
-	c.pushMu.Lock()
-	if c.pullIdem == nil {
-		c.pullIdem = make(map[string]pullResult)
-	}
-	now := time.Now()
-	for id, old := range c.pullIdem {
-		if now.Sub(old.created) >= 10*time.Minute {
-			delete(c.pullIdem, id)
-		}
-	}
-	if old, ok := c.pullIdem[keyFor(identity, key)]; ok {
-		c.pushMu.Unlock()
-		if old.digest != pullRequestDigest(request) {
-			return api.PullResponse{}, scheduler.ErrPullIdempotencyReuse
-		}
-		return old.response, nil
-	}
-	c.pushMu.Unlock()
-	// 空领取没有租约，仅由进程内缓存重放。非空领取先查已提交的凭据。
-	token := fmt.Sprintf("%x", sha256.Sum256([]byte(keyFor(identity, key))))
-	var record struct {
-		Digest   string
-		Response string
-	}
-	var raw []byte
-	err := c.db.QueryRowContext(ctx, `SELECT pull_receipts->$1::text FROM scheduler.tasks
-        WHERE pull_receipts IS NOT NULL AND pull_receipts ? $1 AND pull_receipts_until>statement_timestamp()
-        AND (pull_receipts->$1::text->>'until')::timestamptz>statement_timestamp()`, token).Scan(&raw)
-	if err == nil {
-		var response api.PullResponse
-		if err = json.Unmarshal(raw, &record); err != nil {
-			return response, err
-		}
-		if record.Digest != pullRequestDigest(request) {
-			return response, scheduler.ErrPullIdempotencyReuse
-		}
-		err = json.Unmarshal([]byte(record.Response), &response)
-		return response, err
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return api.PullResponse{}, err
-	}
-	response, err := c.ready.Pull(ctx, identity, request, key)
-	if err != nil {
-		return response, err
-	}
-	if len(response.Items) > 0 {
-		original := response
-		response.Items = slices.Clone(original.Items)
-		if err := c.bindLease(ctx, identity, &response, token, pullRequestDigest(request)); err != nil {
-			c.forgetPull(identity, key, original)
-			return api.PullResponse{}, err
-		}
-		for _, item := range original.Items {
-			c.ready.Finish(item.ItemID)
-		}
-	}
-	c.pushMu.Lock()
-	if c.pullIdem == nil {
-		c.pullIdem = make(map[string]pullResult)
-	}
-	c.pullIdem[keyFor(identity, key)] = pullResult{digest: pullRequestDigest(request), response: response, created: now}
-	c.pushMu.Unlock()
-	return response, nil
-}
-
-func (c *Core) forgetPull(identity api.PullIdentity, key string, response api.PullResponse) {
-	_ = c.ready.ForgetPull(identity, key, response.Items)
-}
-
 type pullResult struct {
-	digest   string
+	request  api.PullRequest
 	response api.PullResponse
 	created  time.Time
 }
@@ -121,62 +46,134 @@ func keyFor(identity api.PullIdentity, key string) string {
 	return identity.ExecutorID + "\x00" + identity.SessionID + "\x00" + key
 }
 
-func pullRequestDigest(request api.PullRequest) string {
-	b, _ := json.Marshal(request)
-	return string(b)
+func (c *Core) noteQueued(n int) {
+	c.pending.Add(int64(n))
+	c.notifyPull()
 }
 
-// bindLease 将整批任务与同一领取会话绑定。租期从领取时开始，排队时间不占租期。
-func (c *Core) bindLease(ctx context.Context, id api.PullIdentity, response *api.PullResponse, token, digest string) error {
-	items := response.Items
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+// 新提交只唤醒一个等待者。满批时继续唤醒下一位，避免所有执行器同时查询。
+func (c *Core) notifyPull() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
 	}
-	defer tx.Rollback()
-	// 将派发和短期重放凭据一起提交，租约按数据库时间计算。
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,1))`, token); err != nil {
-		return err
+}
+
+// 所有空闲请求共用一个定时唤醒，覆盖未来到期、外部提交和遗漏的通知。
+func (c *Core) scheduleProbe() {
+	if c.probing.CompareAndSwap(false, true) {
+		time.AfterFunc(200*time.Millisecond, func() {
+			c.probing.Store(false)
+			c.notifyPull()
+		})
 	}
-	var exists bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM scheduler.tasks WHERE pull_receipts IS NOT NULL
-        AND pull_receipts ? $1 AND pull_receipts_until>statement_timestamp()
-        AND (pull_receipts->$1::text->>'until')::timestamptz>statement_timestamp())`, token).Scan(&exists); err != nil {
-		return err
-	}
-	if exists {
-		return errors.New("concurrent pull committed, retry original key")
-	}
-	for i := range items {
-		var until time.Time
-		err = tx.QueryRowContext(ctx, `UPDATE scheduler.tasks SET status='leased',executor_id=$2,session_id=$3,
-        lease_expires_at=clock_timestamp()+$4*interval '1 microsecond',push_state=NULL,last_report_seq=0,updated_at=statement_timestamp()
-        WHERE id=$1 AND status='ready' AND lease_id=$5 AND (expires_at IS NULL OR expires_at>clock_timestamp())
-        RETURNING lease_expires_at`, items[i].ItemID, id.ExecutorID, id.SessionID, c.policy.LeaseTTL.Microseconds(), items[i].LeaseID).Scan(&until)
-		if errors.Is(err, sql.ErrNoRows) {
-			items[i].LeaseExpiresAt = time.Time{}
-			continue
+}
+
+func (c *Core) claim(ctx context.Context, identity api.PullIdentity, request api.PullRequest, key string) (api.PullResponse, error) {
+	k := keyFor(identity, key)
+	c.idemMu.Lock()
+	old, ok := c.pullIdem[k]
+	c.idemMu.Unlock()
+	if ok && time.Since(old.created) < 10*time.Minute {
+		if old.request != request {
+			return api.PullResponse{}, scheduler.ErrPullIdempotencyReuse
 		}
+		return old.response, nil
+	}
+	deadline := time.Now().Add(time.Duration(request.WaitMS) * time.Millisecond)
+	var response api.PullResponse
+	for {
+		items, err := c.leaseBatch(ctx, identity, request.MaxItems)
 		if err != nil {
-			return err
+			return api.PullResponse{}, err
 		}
-		items[i].LeaseExpiresAt = until.UTC()
-	}
-	response.Items = slices.DeleteFunc(items, func(item api.PullItem) bool { return item.LeaseExpiresAt.IsZero() })
-	if len(response.Items) == 0 {
+		response.Items = items
+		// 用本地提交量估算积压。短批说明当前可见任务已取尽，不额外 COUNT。
+		if len(items) < request.MaxItems {
+			c.pending.Store(0)
+		} else {
+			for {
+				old := c.pending.Load()
+				left := max(0, old-int64(len(items)))
+				if c.pending.CompareAndSwap(old, left) {
+					response.QueueDepth = int(left)
+					break
+				}
+			}
+		}
+		if len(items) == request.MaxItems {
+			c.notifyPull()
+		}
+		if len(items) > 0 {
+			break
+		}
 		response.NextPollAfterMS = 200
-	} else {
-		data, err := json.Marshal(response)
-		if err != nil {
-			return err
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE scheduler.tasks
-        SET pull_receipts=coalesce(pull_receipts,'{}')||jsonb_build_object($2::text,
-        jsonb_build_object('digest',$3::text,'response',$4::text,'until',statement_timestamp()+interval '10 minutes')),
-        pull_receipts_until=statement_timestamp()+interval '10 minutes' WHERE id=$1`, response.Items[0].ItemID, token, digest, string(data))
-		if err != nil {
-			return err
+		c.scheduleProbe()
+		select {
+		case <-ctx.Done():
+			return api.PullResponse{}, ctx.Err()
+		case <-time.After(remaining):
+		case <-c.wake:
+			if time.Now().Before(deadline) {
+				response.NextPollAfterMS = 0
+				continue
+			}
 		}
+		break
 	}
-	return tx.Commit()
+	c.idemMu.Lock()
+	c.pullIdem[k] = pullResult{request: request, response: response, created: time.Now()}
+	c.idemMu.Unlock()
+	return response, nil
+}
+
+// 锁定、分配租约和返回任务在一条语句中完成。UPDATE RETURNING 不保证顺序。
+const leaseSQL = `WITH picked AS (
+ SELECT id,coalesce(due_at,eligible_at) AS priority,created_at
+ FROM scheduler.tasks
+ WHERE status='queued' AND eligible_at<=statement_timestamp() AND (retry_at IS NULL OR retry_at<=statement_timestamp())
+ AND (expires_at IS NULL OR expires_at>statement_timestamp())
+ ORDER BY priority,created_at,id LIMIT $1 FOR UPDATE SKIP LOCKED
+), leased AS (
+ UPDATE scheduler.tasks t SET status='leased',dispatch_id=gen_random_uuid(),
+ lease_id=gen_random_uuid(),attempt_id=gen_random_uuid(),executor_id=$2,session_id=$3,
+ lease_expires_at=clock_timestamp()+$4*interval '1 microsecond',
+ push_state=NULL,last_report_seq=0,updated_at=statement_timestamp()
+ FROM picked p WHERE t.id=p.id AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())
+ RETURNING t.id,t.payload,t.task_type,t.expires_at,t.checkpoint,t.checkpoint_version,
+ t.dispatch_id,t.lease_id,t.attempt_id,t.lease_expires_at,p.priority,p.created_at
+)
+SELECT id,payload,task_type,expires_at,checkpoint,checkpoint_version,
+ dispatch_id,lease_id,attempt_id,lease_expires_at FROM leased ORDER BY priority,created_at,id`
+
+func (c *Core) leaseBatch(ctx context.Context, identity api.PullIdentity, limit int) ([]api.PullItem, error) {
+	rows, err := c.db.QueryContext(ctx, leaseSQL, limit, identity.ExecutorID, identity.SessionID, c.policy.LeaseTTL.Microseconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]api.PullItem, 0, limit)
+	for rows.Next() {
+		var v api.PullItem
+		var payload, checkpoint []byte
+		if err := rows.Scan(&v.ItemID, &payload, &v.TaskType, &v.Deadline, &checkpoint, &v.CheckpointVersion, &v.DispatchID, &v.LeaseID, &v.AttemptID, &v.LeaseExpiresAt); err != nil {
+			return nil, err
+		}
+		v.Payload = payload
+		if string(checkpoint) != "null" {
+			v.Checkpoint = checkpoint
+		}
+		v.LeaseExpiresAt = v.LeaseExpiresAt.UTC()
+		var body struct {
+			ProjectID int64 `json:"project_id"`
+		}
+		_ = json.Unmarshal(payload, &body)
+		v.ProjectID = body.ProjectID
+		items = append(items, v)
+	}
+	return items, rows.Err()
 }

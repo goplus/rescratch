@@ -97,7 +97,7 @@ type TaskStatus string
 
 const (
 	TaskQueued    TaskStatus = "queued"
-	TaskReady     TaskStatus = "ready"
+	TaskReady     TaskStatus = "ready" // 仅兼容历史事件，新任务直接从 queued 进入 leased
 	TaskLeased    TaskStatus = "leased"
 	TaskRunning   TaskStatus = "running"
 	TaskSucceeded TaskStatus = "succeeded"

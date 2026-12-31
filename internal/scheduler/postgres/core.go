@@ -15,18 +15,20 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Core 只把任务事实写入数据库，调度策略和 ready 队列驻留内存。
+// Core 只把任务事实写入数据库，调度策略和请求缓存驻留内存。
 type Core struct {
 	db           *sql.DB
 	policy       scheduler.Policy
 	mu           sync.Mutex
 	queue        *scheduler.Queue
-	ready        *scheduler.ReadyQueue
+	wake         chan struct{}
+	probing      atomic.Bool
+	pending      atomic.Int64 // 本进程观察到的待领取数量，供执行器参考
 	epoch        atomic.Int64
 	forecasts    map[string]scheduler.Forecast
 	nextForecast time.Time
 	pricing      pricingIndex
-	pushMu       sync.Mutex
+	idemMu       sync.Mutex
 	pushIdem     map[string]pushResult
 	pushes       singleflight.Group
 	pulls        singleflight.Group
@@ -65,9 +67,8 @@ func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Core{db: db, policy: p, queue: q, ready: scheduler.NewReadyQueue(), pushIdem: map[string]pushResult{}, pullIdem: map[string]pullResult{}}, nil
+	return &Core{db: db, policy: p, queue: q, wake: make(chan struct{}, 1), pushIdem: map[string]pushResult{}, pullIdem: map[string]pullResult{}}, nil
 }
-func (c *Core) ReadyQueue() *scheduler.ReadyQueue { return c.ready }
 
 type scanner interface{ Scan(...any) error }
 

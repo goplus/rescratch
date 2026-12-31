@@ -18,8 +18,6 @@ func ApplySiteConfig(_ context.Context, db *sql.DB, c scheduler.SiteConfig) erro
 	return rememberPolicy(db, c)
 }
 
-type configuredSite struct{ *site }
-
 func OpenSite(_ context.Context, db *sql.DB, submitter, subscription string) (api.ConfiguredSite, error) {
 	s, err := newSite(db, nil, submitter, subscription)
 	if err != nil {
@@ -29,10 +27,10 @@ func OpenSite(_ context.Context, db *sql.DB, submitter, subscription string) (ap
 		policy := p.(scheduler.Policy)
 		s.policy = &policy
 	}
-	return &configuredSite{s}, nil
+	return s, nil
 }
 
-func (s *configuredSite) GetUsageDefaults(_ context.Context, task string) (api.UsageDefaults, error) {
+func (s *site) GetUsageDefaults(_ context.Context, task string) (api.UsageDefaults, error) {
 	if s.policy == nil {
 		return api.UsageDefaults{}, fmt.Errorf("%w: %s", scheduler.ErrUnknownTaskType, task)
 	}

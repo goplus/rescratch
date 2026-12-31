@@ -89,7 +89,11 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, executor 
 	} else if n != 1 {
 		return ErrStaleReport
 	}
-	return tx.Commit()
+	err = tx.Commit()
+	if err == nil && next == api.TaskQueued {
+		c.noteQueued(1)
+	}
+	return err
 }
 
 func nullableJSON(raw json.RawMessage) any {
