@@ -67,7 +67,7 @@ func (s *site) GetTask(ctx context.Context, id string) (api.TaskSnapshot, error)
 	}
 	var result []byte
 	var usage []byte
-	err := s.db.QueryRowContext(ctx, `SELECT id,status,finished_at,actual_usage,result_ref,error_code,result,duration_ms
+	err := s.db.QueryRowContext(ctx, `SELECT id,status,finished_at,actual_usage,coalesce(result_ref,''),coalesce(error_code,''),result,duration_ms
       FROM scheduler.tasks WHERE submitter=$1 AND id=$2`, s.submitter, id).Scan(
 		&v.TaskID, &v.Status, &v.OccurredAt, &usage, &v.ResultRef, &v.ErrorCode, &result, &v.ActualDurationMS)
 	if err == nil && usage != nil {
@@ -96,7 +96,7 @@ func (s *site) WatchEvents(ctx context.Context, c api.EventCursor) (api.EventPag
 			return page, err
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,status,updated_at,actual_usage,result_ref,error_code,result,duration_ms
+	rows, err := s.db.QueryContext(ctx, `SELECT id,status,updated_at,actual_usage,coalesce(result_ref,''),coalesce(error_code,''),result,duration_ms
       FROM scheduler.tasks WHERE submitter=$1 AND updated_at>$2 ORDER BY updated_at,id LIMIT $3`, s.submitter, after, c.Limit)
 	if err != nil {
 		return page, err
