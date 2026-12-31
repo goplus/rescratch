@@ -2,9 +2,9 @@
 
 供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/web/http/files.go)、[业务对象定位](../../../internal/web/query/works.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
 
-Web 通过 Archive 私有接口取得源码和素材的短期签名地址，经 HTTPS 读取 Kodo。服务令牌只发给 Archive。素材须由指定源码引用。按需素材在响应前校验文件名 MD5，限 16 MiB。当前封面在开启 mirror_images 后按可见作品 ID 读取，历史封面沿用历史附件。
+Web 通过 Archive 私有接口取得源码和素材的短期签名地址，经 HTTPS 读取 Kodo。服务令牌只发给 Archive。素材须由指定源码引用。按需素材在响应前校验文件名 MD5，限 16 MiB。当前封面在开启 mirror_images 后按可见作品 ID 读取，暂不提供历史封面。
 
-用户头像由业务 API 单独提供，使用 inline 和条件缓存，见[用户资料与头像](discussion.md#用户资料与头像)。独立内容域不提供头像。
+用户头像由业务 API 单独提供，使用 inline 和条件缓存，见[作者头像](discussion.md)。独立内容域不提供头像。
 
 ## 原始项目文件
 
@@ -53,7 +53,7 @@ Content-Security-Policy: sandbox; default-src 'none'
 
 下载路径由[版本详情](versions.md#projectversiondetailresponse)返回，其中使用完整源码 hash。不接受调用方指定对象地址、访问令牌或文件系统路径。
 
-## 当前或历史缩略图
+## 当前缩略图
 
 ```text
 GET /api/v1/projects/{projectId}/thumbnail
@@ -61,15 +61,13 @@ GET /api/v1/projects/{projectId}/thumbnail
 
 | 查询参数 | 类型 | 说明 |
 | --- | --- | --- |
-| historyId | 正 int64，可选 | 省略时读取当前属性；指定时读取该事件时间点有效的归档缩略图 |
+| historyId | 正 int64，可选 | 省略时读取当前封面，传入有效值返回 404 |
 
-显式空值、非正数、溢出、未知或重复参数返回 400。没有对应历史事件返回 `404 HISTORY_NOT_FOUND`，没有归档缩略图返回 `404 THUMBNAIL_NOT_FOUND`。历史路径中的 historyId 由[历史详情](versions.md#projecthistorydetailresponse)返回，不跟随当前缩略图变化。
+非法或重复参数返回 400。关闭镜像图片、作品不可见、请求历史图片或图片不存在时返回 `404 THUMBNAIL_NOT_FOUND`。业务 API 返回 attachment 并设置 nosniff。
 
 ```bash
-curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --output thumbnail.bin
+curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail' --output thumbnail.bin
 ```
-
-按文件签名识别 PNG、JPEG、GIF、WebP；其他格式（包括 SVG、HTML）使用 application/octet-stream。归档接受的 SVG 和未知图片容器保留原始字节，仅供附件下载。业务 API 的缩略图端点始终 attachment，并设置 nosniff。
 
 ## 独立内容域
 
@@ -77,7 +75,7 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/thumbnail?historyId=300' --outpu
 
 代理与 Web 分属不同容器时，可在两者共用的私有网络内监听 `0.0.0.0:8082`。仅对外发布代理端口，预览端口只允许代理访问。
 
-内容 handler 保留相同的版本/素材引用校验。只有签名匹配扩展名白名单时使用 inline，否则作为 application/octet-stream 下载。缩略图只允许上述四类栅格图片 inline；SVG 缩略图不进入素材 SVG 的预览校验，始终作为附件下载。
+内容 handler 保留相同的版本/素材引用校验。只有签名匹配扩展名白名单时使用 inline，否则作为 application/octet-stream 下载。缩略图只允许上述四类栅格图片 inline，不支持 SVG 封面。
 
 MP3 预览同时识别 ID3 标签和文件开头的 MPEG Layer III 帧头，支持 MPEG-1、MPEG-2、MPEG-2.5。帧头校验同步位、版本、音频层、比特率、采样率和保留字段；截断或非法帧头不内联，正文中偶然出现的同步字节也不作为识别依据。此处做格式识别，不执行完整音频解码。
 

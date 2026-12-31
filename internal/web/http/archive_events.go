@@ -23,18 +23,19 @@ type ArchiveEventsReader interface {
 const publicArchiveWindow = 24 * time.Hour
 
 type archiveEventsCursor struct {
-	Version       int        `json:"v"`
-	Resource      string     `json:"resource"`
-	Kind          string     `json:"kind"`
-	From          *time.Time `json:"from"`
-	To            time.Time  `json:"to"`
-	PublishedAt   time.Time  `json:"publishedAt"`
-	ObservationID int64      `json:"observationId"`
+	Version     int        `json:"v"`
+	Resource    string     `json:"resource"`
+	Kind        string     `json:"kind"`
+	From        *time.Time `json:"from"`
+	To          time.Time  `json:"to"`
+	PublishedAt time.Time  `json:"publishedAt"`
+	ProjectID   int64      `json:"projectId"`
+	VersionID   string     `json:"versionId"`
 }
 
 func archiveEventsQuery(q url.Values, now time.Time, public bool) (archiveEventsCursor, int, error) {
 	const resource = "archive-events"
-	c := archiveEventsCursor{Version: 1, Resource: resource, Kind: q.Get("kind")}
+	c := archiveEventsCursor{Version: 2, Resource: resource, Kind: q.Get("kind")}
 	if (c.Kind != "first_archive" && c.Kind != "new_version") || normalizePageLimit(q) != nil {
 		return c, 0, errInvalidReportQuery
 	}
@@ -65,7 +66,7 @@ func archiveEventsQuery(q url.Values, now time.Time, public bool) (archiveEvents
 		}
 		data, err := base64.RawURLEncoding.DecodeString(raw)
 		if err != nil || json.Unmarshal(data, &marker) != nil || marker.Version != c.Version ||
-			marker.Resource != resource || marker.Kind != c.Kind || marker.ObservationID <= 0 ||
+			marker.Resource != resource || marker.Kind != c.Kind || marker.ProjectID <= 0 || len(marker.VersionID) != 64 || !versionPattern.MatchString(marker.VersionID) ||
 			!archiveEventTimeValid(marker.To) || !archiveEventTimeValid(marker.PublishedAt) ||
 			marker.PublishedAt.Nanosecond()%1000 != 0 || !marker.PublishedAt.Before(marker.To) ||
 			(marker.From != nil && (!archiveEventTimeValid(*marker.From) || marker.PublishedAt.Before(*marker.From))) ||
@@ -139,8 +140,8 @@ func (s *server) archiveEvents(public bool) http.HandlerFunc {
 			from := cursor.From.Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
 			filter.From = &from
 		}
-		if cursor.ObservationID != 0 {
-			filter.Before = &query.ArchivePosition{PublishedAt: cursor.PublishedAt, ObservationID: cursor.ObservationID}
+		if cursor.ProjectID != 0 {
+			filter.Before = &query.ArchivePosition{PublishedAt: cursor.PublishedAt, ProjectID: cursor.ProjectID, VersionID: cursor.VersionID}
 		}
 		rows, err := s.archiveReports.ListArchiveEvents(r.Context(), filter)
 		if err != nil {
@@ -154,7 +155,7 @@ func (s *server) archiveEvents(public bool) http.HandlerFunc {
 		if len(rows) > limit {
 			rows = rows[:limit]
 			last := rows[limit-1]
-			cursor.PublishedAt, cursor.ObservationID = last.PublishedAt, last.ObservationID
+			cursor.PublishedAt, cursor.ProjectID, cursor.VersionID = last.PublishedAt, last.ProjectID, last.VersionID
 			data, err := json.Marshal(cursor)
 			if err != nil {
 				s.readError(w, r, err)

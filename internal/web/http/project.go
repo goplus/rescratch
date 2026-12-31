@@ -32,17 +32,13 @@ type ProjectReader interface {
 	Check(context.Context) error
 }
 
-type FileMarker interface {
-	FileStatus(context.Context, string, string) (string, error)
-}
 type Ports struct {
 	ProjectReader
 	Objects       BlobReader
 	Files         HistoryReader
-	Marker        FileMarker
 	Exports       ExportReader
 	ArchiveEvents ArchiveEventsReader
-	Discussion    DiscussionReader
+	Avatars       AvatarReader
 }
 
 func absent(p any) bool {
@@ -56,7 +52,7 @@ func (p Ports) validate(fixture bool) error {
 		for _, port := range []struct {
 			name  string
 			value any
-		}{{"objects", p.Objects}, {"files", p.Files}, {"marker", p.Marker}, {"exports", p.Exports}} {
+		}{{"objects", p.Objects}, {"files", p.Files}, {"exports", p.Exports}} {
 			if absent(port.value) {
 				return fmt.Errorf("web %s port is required", port.name)
 			}
@@ -78,7 +74,7 @@ func NewContentHandler(ports Ports, fixture bool) (http.Handler, error) {
 }
 func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (http.Handler, error) {
 	s := &server{
-		reader: ports.ProjectReader, history: ports.Files, marker: ports.Marker, exports: ports.Exports, archive: ports.Objects,
+		reader: ports.ProjectReader, history: ports.Files, exports: ports.Exports, archive: ports.Objects,
 		preview:           preview,
 		queryTimeout:      10 * time.Second,
 		streamIdleTimeout: 30 * time.Second,
@@ -87,8 +83,8 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 	if !absent(ports.ArchiveEvents) {
 		s.archiveReports = ports.ArchiveEvents
 	}
-	if !absent(ports.Discussion) {
-		s.discussion = ports.Discussion
+	if !absent(ports.Avatars) {
+		s.avatars = ports.Avatars
 	}
 
 	for _, option := range options {
@@ -117,10 +113,6 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 		mux.HandleFunc("/api/v1/projects/{projectId}/versions/{versionId}/raw", s.rawFile)
 		mux.HandleFunc("/api/v1/projects", s.query(s.list))
 		mux.HandleFunc("/api/v1/projects/{projectId}", s.query(s.detail))
-		mux.HandleFunc("/api/v1/projects/{projectId}/comments", s.query(s.comments))
-		mux.HandleFunc("/api/v1/projects/{projectId}/trends", s.query(s.trends))
-		mux.HandleFunc("/api/v1/users", s.query(s.authors))
-		mux.HandleFunc("/api/v1/users/{userId}", s.query(s.user))
 		mux.HandleFunc("/health/live", s.live)
 		mux.HandleFunc("/health/ready", s.ready)
 	}
@@ -144,14 +136,13 @@ func newHandler(ports Ports, fixture, preview bool, options ...HandlerOption) (h
 }
 
 type server struct {
-	marker            FileMarker
 	reader            ProjectReader
 	history           HistoryReader
 	archive           BlobReader
 	exports           ExportReader
 	admin             AdminReader
 	archiveReports    ArchiveEventsReader
-	discussion        DiscussionReader
+	avatars           AvatarReader
 	authorizer        AdminAuthorizer
 	preview           bool
 	queryTimeout      time.Duration

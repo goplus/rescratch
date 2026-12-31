@@ -35,7 +35,7 @@ func TestDatabaseConnectionRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	public, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Marker: reader, Exports: reader, Objects: archiveapi.RepositoryClient{}}, false)
+	public, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Exports: reader, Objects: archiveapi.RepositoryClient{}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

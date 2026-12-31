@@ -94,11 +94,9 @@ func TestMirrorPreviewAndInventory(t *testing.T) {
 }
 func TestMirrorVisibility(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	_, err := db.Exec(`INSERT INTO mirror.users(user_id,username) VALUES(22,'owner'),(23,'hidden');
- INSERT INTO mirror.projects(project_id,author_user_id,author_username,status,status_since,first_seen_at,last_observed_at)
- VALUES(1,22,'owner','active',now(),now(),now()),(2,23,'hidden','gone',now(),now(),now());
- INSERT INTO archive.projects(project_id,author,version,archived_at,format,asset_count,on_demand)
- SELECT project_id,author_username,decode(repeat('ab',32),'hex'),now(),'scratch3_json',1,true FROM mirror.projects`)
+	_, err := db.Exec(`INSERT INTO archive.projects(project_id,author_id,author,status,version,archived_at,format,asset_count,on_demand)
+ VALUES(1,22,'owner','active',decode(repeat('ab',32),'hex'),now(),'scratch3_json',1,true),
+ (2,23,'hidden','gone',decode(repeat('ab',32),'hex'),now(),'scratch3_json',1,true)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +122,13 @@ func TestMirrorVisibility(t *testing.T) {
 	items, err := s.ListProjects(ctx, ProjectFilter{Limit: 10, Source: "on_demand"})
 	if err != nil || len(items) != 2 || !items[0].CurrentVersion.OnDemand || items[0].CurrentVersion.Complete || items[0].AuthorAvatarPath == "" || items[0].ThumbnailPath == "" || items[1].ThumbnailPath != "" || items[1].AuthorAvatarPath != "" {
 		t.Fatal(items, err)
+	}
+	hidden, err := s.ListProjects(ctx, ProjectFilter{Limit: 10, AuthorID: 23})
+	if err != nil || len(hidden) != 0 {
+		t.Fatal(hidden, err)
+	}
+	if _, err := s.GetThumbnail(ctx, 1, new(int64(1))); !errors.Is(err, ErrThumbnailNotFound) {
+		t.Fatal(err)
 	}
 	if _, err := s.GetAvatar(ctx, 23); !errors.Is(err, ErrAvatarNotFound) {
 		t.Fatal(err)

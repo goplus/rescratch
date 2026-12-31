@@ -9,7 +9,6 @@ import { StatusError, StatusLink, Time } from "./reportPresentation";
 
 const kinds: ArchiveKind[] = ["first_archive", "new_version"];
 const labels = { first_archive: "首次收录", new_version: "新版本" };
-const statuses = { complete: "完整", partial: "部分缺件", failed: "采集失败" };
 
 const archiveKey = (kind: ArchiveKind, marker?: string, to?: string) => ["archive-events", kind, marker, to];
 
@@ -109,7 +108,7 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
           <TableHead scope="col">作品 ID</TableHead>
           <TableHead scope="col">版本</TableHead>
           <TableHead scope="col">归档时间</TableHead>
-          <TableHead scope="col">归档时的采集状态</TableHead>
+          <TableHead scope="col">源码状态</TableHead>
         </TableRow></TableHeader>
         <TableBody>
           {events.isPending && <TableRow>
@@ -124,7 +123,7 @@ export function ArchiveEvents({ search, navigate }: { search: string; navigate: 
                 </StatusLink>
               </TableCell>
               <TableCell><Time value={item.publishedAt} /></TableCell>
-              <TableCell>{statuses[item.collectionStatus]}</TableCell>
+              <TableCell>源码已收录</TableCell>
             </TableRow>
           ))}
         </TableBody>

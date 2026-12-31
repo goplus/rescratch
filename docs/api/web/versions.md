@@ -29,8 +29,6 @@ A→B→A 只展示 A 和 B 两个源码对象，按首次归档时间和完整 
 | `projectId` | integer(int64) | 作品 ID |
 | `event` | VersionHistoryItemResponse | 选中的历史事件 |
 | `runId` | string(uuid) 或 null | 触发事件的运行，直接导入时为 null |
-| `attributes` | object，可省略 | 事件时间点的 title、description、instructions、thumbnailPath |
-| `metrics` | object，可省略 | [ProjectMetricsResponse](projects.md#projectmetricsresponse)，事件时间点有效的指标 |
 | `missingAssets` | object[] 或 null | 当前历史条目返回 []，实际缺件见版本详情 |
 
 历史条目不关联采集运行、属性或指标。当前作品详情读取最近一次已提交的公开元数据。

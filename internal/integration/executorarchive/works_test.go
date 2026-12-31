@@ -211,7 +211,7 @@ func TestWorkMetadataHistory(t *testing.T) {
 	err = f.db.QueryRow(`SELECT count(distinct attributes#>>'{snapshot,key}'),
  (SELECT count(*) FROM mirror.project_attribute_history)+(SELECT count(*) FROM mirror.project_metric_history)
  +(SELECT count(*) FROM mirror.raw_metadata_snapshots)+(SELECT count(*) FROM mirror.repository_objects),
- count(*) FILTER(WHERE attributes ? 'description' OR NOT metrics ? 'remixes' OR NOT metrics ? 'views')
+ count(*) FILTER(WHERE attributes ? 'description' OR metrics ? 'remixes' OR NOT metrics ? 'views')
  FROM mirror.observations WHERE project_id=101`).Scan(&snapshots, &legacy, &duplicated)
 	if err != nil || snapshots != 3 || legacy != 0 || duplicated != 0 {
 		t.Fatal(snapshots, legacy, duplicated, err)
@@ -223,7 +223,7 @@ func TestWorkMetadataHistory(t *testing.T) {
 
 // The fixture reports an existing source. TestWorkDirectSourceOnly covers multipart uploads.
 func TestExampleWorks(t *testing.T) {
-	for _, mode := range []string{"0", "1"} {
+	for _, mode := range []string{"0", "1", "two"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("MIRROR_DEMO", mode)
 			f := newExecutionFixtureMode(t, mode == "1")
@@ -231,6 +231,9 @@ func TestExampleWorks(t *testing.T) {
 			defer srv.Close()
 			for range 2 {
 				cmd := exec.CommandContext(t.Context(), "bash", "../../../examples/archive/publish.sh")
+				if mode == "two" {
+					cmd = exec.CommandContext(t.Context(), "python3", "../../../web/e2e/collection_status_publish.py", srv.URL)
+				}
 				cmd.Env = append(os.Environ(), "ARCHIVE_URL="+srv.URL, "PROJECT_ID=84002", "RESCRATCH_STORAGE_TOKEN=publisher", "RESCRATCH_READ_TOKEN=reader")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%s: %v", out, err)
@@ -267,8 +270,11 @@ func TestWorkMetadataRollback(t *testing.T) {
 	if _, err := c.Publish(ctx, 101, "gone", []byte(`{"repoId":"scratch-101","observedAt":"2026-01-02T00:00:00Z","result":"gone","collectionStatus":"inaccessible"}`)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.Publish(ctx, 101, "late", []byte(strings.Replace(body, "sample", "late", 1))); err != nil {
+		t.Fatal(err)
+	}
 	var status string
-	if err := f.db.QueryRow("SELECT status FROM mirror.projects WHERE project_id=101").Scan(&status); err != nil || status != "gone" {
+	if err := f.db.QueryRow("SELECT a.status FROM archive.projects a JOIN mirror.projects m USING(project_id) WHERE a.project_id=101 AND a.status=m.status AND a.title='sample' AND a.last_observed_at=m.last_observed_at").Scan(&status); err != nil || status != "gone" {
 		t.Fatal(status, err)
 	}
 }

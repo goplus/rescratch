@@ -4,7 +4,7 @@
 
 ## 服务准备
 
-- 在隔离数据库应用迁移至 `057_archive_project_versions.sql`，再按 `config/service-grants.sql` 授权。每个作品在 `archive.projects` 有一行当前状态，`archive.project_versions` 按作品和源码摘要去重。已有库先按[迁移说明](../采集与归档数据库迁移.md)预演并回填，再切换服务。旧表留存，常规归档不写仓库、提交、文件关系和属性或指标历史。
+- 在隔离数据库应用迁移至 `058_archive_visibility.sql`，再按 `config/service-grants.sql` 授权。每个作品在 `archive.projects` 有一行当前状态，`archive.project_versions` 按作品和源码摘要去重。已有库先按[迁移说明](../采集与归档数据库迁移.md)预演并回填，再切换服务。旧表留存，常规归档不写仓库、提交、文件关系和属性或指标历史。
 - 在 `config/rescratch-archive.example.yaml` 中替换示例空间、区域、前缀和私有域名。域名须支持 HTTPS、私有下载和 qhash，服务账号须具有抓取、查验、列举、移动、删除临时对象和签发上传凭证的权限。
 - 分开配置 `RESCRATCH_STORAGE_TOKEN` 和 `RESCRATCH_READ_TOKEN`。使用受保护的内部网络。不得记录上传凭证、带签名的地址或 Scratch 项目令牌。
 - 该路径不读取原有仓库文件。切换前须离线迁移现存对象与当前指针，逐版本验证下载并安排回滚。不能直接在存量环境切换。
@@ -41,7 +41,7 @@ storage:
 
 Executor 使用发布令牌向 `PUT /internal/v1/catalog/projects/{projectId}/publications/{publicationId}` 提交白名单元数据和指标（`result=metadata`），或用 `gone` 记录不可见状态。沿用请求字段 `repoId=scratch-{projectId}`。同一次提交重试时复用 publicationId 和请求体，用同路径 GET 查询回执。源码、缩略图和原始响应不能放在此请求中。常规任务不额外采集作者资料和评论，双空间模式下回执带 `mirrorImages=true`，元数据事务保存作者身份，Executor 跳过头像补采。
 
-Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-{sha256}.json`，随后提交数据库事务。保留 mirror 的作品身份、可见性、回执和观察记录。元数据事务更新作品标题、作者、介绍、说明、改编关系及创建和分享时间。仅修改这些字段不新增源码版本。观察保留快照引用、头像补采提示和五项公开计数，Discovery 仍只读取 views、loves、favorites。Web 详情直接查询数据库。读方通过 `GET /internal/v1/catalog/projects/{projectId}/metadata` 读取最新已提交的公开快照。Archive 核验长度与摘要，无公开快照返回 404。
+Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-{sha256}.json`，随后提交数据库事务。保留 mirror 的作品身份、可见性、回执和观察记录。元数据事务更新作品标题、作者、介绍、说明、改编关系及创建和分享时间。仅修改这些字段不新增源码版本。完整指标随元数据保存在 Kodo。新观察仅保留快照引用、头像补采提示和 Discovery 使用的 views、loves、favorites。Web 只读 archive.projects 和 archive.project_versions。作品状态与观察时间在同一事务更新。迟到的元数据不会恢复已经下架的作品。读方通过 `GET /internal/v1/catalog/projects/{projectId}/metadata` 读取最新已提交的公开快照。Archive 核验长度与摘要，无公开快照返回 404。
 
 ## 一次归档
 

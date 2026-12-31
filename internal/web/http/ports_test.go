@@ -9,8 +9,7 @@ import (
 func testPorts(r ProjectReader, objects BlobReader) Ports {
 	files, _ := r.(HistoryReader)
 	exports, _ := r.(ExportReader)
-	marker, _ := r.(FileMarker)
-	return Ports{ProjectReader: r, Objects: objects, Files: files, Exports: exports, Marker: marker}
+	return Ports{ProjectReader: r, Objects: objects, Files: files, Exports: exports}
 }
 func testBlobReader(r BlobReader) HandlerOption { return func(s *server) { s.archive = r } }
 
@@ -27,7 +26,6 @@ type testPortsReader struct {
 	ProjectReader
 	HistoryReader
 	ExportReader
-	FileMarker
 	BlobReader
 }
 
@@ -37,7 +35,7 @@ func TestRequiredPorts(t *testing.T) {
 		name string
 		omit func(*Ports)
 	}{
-		{"project", func(p *Ports) { p.ProjectReader = nil }}, {"objects", func(p *Ports) { p.Objects = nil }}, {"files", func(p *Ports) { p.Files = nil }}, {"marker", func(p *Ports) { p.Marker = nil }}, {"exports", func(p *Ports) { p.Exports = nil }},
+		{"project", func(p *Ports) { p.ProjectReader = nil }}, {"objects", func(p *Ports) { p.Objects = nil }}, {"files", func(p *Ports) { p.Files = nil }}, {"exports", func(p *Ports) { p.Exports = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := testPorts(r, r)

@@ -104,7 +104,7 @@ func openReader(ctx context.Context, cfg config.WebConfig) (web.Ports, func(), e
 	}
 	if err != nil {
 		_ = db.Close()
-		return web.Ports{}, nil, fmt.Errorf("project database is unavailable or mirror schema is not ready: %w", err)
+		return web.Ports{}, nil, fmt.Errorf("project database is unavailable or archive schema is not ready: %w", err)
 	}
 	token := os.Getenv(cfg.Archive.ReaderTokenEnv)
 	if token == "" {
@@ -117,7 +117,7 @@ func openReader(ctx context.Context, cfg config.WebConfig) (web.Ports, func(), e
 	objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Archive.URL, Token: token}
 	reader.MirrorImages = cfg.MirrorImages
 	reader.Client = archiveapi.WorkClient{RepositoryClient: objects}
-	return web.Ports{ProjectReader: reader, Objects: objects, Files: reader, Marker: reader, Exports: reader, ArchiveEvents: reader, Discussion: reader}, func() { transport.CloseIdleConnections(); _ = db.Close() }, nil
+	return web.Ports{ProjectReader: reader, Objects: objects, Files: reader, Exports: reader, ArchiveEvents: reader, Avatars: reader}, func() { transport.CloseIdleConnections(); _ = db.Close() }, nil
 }
 
 func administratorAuthorizer(env string) (web.AdminAuthorizer, error) {

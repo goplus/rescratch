@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Scheduler Core | [Executor Pull/Push](scheduler-pull.md) · [站点 Go 接口](../开发说明.md#core-的六个调度组) | 任务领取、任务提交、查询、事件订阅及按任务类型读取默认用量 |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
-| Web Server | [作者与评论](web/discussion.md) | 作者列表、用户资料、头像、一级评论分页和互动趋势 |
+| Web Server | [作者头像](web/discussion.md) | 查询可见作品的作者头像 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
 | Web Server | [文件与预览](web/files.md) | 通过 archive 读取原始项目文件、素材、当前与历史缩略图 |
 | Web Server | [单版本导出](web/export.md) | ZIP 归档、原生 Scratch 作品、缺件说明与弱 ETag |

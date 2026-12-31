@@ -176,10 +176,7 @@ func TestWorkList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(`UPDATE archive.projects SET description='from SQL',author_id=22,remix_root_id=3;
- INSERT INTO mirror.projects(project_id,status,status_since,first_seen_at,last_observed_at) VALUES(1,'active',now(),now(),now());
- INSERT INTO mirror.observations(project_id,result,observed_at,collection_status,attributes,metrics)
- VALUES(1,'metadata',now(),'metadata','{}','{"views":42,"remixes":0}')`); err != nil {
+	if _, err = db.Exec(`UPDATE archive.projects SET description='from SQL',author_id=22,remix_root_id=3`); err != nil {
 		t.Fatal(err)
 	}
 	s := Reader{db: db}
@@ -188,7 +185,7 @@ func TestWorkList(t *testing.T) {
 		t.Fatal(items, err)
 	}
 	detail, err := s.GetProject(t.Context(), 1)
-	if err != nil || detail.CurrentVersion == nil || detail.CurrentVersion.Format != "scratch2_json" || detail.CurrentVersion.AssetCount != 10 || detail.Description == nil || *detail.Description != "from SQL" || *detail.AuthorID != 22 || *detail.RemixRootID != 3 || detail.Metrics == nil || detail.Metrics.Remixes == nil || *detail.Metrics.Remixes != 0 || detail.Metrics.Views == nil || *detail.Metrics.Views != 42 {
+	if err != nil || detail.CurrentVersion == nil || detail.CurrentVersion.Format != "scratch2_json" || detail.CurrentVersion.AssetCount != 10 || detail.Description == nil || *detail.Description != "from SQL" || *detail.AuthorID != 22 || *detail.RemixRootID != 3 || detail.Metrics != nil {
 		t.Fatal(detail, err)
 	}
 }

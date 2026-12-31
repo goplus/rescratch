@@ -80,7 +80,7 @@ func TestWorkPublicFiles(t *testing.T) {
 	defer service.Close()
 	repo := api.RepositoryClient{BaseURL: service.URL, Client: service.Client(), Token: "reader"}
 	reader.Client = api.WorkClient{RepositoryClient: repo}
-	h, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Exports: reader, Marker: reader, Objects: repo}, false)
+	h, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Exports: reader, Objects: repo}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestMirrorVersionExports(t *testing.T) {
 	defer service.Close()
 	repo := api.RepositoryClient{BaseURL: service.URL, Client: service.Client(), Token: "reader"}
 	reader.Client = api.WorkClient{RepositoryClient: repo}
-	h, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Exports: reader, Marker: reader, Objects: repo}, false)
+	h, err := web.NewHandler(web.Ports{ProjectReader: reader, Files: reader, Exports: reader, Objects: repo}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

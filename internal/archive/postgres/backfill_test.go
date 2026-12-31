@@ -49,7 +49,7 @@ func TestWorkBackfill(t *testing.T) {
 	if _, _, err := s.Publish(ctx, "sync", "demo", 7, archive.ProjectPublication{RepoID: "scratch-7", ObservedAt: at, Result: "metadata", Status: "metadata", Metadata: &m, Metrics: &archive.Metrics{Remixes: new(int64(4))}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE archive.projects SET author_id=NULL,description=NULL,version=decode(repeat('a',64),'hex'),format='scratch3_json',archived_at=now(),version_count=1;
+	if _, err := db.Exec(`UPDATE archive.projects SET status=NULL,last_observed_at=NULL,author_id=NULL,description=NULL,version=decode(repeat('a',64),'hex'),format='scratch3_json',archived_at=now(),version_count=1;
  UPDATE mirror.observations SET metrics='{}'`); err != nil {
 		t.Fatal(err)
 	}
@@ -65,15 +65,15 @@ func TestWorkBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ok bool
-	if err = db.QueryRow(`SELECT description IS NULL AND version_count=1 AND NOT EXISTS(SELECT FROM archive.project_versions) FROM archive.projects`).Scan(&ok); err != nil || !ok {
+	if err = db.QueryRow(`SELECT status IS NULL AND description IS NULL AND version_count=1 AND NOT EXISTS(SELECT FROM archive.project_versions) FROM archive.projects`).Scan(&ok); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	for range 2 {
 		if err = s.Backfill(ctx, inv, 0, true); err != nil {
 			t.Fatal(err)
 		}
-		if err = db.QueryRow(`SELECT author_id=22 AND description='text' AND instructions='play' AND version_count=2 AND revision=1 AND
- (SELECT count(*) FROM archive.project_versions)=2 AND (SELECT metrics->>'remixes' FROM mirror.observations)='4' FROM archive.projects`).Scan(&ok); err != nil || !ok {
+		if err = db.QueryRow(`SELECT status='active' AND last_observed_at=first_seen_at AND author_id=22 AND description='text' AND instructions='play' AND version_count=2 AND revision=1 AND
+ (SELECT count(*) FROM archive.project_versions)=2 AND (SELECT metrics FROM mirror.observations)='{}' FROM archive.projects`).Scan(&ok); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 	}
@@ -85,5 +85,24 @@ func TestWorkBackfill(t *testing.T) {
 	}
 	if err = s.Backfill(ctx, inv, 7, true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBackfillVisibilityWithoutSnapshot(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	_, err := db.Exec(`INSERT INTO archive.projects(project_id,status) VALUES(1,NULL),(2,NULL);
+ INSERT INTO mirror.projects(project_id,status,first_seen_at,status_since,last_observed_at,author_user_id)
+ VALUES(1,'gone',now(),now(),now(),22)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewWorkCatalog(db, nil)
+	if err := s.Backfill(t.Context(), testInventory{}, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT FROM archive.projects WHERE project_id=1 AND status='gone' AND author_id=22 AND last_observed_at IS NOT NULL)
+ AND EXISTS(SELECT FROM archive.projects WHERE project_id=2 AND status='active' AND last_observed_at IS NULL)`).Scan(&ok); err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 }

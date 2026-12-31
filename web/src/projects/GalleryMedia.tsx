@@ -46,7 +46,5 @@ export function AuthorIdentity({ username, userId, avatarPath }: {
   const name = username?.trim();
   const label = name ? `@${name}` : userId ? `用户 #${userId}` : "作者未记录";
   const identity = <><Avatar author={name} path={avatarPath} /><span>{label}</span></>;
-  return userId
-    ? <a className="author-identity" href={`/users/${userId}`}>{identity}</a>
-    : <span className="author-identity">{identity}</span>;
+  return <span className="author-identity">{identity}</span>;
 }

@@ -150,13 +150,11 @@ FROM pg_roles WHERE rolname = current_user`).Scan(&canCreateDB, &canCreateRole);
 		u := dbURL
 		u.User = url.UserPassword(webRole, webPassword)
 		db := connect(t, &u)
-		if _, err := db.ExecContext(t.Context(), "SELECT 1 FROM mirror.projects, mirror.root_comments WHERE false"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.ExecContext(t.Context(), "SELECT project_id, receipt_json, published_at, observation_id, source_run_id FROM mirror.catalog_publication_operations WHERE false"); err != nil {
+		if _, err := db.ExecContext(t.Context(), "SELECT 1 FROM archive.projects, archive.project_versions WHERE false"); err != nil {
 			t.Fatal(err)
 		}
 		for _, stmt := range []string{
+			"SELECT 1 FROM mirror.projects, mirror.root_comments WHERE false", "SELECT receipt_json FROM mirror.catalog_publication_operations WHERE false", "UPDATE archive.projects SET project_id=project_id WHERE false",
 			"UPDATE mirror.projects SET project_id=project_id WHERE false",
 			"SELECT 1 FROM sync.collection_runs WHERE false",
 			"SELECT request_sha256 FROM mirror.catalog_publication_operations WHERE false",

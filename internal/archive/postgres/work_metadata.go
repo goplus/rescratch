@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/internal/archive"
@@ -89,58 +90,47 @@ func (s *Service) readSnapshot(ctx context.Context, id int64, raw []byte) (api.W
 }
 
 // Keep just the observation reference, avatar backfill hint and public counters
-// used by Web and Discovery. Do not materialize attribute/metric timelines.
+// used by Discovery. Do not materialize attribute/metric timelines.
 func workObservation(ref metadataRef, p archive.ProjectPublication) (json.RawMessage, json.RawMessage, error) {
 	a, m := p.Metadata.Author, p.Metrics
 	attributes, err := json.Marshal(map[string]any{"snapshot": ref, "author": map[string]any{"id": a.ID, "avatarAvailable": a.AvatarAvailable}})
 	if err != nil {
 		return nil, nil, err
 	}
-	metrics, err := json.Marshal(m)
+	metrics, err := json.Marshal(map[string]*int64{"views": m.Views, "loves": m.Loves, "favorites": m.Favorites})
 	return attributes, metrics, err
 }
 
-func (s *Service) indexMetadata(ctx context.Context, id int64, p archive.ProjectPublication) error {
-	m := p.Metadata
-	if m == nil {
-		return nil
-	}
-	// A late sample is still available for history, but cannot roll back the index.
-	res, err := s.tx.ExecContext(ctx, `UPDATE mirror.projects SET title=$3,author_user_id=$4,author_username=$5
- WHERE project_id=$1 AND last_observed_at=$2`, id, p.ObservedAt, m.Title, m.Author.ID, m.Author.Username)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil || n == 0 {
-		return err
-	}
-	// Mirror mode does not send a separate author/portrait collection task.
-	if backend, ok := s.metadata.(interface{ MirrorEnabled() bool }); ok && backend.MirrorEnabled() && m.Author.ID != nil && *m.Author.ID > 0 && m.Author.Username != nil && *m.Author.Username != "" {
-		if _, err = s.tx.ExecContext(ctx, `INSERT INTO mirror.users AS u(user_id,username) VALUES($1,$2)
- ON CONFLICT(user_id) DO UPDATE SET username=excluded.username WHERE u.username IS DISTINCT FROM excluded.username`, *m.Author.ID, *m.Author.Username); err != nil {
-			return err
-		}
-	}
-	return writeProjectMetadata(ctx, s.tx, api.Metadata(*m))
+type projectState struct {
+	status      string
+	first, last time.Time
 }
 
-func writeProjectMetadata(ctx context.Context, tx *sql.Tx, m api.Metadata) error {
+func writeProjectState(ctx context.Context, tx *sql.Tx, id int64, state projectState) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO archive.projects AS p(project_id,status,first_seen_at,last_observed_at)
+ VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO UPDATE SET
+ status=excluded.status,first_seen_at=excluded.first_seen_at,last_observed_at=excluded.last_observed_at
+ WHERE (p.status,p.first_seen_at,p.last_observed_at) IS DISTINCT FROM
+ (excluded.status,excluded.first_seen_at,excluded.last_observed_at)`, id, state.status, state.first, state.last)
+	return err
+}
+
+func writeProjectMetadata(ctx context.Context, tx *sql.Tx, m api.Metadata, state projectState) error {
 	var parent, root *int64
 	if m.Remix != nil {
 		parent, root = m.Remix.Parent, m.Remix.Root
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO archive.projects AS p
- (project_id,title,author,author_id,description,instructions,remix_parent_id,remix_root_id,created_at,shared_at)
- VALUES ($1,coalesce($2,''),coalesce($3,''),$4,$5,$6,$7,$8,$9,$10)
+ (project_id,title,author,author_id,description,instructions,remix_parent_id,remix_root_id,created_at,shared_at,status,first_seen_at,last_observed_at)
+ VALUES ($1,coalesce($2,''),coalesce($3,''),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
  ON CONFLICT(project_id) DO UPDATE SET
+ status=excluded.status,first_seen_at=excluded.first_seen_at,last_observed_at=excluded.last_observed_at,
  title=excluded.title,author=excluded.author,author_id=excluded.author_id,
  description=excluded.description,instructions=excluded.instructions,
  remix_parent_id=excluded.remix_parent_id,remix_root_id=excluded.remix_root_id,
- created_at=excluded.created_at,shared_at=excluded.shared_at,revision=p.revision+1
- WHERE (p.title,p.author,p.author_id,p.description,p.instructions,p.remix_parent_id,p.remix_root_id,p.created_at,p.shared_at)
+ created_at=excluded.created_at,shared_at=excluded.shared_at,revision=p.revision+CASE WHEN (p.title,p.author,p.author_id,p.description,p.instructions,p.remix_parent_id,p.remix_root_id,p.created_at,p.shared_at)
  IS DISTINCT FROM (excluded.title,excluded.author,excluded.author_id,excluded.description,excluded.instructions,
- excluded.remix_parent_id,excluded.remix_root_id,excluded.created_at,excluded.shared_at)`,
-		m.ID, m.Title, m.Author.Username, m.Author.ID, m.Description, m.Instructions, parent, root, m.History.Created, m.History.Shared)
+ excluded.remix_parent_id,excluded.remix_root_id,excluded.created_at,excluded.shared_at) THEN 1 ELSE 0 END`,
+		m.ID, m.Title, m.Author.Username, m.Author.ID, m.Description, m.Instructions, parent, root, m.History.Created, m.History.Shared, state.status, state.first, state.last)
 	return err
 }

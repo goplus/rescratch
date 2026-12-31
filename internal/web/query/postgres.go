@@ -62,16 +62,16 @@ func (s *Reader) projects(ctx context.Context, filter ProjectFilter, projection 
 	order := "p.project_id ASC"
 	args := []any{filter.AfterID, filter.Status, filter.Query, filter.Limit, filter.Source}
 	if filter.Sort == "observed" {
-		order = "p.last_observed_at DESC NULLS LAST, p.project_id ASC"
+		order = "p.observed_at DESC NULLS LAST, p.project_id ASC"
 		after = `($1::bigint = 0
-  OR p.last_observed_at < $6::timestamptz
-  OR (p.last_observed_at IS NULL AND $6 IS NOT NULL)
-  OR (p.last_observed_at IS NOT DISTINCT FROM $6 AND p.project_id > $1))`
+  OR p.observed_at < $6::timestamptz
+  OR (p.observed_at IS NULL AND $6 IS NOT NULL)
+  OR (p.observed_at IS NOT DISTINCT FROM $6 AND p.project_id > $1))`
 		args = append(args, filter.AfterObserved)
 	}
 	if filter.AuthorID != 0 {
 		args = append(args, filter.AuthorID)
-		after += " AND p.author_user_id = $" + strconv.Itoa(len(args))
+		after += " AND p.status='active' AND p.author_id = $" + strconv.Itoa(len(args))
 	}
 	rows, err := s.db.QueryContext(ctx, projection+`
 WHERE `+after+`

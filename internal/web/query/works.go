@@ -287,16 +287,13 @@ func (s *Reader) CheckHistory(ctx context.Context) error { return s.Check(ctx) }
 func (s *Reader) CheckExport(ctx context.Context) error { return s.Check(ctx) }
 
 // Drive the list from archive.projects so source-only publications are visible.
-// The catalog supplies visibility and author identity during the transition.
 const workJoins = `
 FROM (
- SELECT a.*, a.author AS author_username, coalesce(a.author_id,c.author_user_id) AS author_user_id, coalesce(c.status,'active') AS status,
- coalesce(c.last_observed_at,a.archived_at) AS last_observed_at,c.first_seen_at
- FROM archive.projects a LEFT JOIN mirror.projects c USING(project_id)
- WHERE a.version IS NOT NULL OR c.project_id IS NOT NULL
+ SELECT a.*,coalesce(a.last_observed_at,a.archived_at) AS observed_at
+ FROM archive.projects a
+ WHERE a.status IS NOT NULL AND (a.version IS NOT NULL OR a.last_observed_at IS NOT NULL)
 ) p
 LEFT JOIN archive.project_versions first_version ON first_version.project_id=p.project_id AND first_version.version=p.version
-LEFT JOIN mirror.users author ON author.user_id=p.author_user_id AND p.status='active'
 LEFT JOIN LATERAL (
  SELECT encode(p.version,'hex') AS version_id,p.format AS format,
  p.source_size AS byte_size,coalesce(first_version.archived_at,p.archived_at) AS first_seen_at,p.asset_count,
@@ -315,20 +312,16 @@ func (s *Reader) projection(detail bool) string {
  'createdAt',CASE WHEN p.status='active' THEN p.created_at END,
  'sharedAt',CASE WHEN p.status='active' THEN p.shared_at END,
  'remixParentId',CASE WHEN p.status='active' THEN p.remix_parent_id END,
- 'remixRootId',CASE WHEN p.status='active' THEN p.remix_root_id END,
- 'metrics',CASE WHEN p.status='active' THEN (
- SELECT jsonb_build_object('observedAt',observed_at,'views',metrics->'views','loves',metrics->'loves',
- 'favorites',metrics->'favorites','comments',metrics->'comments','remixes',metrics->'remixes')
- FROM mirror.observations WHERE project_id=p.project_id AND result='metadata'
- ORDER BY observed_at DESC,observation_id DESC LIMIT 1) END`
+ 'remixRootId',CASE WHEN p.status='active' THEN p.remix_root_id END`
 	}
 	if s.MirrorImages {
-		fields += `, 'thumbnailPath', CASE WHEN p.status='active' THEN '/api/v1/projects/'||p.project_id||'/thumbnail' END`
+		fields += `, 'thumbnailPath', CASE WHEN p.status='active' THEN '/api/v1/projects/'||p.project_id||'/thumbnail' END,
+ 'authorAvatarPath', CASE WHEN p.status='active' THEN '/api/v1/users/'||p.author_id||'/avatar' END`
 	}
 	return `SELECT jsonb_strip_nulls(jsonb_build_object(
- 'projectId',p.project_id,'status',p.status,'title',p.title,'authorUsername',p.author_username,
- 'authorId',CASE WHEN p.status='active' THEN coalesce(p.author_id,author.user_id) END, 'authorAvatarPath', ` + s.avatarPath("author") + `,
- 'lastObservedAt',p.last_observed_at,
+ 'projectId',p.project_id,'status',p.status,'title',p.title,'authorUsername',CASE WHEN p.status='active' THEN p.author END,
+ 'authorId',CASE WHEN p.status='active' THEN p.author_id END,
+ 'lastObservedAt',p.observed_at,
 ` + currentVersionProjection + fields + "))" + workJoins
 }
 

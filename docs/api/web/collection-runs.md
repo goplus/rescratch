@@ -1,6 +1,6 @@
 # 管理端采集运行 API
 
-用于运行列表、采集报告、失败/缺件排查、最近收录和请求成本统计。Web 通过 Executor 只读接口查询轮次和采集结果，通过只读数据库账号查询 Catalog 发布回执。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/web/http/admin.go)、[Web 代理](../../../internal/web/http/executor_admin.go)、[Executor 查询](../../../internal/executor/history/reports.go)、[最近收录查询](../../../internal/web/query/archive_events.go)。
+用于运行列表、采集报告、失败/缺件排查、最近收录和请求成本统计。Web 通过 Executor 只读接口查询轮次和采集结果，通过只读数据库账号查询 archive.project_versions。实现：[DTO](../../../api/web/collection.go)、[鉴权与路由](../../../internal/web/http/admin.go)、[Web 代理](../../../internal/web/http/executor_admin.go)、[Executor 查询](../../../internal/executor/history/reports.go)、[最近收录查询](../../../internal/web/query/archive_events.go)。
 
 ## 管理认证
 
@@ -141,9 +141,9 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 | `limit` | 每页独立指定，范围 1～200，省略时使用 50。 |
 | `marker` | 翻页时保持原 `kind` 并回传 `nextMarker`。游标固定首页时间窗和续读位置。若同时传入时间边界，必须与首页一致。 |
 
-列表按 `publishedAt` 从新到旧排列，同一时刻按观察 ID 倒序。一个作品的每个源码版本只取 Catalog 第一次成功提交源码的固定回执。首次收录和新版本按完整的 Catalog 回执历史判定。素材补齐后，旧事件仍显示首次归档时的状态和时间。缩略图失败但源码成功提交时，事件保留回执的 `failed` 状态。
+按首次归档时间 `publishedAt`、作品 ID、完整摘要倒序翻页。同一作品在整个版本索引中最早的一条为首次收录，同一时刻取摘要较小者。重复归档和素材补齐不会新增事件。`collectionStatus` 固定为 `archived`，只表示源码已收录。旧游标需从首页重新获取。
 
-启动本地 archive 和 Web，在终端设置归档发布令牌 `RESCRATCH_STORAGE_TOKEN`，再用[样例发布脚本](../../../web/e2e/collection_status_publish.py)提交两个源码版本并补齐首个版本。[浏览器验收脚本](../../../web/e2e/collection_status_e2e.py)的 `--live` 模式会读取已发布的数据。
+在隔离库和测试空间启动 Archive 和 Web，设置 `RESCRATCH_STORAGE_TOKEN` 和 `RESCRATCH_READ_TOKEN`，用[样例发布脚本](../../../web/e2e/collection_status_publish.py)提交两个源码版本。[浏览器验收脚本](../../../web/e2e/collection_status_e2e.py)的 `--live` 模式会读取已发布的数据。
 
 ```bash
 python web/e2e/collection_status_publish.py http://127.0.0.1:8092
@@ -163,9 +163,9 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
   "items": [{
     "kind": "first_archive",
     "projectId": 9007199254740993,
-    "versionId": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "versionId": "a26a930169a8f727561414ddab814efaf3a5e56eb94cab2bdf342fd578621241",
     "publishedAt": "2026-12-08T02:54:33.770093Z",
-    "collectionStatus": "partial",
+    "collectionStatus": "archived",
     "runId": null
   }],
   "limit": 1
@@ -178,13 +178,13 @@ curl -H "Authorization: Bearer ${RESCRATCH_ADMIN_TOKEN}" \
 {
   "kind": "new_version",
   "projectId": 9007199254740993,
-  "versionId": "257c1be96ae69f4b01c2c69bdb6d78605f59175819fb007d0bf245bf48444c4a",
+  "versionId": "f090afcd880b54012b4941f14b55b58fdbe189370fe02dbc04c780e42c5b9072",
   "publishedAt": "2026-12-08T02:54:33.818857Z",
-  "collectionStatus": "complete"
+  "collectionStatus": "archived"
 }
 ```
 
-直接导入在管理响应中返回 `runId: null`，公开响应省略 `runId`。使用 `projectId` 和 `versionId` 可打开对应源码版本。空结果返回 `items: []`，末页省略 `nextMarker`。无效参数返回 `400 INVALID_ARGUMENT`，无效游标返回 `400 INVALID_MARKER`。读取器未装配、归档回执列权限不足、已识别的数据库连接故障或查询超时返回 `503 SERVICE_UNAVAILABLE`。未分类的查询或数据错误返回 `500 INTERNAL_ERROR`。
+版本索引不记录采集轮次，管理响应返回 `runId: null`，公开响应省略 `runId`。使用 `projectId` 和 `versionId` 可打开对应源码版本。空结果返回 `items: []`，末页省略 `nextMarker`。无效参数返回 `400 INVALID_ARGUMENT`，无效游标返回 `400 INVALID_MARKER`。读取器未装配、版本表权限不足、已识别的数据库连接故障或查询超时返回 `503 SERVICE_UNAVAILABLE`。未分类的查询或数据错误返回 `500 INTERNAL_ERROR`。
 
 ## 请求审计统计
 

@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -96,17 +95,22 @@ func (s *Service) backfillProject(ctx context.Context, objects sourceInventory, 
  AND version_count<=$3 FOR UPDATE`, id, cur.Revision, len(versions)).Scan(&locked); err != nil {
 		return fmt.Errorf("concurrent change or missing history: %w", err)
 	}
-	if observation != 0 {
-		if err = writeProjectMetadata(ctx, tx, meta.Metadata); err != nil {
-			return err
-		}
-		metrics, err := json.Marshal(meta.Stats)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE mirror.observations SET metrics=$2 WHERE observation_id=$1 AND metrics IS DISTINCT FROM $2::jsonb`, observation, string(metrics)); err != nil {
-			return err
-		}
+	var state projectState
+	err = tx.QueryRowContext(ctx, `SELECT status,first_seen_at,last_observed_at FROM mirror.projects WHERE project_id=$1`, id).Scan(&state.status, &state.first, &state.last)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		_, err = tx.ExecContext(ctx, `UPDATE archive.projects SET status='active' WHERE project_id=$1 AND status IS NULL`, id)
+	case err != nil:
+		return err
+	case observation != 0:
+		err = writeProjectMetadata(ctx, tx, meta.Metadata, state)
+	default:
+		_, err = tx.ExecContext(ctx, `UPDATE archive.projects a SET status=p.status,first_seen_at=p.first_seen_at,
+  last_observed_at=p.last_observed_at,author_id=coalesce(a.author_id,p.author_user_id)
+  FROM mirror.projects p WHERE a.project_id=$1 AND p.project_id=a.project_id`, id)
+	}
+	if err != nil {
+		return err
 	}
 	for _, v := range versions {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO archive.project_versions(project_id,version,format,archived_at)

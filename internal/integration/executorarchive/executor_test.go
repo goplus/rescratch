@@ -248,7 +248,7 @@ func TestMirrorMetadataSkipsAvatar(t *testing.T) {
 		t.Fatal(item, r.Result.ActualUsage, f.authorCalls.Load())
 	}
 	var username string
-	if err := f.db.QueryRow("SELECT username FROM mirror.users WHERE user_id=22").Scan(&username); err != nil || username != "creator" {
+	if err := f.db.QueryRow("SELECT author FROM archive.projects WHERE author_id=22 AND NOT EXISTS(SELECT FROM mirror.users WHERE user_id=22)").Scan(&username); err != nil || username != "creator" {
 		t.Fatal(username, err)
 	}
 }

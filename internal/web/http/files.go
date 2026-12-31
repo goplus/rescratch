@@ -63,18 +63,7 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if matchesETag(r.Header.Values("If-None-Match"), etag) {
-		// 304 不能只看清单里的摘要：对象可能已被标记损坏，此时按不可用处理。
-		if source.File.CommitID != "" {
-			if s.marker != nil {
-				checkCtx, checkCancel := context.WithTimeout(r.Context(), s.queryTimeout)
-				state, checkErr := s.marker.FileStatus(checkCtx, source.File.RepoID, source.File.SHA256)
-				checkCancel()
-				if checkErr != nil || state != "verified" {
-					s.readError(w, r, ErrStorageUnavailable)
-					return
-				}
-			}
-		}
+		// Archive has already verified the source before issuing its signed URL.
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

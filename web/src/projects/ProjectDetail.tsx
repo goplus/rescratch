@@ -5,13 +5,11 @@ import { Button } from "../components/ui/button";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "../components/ui/accordion";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/card";
 import { type MouseEvent, useEffect, useId, useRef, useState } from "react";
-import { metrics, formatDate } from "./projectDisplay";
+import { formatDate } from "./projectDisplay";
 import { useQuery } from "@tanstack/react-query";
 
 import { ArchiveImage } from "./ArchiveImage";
 import { AuthorIdentity } from "./GalleryMedia";
-import { ProjectTrends } from "./ProjectTrends";
-import { ProjectComments } from "./ProjectComments";
 import { ProjectThumb } from "../ProjectThumb";
 import { ApiError, getHistory, getVersionAssets, getProject } from "./api";
 import { DataSource, RequestFailure, projectTitle, statusLabels } from "./presentation";
@@ -93,7 +91,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
     <><RequestFailure error={historical.error} retry={() => void historical.refetch()} /><a href={base + "/history"}>返回历史列表</a></> :
     <p role="status">正在读取历史记录…</p>}</>;
   const project = snapshot ? { ...current, title: snapshot.attributes?.title, thumbnailPath: snapshot.attributes?.thumbnailPath,
-    description: snapshot.attributes?.description, instructions: snapshot.attributes?.instructions, metrics: snapshot.metrics } : current;
+    description: snapshot.attributes?.description, instructions: snapshot.attributes?.instructions } : current;
   const useCurrentCover = Boolean(snapshot && !project.thumbnailPath && current.thumbnailPath);
   const version = sourceId ? selectedVersion.data?.data.version : current.currentVersion;
   const hash = snapshot?.event.versionId ?? version?.versionId;
@@ -104,7 +102,6 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
     ["首次观察到此版本", version?.firstObservedAt],
     ["本次采集", snapshot?.event.observedAt],
     ["镜像最近观察", project.lastObservedAt === latestCapture?.observedAt ? undefined : project.lastObservedAt],
-    ["互动指标采集于", project.metrics?.observedAt],
   ] as const;
   const fileVersionId = sourceId ?? version?.versionId;
   const parent = project.remixParentId;
@@ -124,25 +121,14 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
               <span aria-hidden="true">·</span> #{project.projectId}
             </p>
             {snapshot && !project.thumbnailPath && <small>{useCurrentCover ? "当前作品封面（当时未记录）" : "当时未记录封面"}</small>}
-            {versionId && <p>作品信息来自当前归档。选择采集记录可查看当时的作品信息。</p>}
+            {versionId && <p>作品信息来自当前归档。</p>}
             {(parent || root) && <p>{parent && parent !== root ? <>改编自作品 <SourceId id={parent} />{root && <> · 原作 <SourceId id={root} /></>}</> : <>改编自原作 <SourceId id={(root ?? parent)!} /></>}</p>}
           </div>
         </div>
         <div className="batch-header-actions">
-          <div className="detail-action-row">
-            {project.metrics ? (
-              <dl className="batch-stats" aria-label="归档互动统计">
-                {metrics.map(([key, label, Icon]) => (
-                  <div key={key}><dt><Icon />{label}</dt><dd data-unknown={project.metrics?.[key] === undefined}>{formatCount(project.metrics?.[key])}</dd></div>
-                ))}
-              </dl>
-            ) : <span>互动数据尚未采集。</span>}
-          </div>
           <DataSource source={source} />
         </div>
       </header>
-      {!files && !historyId && !versionId && project.status === "active" &&
-        <ProjectTrends key={`trends-${projectId}`} projectId={projectId} />}
       <div className="project-tab-row">{selector}
       <nav className="project-sections" aria-label="作品导航">
         {(["作品信息", "版本与文件"] as const).map((label, index) => {
@@ -217,8 +203,6 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
           </Card>
         </aside>
       </div>}
-      {!files && !historyId && !versionId && project.status === "active" &&
-        <ProjectComments key={projectId} projectId={projectId} />}
     </article>
   );
 }
@@ -250,10 +234,6 @@ function ProjectProse({ text }: { text: string }) {
     {(expanded || overflow) && <button type="button" className="batch-copy-toggle" aria-controls={id}
       aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "收起全文" : "展开全文"}</button>}
   </>;
-}
-
-function formatCount(value?: string) {
-  return value === undefined ? "未记录" : BigInt(value).toLocaleString("en-US");
 }
 
 function SourceId({ id }: { id: string }) {

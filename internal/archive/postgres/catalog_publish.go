@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 )
@@ -148,9 +149,39 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	if p.Result == "gone" {
 		status = "gone"
 	}
-	// A metadata-only failure may precede the first source snapshot.
-	_, err := s.tx.ExecContext(ctx, `INSERT INTO mirror.projects(project_id,status,status_since,first_seen_at,last_observed_at)
- VALUES ($1,$2,$3,$3,$3) ON CONFLICT(project_id) DO NOTHING`, id, status, p.ObservedAt)
+	// The legacy catalog still owns observation foreign keys and Discovery status.
+	// All interval lookups use strictly later observations, so this upsert can precede Observe.
+	var authorID *int64
+	var username *string
+	if p.Metadata != nil {
+		authorID, username = p.Metadata.Author.ID, p.Metadata.Author.Username
+	}
+	var state projectState
+	err := s.tx.QueryRowContext(ctx, `INSERT INTO mirror.projects AS p
+ (project_id,status,status_since,first_seen_at,last_observed_at,author_user_id,author_username)
+ VALUES ($1,$3,$2,$2,$2,$5,$6)
+ ON CONFLICT(project_id) DO UPDATE SET
+ author_user_id=CASE WHEN $4 AND $2>=p.last_observed_at THEN excluded.author_user_id ELSE p.author_user_id END,
+ author_username=CASE WHEN $4 AND $2>=p.last_observed_at THEN excluded.author_username ELSE p.author_username END,
+ status_since=CASE
+   WHEN $2 >= p.last_observed_at THEN CASE WHEN p.status <> $3 THEN $2 ELSE p.status_since END
+   -- A late different status splits the current interval at the next observation.
+   WHEN p.status <> $3 AND $2 >= p.status_since THEN coalesce((
+     SELECT min(observed_at) FROM mirror.observations WHERE project_id=$1 AND observed_at > $2
+   ), p.last_observed_at)
+   -- An earlier matching status extends the interval only if no other status intervenes.
+   WHEN p.status = $3 AND $2 < p.status_since AND NOT EXISTS (
+     SELECT 1 FROM mirror.observations o
+     WHERE o.project_id=$1 AND o.observed_at > $2 AND o.observed_at <= p.status_since
+       AND (CASE WHEN o.result='gone' THEN 'gone'
+                 WHEN o.result='error' AND o.attributes IS NULL AND o.metadata_blob_id IS NULL THEN 'error'
+                 ELSE 'active' END) <> p.status
+   ) THEN $2
+   ELSE p.status_since END,
+ status=CASE WHEN $2>=p.last_observed_at THEN $3 ELSE p.status END,
+ first_seen_at=CASE WHEN $4 THEN least(p.first_seen_at,$2) ELSE p.first_seen_at END,
+ last_observed_at=greatest(p.last_observed_at,$2),updated_at_db=now()
+ RETURNING status,first_seen_at,last_observed_at`, id, p.ObservedAt, status, p.Metadata != nil, authorID, username).Scan(&state.status, &state.first, &state.last)
 	if err != nil {
 		return err
 	}
@@ -167,28 +198,9 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 		return err
 	}
 	r.ObservationID = &observation
-	// At equal timestamps the new observation sorts last by observation_id.
-	_, err = s.tx.ExecContext(ctx, `UPDATE mirror.projects p SET status_since=CASE
-   WHEN $2 >= last_observed_at THEN CASE WHEN status <> $3 THEN $2 ELSE status_since END
-   -- A late different status splits the current interval at the next observation.
-   WHEN status <> $3 AND $2 >= status_since THEN coalesce((
-     SELECT min(observed_at) FROM mirror.observations WHERE project_id=$1 AND observed_at > $2
-   ), last_observed_at)
-   -- An earlier matching status extends the interval only if no other status intervenes.
-   WHEN status = $3 AND $2 < status_since AND NOT EXISTS (
-     SELECT 1 FROM mirror.observations o
-     WHERE o.project_id=$1 AND o.observed_at > $2 AND o.observed_at <= p.status_since
-       AND (CASE WHEN o.result='gone' THEN 'gone'
-                 WHEN o.result='error' AND o.attributes IS NULL AND o.metadata_blob_id IS NULL THEN 'error'
-                 ELSE 'active' END) <> p.status
-   ) THEN $2
-   ELSE status_since END,
- status=CASE WHEN $2>=last_observed_at THEN $3 ELSE status END,
- first_seen_at=CASE WHEN $4 THEN least(first_seen_at,$2) ELSE first_seen_at END,
- last_observed_at=greatest(last_observed_at,$2),updated_at_db=now()
- WHERE p.project_id=$1`, id, p.ObservedAt, status, p.Metadata != nil)
-	if err != nil {
-		return err
+	if p.Metadata != nil && state.last.Equal(p.ObservedAt) {
+		return writeProjectMetadata(ctx, s.tx, api.Metadata(*p.Metadata), state)
 	}
-	return s.indexMetadata(ctx, id, p)
+	// A late publication may move first_seen_at but must not replace the latest metadata.
+	return writeProjectState(ctx, s.tx, id, state)
 }
