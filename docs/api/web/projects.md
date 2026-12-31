@@ -15,7 +15,7 @@
 | `authorAvatarPath` | string | 否 | 本地头像路径，见[用户与评论](discussion.md) |
 | `status` | string | 是 | `active` / `gone` / `error`，最近上游检查状态 |
 | `currentVersion` | object | 否 | [ProjectVersionResponse](#projectversionresponse)，未存源码时省略 |
-| `versionCount` | integer(int64) | 是 | 不同源码内容版本数，A→B→A 为 2。后台统计完成前可能短暂滞后 |
+| `versionCount` | integer(int64) | 是 | 不同源码内容版本数，A→B→A 为 2。与当前版本在同一事务更新 |
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
 | `thumbnailPath` | string | 否 | 当前属性有归档缩略图时返回本 API 路径；调用说明见[文件与预览](files.md) |
 
@@ -23,7 +23,7 @@ active 只表示上游元数据可访问，不表示源码/素材完整；gone �
 
 ### ProjectResponse
 
-详情不返回列表专用 versionCount，也不暴露原始元数据或 Kodo key。
+详情从 `archive.projects` 读取基础字段，从最新元数据观察读取互动计数，无需读取 Kodo 快照。详情不返回列表专用 versionCount，也不暴露原始元数据或 Kodo key。
 
 | 字段 | JSON 类型 | 必定返回 | 说明 |
 | --- | --- | --- | --- |

@@ -76,6 +76,9 @@ current = call("GET", work)
 assert current["revision"] == state["revision"]
 assert current["version"] == version and not current.get("source_missing") and not current["missing_assets"]
 assert bool(current.get("on_demand")) == bool(assets)
+page = call("GET", work + "/versions")
+assert [row["version"] for row in page["versions"]] == [version]
+assert page["versions"][0]["format"] == "scratch3_json"
 # An unrelated asset must never count as a successful repair.
 assert call("GET", work + "/versions/" + version + "/assets/" + "0" * 32 + ".svg") is False
 print(project, version, current["revision"])

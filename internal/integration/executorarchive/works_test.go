@@ -170,7 +170,7 @@ func TestWorkMetadataHistory(t *testing.T) {
 	reader := api.WorkClient{RepositoryClient: f.reader.Repository}
 	publish := func(key string, day, views int) api.Receipt {
 		t.Helper()
-		body := fmt.Sprintf(`{"repoId":"scratch-101","observedAt":"2026-01-%02dT00:00:00Z","result":"metadata","collectionStatus":"metadata","metadata":{"id":101,"public":true,"title":"sample %d","description":"only in Kodo"},"metrics":{"views":%d,"remixes":10}}`, day, day, views)
+		body := fmt.Sprintf(`{"repoId":"scratch-101","observedAt":"2026-01-%02dT00:00:00Z","result":"metadata","collectionStatus":"metadata","metadata":{"id":101,"public":true,"title":"sample %d","description":"indexed description"},"metrics":{"views":%d,"remixes":10}}`, day, day, views)
 		receipt, err := c.Publish(ctx, 101, key, []byte(body))
 		if err != nil || receipt.ObservationID == nil {
 			t.Fatal(receipt, err)
@@ -195,18 +195,23 @@ func TestWorkMetadataHistory(t *testing.T) {
 	}
 	publish("two", 2, 20)
 	m, err := reader.LatestMetadata(ctx, 101)
-	if err != nil || m.Stats.Views == nil || *m.Stats.Views != 33 || m.Description == nil || *m.Description != "only in Kodo" || *m.Stats.Remixes != 10 {
+	if err != nil || m.Stats.Views == nil || *m.Stats.Views != 33 || m.Description == nil || *m.Description != "indexed description" || *m.Stats.Remixes != 10 {
 		t.Fatal(m, err)
 	}
 	current, err := s.Get(ctx, 101)
 	if err != nil || current.Revision != 2 || current.Version != in.Version || current.Title != "sample 3" {
 		t.Fatal(current, err)
 	}
+	var description string
+	var count int
+	if err := f.db.QueryRow("SELECT description,version_count FROM archive.projects WHERE project_id=101").Scan(&description, &count); err != nil || description != "indexed description" || count != 1 {
+		t.Fatal(description, count, err)
+	}
 	var snapshots, legacy, duplicated int
 	err = f.db.QueryRow(`SELECT count(distinct attributes#>>'{snapshot,key}'),
  (SELECT count(*) FROM mirror.project_attribute_history)+(SELECT count(*) FROM mirror.project_metric_history)
  +(SELECT count(*) FROM mirror.raw_metadata_snapshots)+(SELECT count(*) FROM mirror.repository_objects),
- count(*) FILTER(WHERE attributes ? 'description' OR metrics ? 'remixes' OR NOT metrics ? 'views')
+ count(*) FILTER(WHERE attributes ? 'description' OR NOT metrics ? 'remixes' OR NOT metrics ? 'views')
  FROM mirror.observations WHERE project_id=101`).Scan(&snapshots, &legacy, &duplicated)
 	if err != nil || snapshots != 3 || legacy != 0 || duplicated != 0 {
 		t.Fatal(snapshots, legacy, duplicated, err)
@@ -347,10 +352,6 @@ func TestWorkRepairReplay(t *testing.T) {
 			t.Fatal("expected stale reference conflict", err)
 		}
 	}
-}
-
-func (f *directFixture) Versions(context.Context, int64, string) (api.VersionPage, error) {
-	return api.VersionPage{}, errors.New("history listing unavailable")
 }
 
 func (f *directFixture) MirrorEnabled() bool { return f.mirror }

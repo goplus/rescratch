@@ -7,6 +7,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA sync TO rescratch_sync;
 GRANT USAGE ON SCHEMA archive TO rescratch_git, rescratch_web;
 GRANT SELECT, INSERT, UPDATE ON archive.projects TO rescratch_git;
 GRANT SELECT ON archive.projects TO rescratch_web;
+GRANT SELECT, INSERT ON archive.project_versions TO rescratch_git;
+GRANT SELECT ON archive.project_versions TO rescratch_web;
 GRANT USAGE ON SCHEMA mirror TO rescratch_git;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     mirror.projects, mirror.assets, mirror.project_versions, mirror.project_version_assets,

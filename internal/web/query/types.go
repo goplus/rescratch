@@ -34,19 +34,15 @@ var (
 	ErrArchivedObjectLost         = errors.New("archived object lost")
 )
 
-// HistoryFilter 的 BeforeAt/BeforeObservationID 是倒序分页完整排序键，Limit 包含探测下一页的一行。
+// HistoryFilter 的 BeforeAt/BeforeVersion 是倒序分页完整排序键，Limit 包含探测下一页的一行。
 type HistoryFilter struct {
-	Date                string
-	BeforeAt            time.Time
-	BeforeObservationID int64
-	Limit               int
+	BeforeVersion string
+	Date          string
+	BeforeAt      time.Time
+	Limit         int
 }
 
-// HistoryItem 保存内部排序位置，HTTP 响应仅输出嵌入的事件 DTO。
-type HistoryItem struct {
-	api.VersionHistoryItemResponse
-	ObservationID int64 `json:"observationId"`
-}
+type HistoryItem = api.VersionHistoryItemResponse
 
 // Revision 是已经过语法校验的源码引用；Offset、Prefix、At 至多一个生效。
 type Revision struct {

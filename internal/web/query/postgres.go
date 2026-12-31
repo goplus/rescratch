@@ -16,7 +16,6 @@ type Reader struct {
 	MirrorImages bool
 	db           projectDB
 	Client       archive.WorkClient
-	historyIndex workCache[[]archive.WorkVersion]
 	assetIndex   workCache[[]string]
 }
 

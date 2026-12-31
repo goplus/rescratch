@@ -143,13 +143,13 @@ func TestWorkDownloadFormats(t *testing.T) {
 	b := store.(*kodoBackend)
 	for format, suffix := range map[string]string{"scratch1_binary": ".sb", "sb2_zip": ".sb2", "scratch2_json": ".sb2.json", "scratch3_json": ".json"} {
 		key := "p/projects/42/" + v + suffix
-		b.listWorks = func(ctx context.Context, r *apis.GetObjectsRequest, _ *apis.Options) (*apis.GetObjectsResponse, error) {
-			if r.Prefix != "p/projects/42/"+v+"." {
-				t.Fatal(r.Prefix)
+		b.batch = func(_ context.Context, r *apis.BatchOpsRequest, _ *apis.Options) (*apis.BatchOpsResponse, error) {
+			if len(r.Operations) != 1 || r.Operations[0] != b.bucket.Object(key).Stat().String() {
+				t.Error("unexpected stat")
 			}
-			return &apis.GetObjectsResponse{Items: get_objects.ListedObjects{{Key: key, Size: 42, PutTime: 10000000}}}, nil
+			return &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{{Code: 200, Data: batch_ops.OperationResponseData{Hash: "etag", Size: 42}}}}, nil
 		}
-		f, err := b.Download(t.Context(), 42, v)
+		f, err := b.Download(t.Context(), 42, api.WorkVersion{Version: v, Format: format, Uploaded: time.Unix(1, 0)})
 		if err != nil || f.Format != format || f.Uploaded.Unix() != 1 || !strings.Contains(f.URL, key+"?") {
 			t.Fatal(format, f, err)
 		}

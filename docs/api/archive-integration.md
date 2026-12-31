@@ -4,7 +4,7 @@
 
 ## 服务准备
 
-- 在隔离数据库应用迁移至 `056_archive_on_demand.sql`，再按 `config/service-grants.sql` 授权。每个作品在 `archive.projects` 有一行当前状态。旧表留存，常规归档不写仓库、提交、文件关系和属性或指标历史。
+- 在隔离数据库应用迁移至 `057_archive_project_versions.sql`，再按 `config/service-grants.sql` 授权。每个作品在 `archive.projects` 有一行当前状态，`archive.project_versions` 按作品和源码摘要去重。已有库先按[迁移说明](../采集与归档数据库迁移.md)预演并回填，再切换服务。旧表留存，常规归档不写仓库、提交、文件关系和属性或指标历史。
 - 在 `config/rescratch-archive.example.yaml` 中替换示例空间、区域、前缀和私有域名。域名须支持 HTTPS、私有下载和 qhash，服务账号须具有抓取、查验、列举、移动、删除临时对象和签发上传凭证的权限。
 - 分开配置 `RESCRATCH_STORAGE_TOKEN` 和 `RESCRATCH_READ_TOKEN`。使用受保护的内部网络。不得记录上传凭证、带签名的地址或 Scratch 项目令牌。
 - 该路径不读取原有仓库文件。切换前须离线迁移现存对象与当前指针，逐版本验证下载并安排回滚。不能直接在存量环境切换。
@@ -41,7 +41,7 @@ storage:
 
 Executor 使用发布令牌向 `PUT /internal/v1/catalog/projects/{projectId}/publications/{publicationId}` 提交白名单元数据和指标（`result=metadata`），或用 `gone` 记录不可见状态。沿用请求字段 `repoId=scratch-{projectId}`。同一次提交重试时复用 publicationId 和请求体，用同路径 GET 查询回执。源码、缩略图和原始响应不能放在此请求中。常规任务不额外采集作者资料和评论，双空间模式下回执带 `mirrorImages=true`，元数据事务保存作者身份，Executor 跳过头像补采。
 
-Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-{sha256}.json`，随后提交数据库事务。保留 mirror 的作品身份、可见性、回执和观察记录。观察中只存快照引用、头像补采提示以及 Discovery 读取的 views、loves、favorites。读方通过 `GET /internal/v1/catalog/projects/{projectId}/metadata` 读取最新已提交的公开快照。Archive 核验长度与摘要，无公开快照返回 404。
+Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-{sha256}.json`，随后提交数据库事务。保留 mirror 的作品身份、可见性、回执和观察记录。元数据事务更新作品标题、作者、介绍、说明、改编关系及创建和分享时间。仅修改这些字段不新增源码版本。观察保留快照引用、头像补采提示和五项公开计数，Discovery 仍只读取 views、loves、favorites。Web 详情直接查询数据库。读方通过 `GET /internal/v1/catalog/projects/{projectId}/metadata` 读取最新已提交的公开快照。Archive 核验长度与摘要，无公开快照返回 404。
 
 ## 一次归档
 
@@ -55,8 +55,8 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 | POST /source | Executor | 提交 format、version 和 size，返回 stored 或 upload。upload 含 id、endpoint、key 和 token |
 | POST /publish | Executor | 提交下述归档结果，核验对象并有条件更新当前指针 |
 | POST /repair | Executor | 提交 version 和 name，只修复当前版本缺件 |
-| GET /versions?marker= | 读方 | 列举已保存源码，即使空页也按响应 marker 翻页，直到 marker 为空 |
-| GET /versions/{sha256} | 读方 | 获取本次读取的短期签名 URL、format、大小和上传时间 |
+| GET /versions?marker= | 读方 | 按摘要升序列出数据库中已登记的版本，每页最多 100 条，返回 version、format、uploaded_at，大小在单版接口读取。使用响应 marker 续页 |
+| GET /versions/{sha256} | 读方 | 获取本次读取的短期签名 URL、format、大小和首次归档时间 |
 | GET /versions/{sha256}/assets/{md5ext} | Discovery | 核对当前版本、源码引用与素材摘要，不触发抓取。返回布尔值，404 也视为未确认 |
 | POST /files | 读方 | 按 1 至 64 个素材名批量取签名地址。按需文件返回 `on_demand=true`，大小未知，不触发抓取 |
 | GET /images/{kind} | Web | `avatar` 用用户 ID，`thumbnail` 用作品 ID，返回短期签名地址 |
@@ -69,7 +69,7 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 
 ## 文件和历史语义
 
-同一作品的不同版本可以使用不同格式。当前行保存 format，历史读取按源码对象后缀识别格式。申请上传与发布均须提供下表中的 format。Archive 核对原始文件与声明的格式，格式不符或引用清单不一致返回 400。源码最大 64 MiB。
+同一作品的不同版本可以使用不同格式。当前行保存 format，历史读取按版本索引的 format 定位对象。申请上传与发布均须提供下表中的 format。Archive 核对原始文件与声明的格式，格式不符或引用清单不一致返回 400。源码最大 64 MiB。
 
 | 输入 | format | Kodo 后缀 | 素材和原生下载 |
 | --- | --- | --- | --- |
@@ -79,9 +79,9 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 | Scratch 3 JSON | `scratch3_json` | `.json` | 提取造型和声音，导出时组装 .sb3 |
 
 - 正式源码键为 `projects/{project_id}/{sha256}{后缀}`，旧 Fetch 素材键为 `assets/{md5ext}`。两者都先校验临时对象，再以禁止覆盖方式移动。只对临时对象配置清理，不能按整个业务前缀过期。
-- 标题或作者变化会递增 revision。遇到 409 时重新读取当前状态和元数据，避免旧任务覆盖新标题。
-- 发布只核验目标源码对象。当前指针立即更新，列表的 versionCount 由 Archive 后台分页核对，可能短暂滞后。核对中断后会重试，无需重新发布。Web 按作品和 revision 缓存排序后的版本列表，最长一分钟。单个素材下载可复用已校验的源码引用清单，仍逐次核对素材归属和可用性。
-- 当前版本由数据库决定。历史列表按不同源码展示，时间为对象上传时间。上传完成但数据库更新失败的源码可能已出现在列表。回到旧源码时复用原有内容，不增加一条切换事件。
+- 作品基础字段变化会递增 revision。遇到 409 时重新读取当前状态和元数据，避免旧任务覆盖新标题。
+- 发布只核验目标源码对象。Archive 在一条 SQL 中校验 revision、插入版本并更新当前指针。只有首次插入才递增 versionCount。Web 按索引分页查询，无需列举 Kodo 对象。单个素材下载可复用已校验的源码引用清单，仍逐次核对素材归属和可用性。
+- 历史列表记录源码首次归档的时间，存量回填使用对象上传时间。新上传后数据库提交失败时，重试可复用已验证对象，成功提交后才可查询该版本。A → B → A 后当前版本为 A，版本数为 2，A 的首次归档时间不变。
 - Web 从指定源码重建素材清单。历史缺件表示读取时的情况，不还原当时的缺件状态。完整导出需校验所有素材，缺件时拒绝生成原生作品包。
 
 双空间下有外部引用的新版在 `archive.projects` 标记 `on_demand=true`。当前版本批量查询返回 `onDemand=true` 和 `complete=false`。Discovery 结束源码任务，未访问素材不派补件。无外部引用的源码仍可直接完整归档。读取优先复用主空间已校验素材，其余由 Web 从素材域名 GET 并核验 MD5。每次导出重新核验，结果仅对当次请求有效。未落存的素材可能随上游下架而丢失。
@@ -90,7 +90,7 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 
 ## 可执行示例
 
-启动 Archive 后，在隔离空间选择未使用的作品 ID，设置上述两种令牌，用 Bash 和 Python 3 运行[示例](../../examples/archive/publish.sh)。示例写入公开元数据和零素材 Scratch 3 作品，校验回执与当前版本，可重复执行。双空间环境另选空闲 ID 执行 `MIRROR_DEMO=1 PROJECT_ID=84003 bash examples/archive/publish.sh`，示例发布一项 SVG 引用并检查按需状态。
+启动 Archive 后，在隔离空间选择未使用的作品 ID，设置上述两种令牌，用 Bash 和 Python 3 运行[示例](../../examples/archive/publish.sh)。示例写入公开元数据和零素材 Scratch 3 作品，校验回执、当前版本和版本索引，可重复执行。双空间环境另选空闲 ID 执行 `MIRROR_DEMO=1 PROJECT_ID=84003 bash examples/archive/publish.sh`，示例发布一项 SVG 引用并检查按需状态。
 
 ```sh
 ARCHIVE_URL=http://127.0.0.1:8092 PROJECT_ID=84002 bash examples/archive/publish.sh

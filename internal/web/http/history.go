@@ -44,11 +44,11 @@ type HistoryReader interface {
 }
 
 type historyCursor struct {
-	Version             int       `json:"v"`
-	ProjectID           int64     `json:"projectId"`
-	Date                string    `json:"date"`
-	BeforeAt            time.Time `json:"beforeAt"`
-	BeforeObservationID int64     `json:"beforeObservationId"`
+	BeforeVersion string    `json:"beforeVersion"`
+	Version       int       `json:"v"`
+	ProjectID     int64     `json:"projectId"`
+	Date          string    `json:"date"`
+	BeforeAt      time.Time `json:"beforeAt"`
 }
 
 func positiveID(raw string) (int64, error) {
@@ -118,11 +118,11 @@ func (s *server) historyList(w http.ResponseWriter, r *http.Request) {
 		}
 		var c historyCursor
 		data, e := base64.RawURLEncoding.DecodeString(marker)
-		if e != nil || json.Unmarshal(data, &c) != nil || c.Version != 2 || c.ProjectID != id || c.Date != filter.Date || c.BeforeObservationID <= 0 || c.BeforeAt.IsZero() || c.BeforeAt.UTC().Year() < 1 {
+		if e != nil || json.Unmarshal(data, &c) != nil || c.Version != 3 || !archiveapi.ValidWorkVersion(c.BeforeVersion) || c.ProjectID != id || c.Date != filter.Date || c.BeforeAt.IsZero() || c.BeforeAt.UTC().Year() < 1 {
 			writeError(w, r, 400, "INVALID_MARKER", "invalid history pagination marker")
 			return
 		}
-		filter.BeforeAt, filter.BeforeObservationID = c.BeforeAt, c.BeforeObservationID
+		filter.BeforeAt, filter.BeforeVersion = c.BeforeAt, c.BeforeVersion
 	}
 	if s.history == nil {
 		s.readError(w, r, ErrStorageUnavailable)
@@ -138,13 +138,11 @@ func (s *server) historyList(w http.ResponseWriter, r *http.Request) {
 	response := api.ListProjectVersionsResponse{Items: make([]api.VersionHistoryItemResponse, 0, min(len(items), limit)), Limit: limit}
 	if len(items) > limit {
 		last := items[limit-1]
-		data, _ := json.Marshal(historyCursor{Version: 2, ProjectID: id, Date: filter.Date, BeforeAt: last.ObservedAt, BeforeObservationID: last.ObservationID})
+		data, _ := json.Marshal(historyCursor{Version: 3, BeforeVersion: last.VersionID, ProjectID: id, Date: filter.Date, BeforeAt: last.ObservedAt})
 		response.NextMarker = base64.RawURLEncoding.EncodeToString(data)
 		items = items[:limit]
 	}
-	for _, item := range items {
-		response.Items = append(response.Items, item.VersionHistoryItemResponse)
-	}
+	response.Items = append(response.Items, items...)
 	writeJSON(w, 200, response)
 }
 

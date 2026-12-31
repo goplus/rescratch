@@ -19,6 +19,8 @@ import (
 )
 
 type WorkStore interface {
+	Versions(context.Context, int64, string) (api.VersionPage, error)
+	Version(context.Context, int64, string) (api.WorkVersion, error)
 	Repaired(context.Context, int64, string, string) (api.Work, error)
 	Get(context.Context, int64) (api.Work, error)
 	Ensure(context.Context, int64) (api.Work, error)
@@ -31,8 +33,7 @@ type WorkObjects interface {
 	Asset(context.Context, string, bool) error
 	PrepareSource(context.Context, int64, api.SourceIntent) (api.UploadGrant, error)
 	StoreSource(context.Context, int64, api.WorkCommit) error
-	Versions(context.Context, int64, string) (api.VersionPage, error)
-	Download(context.Context, int64, string) (api.WorkFile, error)
+	Download(context.Context, int64, api.WorkVersion) (api.WorkFile, error)
 	AssetFiles(context.Context, []string) (map[string]api.WorkFile, error)
 }
 type mirrorStorage interface {
@@ -179,13 +180,21 @@ func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error)
 		location, err := m.ImageURL(r.PathValue("kind"), id)
 		return api.WorkFile{URL: location, OnDemand: true}, err
 	case "GET " + base + "/versions":
-		return h.objects.Versions(ctx, id, r.URL.Query().Get("marker"))
+		marker := r.URL.Query().Get("marker")
+		if marker != "" && !api.ValidWorkVersion(marker) {
+			return nil, archive.ErrInvalidArgument
+		}
+		return h.db.Versions(ctx, id, marker)
 	case "GET " + base + "/versions/{version}":
 		v := r.PathValue("version")
 		if !api.ValidWorkVersion(v) {
 			return nil, archive.ErrInvalidArgument
 		}
-		return h.objects.Download(ctx, id, v)
+		indexed, err := h.db.Version(ctx, id, v)
+		if err != nil {
+			return nil, err
+		}
+		return h.objects.Download(ctx, id, indexed)
 	case "POST " + base + "/files":
 		var names []string
 		if !ReadJSON(w, r, &names) || len(names) == 0 || len(names) > 64 {

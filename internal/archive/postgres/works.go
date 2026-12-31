@@ -60,13 +60,23 @@ func (s Works) Save(ctx context.Context, id int64, in api.WorkCommit, missing ma
 	if err != nil {
 		return api.Work{}, err
 	}
-	return scanWork(s.DB.QueryRowContext(ctx, `UPDATE archive.projects SET
+	return scanWork(s.DB.QueryRowContext(ctx, `WITH eligible AS (
+ SELECT project_id FROM archive.projects
+ WHERE project_id=$1 AND revision=$7 AND (modified_at IS NULL OR modified_at <= $5)
+ AND NOT EXISTS (SELECT 1 FROM archive.project_versions v
+ WHERE v.project_id=$1 AND v.version=decode($2,'hex') AND v.format<>$11)
+ FOR UPDATE
+), added AS (
+ INSERT INTO archive.project_versions(project_id,version,format,modified_at,archived_at)
+ SELECT project_id,decode($2,'hex'),$11,$5,now() FROM eligible
+ ON CONFLICT DO NOTHING RETURNING 1
+)
+UPDATE archive.projects SET
  format=$11,version=decode($2,'hex'),title=$3,author=$4,modified_at=$5,missing_assets=$6,
- archived_at=now(),revision=revision+1,operation=$8,source_size=$9,version_count=greatest(version_count,1),
- recount_at=CASE WHEN version IS DISTINCT FROM decode($2,'hex') THEN now() ELSE recount_at END,
+ archived_at=now(),revision=revision+1,operation=$8,source_size=$9,version_count=version_count+(SELECT count(*) FROM added),
  on_demand=CASE WHEN version=decode($2,'hex') THEN on_demand ELSE $12 END,
  asset_count=CASE WHEN version=decode($2,'hex') THEN asset_count ELSE $10 END
- WHERE project_id=$1 AND revision=$7 AND (modified_at IS NULL OR modified_at <= $5)
+ WHERE project_id IN (SELECT project_id FROM eligible)
  RETURNING `+workFields, id, in.Version, in.Title, in.Author, in.Modified, string(data), in.Revision, in.Operation, in.Size, len(in.Assets), in.Format, in.OnDemand))
 }
 

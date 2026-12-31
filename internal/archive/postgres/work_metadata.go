@@ -67,6 +67,11 @@ func (s *Service) LatestMetadata(ctx context.Context, id int64) (api.WorkMetadat
 	if err != nil {
 		return out, err
 	}
+	return s.readSnapshot(ctx, id, raw)
+}
+
+func (s *Service) readSnapshot(ctx context.Context, id int64, raw []byte) (api.WorkMetadata, error) {
+	var out api.WorkMetadata
 	var ref metadataRef
 	if json.Unmarshal(raw, &ref) != nil || ref.Size < 1 || ref.Size > 16<<20 {
 		return out, ErrUnavailable
@@ -83,15 +88,15 @@ func (s *Service) LatestMetadata(ctx context.Context, id int64) (api.WorkMetadat
 	return out, nil
 }
 
-// Keep just the observation reference, avatar backfill hint and the three
-// counters consumed by Discovery. Do not materialize attribute/metric timelines.
+// Keep just the observation reference, avatar backfill hint and public counters
+// used by Web and Discovery. Do not materialize attribute/metric timelines.
 func workObservation(ref metadataRef, p archive.ProjectPublication) (json.RawMessage, json.RawMessage, error) {
 	a, m := p.Metadata.Author, p.Metrics
 	attributes, err := json.Marshal(map[string]any{"snapshot": ref, "author": map[string]any{"id": a.ID, "avatarAvailable": a.AvatarAvailable}})
 	if err != nil {
 		return nil, nil, err
 	}
-	metrics, err := json.Marshal(map[string]*int64{"views": m.Views, "loves": m.Loves, "favorites": m.Favorites})
+	metrics, err := json.Marshal(m)
 	return attributes, metrics, err
 }
 
@@ -117,9 +122,25 @@ func (s *Service) indexMetadata(ctx context.Context, id int64, p archive.Project
 			return err
 		}
 	}
-	_, err = s.tx.ExecContext(ctx, `INSERT INTO archive.projects(project_id,title,author)
- VALUES($1,coalesce($2,''),coalesce($3,'')) ON CONFLICT(project_id) DO UPDATE
- SET title=excluded.title,author=excluded.author,revision=projects.revision+1
- WHERE (projects.title,projects.author) IS DISTINCT FROM (excluded.title,excluded.author)`, id, m.Title, m.Author.Username)
+	return writeProjectMetadata(ctx, s.tx, api.Metadata(*m))
+}
+
+func writeProjectMetadata(ctx context.Context, tx *sql.Tx, m api.Metadata) error {
+	var parent, root *int64
+	if m.Remix != nil {
+		parent, root = m.Remix.Parent, m.Remix.Root
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO archive.projects AS p
+ (project_id,title,author,author_id,description,instructions,remix_parent_id,remix_root_id,created_at,shared_at)
+ VALUES ($1,coalesce($2,''),coalesce($3,''),$4,$5,$6,$7,$8,$9,$10)
+ ON CONFLICT(project_id) DO UPDATE SET
+ title=excluded.title,author=excluded.author,author_id=excluded.author_id,
+ description=excluded.description,instructions=excluded.instructions,
+ remix_parent_id=excluded.remix_parent_id,remix_root_id=excluded.remix_root_id,
+ created_at=excluded.created_at,shared_at=excluded.shared_at,revision=p.revision+1
+ WHERE (p.title,p.author,p.author_id,p.description,p.instructions,p.remix_parent_id,p.remix_root_id,p.created_at,p.shared_at)
+ IS DISTINCT FROM (excluded.title,excluded.author,excluded.author_id,excluded.description,excluded.instructions,
+ excluded.remix_parent_id,excluded.remix_root_id,excluded.created_at,excluded.shared_at)`,
+		m.ID, m.Title, m.Author.Username, m.Author.ID, m.Description, m.Instructions, parent, root, m.History.Created, m.History.Shared)
 	return err
 }

@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -67,25 +66,29 @@ func TestWorkRevertAndLateWrite(t *testing.T) {
 	if _, err := s.Save(ctx, 7, stale, map[string]string{}); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
-	list := listVersions(func(ctx context.Context, id int64, marker string) (api.VersionPage, error) {
-		if id != 7 {
-			t.Fatal(id)
-		}
-		switch marker {
-		case "":
-			return api.VersionPage{Versions: []api.WorkVersion{{Version: strings.Repeat("a", 64)}}, Marker: "next"}, nil
-		case "next":
-			return api.VersionPage{Versions: []api.WorkVersion{{Version: strings.Repeat("b", 64)}}}, nil
-		default:
-			t.Fatal(marker)
-			return api.VersionPage{}, nil
-		}
-	})
-	if err := s.recount(ctx, list); err != nil {
-		t.Fatal(err)
+	stale.Revision = 3
+	stale.Modified = new(time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC))
+	stale.Format = "sb2_zip"
+	if _, err := s.Save(ctx, 7, stale, map[string]string{}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("historical format changed", err)
 	}
-	if err := s.recount(ctx, list); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
+	stale.Format = "scratch3_json"
+	stale.Version = strings.Repeat("c", 64)
+	stale.Revision = 1
+	if _, err := s.Save(ctx, 7, stale, map[string]string{}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("stale source accepted", err)
+	}
+	page, err := s.Versions(ctx, 7, "")
+	if err != nil || len(page.Versions) != 2 || page.Versions[0].Version != strings.Repeat("a", 64) {
+		t.Fatal(page, err)
+	}
+	first, err := s.Version(ctx, 7, strings.Repeat("a", 64))
+	if err != nil || !first.Uploaded.Equal(page.Versions[0].Uploaded) {
+		t.Fatal(first, err)
+	}
+	var modified time.Time
+	if err := s.DB.QueryRow("SELECT modified_at FROM archive.project_versions WHERE project_id=7 AND version=decode($1,'hex')", first.Version).Scan(&modified); err != nil || modified.Day() != 1 {
+		t.Fatal(modified, err)
 	}
 	var count int
 	if err := s.DB.QueryRow("SELECT version_count FROM archive.projects WHERE project_id=7").Scan(&count); err != nil || count != 2 {
@@ -93,39 +96,22 @@ func TestWorkRevertAndLateWrite(t *testing.T) {
 	}
 }
 
-type listVersions func(context.Context, int64, string) (api.VersionPage, error)
-
-func (f listVersions) Versions(ctx context.Context, id int64, marker string) (api.VersionPage, error) {
-	return f(ctx, id, marker)
-}
-
-func TestWorkRecountDuringPublication(t *testing.T) {
-	ctx := t.Context()
+func TestWorkVersionPages(t *testing.T) {
 	s := Works{DB: testpostgres.New(t, "../../../migrations")}
-	if _, err := s.Ensure(ctx, 1); err != nil {
+	if _, err := s.DB.Exec(`INSERT INTO archive.projects(project_id) VALUES (1),(2);
+ INSERT INTO archive.project_versions(project_id,version,format,archived_at)
+ SELECT 1,decode(lpad(to_hex(i),64,'0'),'hex'),'scratch3_json',now() FROM generate_series(1,101) i`); err != nil {
 		t.Fatal(err)
 	}
-	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	in := api.WorkCommit{SourceIntent: api.SourceIntent{Format: "scratch3_json", Version: a, Size: 42}}
-	if _, err := s.Save(ctx, 1, in, map[string]string{}); err != nil {
+	first, err := s.Versions(t.Context(), 1, "")
+	if err != nil || len(first.Versions) != 100 || first.Marker != first.Versions[99].Version {
+		t.Fatal(first.Marker, err)
+	}
+	last, err := s.Versions(t.Context(), 1, first.Marker)
+	if err != nil || len(last.Versions) != 1 || last.Marker != "" || last.Versions[0].Version <= first.Marker {
+		t.Fatal(last, err)
+	}
+	if _, err = s.Version(t.Context(), 2, first.Marker); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
-	}
-	err := s.recount(ctx, listVersions(func(ctx context.Context, id int64, _ string) (api.VersionPage, error) {
-		in.Version = b
-		in.Revision++
-		_, err := s.Save(ctx, id, in, map[string]string{})
-		return api.VersionPage{Versions: []api.WorkVersion{{Version: a}}}, err
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	outage := errors.New("listing failed")
-	err = s.recount(ctx, listVersions(func(context.Context, int64, string) (api.VersionPage, error) { return api.VersionPage{}, outage }))
-	if !errors.Is(err, outage) {
-		t.Fatal("new publication lost pending recount", err)
-	}
-	var pending bool
-	if err := s.DB.QueryRow("SELECT recount_at>now() AND version_count=1 FROM archive.projects WHERE project_id=1").Scan(&pending); err != nil || !pending {
-		t.Fatal(pending, err)
 	}
 }

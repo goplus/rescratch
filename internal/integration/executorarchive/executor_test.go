@@ -14,7 +14,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,7 +38,6 @@ const executorAsset = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
 
 type executionFixture struct {
 	mirror                                     bool
-	versions                                   sync.Map
 	db                                         *sql.DB
 	runtime                                    *executor.Runtime
 	worker                                     *collect.Worker
@@ -478,11 +476,6 @@ func TestExecutorArchiveWithoutModifiedAndRetry(t *testing.T) {
 	}
 }
 
-type fixtureVersion struct {
-	id      int64
-	version string
-}
-
 type fixtureObjects struct {
 	*executionFixture
 }
@@ -497,25 +490,13 @@ func (f fixtureObjects) PrepareSource(context.Context, int64, archiveapi.SourceI
 	return archiveapi.UploadGrant{State: "stored"}, nil
 }
 func (f fixtureObjects) StoreSource(ctx context.Context, id int64, in archiveapi.WorkCommit) error {
-	f.versions.Store(fixtureVersion{id, in.Version}, archiveapi.WorkVersion{Version: in.Version, Size: in.Size, Format: in.Format})
 	return nil
 }
 
-func (f fixtureObjects) Versions(ctx context.Context, id int64, marker string) (archiveapi.VersionPage, error) {
-	var page archiveapi.VersionPage
-	f.versions.Range(func(key, value any) bool {
-		k := key.(fixtureVersion)
-		if k.id == id {
-			page.Versions = append(page.Versions, value.(archiveapi.WorkVersion))
-		}
-		return true
-	})
-	return page, nil
-}
 func (f fixtureObjects) AssetFiles(context.Context, []string) (map[string]archiveapi.WorkFile, error) {
 	return nil, fs.ErrNotExist
 }
-func (f fixtureObjects) Download(context.Context, int64, string) (archiveapi.WorkFile, error) {
+func (f fixtureObjects) Download(context.Context, int64, archiveapi.WorkVersion) (archiveapi.WorkFile, error) {
 	return archiveapi.WorkFile{}, fs.ErrNotExist
 }
 func TestMetadataSaveOnlyAfterLostReceipt(t *testing.T) {

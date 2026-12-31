@@ -116,7 +116,7 @@ type WorkVersion struct {
 	Format   string    `json:"format,omitempty"`
 	Version  string    `json:"version"`
 	Uploaded time.Time `json:"uploaded_at"`
-	Size     int64     `json:"size"`
+	Size     int64     `json:"size,omitempty"` // only known during object inventory
 }
 type WorkFile struct {
 	OnDemand bool      `json:"on_demand,omitempty"`

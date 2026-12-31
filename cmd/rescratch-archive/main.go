@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 
 	"github.com/goplus/rescratch/config"
@@ -33,6 +32,25 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	backfill := len(args) > 0 && args[0] == "backfill"
+	var apply bool
+	var after int64
+	if backfill {
+		flags := flag.NewFlagSet("backfill", flag.ContinueOnError)
+		flags.BoolVar(&apply, "apply", false, "commit verified projects (default: dry run)")
+		flags.Int64Var(&after, "after", 0, "resume after this project ID")
+		path := flags.String("config", "", "archive YAML file")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if after < 0 || flags.NArg() != 0 {
+			return errors.New("invalid backfill arguments")
+		}
+		args = nil
+		if *path != "" {
+			args = []string{"-config", *path}
+		}
+	}
 	cfg, err := server.Config("rescratch-archive", args, config.LoadArchive)
 	if err != nil {
 		return err
@@ -49,13 +67,17 @@ func run(ctx context.Context, args []string) error {
 	}
 	objects := storage.NewObjects(db, backend)
 	defer objects.Close()
-	handler, err := archivehttp.NewArchive(storage.NewWorkCatalog(db, objects), objects, storage.Works{DB: db}, backend, os.Getenv(cfg.Auth.PublisherTokenEnv), os.Getenv(cfg.Auth.ReaderTokenEnv))
+	catalog := storage.NewWorkCatalog(db, objects)
+	if backfill {
+		if err := catalog.Backfill(ctx, backend, after, apply); err != nil {
+			return err
+		}
+		slog.Info("archive backfill finished", "apply", apply, "after", after)
+		return nil
+	}
+	handler, err := archivehttp.NewArchive(catalog, objects, storage.Works{DB: db}, backend, os.Getenv(cfg.Auth.PublisherTokenEnv), os.Getenv(cfg.Auth.ReaderTokenEnv))
 	if err != nil {
 		return err
 	}
-	workerCtx, cancel := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-	wg.Go(func() { storage.Works{DB: db}.RunVersionCounts(workerCtx, backend) })
-	defer func() { cancel(); wg.Wait() }()
 	return server.Serve(ctx, "archive", cfg.Server.Listen, server.WithHealth(handler, db.PingContext))
 }

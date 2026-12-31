@@ -15,12 +15,12 @@
 | `historyId` | integer(int64) | 源码摘要派生的历史标识 |
 | `versionId` | string | 完整源码 SHA-256 |
 | `previousVersionId` | string，可省略 | 旧协议字段，当前省略 |
-| `observedAt` | string(date-time) | 源码对象上传时间，排序第一关键字 |
+| `observedAt` | string(date-time) | 源码首次归档时间，排序第一关键字 |
 | `sourceModifiedAt` | string(date-time)，可省略 | 旧协议字段，当前省略 |
 | `reason` | string | `source` |
 | `observedComplete` | boolean 或 null | 当前返回 null |
 
-A→B→A 只展示 A 和 B 两个源码对象，按上传时间和 historyId 倒序排列。当前版本由数据库指针决定，可能与首条不同。
+A→B→A 只展示 A 和 B 两个源码对象，按首次归档时间和完整 versionId 倒序排列。当前版本由数据库指针决定，可能与首条不同。
 
 ### ProjectHistoryDetailResponse
 
@@ -68,7 +68,7 @@ GET /api/v1/projects/{projectId}/versions
 | --- | --- | --- | --- |
 | `date` | string | 可选，YYYY-MM-DD | 按 UTC 当日零点（含）到次日零点（不含）过滤；显式空值无效 |
 | `limit` | integer | 默认 50，1～200 | 非整数、显式空值、越界返回 400 |
-| `marker` | string | 可选，最多 4096 字符 | 首次省略；后续原样使用 nextMarker |
+| `marker` | string | 可选，最多 4096 字符 | 首次省略，后续原样使用 nextMarker。升级至版本索引后旧游标失效，收到 INVALID_MARKER 时从首页重查 |
 
 成功返回 `200`：
 
@@ -102,9 +102,9 @@ GET /api/v1/projects/{projectId}/resolve?rev=
 | rev | 含义 |
 | --- | --- |
 | 省略、空串、`~0` | 数据库指向的当前源码 |
-| `~N` | 按上传时间降序跳过 N 个源码对象，N 为非负 int64 |
+| `~N` | 按首次归档时间降序跳过 N 个源码对象，N 为非负 int64 |
 | `@hash` | 匹配源码 hash，返回对应的源码版本 |
-| `@{RFC3339时间}` | 不晚于指定时间的最近上传的源码，必须包含时间和时区 |
+| `@{RFC3339时间}` | 不晚于指定时间的最近首次归档的源码，必须包含时间和时区 |
 
 成功返回 `200`：
 
