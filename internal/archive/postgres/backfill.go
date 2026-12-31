@@ -101,7 +101,7 @@ func (s *Service) backfillProject(ctx context.Context, objects sourceInventory, 
 	case err != nil:
 		return err
 	case observation != 0:
-		err = writeProjectMetadata(ctx, tx, meta.Metadata, state)
+		err = writeProjectMetadata(ctx, tx, meta, state)
 	default:
 		_, err = tx.ExecContext(ctx, `UPDATE archive.projects a SET status=p.status,first_seen_at=p.first_seen_at,
   last_observed_at=p.last_observed_at,author_id=coalesce(a.author_id,p.author_user_id)

@@ -6,6 +6,8 @@
 
 下面的 ID、hash 和时间来自自动化测试的合成场景，不表示生产数据库已有这些项目。Web 的 `fixture.path` 模式没有装配历史 reader；这些路由仍已注册，合法请求返回 `503 SERVICE_UNAVAILABLE`，不是 404。参数和方法校验仍正常执行。fixture 的 `/health/ready` 只检查基础样例 reader，仍可返回 200，不能据此判断历史或文件能力已就绪。
 
+作品列表和作品详情的 `currentVersion.onDemand` 表示归档时采用的素材策略。指定版本的文件清单按查询时的对象状态计算 `onDemand` 和 `complete`。如果全部素材已有校验通过的主空间副本，清单可显示完整，作品的归档策略仍保持按需读取。
+
 ## 实体
 
 ### VersionHistoryItemResponse

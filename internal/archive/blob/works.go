@@ -238,7 +238,12 @@ func (b *kodoBackend) AssetFiles(ctx context.Context, names []string) (map[strin
 	out := map[string]api.WorkFile{}
 	for i, f := range info {
 		// Only previously verified main-bucket objects take precedence over the mirror.
-		if b.MirrorEnabled() && (errors.Is(f.err, fs.ErrNotExist) || f.err == nil && f.md5 != "" && !strings.EqualFold(f.md5, names[i][:32])) {
+		name := names[i]
+		if f.err == nil && f.md5 == "" {
+			f.err = b.checkHash(ctx, keys[i], "md5", name[:32], f.size)
+		}
+		mismatch := f.err == nil && f.md5 != "" && !strings.EqualFold(f.md5, name[:32])
+		if b.MirrorEnabled() && (errors.Is(f.err, fs.ErrNotExist) || errors.Is(f.err, archive.ErrHashMismatch) || mismatch) {
 			out[names[i]] = api.WorkFile{OnDemand: true, URL: kodo.MakePrivateURLv2(b.credentials, b.config.AssetDomain, names[i], time.Now().Add(5*time.Minute).Unix())}
 			continue
 		}
@@ -248,14 +253,8 @@ func (b *kodoBackend) AssetFiles(ctx context.Context, names []string) (map[strin
 		if f.err != nil {
 			return nil, f.err
 		}
-		name := names[i]
-		if f.md5 != "" && !strings.EqualFold(f.md5, name[:32]) {
+		if mismatch {
 			continue
-		}
-		if f.md5 == "" {
-			if err := b.checkHash(ctx, keys[i], "md5", name[:32], f.size); err != nil {
-				return nil, err
-			}
 		}
 		out[name] = api.WorkFile{Size: f.size, URL: b.signed("assets/" + name)}
 	}

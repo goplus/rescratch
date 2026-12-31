@@ -316,3 +316,22 @@ a.author-identity:hover { text-decoration: underline; }
   .gallery-card { transition: none; }
   .gallery-card:focus-within, .gallery-card:hover { transform: none; }
 }
+
+.gallery-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-meta);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.gallery-stats > div, .gallery-stats dt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.gallery-stats svg { width: var(--icon-sm); height: var(--icon-sm); }
+.gallery-stats dd { margin: 0; }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +44,9 @@ func (f *directFixture) Asset(ctx context.Context, name string, fetch bool) erro
 	}
 	if fetch {
 		f.fetched.Store(true)
+	}
+	if f.mirror {
+		return fs.ErrNotExist
 	}
 	return nil
 }
@@ -139,7 +143,7 @@ func testWorkDirectSource(t *testing.T, format string, source []byte, external, 
 		}
 	}
 	if external {
-		for version, want := range map[string]bool{objectOf(source).SHA256: true, strings.Repeat("b", 64): false} {
+		for version, want := range map[string]bool{objectOf(source).SHA256: !mirror, strings.Repeat("b", 64): false} {
 			if got, err := check.HasAsset(t.Context(), 1, version, executorAsset); err != nil || got != want {
 				t.Fatal(version, got, err)
 			}
@@ -170,7 +174,7 @@ func TestWorkMetadataHistory(t *testing.T) {
 	reader := api.WorkClient{RepositoryClient: f.reader.Repository}
 	publish := func(key string, day, views int) api.Receipt {
 		t.Helper()
-		body := fmt.Sprintf(`{"repoId":"scratch-101","observedAt":"2026-01-%02dT00:00:00Z","result":"metadata","collectionStatus":"metadata","metadata":{"id":101,"public":true,"title":"sample %d","description":"indexed description"},"metrics":{"views":%d,"remixes":10}}`, day, day, views)
+		body := fmt.Sprintf(`{"repoId":"scratch-101","observedAt":"2026-01-%02dT00:00:00Z","result":"metadata","collectionStatus":"metadata","metadata":{"id":101,"public":true,"title":"sample %d","description":"indexed description"},"metrics":{"views":%d,"loves":%[3]d,"favorites":0,"remixes":10}}`, day, day, views)
 		receipt, err := c.Publish(ctx, 101, key, []byte(body))
 		if err != nil || receipt.ObservationID == nil {
 			t.Fatal(receipt, err)
@@ -206,6 +210,10 @@ func TestWorkMetadataHistory(t *testing.T) {
 	var count int
 	if err := f.db.QueryRow("SELECT description,version_count FROM archive.projects WHERE project_id=101").Scan(&description, &count); err != nil || description != "indexed description" || count != 1 {
 		t.Fatal(description, count, err)
+	}
+	var valid bool
+	if err := f.db.QueryRow("SELECT loves=33 AND favorites=0 AND metrics_observed_at=last_observed_at FROM archive.projects WHERE project_id=101").Scan(&valid); err != nil || !valid {
+		t.Fatal(valid, err)
 	}
 	var snapshots, legacy, duplicated int
 	err = f.db.QueryRow(`SELECT count(distinct attributes#>>'{snapshot,key}'),

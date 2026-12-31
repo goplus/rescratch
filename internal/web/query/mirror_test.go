@@ -2,6 +2,7 @@ package query
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
@@ -145,7 +146,62 @@ func TestMirrorVisibility(t *testing.T) {
 	if ref, err := s.GetThumbnail(ctx, 1, nil); err != nil || len(ref.Data) == 0 {
 		t.Fatal(err)
 	}
+	if _, err := s.GetAvatar(ctx, 22); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE archive.projects SET status='gone' WHERE project_id=1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetAvatar(ctx, 22); !errors.Is(err, ErrAvatarNotFound) {
+		t.Fatal(err)
+	}
 	if calls.Load() != 2 {
 		t.Fatal(calls.Load())
+	}
+}
+
+func TestAssetIndexSurvivesFirstCancellation(t *testing.T) {
+	source := []byte(`{"targets":[]}`)
+	version := fmt.Sprintf("%x", sha256.Sum256(source))
+	var calls atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	mirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(entered)
+		}
+		<-release
+		w.Write(source)
+	}))
+	defer mirror.Close()
+	old := workHTTP
+	workHTTP = mirror.Client()
+	defer func() { workHTTP = old }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(api.WorkFile{Format: "scratch3_json", URL: mirror.URL, Size: int64(len(source))})
+	}))
+	defer srv.Close()
+	s := Reader{Client: api.WorkClient{RepositoryClient: api.RepositoryClient{BaseURL: srv.URL, Token: "reader", Client: srv.Client()}}}
+	lookup := func(ctx context.Context) error {
+		_, err := s.GetVersionAsset(ctx, 1, version, strings.Repeat("a", 32)+".png", 0)
+		return err
+	}
+	first, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- lookup(first) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		close(release)
+		t.Fatal(err)
+	}
+	cancel()
+	err := <-done
+	close(release)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := lookup(t.Context()); !errors.Is(err, ErrAssetNotFound) || calls.Load() != 1 {
+		t.Fatal(err, calls.Load())
 	}
 }

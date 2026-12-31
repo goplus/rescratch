@@ -17,6 +17,7 @@ type Reader struct {
 	db           projectDB
 	Client       archive.WorkClient
 	assetIndex   workCache[[]string]
+	images       workCache[FileReference]
 }
 
 type projectDB interface {

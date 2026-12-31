@@ -17,11 +17,12 @@ import (
 
 // Stage only cold files. Their sizes and digests must be known before the
 // response headers are sent. Never fetch the same object twice for an export.
-func prepareMirrors(parent context.Context, p *pack.Plan, read func(context.Context, string, string) ([]byte, error)) (string, error) {
+func prepareMirrors(parent context.Context, p *pack.Plan, read func(context.Context, string, string, io.Writer) (int64, error)) (string, error) {
 	dir := ""
 	var total atomic.Int64
 	group, ctx := errgroup.WithContext(parent)
-	group.SetLimit(4)
+	// Three simultaneous exports leave three of twelve slots for previews.
+	group.SetLimit(3)
 	failures := make([]string, len(p.Files))
 	for i := range p.Files {
 		f := &p.Files[i]
@@ -43,7 +44,20 @@ func prepareMirrors(parent context.Context, p *pack.Plan, read func(context.Cont
 			if !scratch.ValidMD5Ext(f.Path) {
 				return ErrStorageUnavailable
 			}
-			data, err := read(ctx, f.DownloadURL, f.Path)
+			path := filepath.Join(dir, f.Path)
+			file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				return err
+			}
+			size, err := read(ctx, f.DownloadURL, f.Path, file)
+			if closeErr := file.Close(); closeErr != nil {
+				return closeErr
+			}
+			if err != nil {
+				if removeErr := os.Remove(path); removeErr != nil {
+					return removeErr
+				}
+			}
 			switch {
 			case errors.Is(err, query.ErrAssetNotFound):
 				failures[i] = "missing"
@@ -54,13 +68,13 @@ func prepareMirrors(parent context.Context, p *pack.Plan, read func(context.Cont
 			case err != nil:
 				return err
 			}
-			if total.Add(int64(len(data))) > 512<<20 {
+			if total.Add(size) > 512<<20 {
 				return ErrStorageUnavailable
 			}
-			f.ByteSize = int64(len(data))
+			f.ByteSize = size
 			f.OnDemand = false
 			f.Staged = true
-			return os.WriteFile(filepath.Join(dir, f.Path), data, 0600)
+			return nil
 		})
 	}
 	if err := group.Wait(); err != nil {

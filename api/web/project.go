@@ -57,6 +57,7 @@ type ProjectResponse struct {
 
 // ProjectListItemResponse 是列表投影；VersionCount 按不同源码内容计数。
 type ProjectListItemResponse struct {
+	Metrics          *ProjectMetricsResponse `json:"metrics,omitempty"`
 	ProjectID        int64                   `json:"projectId"`
 	Title            *string                 `json:"title,omitempty"`
 	AuthorUsername   *string                 `json:"authorUsername,omitempty"`

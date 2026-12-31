@@ -31,7 +31,7 @@ func (s *server) avatar(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeoutCause(r.Context(), s.queryTimeout, errServerQueryTimeout)
+	ctx, cancel := context.WithTimeoutCause(r.Context(), previewTimeout, errServerQueryTimeout)
 	ref, err := s.avatars.GetAvatar(ctx, id)
 	cancel()
 	if err != nil {

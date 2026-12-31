@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +28,7 @@ type ExportReader interface {
 }
 
 // Hold a slot through streaming so slow clients cannot pin unlimited temp files.
-var mirrorExports = make(chan struct{}, 3)
+var exportSlots = make(chan struct{}, 3)
 
 func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	if !getOnly(w, r) {
@@ -64,6 +63,14 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
+	// Planning already downloads and retains the source. Bound it alongside staging.
+	select {
+	case exportSlots <- struct{}{}:
+		defer func() { <-exportSlots }()
+	default:
+		s.readError(w, r, ErrStorageUnavailable)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
 	plan, err := s.exports.GetExportPlan(ctx, id, prefix, historyID)
 	cancel()
@@ -75,22 +82,13 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	if slices.ContainsFunc(plan.Files, func(f pack.File) bool { return f.OnDemand }) {
-		select {
-		case mirrorExports <- struct{}{}:
-			defer func() { <-mirrorExports }()
-		default:
-			s.readError(w, r, ErrStorageUnavailable)
-			return
-		}
-	}
 	controller := http.NewResponseController(w)
 	if err := controller.SetWriteDeadline(time.Now().Add(130 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
 	mirrorCtx, stopMirror := context.WithTimeout(r.Context(), 2*time.Minute)
-	dir, err := prepareMirrors(mirrorCtx, &plan, query.ReadMirrorAsset)
+	dir, err := prepareMirrors(mirrorCtx, &plan, query.CopyMirrorAsset)
 	stopMirror()
 	if err != nil {
 		s.readError(w, r, err)

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	api "github.com/goplus/rescratch/api/archive"
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
 )
@@ -199,7 +198,7 @@ func (s *Service) writeObservation(ctx context.Context, id int64, publisher, key
 	}
 	r.ObservationID = &observation
 	if p.Metadata != nil && state.last.Equal(p.ObservedAt) {
-		return writeProjectMetadata(ctx, s.tx, api.Metadata(*p.Metadata), state)
+		return writeProjectMetadata(ctx, s.tx, workMetadata(p), state)
 	}
 	// A late publication may move first_seen_at but must not replace the latest metadata.
 	return writeProjectState(ctx, s.tx, id, state)

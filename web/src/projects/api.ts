@@ -36,7 +36,7 @@ const project = {
   currentVersion: v.optional(version),
   lastObservedAt: optionalText,
 };
-const listItem = v.object({ ...project, versionCount: decimal });
+const listItem = v.object({ ...project, metrics: v.optional(metrics), versionCount: decimal });
 const page = v.object({
   items: v.array(listItem),
   limit: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(200)),

@@ -224,8 +224,8 @@ func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name str
 		return FileReference{}, err
 	}
 	key := fmt.Sprintf("%s/%s/%d", v, source.Format, source.Size)
-	names, err := s.assetIndex.load(ctx, key, 200000, 10*time.Minute, func() ([]string, int, error) {
-		_, names, err := sourceReferences(ctx, v, source)
+	names, err := s.assetIndex.load(ctx, key, 200000, 10*time.Minute, func(fetchCtx context.Context) ([]string, int, error) {
+		_, names, err := sourceReferences(fetchCtx, v, source)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -327,6 +327,8 @@ func (s *Reader) projection(detail bool) string {
  'projectId',p.project_id,'status',p.status,'title',p.title,'authorUsername',CASE WHEN p.status='active' THEN p.author END,
  'authorId',CASE WHEN p.status='active' THEN p.author_id END,
  'lastObservedAt',p.observed_at,
+ 'metrics',CASE WHEN p.status='active' AND p.metrics_observed_at IS NOT NULL AND (p.loves IS NOT NULL OR p.favorites IS NOT NULL)
+ THEN jsonb_build_object('observedAt',p.metrics_observed_at,'loves',p.loves,'favorites',p.favorites) END,
 ` + currentVersionProjection + fields + "))" + workJoins
 }
 

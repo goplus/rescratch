@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { ArchiveImage } from "./ArchiveImage";
 import { AuthorIdentity } from "./GalleryMedia";
+import { ProjectStats } from "./ProjectStats";
 import { ProjectThumb } from "../ProjectThumb";
 import { ApiError, getHistory, getVersionAssets, getProject } from "./api";
 import { DataSource, RequestFailure, projectTitle, statusLabels } from "./presentation";
@@ -121,11 +122,11 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
               <span aria-hidden="true">·</span> #{project.projectId}
             </p>
             {snapshot && !project.thumbnailPath && <small>{useCurrentCover ? "当前作品封面（当时未记录）" : "当时未记录封面"}</small>}
-            {versionId && <p>作品信息来自当前归档。</p>}
             {(parent || root) && <p>{parent && parent !== root ? <>改编自作品 <SourceId id={parent} />{root && <> · 原作 <SourceId id={root} /></>}</> : <>改编自原作 <SourceId id={(root ?? parent)!} /></>}</p>}
           </div>
         </div>
         <div className="batch-header-actions">
+          {!versionId && <ProjectStats metrics={snapshot ? snapshot.metrics : current.metrics} />}
           <DataSource source={source} />
         </div>
       </header>
@@ -138,7 +139,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
         })}
       </nav>
       </div>
-      {files ? (fileVersionId ? <VersionAssets key={historyId ?? fileVersionId} projectId={projectId} versionId={fileVersionId} historyId={historyId} missing={snapshot?.missingAssets ?? undefined} /> : <p>尚未归档源码。</p>) : <div className="batch-overview">
+      {files ? (fileVersionId ? <VersionAssets key={historyId ?? fileVersionId} projectId={projectId} versionId={fileVersionId} historyId={historyId} missing={snapshot?.missingAssets ?? undefined} /> : <p>尚未归档</p>) : <div className="batch-overview">
         <Accordion className="overview-accordion" type="multiple" defaultValue={["description", "instructions"]}>
           {([["description", "作品介绍"], ["instructions", "使用说明"]] as const).map(([field, title]) => (
             <AccordionItem key={field} value={field}>
@@ -155,7 +156,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
                 <div><dt>{snapshot ? "当前上游状态" : "上游状态"}</dt><dd>{statusLabels[project.status]}</dd></div>
               </dl>
               <dl>
-                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete === null ? "完整性未知" : snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.onDemand ? "源码已保存，素材按需读取" : version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>}
+                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete === null ? "完整性未知" : snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.onDemand ? "已存源码" : version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档"}</dd></div>}
                 {version && <>
                   <div><dt>文件格式</dt><dd>{formatLabels[version.format] ?? version.format}</dd></div>
                   <div><dt>源码大小</dt><dd>{version.byteSize} 字节</dd></div>

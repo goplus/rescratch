@@ -193,6 +193,24 @@ func TestWorkList(t *testing.T) {
 	}
 }
 
+func TestProjectCounters(t *testing.T) {
+	db := testpostgres.New(t, "../../../migrations")
+	_, err := db.Exec(`INSERT INTO archive.projects(project_id,status,last_observed_at,metrics_observed_at,loves,favorites)
+ VALUES (1,'active',now(),now(),0,9),(2,'gone',now(),now(),2,3),(3,'active',now(),now(),NULL,NULL)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Reader{db: db}
+	items, err := s.ListProjects(t.Context(), ProjectFilter{Limit: 10})
+	if err != nil || len(items) != 3 || items[0].Metrics == nil || items[1].Metrics != nil || items[2].Metrics != nil {
+		t.Fatal(items, err)
+	}
+	detail, err := s.GetProject(t.Context(), 1)
+	if err != nil || detail.Metrics == nil || detail.Metrics.Loves == nil || *detail.Metrics.Loves != 0 || detail.Metrics.Favorites == nil || *detail.Metrics.Favorites != 9 || detail.Metrics.ObservedAt.IsZero() {
+		t.Fatal(detail, err)
+	}
+}
+
 func TestWorkHistoryNavigation(t *testing.T) {
 	ctx := t.Context()
 	at := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
@@ -267,7 +285,7 @@ func TestWorkCacheBounds(t *testing.T) {
 	loads := 0
 	load := func(key string, size int, ttl time.Duration) {
 		t.Helper()
-		got, err := c.load(t.Context(), key, 2, ttl, func() (string, int, error) { loads++; return key, size, nil })
+		got, err := c.load(t.Context(), key, 2, ttl, func(context.Context) (string, int, error) { loads++; return key, size, nil })
 		if err != nil || got != key {
 			t.Fatal(got, err)
 		}

@@ -18,11 +18,12 @@ func TestMirrorPreparation(t *testing.T) {
 	name := strings.Repeat("a", 32) + ".svg"
 	for _, failure := range []error{nil, query.ErrAssetNotFound, query.ErrMirrorDigest, query.ErrStorageUnavailable} {
 		p := pack.Plan{Files: []pack.File{{Path: "project.json"}, {Path: name, OnDemand: true}}}
-		dir, err := prepareMirrors(t.Context(), &p, func(_ context.Context, _, file string) ([]byte, error) {
+		dir, err := prepareMirrors(t.Context(), &p, func(_ context.Context, _, file string, dst io.Writer) (int64, error) {
 			if file != name {
 				t.Error(file)
 			}
-			return []byte("hello"), failure
+			n, _ := io.WriteString(dst, "hello")
+			return int64(n), failure
 		})
 		if errors.Is(failure, query.ErrStorageUnavailable) {
 			if !errors.Is(err, failure) || dir != "" {

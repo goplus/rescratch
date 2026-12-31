@@ -133,3 +133,11 @@ it("passes the selected history ID to the version detail and incomplete export r
     `${path}/export?allowIncomplete=true&historyId=7`,
   ]);
 });
+
+it("preserves zero likes and unknown favorites on project cards", async () => {
+  const item = { projectId: 10128407, status: "active", versionCount: 1,
+    metrics: { observedAt: "2026-12-31T00:00:00Z", loves: 0 } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ items: [item], limit: 20 })));
+  const { data } = await listProjects({}, new AbortController().signal);
+  expect(data.items[0].metrics).toEqual({ observedAt: item.metrics.observedAt, loves: "0" });
+});

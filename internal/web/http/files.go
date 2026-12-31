@@ -71,6 +71,9 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	s.sendFile(w, r, *source.File, fmt.Sprintf("%d-%s-%s", id, source.VersionID[:12], name), kind, false, "", false)
 }
 
+// Cold previews may fetch both the source and an asset before sending headers.
+const previewTimeout = 25 * time.Second
+
 func (s *server) assetFile(w http.ResponseWriter, r *http.Request) {
 	id, prefix, historyID, ok := s.versionRequest(w, r)
 	if !ok {
@@ -85,7 +88,7 @@ func (s *server) assetFile(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), previewTimeout)
 	ref, err := s.history.GetVersionAsset(ctx, id, prefix, name, historyID)
 	cancel()
 	if err != nil {
@@ -118,7 +121,7 @@ func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
 		s.readError(w, r, ErrStorageUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.queryTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), previewTimeout)
 	ref, err := s.history.GetThumbnail(ctx, id, historyID)
 	cancel()
 	if err != nil {

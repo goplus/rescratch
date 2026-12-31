@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Cache immutable indexes only. Never retain signed URLs or object availability.
+// Cache validated data only. Never retain signed URLs or failures.
 type workCache[T any] struct {
 	mu      sync.Mutex
 	entries map[string]workEntry[T]
@@ -29,7 +29,7 @@ func (c *workCache[T]) lookup(key string) (T, bool) {
 	return e.value, ok && time.Now().Before(e.expires)
 }
 
-func (c *workCache[T]) load(ctx context.Context, key string, limit int, ttl time.Duration, fetch func() (T, int, error)) (T, error) {
+func (c *workCache[T]) load(ctx context.Context, key string, limit int, ttl time.Duration, fetch func(context.Context) (T, int, error)) (T, error) {
 	if v, ok := c.lookup(key); ok {
 		return v, nil
 	}
@@ -37,7 +37,10 @@ func (c *workCache[T]) load(ctx context.Context, key string, limit int, ttl time
 		if v, ok := c.lookup(key); ok {
 			return v, nil
 		}
-		v, size, err := fetch()
+		// A caller can leave without cancelling the load for other waiters.
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		v, size, err := fetch(fetchCtx)
 		if err != nil || size > limit {
 			return v, err
 		}

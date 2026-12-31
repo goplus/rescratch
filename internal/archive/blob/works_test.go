@@ -333,4 +333,19 @@ func TestMirrorPaths(t *testing.T) {
 	if err != nil || !files[name].OnDemand || !strings.HasPrefix(files[name].URL, cfg.AssetDomain+"/"+name+"?") || files[old].OnDemand || !strings.HasPrefix(files[old].URL, cfg.OriginDomain+"/rescratch/assets/"+old+"?") {
 		t.Fatal("wrong object location", err)
 	}
+	hash := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"hash":%q,"fsize":45}`, old[:32])
+	}))
+	defer hash.Close()
+	prev := hashClient
+	hashClient = hash.Client()
+	defer func() { hashClient = prev }()
+	b.config.OriginDomain = hash.URL
+	b.batch = func(context.Context, *apis.BatchOpsRequest, *apis.Options) (*apis.BatchOpsResponse, error) {
+		return &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{{Code: 200, Data: batch_ops.OperationResponseData{Hash: "etag", Size: 45}}}}, nil
+	}
+	files, err = b.AssetFiles(t.Context(), []string{name})
+	if err != nil || !files[name].OnDemand {
+		t.Fatal("qhash mismatch should fall back to mirror", err)
+	}
 }

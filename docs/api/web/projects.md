@@ -17,13 +17,14 @@
 | `currentVersion` | object | 否 | [ProjectVersionResponse](#projectversionresponse)，未存源码时省略 |
 | `versionCount` | integer(int64) | 是 | 不同源码内容版本数，A→B→A 为 2。与当前版本在同一事务更新 |
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
-| `thumbnailPath` | string | 否 | 当前属性有归档缩略图时返回本 API 路径；调用说明见[文件与预览](files.md) |
+| `metrics` | object | 否 | 公开作品最近一次元数据的 `observedAt`、点赞数 `loves` 和收藏数 `favorites`。未知计数省略，保留 0，两项均未知时省略整个对象 |
+| `thumbnailPath` | string | 否 | 开启 `mirror_images` 后公开作品返回本 API 路径，缺图时读取返回 404。调用说明见[文件与预览](files.md) |
 
 active 只表示上游元数据可访问，不表示源码/素材完整；gone 表示最近上游元数据返回 404 或已确认作品非公开；error 表示最近上游检查失败。gone/error 的已收录元数据仍可通过本 API 返回 200。
 
 ### ProjectResponse
 
-详情从 `archive.projects` 读取基础字段，不展示互动计数，无需读取 Kodo 快照。详情不返回列表专用 versionCount，也不暴露原始元数据或 Kodo key。
+详情从 `archive.projects` 读取基础字段，无需读取 Kodo 快照。详情不返回列表专用 versionCount，也不暴露原始元数据或 Kodo key。
 
 | 字段 | JSON 类型 | 必定返回 | 说明 |
 | --- | --- | --- | --- |
@@ -42,7 +43,8 @@ active 只表示上游元数据可访问，不表示源码/素材完整；gone �
 | `firstSeenAt` | string(date-time) | 否 | 首次元数据成功的观察时间 |
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
 | `currentVersion` | object | 否 | 当前源码版本；尚无源码时省略 |
-| `thumbnailPath` | string | 否 | 当前归档缩略图路径，生成规则同列表 |
+| `metrics` | object | 否 | 公开作品最近一次元数据的 `observedAt`、点赞数 `loves` 和收藏数 `favorites`。未知计数省略，保留 0，两项均未知时省略整个对象 |
+| `thumbnailPath` | string | 否 | 当前封面路径，生成规则同列表 |
 
 ### ProjectVersionResponse
 

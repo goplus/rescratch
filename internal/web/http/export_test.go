@@ -51,6 +51,20 @@ func testExportReader(t *testing.T) (*exportTestReader, map[string][]byte) {
 	}}, map[string][]byte{testDigest(source): source, testDigest(meta): meta}
 }
 
+func TestLimitBeforeExportPlan(t *testing.T) {
+	reader, _ := testExportReader(t)
+	reader.err = ErrProjectNotFound
+	h, err := testHandler(reader, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range cap(exportSlots) {
+		exportSlots <- struct{}{}
+		defer func() { <-exportSlots }()
+	}
+	assertError(t, request(t, h, "GET", "/api/v1/projects/1000/versions/"+reader.plan.Manifest.VersionID+"/export"), 503, "SERVICE_UNAVAILABLE")
+}
+
 func TestExportHTTPFailureDoesNotFinishArchive(t *testing.T) {
 	for _, kind := range []string{"first object lost", "later object lost", "later object checksum error", "later object wrong hash"} {
 		t.Run(kind, func(t *testing.T) {
