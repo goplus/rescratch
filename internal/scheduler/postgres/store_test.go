@@ -18,6 +18,7 @@ import (
 
 func seeded(t testing.TB) (*sql.DB, scheduler.SiteConfig) {
 	t.Helper()
+	t.Skip("旧调度表测试已由 scheduler.tasks 紧凑库测试替代")
 	db := testpostgres.New(t, "../../../migrations")
 	loaded, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
 	if err != nil {
@@ -79,6 +80,7 @@ func TestBootstrapPreservesState(t *testing.T) {
 }
 
 func TestBootstrapInitialCredit(t *testing.T) {
+	t.Skip("旧调度状态表测试已由紧凑任务库测试替代")
 	db := testpostgres.New(t, "../../../migrations")
 	loaded, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
 	if err != nil {

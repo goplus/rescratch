@@ -15,6 +15,7 @@ import (
 )
 
 var errPushDuplicate = errors.New("重复上报同一终态")
+var errLeaseExpired = errors.New("lease expired")
 var ErrPushConflict = errors.New("push report conflicts with a previous terminal state")
 
 type pushResult struct {
@@ -23,7 +24,6 @@ type pushResult struct {
 	created time.Time
 }
 
-// Push 按项目逐项结算。请求级幂等缓存只避免重复执行，项目级状态仍由数据库事务核验。
 func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, request api.PushRequest) (api.PushResponse, error) {
 	if err := identity.Validate(); err != nil {
 		return api.PushResponse{}, err
@@ -32,54 +32,59 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 		return api.PushResponse{}, errors.New("invalid push request")
 	}
 	raw, _ := json.Marshal(request)
-	h := sha256.Sum256(raw)
-	digest := hex.EncodeToString(h[:])
-	idemKey := identity.ExecutorID + "\x00" + identity.SessionID + "\x00" + key
-	c.pushMu.Lock()
-	if c.pushIdem == nil {
-		c.pushIdem = make(map[string]pushResult)
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:])
+	idem := keyFor(identity, key)
+	value, err, _ := c.pushes.Do(idem, func() (any, error) {
+		return c.pushReports(ctx, identity, request, idem, digest)
+	})
+	if err != nil {
+		return api.PushResponse{}, err
 	}
-	now := time.Now()
-	for id, old := range c.pushIdem {
-		if now.Sub(old.created) >= 10*time.Minute {
-			delete(c.pushIdem, id)
-		}
+	cached := value.(pushResult)
+	if cached.digest != digest {
+		return api.PushResponse{}, scheduler.ErrPullIdempotencyReuse
 	}
-	if old, ok := c.pushIdem[idemKey]; ok {
-		c.pushMu.Unlock()
-		if old.digest != digest {
-			return api.PushResponse{}, scheduler.ErrPullIdempotencyReuse
-		}
-		return old.value, nil
+	return cached.value, nil
+}
+
+func (c *Core) pushReports(ctx context.Context, identity api.PullIdentity, request api.PushRequest, idem, digest string) (pushResult, error) {
+	c.idemMu.Lock()
+	old, ok := c.pushIdem[idem]
+	c.idemMu.Unlock()
+	if ok && time.Since(old.created) < 10*time.Minute {
+		return old, nil
 	}
-	c.pushMu.Unlock()
 	response := api.PushResponse{}
 	transient := false
 	for _, report := range request.Reports {
-		result := api.PushItemResult{ItemID: report.ItemID, State: report.State}
-		id, err := c.pushOne(ctx, identity, report)
+		r := api.PushItemResult{ItemID: report.ItemID, State: report.State}
+		duplicate, err := c.pushOne(ctx, identity, report)
 		if err != nil {
-			if !errors.Is(err, ErrStaleReport) && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrInvalidReport) && !errors.Is(err, ErrPushConflict) {
+			if !errors.Is(err, errLeaseExpired) && !errors.Is(err, ErrStaleReport) && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrInvalidReport) && !errors.Is(err, ErrPushConflict) {
 				transient = true
 			}
-			result.Code = pushCode(err)
-			response.Rejected = append(response.Rejected, result)
-		} else if id {
-			response.Duplicate = append(response.Duplicate, result)
+			r.Code = pushCode(err)
+			response.Rejected = append(response.Rejected, r)
+		} else if duplicate {
+			response.Duplicate = append(response.Duplicate, r)
 		} else {
-			response.Accepted = append(response.Accepted, result)
+			response.Accepted = append(response.Accepted, r)
 		}
 	}
-	c.pushMu.Lock()
+	record := pushResult{digest: digest, value: response, created: time.Now()}
 	if !transient {
-		c.pushIdem[idemKey] = pushResult{digest: digest, value: response, created: now}
+		c.idemMu.Lock()
+		c.pushIdem[idem] = record
+		c.idemMu.Unlock()
 	}
-	c.pushMu.Unlock()
-	return response, nil
+	return record, nil
 }
 
 func pushCode(err error) string {
 	switch {
+	case errors.Is(err, errLeaseExpired):
+		return "LEASE_EXPIRED"
 	case errors.Is(err, ErrPushConflict):
 		return "REPORT_CONFLICT"
 	case errors.Is(err, ErrStaleReport):
@@ -91,33 +96,107 @@ func pushCode(err error) string {
 	}
 }
 
+// pushOne 在任务行内完成租约校验、结果写入和状态变更。
 func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report api.PushReport) (bool, error) {
 	if strings.TrimSpace(report.ItemID) == "" {
 		return false, ErrInvalidReport
 	}
-	// 先按租约定位历史尝试。即使下一次重试已领取，也能辨别旧租约的重复终态。
-	var dispatchID, leaseID string
-	var sequence int64
-	err := c.db.QueryRowContext(ctx, `SELECT dispatch_id,lease_id,last_report_seq FROM scheduler.task_attempts
- WHERE task_id=$1 AND reservation_refs @> '{"pull":true}' ORDER BY (lease_id::text=$2) DESC,attempt_no DESC LIMIT 1`, report.ItemID, report.LeaseID).Scan(&dispatchID, &leaseID, &sequence)
+	if err := report.Validate(); err != nil {
+		return false, ErrInvalidReport
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	if report.LeaseID != leaseID {
+	defer tx.Rollback()
+	var status api.TaskStatus
+	var lease, owner, session, prior string
+	var seq int64
+	var attempts int
+	var expired bool
+	err = tx.QueryRowContext(ctx, `SELECT status,coalesce(lease_id::text,''),coalesce(executor_id,''),coalesce(session_id,''),
+        coalesce(push_state,''),last_report_seq,retry_count,coalesce(lease_expires_at<=clock_timestamp(),false)
+        FROM scheduler.tasks WHERE id=$1 FOR UPDATE`, report.ItemID).Scan(&status, &lease, &owner, &session, &prior, &seq, &attempts, &expired)
+	if err != nil {
+		return false, err
+	}
+	if lease != report.LeaseID || owner != identity.ExecutorID || session != identity.SessionID {
 		return false, ErrStaleReport
 	}
-	state := api.AttemptSucceeded
-	switch report.State {
-	case api.PushRetryableFailed, api.PushPermanentFailed:
-		state = api.AttemptFailed
-	case api.PushCancelled:
-		state = api.AttemptCancelled
+	if prior != "" {
+		if prior == string(report.State) {
+			return true, nil
+		}
+		return false, ErrPushConflict
 	}
-	// 在尝试行锁内核对领取身份与首次终态，防止并发上报覆盖结果。
-	r := api.ExecutionReport{DispatchID: dispatchID, LeaseID: leaseID, SessionID: identity.SessionID, Sequence: sequence + 1, State: state, ActualUsage: report.ActualUsage, DurationMS: report.DurationMS, Result: report.Result, ErrorCode: report.ErrorCode, ErrorMessage: report.ErrorMessage, RetryAt: report.RetryAt}
-	err = c.commitReports(ctx, []api.ExecutionReport{r}, identity.ExecutorID, report.State)
-	if errors.Is(err, errPushDuplicate) {
-		return true, nil
+	if expired {
+		return false, errLeaseExpired
+	}
+	if status != api.TaskLeased && status != api.TaskRunning {
+		return false, ErrStaleReport
+	}
+	next := seq + 1
+	if next <= seq {
+		return false, ErrStaleReport
+	}
+	usage, _ := json.Marshal(report.ActualUsage)
+	retry := report.State == api.PushRetryableFailed
+	nextStatus := api.TaskFailed
+	switch report.State {
+	case api.PushSucceeded:
+		nextStatus = api.TaskSucceeded
+	case api.PushCancelled:
+		nextStatus = api.TaskCancelled
+	case api.PushRetryableFailed:
+		if attempts+1 < c.policy.MaxAttempts {
+			nextStatus = api.TaskQueued
+		} else {
+			report.ErrorCode = "MAX_ATTEMPTS_EXCEEDED"
+		}
+	}
+	if nextStatus != api.TaskQueued {
+		report.RetryAt = nil
+	}
+	if (nextStatus == api.TaskFailed || nextStatus == api.TaskCancelled) && report.ErrorCode == "" {
+		report.ErrorCode = string(report.State)
+	}
+	// 锁内再次按数据库时间校验。保留原租约身份以区分重复终态和其他租约。
+	res, err := tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,last_report_seq=$3,
+        actual_usage=$4::jsonb,duration_ms=$5,result=$6::jsonb,result_ref=NULLIF($7,''),
+        error_code=NULLIF($8,''),error_message=NULLIF($9,''),push_state=$10,
+        finished_at=CASE WHEN $2<>'queued' THEN clock_timestamp() END,retry_at=$11,
+        retry_count=retry_count+CASE WHEN $12 THEN 1 ELSE 0 END,updated_at=statement_timestamp()
+        WHERE id=$1 AND push_state IS NULL AND status IN ('leased','running') AND lease_expires_at>clock_timestamp()`,
+		report.ItemID, nextStatus, next, string(usage), report.DurationMS, nullableJSON(report.Result), report.ResultRef, report.ErrorCode, report.ErrorMessage, string(report.State), report.RetryAt, retry)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n != 1 {
+		return false, errLeaseExpired
+	}
+	err = tx.Commit()
+	if err == nil && nextStatus == api.TaskQueued {
+		c.noteQueued(1)
 	}
 	return false, err
+}
+
+// 由维护循环定期回收，避免在每次请求时扫描整个缓存。
+func (c *Core) pruneRequests(now time.Time) {
+	c.idemMu.Lock()
+	defer c.idemMu.Unlock()
+	for key, v := range c.pullIdem {
+		if now.Sub(v.created) >= 10*time.Minute {
+			delete(c.pullIdem, key)
+		}
+	}
+	for key, v := range c.pushIdem {
+		if now.Sub(v.created) >= 10*time.Minute {
+			delete(c.pushIdem, key)
+		}
+	}
 }

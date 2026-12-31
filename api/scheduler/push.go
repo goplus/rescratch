@@ -24,6 +24,7 @@ func (s PushState) valid() bool {
 }
 
 type PushReport struct {
+	ResultRef    string          `json:"result_ref,omitempty"`
 	ItemID       string          `json:"item_id"`
 	LeaseID      string          `json:"lease_id"`
 	State        PushState       `json:"state"`

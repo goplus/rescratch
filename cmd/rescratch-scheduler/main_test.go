@@ -99,9 +99,13 @@ func schedulerDatabase(t *testing.T) (*sql.DB, string) {
 	return db, cfgPath
 }
 
-func TestReadyRefillLoop(t *testing.T) {
+func TestTaskMaintenanceLoop(t *testing.T) {
 	db, _ := schedulerDatabase(t)
-	p, err := schedulerpg.PublishedPolicy(t.Context(), db, 30*time.Minute)
+	schedulerCfg, err := config.LoadScheduler(filepath.Join("..", "..", "config", "scheduler.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := schedulerpg.PolicyFromConfig(schedulerCfg, 30*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,23 +113,14 @@ func TestReadyRefillLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.ReadyQueueConfig{LowWatermark: 1, TargetWatermark: 2, BatchSize: 1, MaxSize: 2}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- refillReady(ctx, core, cfg) }()
+	go func() { done <- maintainTasks(ctx, core) }()
 	time.Sleep(150 * time.Millisecond)
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
-	}
-	if _, err := db.Exec("UPDATE scheduler.scheduler_state SET leader_epoch=leader_epoch+1"); err != nil {
-		t.Fatal(err)
-	}
-	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
-	defer stop()
-	if err := refillReady(ctx, core, cfg); !errors.Is(err, schedulerpg.ErrFenced) {
-		t.Fatal("主权变更后应退出", err)
 	}
 }
 

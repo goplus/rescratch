@@ -3,13 +3,14 @@
 # 节点名在重启后保持不变。入站、出站上限按部署环境填写，单位为字节/秒。
 # 以下取值仅为示例，部署时取消注释并替换为实际节点编号和带宽。
 # executor:
-#   id: scratch-01
+#   id: scratch-main
+#   scheduler_url: http://127.0.0.1:8093  # 主动领取，调度令牌须与 Core 对应节点一致
 #   rx_bytes_per_sec: 125000000
 #   tx_bytes_per_sec: 125000000
 
 # HTTP 服务配置。
 server:
-  # Executor 唯一采集入口，负责 Core 派发和执行历史读取。
+  # 主动领取时仅供执行历史和结果查询。
   listen: 127.0.0.1:8091
 
 # PostgreSQL 连接和连接池配置。

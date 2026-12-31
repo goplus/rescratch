@@ -23,6 +23,7 @@ type Dispatch struct {
 }
 
 type ExecutionReport struct {
+	TaskID            string          `json:"task_id,omitempty"`       // 主动上报时用于定位任务
 	DispatchID        string          `json:"dispatch_id"`             // 本次派发
 	LeaseID           string          `json:"lease_id"`                // 回报所属租约
 	SessionID         string          `json:"session_id"`              // Executor 会话代次

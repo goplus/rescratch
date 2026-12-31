@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
@@ -17,138 +16,84 @@ var (
 	ErrInvalidReport = errors.New("invalid scheduler execution report")
 )
 
-// Report 接受原领取会话的累计进度。
-func (c *Core) Report(ctx context.Context, r api.ExecutionReport) error {
-	return c.commitReports(ctx, []api.ExecutionReport{r}, "", "")
+func terminal(s api.AttemptStatus) bool {
+	return s == api.AttemptSucceeded || s == api.AttemptFailed || s == api.AttemptCancelled
 }
-
-func terminal(state api.AttemptStatus) bool {
-	return state == api.AttemptSucceeded || state == api.AttemptFailed || state == api.AttemptCancelled
-}
-
 func validateReport(r api.ExecutionReport) error {
-	if validateID(r.DispatchID) != nil || r.SessionID == "" || r.LeaseID == "" || r.Sequence <= 0 ||
-		!r.State.Reportable() ||
-		(r.ErrorCode != "" && r.State != api.AttemptFailed && r.State != api.AttemptCancelled) ||
-		r.ErrorCode == "DISPATCH_REJECTED" || (r.DurationMS != nil && *r.DurationMS < 0) ||
-		r.ActualUsage.Validate() != nil || (r.RetryAt != nil && (r.State != api.AttemptFailed || r.RetryAt.IsZero())) ||
-		(r.ErrorCode == "RATE_LIMITED" && (r.ScopeID == "" || r.RetryAt == nil)) ||
-		(r.Result != nil && (!terminal(r.State) || !json.Valid(r.Result))) ||
-		(r.ResultRef != "" && !terminal(r.State)) ||
-		r.CheckpointVersion < 0 || (r.Checkpoint == nil) != (r.CheckpointVersion == 0) ||
-		(r.Checkpoint != nil && (!json.Valid(r.Checkpoint) || bytes.Equal(bytes.TrimSpace(r.Checkpoint), []byte("null")))) {
+	if r.DispatchID == "" || r.LeaseID == "" || r.SessionID == "" || r.Sequence <= 0 || !r.State.Reportable() || (r.DurationMS != nil && *r.DurationMS < 0) || r.ActualUsage.Validate() != nil || (r.Result != nil && (!terminal(r.State) || !json.Valid(r.Result))) || (r.Checkpoint != nil && (!json.Valid(r.Checkpoint) || bytes.Equal(bytes.TrimSpace(r.Checkpoint), []byte("null")))) {
 		return ErrInvalidReport
 	}
 	return nil
 }
 
-// 每张报告仍单独校验、结算。事件统一在事务尾部写入，防止持有事件锁时再等待业务行锁。
-func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, executorID string, pushState api.PushState) error {
-	var err error
-	d := v.Dispatch
-	if executorID != "" && v.Target.ExecutorID != executorID {
+func (c *Core) Report(ctx context.Context, r api.ExecutionReport) error {
+	if err := validateReport(r); err != nil {
+		return err
+	}
+	return c.applyReport(ctx, r, "")
+}
+func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, executor string) error {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status api.TaskStatus
+	var lease, owner, session string
+	var seq int64
+	var retries int
+	var prior string
+	err = tx.QueryRowContext(ctx, `SELECT status,coalesce(lease_id::text,''),coalesce(executor_id,''),coalesce(session_id,''),last_report_seq,coalesce(push_state,''),retry_count FROM scheduler.tasks WHERE dispatch_id=$1 FOR UPDATE`, r.DispatchID).Scan(&status, &lease, &owner, &session, &seq, &prior, &retries)
+	if err != nil {
+		return err
+	}
+	if lease != r.LeaseID || session != r.SessionID || (executor != "" && owner != executor) {
 		return ErrStaleReport
 	}
-	if r.SessionID != v.Target.SessionID || r.LeaseID != d.LeaseID {
-		return ErrStaleReport
-	}
-	if v.settled {
-		if pushState != "" {
-			if v.pushState == "" {
-				return ErrStaleReport
-			}
-			if v.pushState != pushState {
-				return ErrPushConflict
-			}
-			return errPushDuplicate
-		}
-		// 可能上轮已提交，但确认响应丢失。只允许相同终态和序号再次确认，不重复释放预留或计费。
-		if executorID == "" {
-			return ErrStaleReport
-		}
-		var same bool
-		if err = tx.QueryRowContext(ctx, `SELECT last_report_seq=$2 AND status=$3
-          FROM scheduler.task_attempts WHERE id=$1`, d.AttemptID, r.Sequence, r.State).Scan(&same); err != nil {
-			return err
-		}
-		if !same {
-			return ErrStaleReport
-		}
+	if prior != "" {
 		return nil
 	}
-	previous, err := reportBaseline(ctx, tx, d, r)
+	if (status != api.TaskLeased && status != api.TaskRunning) || r.Sequence <= seq {
+		return ErrStaleReport
+	}
+	next := status
+	switch r.State {
+	case api.AttemptAccepted:
+		next = api.TaskLeased
+	case api.AttemptRunning:
+		next = api.TaskRunning
+	case api.AttemptSucceeded:
+		next = api.TaskSucceeded
+	case api.AttemptFailed:
+		next = api.TaskFailed
+	case api.AttemptCancelled:
+		next = api.TaskCancelled
+	}
+	terminalState := terminal(r.State)
+	retry := r.State == api.AttemptFailed && r.RetryAt != nil
+	if retry {
+		if retries+1 < c.policy.MaxAttempts {
+			next = api.TaskQueued
+		} else {
+			r.RetryAt = nil
+			r.ErrorCode = "MAX_ATTEMPTS_EXCEEDED"
+		}
+	}
+	usage, _ := json.Marshal(r.ActualUsage)
+	res, err := tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,last_report_seq=$3,actual_usage=$4::jsonb,duration_ms=$5,checkpoint=$6::jsonb,checkpoint_version=$7,result=$8::jsonb,result_ref=NULLIF($9,''),error_code=NULLIF($10,''),error_message=NULLIF($11,''),finished_at=CASE WHEN $12 AND $2<>'queued' THEN statement_timestamp() ELSE finished_at END,retry_at=$13,executor_id=CASE WHEN $12 THEN NULL ELSE executor_id END,lease_expires_at=CASE WHEN $12 THEN NULL ELSE lease_expires_at END,updated_at=statement_timestamp()  ,retry_count=retry_count+CASE WHEN $14 THEN 1 ELSE 0 END WHERE dispatch_id=$1 AND lease_expires_at>clock_timestamp()`, r.DispatchID, next, r.Sequence, string(usage), r.DurationMS, nullableJSON(r.Checkpoint), r.CheckpointVersion, nullableJSON(r.Result), r.ResultRef, r.ErrorCode, r.ErrorMessage, terminalState, r.RetryAt, retry)
 	if err != nil {
 		return err
 	}
-	if r.RetryAt != nil {
-		var limit time.Time
-		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()+interval '1 hour'`).Scan(&limit); err != nil {
-			return err
-		}
-		if r.RetryAt.After(limit) {
-			r.RetryAt = &limit
-		}
-	}
-	if err = b.chargePools(ctx, tx, v, previous, r); err != nil {
+	if n, err := res.RowsAffected(); err != nil {
 		return err
+	} else if n != 1 {
+		return ErrStaleReport
 	}
-	if err = saveReport(ctx, tx, d, r, c.policy.LeaseTTL, pushState); err != nil {
-		return err
+	err = tx.Commit()
+	if err == nil && next == api.TaskQueued {
+		c.noteQueued(1)
 	}
-
-	e := event{
-		task: d.TaskID, attempt: d.AttemptID, executor: v.Target.ExecutorID,
-		kind: "attempt_" + string(r.State), status: api.TaskRunning,
-		detail: map[string]any{"dispatch_id": r.DispatchID, "sequence": r.Sequence, "error_code": r.ErrorCode,
-			"actual_usage": r.ActualUsage, "duration_ms": r.DurationMS, "retry_at": r.RetryAt},
-	}
-	if r.State == api.AttemptAccepted {
-		e.status = api.TaskLeased
-	}
-	if terminal(r.State) {
-		if err = c.finish(ctx, tx, b, v, r, &e); err != nil {
-			return err
-		}
-	}
-	var retryAt *time.Time
-	if e.status == api.TaskQueued {
-		retryAt = r.RetryAt
-	}
-	if err = requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,retry_at=$3,updated_at=clock_timestamp()
-        WHERE id=$1 AND status IN ('ready','leased','running')`, d.TaskID, e.status, retryAt)); err != nil {
-		return err
-	}
-	b.events = append(b.events, e)
-	return nil
-}
-
-// 在任务与尝试均已锁定后检查累计读数，拒绝回退或覆盖已结算尝试。
-func reportBaseline(ctx context.Context, tx *sql.Tx, d api.Dispatch, r api.ExecutionReport) (api.ResourceVector, error) {
-	var raw []byte
-	var duration *int64
-	var valid bool
-	err := tx.QueryRowContext(ctx, `SELECT actual_usage,duration_ms,
-        settled_at IS NULL AND last_report_seq<$2 AND (a.status<>'running' OR $3<>'accepted')
-        AND COALESCE(a.lease_expires_at>statement_timestamp(),false)
-        AND ($4::bigint=0 OR checkpoint_version<$4 OR (checkpoint_version=$4 AND checkpoint=$5::jsonb))
-        FROM scheduler.task_attempts a WHERE a.id=$1`,
-		d.AttemptID, r.Sequence, r.State, r.CheckpointVersion, nullableJSON(r.Checkpoint)).Scan(&raw, &duration, &valid)
-	if err != nil {
-		return nil, err
-	}
-	if !valid || (duration != nil && (r.DurationMS == nil || *r.DurationMS < *duration)) {
-		return nil, ErrStaleReport
-	}
-	var previous api.ResourceVector
-	if err = json.Unmarshal(raw, &previous); err != nil {
-		return nil, err
-	}
-	for key, n := range previous {
-		if next, ok := r.ActualUsage[key]; !ok || next < n {
-			return nil, ErrStaleReport
-		}
-	}
-	return previous, nil
+	return err
 }
 
 func nullableJSON(raw json.RawMessage) any {
@@ -157,86 +102,6 @@ func nullableJSON(raw json.RawMessage) any {
 	}
 	return string(raw)
 }
-
-func saveReport(ctx context.Context, tx *sql.Tx, d api.Dispatch, r api.ExecutionReport, ttl time.Duration, pushState api.PushState) error {
-	usage, err := json.Marshal(r.ActualUsage)
-	if err != nil {
-		return err
-	}
-	return requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.task_attempts SET
-        push_state=NULLIF($13,''),status=$2,last_report_seq=$3,actual_usage=COALESCE(NULLIF($4::jsonb,'null'::jsonb),'{}'),duration_ms=$5,
-        checkpoint=COALESCE($6::jsonb,checkpoint),checkpoint_version=GREATEST(checkpoint_version,$7),
-        result=$8,error_code=NULLIF($9,''),error_message=NULLIF($10,''),
-        started_at=CASE WHEN $2='running' THEN COALESCE(started_at,statement_timestamp()) ELSE started_at END,
-        finished_at=CASE WHEN $11 THEN statement_timestamp() END,
-        settled_at=CASE WHEN $11 THEN statement_timestamp() END,
-        lease_expires_at=CASE WHEN $11 THEN lease_expires_at ELSE statement_timestamp()+$12*interval '1 microsecond' END
-        WHERE id=$1 AND settled_at IS NULL`, d.AttemptID, r.State, r.Sequence, string(usage), r.DurationMS,
-		nullableJSON(r.Checkpoint), r.CheckpointVersion, nullableJSON(r.Result), r.ErrorCode, r.ErrorMessage, terminal(r.State), ttl.Microseconds(), pushState))
-}
-
-func (c *Core) finish(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, e *event) error {
-	// 缺测时沿用预留的公平费用，不伪造对外的实测值。
-	charge := v.duration
-	if r.DurationMS != nil {
-		charge = *r.DurationMS
-	}
-	b.groups.add(v.group, v.duration, charge)
-	if r.State == api.AttemptFailed && r.RetryAt != nil {
-		retry, err := c.canRetry(ctx, tx, e.task)
-		if err != nil {
-			return err
-		}
-		if retry {
-			e.status = api.TaskQueued
-			return nil
-		}
-	}
-	e.status = api.TaskStatus(r.State)
-	e.kind = "task_" + string(r.State)
-	usage, err := totalUsage(ctx, tx, e.task)
-	if err != nil {
-		return err
-	}
-	e.result = api.TaskResult{ActualUsage: usage, Facts: r.Result, ResultRef: r.ResultRef, ErrorCode: r.ErrorCode}
-	if r.State == api.AttemptSucceeded {
-		e.result.ActualDurationMS = r.DurationMS
-		if v.resumed {
-			return nil
-		}
-		t, err := (Store{DB: tx}).Task(ctx, e.task)
-		if err != nil {
-			return err
-		}
-		b.sample(t.Spec, r)
-	}
+func saveReport(context.Context, *sql.Tx, api.Dispatch, api.ExecutionReport, time.Duration, api.PushState) error {
 	return nil
-}
-
-// 仅返回可精确表达的合计值。单次实测值仍保存在尝试行，合计溢出不能阻止释放预留。
-func totalUsage(ctx context.Context, tx *sql.Tx, task string) (api.ResourceVector, error) {
-	totals := make(api.ResourceVector)
-	err := each(ctx, tx, `SELECT key,CASE WHEN sum(value::bigint)<=9223372036854775807 THEN sum(value::bigint)::bigint END FROM scheduler.task_attempts a,
-        LATERAL jsonb_each_text(a.actual_usage) WHERE task_id=$1 AND settled_at IS NOT NULL GROUP BY key`, func(row scanner) error {
-		var key string
-		var value *int64
-		if err := row.Scan(&key, &value); err != nil {
-			return err
-		}
-		if value == nil {
-			slog.WarnContext(ctx, "scheduler total usage exceeds int64", "task_id", task, "metric", key)
-			return nil
-		}
-		totals[key] = *value
-		return nil
-	}, task)
-	return totals, err
-}
-
-// 正常失败和租约超时共享尝试次数上限，历史明确拒单不计入次数。
-func (c *Core) canRetry(ctx context.Context, tx *sql.Tx, task string) (bool, error) {
-	var retry bool
-	err := tx.QueryRowContext(ctx, `SELECT count(*)<$2 FROM scheduler.task_attempts
- WHERE task_id=$1 AND error_code IS DISTINCT FROM 'DISPATCH_REJECTED'`, task, c.policy.MaxAttempts).Scan(&retry)
-	return retry, err
 }

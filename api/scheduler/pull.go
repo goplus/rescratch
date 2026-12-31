@@ -9,7 +9,7 @@ import (
 
 const ExecutorPullPath = "/internal/v1/scheduler/executor/pull"
 
-// PullRequest 控制一次批量领取。领取只读取内存 Ready Queue，不触发重新排序。
+// PullRequest 控制一次批量领取。Core 按到期顺序原子领取可执行任务。
 type PullRequest struct {
 	MaxItems int `json:"max_items"`
 	WaitMS   int `json:"wait_ms"`
@@ -26,17 +26,22 @@ func (r PullRequest) Validate() error {
 }
 
 type PullItem struct {
-	ItemID         string          `json:"item_id"`
-	ProjectID      int64           `json:"project_id"`
-	TaskType       string          `json:"task_type"`
-	Payload        json.RawMessage `json:"payload"`
-	LeaseID        string          `json:"lease_id"`
-	LeaseExpiresAt time.Time       `json:"lease_expires_at"`
+	DispatchID        string          `json:"dispatch_id"`
+	AttemptID         string          `json:"attempt_id"`
+	Deadline          *time.Time      `json:"deadline,omitempty"`
+	Checkpoint        json.RawMessage `json:"checkpoint,omitempty"`
+	CheckpointVersion int64           `json:"checkpoint_version,omitempty"`
+	ItemID            string          `json:"item_id"`
+	ProjectID         int64           `json:"project_id"`
+	TaskType          string          `json:"task_type"`
+	Payload           json.RawMessage `json:"payload"`
+	LeaseID           string          `json:"lease_id"`
+	LeaseExpiresAt    time.Time       `json:"lease_expires_at"`
 }
 
 type PullResponse struct {
 	Items           []PullItem `json:"items"`
-	QueueDepth      int        `json:"queue_depth"`
+	QueueDepth      int        `json:"queue_depth"` // 本进程估算值，不能用于判定队列为空
 	NextPollAfterMS int        `json:"next_poll_after_ms"`
 }
 

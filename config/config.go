@@ -127,6 +127,7 @@ type Collection struct {
 
 // ExecutorNode 是 Executor 启动必填项。带宽为本机可用上限，使用量由系统计数器采样。
 type ExecutorNode struct {
+	SchedulerURL  string `yaml:"scheduler_url,omitempty"`
 	ID            string `yaml:"id"`               // 持久节点编号，进程重启后保持不变
 	RxBytesPerSec int64  `yaml:"rx_bytes_per_sec"` // 入站字节/秒
 	TxBytesPerSec int64  `yaml:"tx_bytes_per_sec"` // 出站字节/秒
@@ -553,6 +554,11 @@ func (cfg WebConfig) Validate() error {
 }
 
 func (cfg ExecutorConfig) Validate() error {
+	if n := cfg.Executor; n != nil && n.SchedulerURL != "" {
+		if _, err := executorapi.ServiceURL(n.SchedulerURL); err != nil {
+			return errors.New("executor.scheduler_url must be a private HTTP or HTTPS origin")
+		}
+	}
 	if node := cfg.Executor; node != nil && (strings.TrimSpace(node.ID) == "" || strings.ContainsAny(node.ID, " \t\n\r/") || len(node.ID) > 128 || node.RxBytesPerSec <= 0 || node.TxBytesPerSec <= 0) {
 		return errors.New("executor requires a stable id and positive rx_bytes_per_sec and tx_bytes_per_sec")
 	}

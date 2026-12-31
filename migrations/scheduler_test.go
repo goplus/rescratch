@@ -120,3 +120,30 @@ func TestAssetCollectionUpgrade(t *testing.T) {
 		t.Fatal(preserved, err)
 	}
 }
+
+func TestCompactRequeuesOnlyUnclaimedTasks(t *testing.T) {
+	db := testpostgres.NewThrough(t, ".", "055_scheduler_pull_identity.sql")
+	ctx := t.Context()
+	// 模拟紧凑版切换前，预调度项与有效租约并存。
+	if _, err := db.ExecContext(ctx, `
+ ALTER TABLE scheduler.tasks DROP CONSTRAINT tasks_group_id_fkey;
+ ALTER TABLE scheduler.tasks ADD COLUMN lease_id uuid, ADD COLUMN lease_expires_at timestamptz;
+ INSERT INTO scheduler.tasks(submitter,work_key,task_type,input_digest,payload,group_id,expected_value,eligible_at,status,lease_id,lease_expires_at)
+ SELECT 'site',state,'kind',repeat('a',64),'{}','g',1,now(),state,'12345678-1234-1234-1234-123456789abc',
+ CASE WHEN state='leased' THEN now()+interval '1 hour' END FROM unnest(ARRAY['leased','ready']) state`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migrationSQL(t, "999_scheduler_compact.sql")); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler.tasks WHERE
+ (work_key='ready' AND status='queued' AND lease_id IS NULL) OR
+ (work_key='leased' AND status='leased' AND lease_id='12345678-1234-1234-1234-123456789abc' AND lease_expires_at>now())`).Scan(&count); err != nil || count != 2 {
+		t.Fatal(count, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema='scheduler' AND table_name='tasks'
+ AND column_name IN ('ready_sequence','ready_at','pull_receipts','pull_receipts_until','result_delivered_at')`).Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+}

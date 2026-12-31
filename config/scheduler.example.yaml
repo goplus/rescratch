@@ -15,11 +15,6 @@ scheduler:
     alpha: 0.2 # EWMA 新样本权重
     ratio_min: 0.25 # 参与平滑的实际量与预估量比值下界
     ratio_max: 4 # 比值上界，不改变实际结算量
-  ready_queue:
-    low_watermark: 2000 # 低于此深度时触发预调度
-    target_watermark: 5000 # 预调度填充到此深度
-    batch_size: 256 # 每轮最多预留的任务数
-    max_size: 10000 # 内存队列硬上限
   scheduling_groups:
     - id: scratch-discovery # 首扫组，未设 name 时用此 ID 展示
       task_type: scratch.project.metadata.v1

@@ -28,6 +28,12 @@ func TestClientMapsResponsesAndRejectsRedirect(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(api.EventPage{Events: []api.Event{{EventID: "event"}}, NextCursor: "cursor"})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, api.DefaultsPath+"/"):
 			_ = json.NewEncoder(w).Encode(api.UsageDefaults{Version: "v1", BaseObjects: 1, Usage: api.ResourceVector{api.HTTPRequests: 1}})
+		case r.Method == http.MethodPost && r.URL.Path == api.BatchSubmitPath:
+			_ = json.NewEncoder(w).Encode(api.BatchSubmitResponse{Items: []api.BatchSubmitItem{{WorkKey: "work", TaskID: "task", Status: "accepted"}}})
+		case r.Method == http.MethodPost && r.URL.Path == api.ResultsPullPath:
+			_ = json.NewEncoder(w).Encode(api.ResultsPullResponse{Items: []api.TaskSnapshot{}})
+		case r.Method == http.MethodPost && r.URL.Path == api.ResultsAckPath:
+			_ = json.NewEncoder(w).Encode(api.ResultsAckResponse{Items: []api.ResultsAckItem{{TaskID: "task", Status: "acked"}}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -48,6 +54,15 @@ func TestClientMapsResponsesAndRejectsRedirect(t *testing.T) {
 	}
 	if defaults, err := client.GetUsageDefaults(t.Context(), "kind"); err != nil || defaults.Version != "v1" {
 		t.Fatalf("defaults = %+v %v", defaults, err)
+	}
+	if batch, err := client.BatchSubmit(t.Context(), api.BatchSubmitRequest{Group: "group", TaskType: "kind", Items: []api.BatchSubmitTask{{WorkKey: "work"}}}); err != nil || len(batch.Items) != 1 {
+		t.Fatalf("batch = %+v %v", batch, err)
+	}
+	if results, err := client.PullResults(t.Context(), api.ResultsPullRequest{}); err != nil || results.Items == nil {
+		t.Fatalf("results = %+v %v", results, err)
+	}
+	if ack, err := client.AckResults(t.Context(), api.ResultsAckRequest{TaskIDs: []string{"task"}}); err != nil || len(ack.Items) != 1 {
+		t.Fatalf("ack = %+v %v", ack, err)
 	}
 }
 

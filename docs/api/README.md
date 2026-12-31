@@ -6,7 +6,7 @@
 
 | 模块 | 文档 | 当前范围 |
 | --- | --- | --- |
-| Scheduler Core | [Executor Pull/Push](scheduler-pull.md) · [站点 Go 接口](../开发说明.md#core-的六个调度组) | 任务领取、任务提交、查询、事件订阅及按任务类型读取默认用量 |
+| Scheduler Core | [Executor Pull/Push](scheduler-pull.md) · [站点 Go 接口](../开发说明.md#core-的六个调度组) | 按空闲执行位领取、终态上报与结果引用、Discovery 批量提交、终态拉取和确认 |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
 | Web Server | [作者头像](web/discussion.md) | 查询可见作品的作者头像 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |

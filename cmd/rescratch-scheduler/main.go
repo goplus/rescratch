@@ -65,7 +65,7 @@ func run(ctx context.Context, args []string) error {
 	if apply {
 		return schedulerpg.ApplySiteConfig(ctx, db, siteconfig.FromConfig(cfg))
 	}
-	p, err := schedulerpg.PublishedPolicy(ctx, db, 30*time.Minute)
+	p, err := schedulerpg.PolicyFromConfig(cfg, 30*time.Minute)
 	if err != nil {
 		return err
 	}
@@ -89,7 +89,7 @@ func run(ctx context.Context, args []string) error {
 	if pullTokens[siteToken] != "" || !schedulerapi.ValidSiteToken(siteToken) {
 		return errors.New("a distinct RESCRATCH_SCHEDULER_SITE_TOKEN is required")
 	}
-	site, err := schedulerpg.OpenSite(ctx, db, "scratch", "scratch-discovery")
+	site, err := core.Site("scratch", "scratch-discovery")
 	if err != nil {
 		return err
 	}
@@ -109,13 +109,11 @@ func run(ctx context.Context, args []string) error {
 	group.Go(func() error {
 		return server.ServeListener(ctx, "scheduler", listener, server.WithHealth(handler, db.PingContext))
 	})
-	group.Go(func() error { return refillReady(ctx, core, cfg.ReadyQueue) })
+	group.Go(func() error { return maintainTasks(ctx, core) })
 	return group.Wait()
 }
 
-func refillReady(ctx context.Context, core *schedulerpg.Core, cfg config.ReadyQueueConfig) error {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+func maintainTasks(ctx context.Context, core *schedulerpg.Core) error {
 	recovery := time.NewTicker(time.Second)
 	defer recovery.Stop()
 	for {
@@ -124,15 +122,16 @@ func refillReady(ctx context.Context, core *schedulerpg.Core, cfg config.ReadyQu
 		case <-ctx.Done():
 			return nil
 		case <-recovery.C:
-			err = core.RecoverReadyLeases(ctx)
-		case <-ticker.C:
-			_, err = core.RefillReady(ctx, cfg.LowWatermark, cfg.TargetWatermark, cfg.BatchSize, cfg.MaxSize)
+			err = core.RecoverLeases(ctx)
+			if err == nil {
+				err = core.CleanupAcknowledged(ctx)
+			}
 		}
 		if errors.Is(err, schedulerpg.ErrFenced) {
 			return err
 		}
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("调度队列维护失败", "error", err)
+			slog.Warn("任务维护失败", "error", err)
 		}
 	}
 }

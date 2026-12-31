@@ -133,18 +133,19 @@ func (t ArchiveTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 type execution struct {
-	partial  bool
-	member   string
-	baseline *[2]int64
-	w        *Worker           // 只使用无状态采集操作
-	run      uuid.UUID         // 本尝试的上游请求记账编号
-	source   uuid.UUID         // 持久化逐项结果及发布计划的首个派发
-	kind     api.TaskType      // 用于校验存储的明细
-	progress executor.Progress // 当前派发的回写入口
-	step     int64             // 上一次成功持久化的断点版本
-	done     int               // 本任务已完成项数
-	started  time.Time         // 本次运行起点
-	meter    meter             // 本尝试的追加读数
+	metadataResult *d.MetadataResult
+	partial        bool
+	member         string
+	baseline       *[2]int64
+	w              *Worker           // 只使用无状态采集操作
+	run            uuid.UUID         // 本尝试的上游请求记账编号
+	source         uuid.UUID         // 持久化逐项结果及发布计划的首个派发
+	kind           api.TaskType      // 用于校验存储的明细
+	progress       executor.Progress // 当前派发的回写入口
+	step           int64             // 上一次成功持久化的断点版本
+	done           int               // 本任务已完成项数
+	started        time.Time         // 本次运行起点
+	meter          meter             // 本尝试的追加读数
 }
 
 // 断点仅记录明细所属轮次及完成数，逐项结果自身才是恢复依据。
@@ -219,10 +220,19 @@ func (w *Worker) runItems(ctx context.Context, p executor.Progress, kind api.Tas
 	if batch {
 		result.ResultRef = "batch/" + x.source.String()
 	}
-	result.Facts, _ = json.Marshal(struct {
-		Version int `json:"version"`
-		Count   int `json:"count"`
-	}{1, x.done})
+	facts := struct {
+		Version    int        `json:"version"`
+		Count      int        `json:"count"`
+		Outcome    d.Outcome  `json:"outcome,omitempty"`
+		ObservedAt *time.Time `json:"observed_at,omitempty"`
+	}{Version: 1, Count: x.done}
+	if v := x.metadataResult; v != nil {
+		facts.Outcome, facts.ObservedAt = v.Outcome, v.ObservedAt
+	}
+	result.Facts, err = json.Marshal(facts)
+	if err != nil {
+		return executor.Result{}, err
+	}
 	return result, nil
 }
 

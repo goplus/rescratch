@@ -18,6 +18,7 @@ func NewHandler(site api.ConfiguredSite, token string) (http.Handler, error) {
 		return nil, errors.New("scheduler site and valid site token required")
 	}
 	mux := http.NewServeMux()
+	batch, hasBatch := site.(api.BatchSite)
 	mux.HandleFunc("POST "+api.TasksPath, func(w http.ResponseWriter, r *http.Request) {
 		var spec api.TaskSpec
 		if !decode(w, r, &spec) {
@@ -53,6 +54,58 @@ func NewHandler(site api.ConfiguredSite, token string) (http.Handler, error) {
 	})
 	mux.HandleFunc("GET "+api.DefaultsPath+"/{kind}", func(w http.ResponseWriter, r *http.Request) {
 		v, err := site.GetUsageDefaults(r.Context(), r.PathValue("kind"))
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST "+api.BatchSubmitPath, func(w http.ResponseWriter, r *http.Request) {
+		if !hasBatch {
+			write(w, http.StatusNotImplemented, map[string]string{"code": "BATCH_API_UNAVAILABLE"})
+			return
+		}
+		var request api.BatchSubmitRequest
+		if !decode(w, r, &request) {
+			return
+		}
+		if err := request.Validate(); err != nil {
+			write(w, http.StatusBadRequest, map[string]string{"code": "INVALID_BATCH", "message": err.Error()})
+			return
+		}
+		v, err := batch.BatchSubmit(r.Context(), request)
+		if err != nil {
+			reply(w, v, err)
+			return
+		}
+		write(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("POST "+api.ResultsPullPath, func(w http.ResponseWriter, r *http.Request) {
+		if !hasBatch {
+			write(w, http.StatusNotImplemented, map[string]string{"code": "BATCH_API_UNAVAILABLE"})
+			return
+		}
+		var request api.ResultsPullRequest
+		if !decode(w, r, &request) {
+			return
+		}
+		if err := request.Validate(); err != nil {
+			write(w, http.StatusBadRequest, map[string]string{"code": "INVALID_RESULTS_PULL", "message": err.Error()})
+			return
+		}
+		v, err := batch.PullResults(r.Context(), request)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST "+api.ResultsAckPath, func(w http.ResponseWriter, r *http.Request) {
+		if !hasBatch {
+			write(w, http.StatusNotImplemented, map[string]string{"code": "BATCH_API_UNAVAILABLE"})
+			return
+		}
+		var request api.ResultsAckRequest
+		if !decode(w, r, &request) {
+			return
+		}
+		if err := request.Validate(); err != nil {
+			write(w, http.StatusBadRequest, map[string]string{"code": "INVALID_RESULTS_ACK", "message": err.Error()})
+			return
+		}
+		v, err := batch.AckResults(r.Context(), request)
 		reply(w, v, err)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

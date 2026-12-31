@@ -1,23 +1,20 @@
 package schedulerhttp
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
-func TestExecutorPullHandlerAuthAndFIFO(t *testing.T) {
-	q := scheduler.NewReadyQueue()
-	if err := q.Push(scheduler.ReadyItem{ItemID: "a", ProjectID: 10, TaskType: string(api.ProjectArchive), Payload: json.RawMessage(`{"id":10}`), LeaseID: "l", LeaseExpiresAt: time.Now().Add(time.Minute)}); err != nil {
-		t.Fatal(err)
-	}
-	h, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"secret": "executor-a"}})
+func TestExecutorPullHandlerAuthAndReplay(t *testing.T) {
+	q := testPuller{}
+	h, err := NewExecutorPullHandler(ExecutorPullConfig{Puller: q, Tokens: map[string]string{"secret": "executor-a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,8 +40,8 @@ func TestExecutorPullHandlerAuthAndFIFO(t *testing.T) {
 }
 
 func TestExecutorPullHandlerRejectsReusedKey(t *testing.T) {
-	q := scheduler.NewReadyQueue()
-	h, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"secret": "executor-a"}})
+	q := testPuller{}
+	h, err := NewExecutorPullHandler(ExecutorPullConfig{Puller: q, Tokens: map[string]string{"secret": "executor-a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,14 +63,14 @@ func TestExecutorPullHandlerRejectsReusedKey(t *testing.T) {
 }
 
 func TestExecutorPullHandlerValidationBranches(t *testing.T) {
-	q := scheduler.NewReadyQueue()
+	q := testPuller{}
 	if _, err := NewExecutorPullHandler(ExecutorPullConfig{}); err == nil {
 		t.Fatal("empty config accepted")
 	}
-	if _, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"": "e"}}); err == nil {
+	if _, err := NewExecutorPullHandler(ExecutorPullConfig{Puller: q, Tokens: map[string]string{"": "e"}}); err == nil {
 		t.Fatal("empty token accepted")
 	}
-	h, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"secret": "e"}})
+	h, err := NewExecutorPullHandler(ExecutorPullConfig{Puller: q, Tokens: map[string]string{"secret": "e"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,4 +95,16 @@ func TestExecutorPullHandlerValidationBranches(t *testing.T) {
 	if request(http.MethodPost, "Bearer secret", "session-1", "", `{"max_items":1}`).Code != http.StatusBadRequest {
 		t.Fatal("missing idempotency key accepted")
 	}
+}
+
+type testPuller struct{}
+
+func (testPuller) Pull(_ context.Context, id api.PullIdentity, r api.PullRequest, key string) (api.PullResponse, error) {
+	if key == "" || id.Validate() != nil || r.Validate() != nil {
+		return api.PullResponse{}, errors.New("invalid pull")
+	}
+	if key == "same" && r.MaxItems == 2 {
+		return api.PullResponse{}, scheduler.ErrPullIdempotencyReuse
+	}
+	return api.PullResponse{Items: []api.PullItem{{ItemID: "a"}}}, nil
 }

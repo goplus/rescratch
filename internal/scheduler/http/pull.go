@@ -11,9 +11,8 @@ import (
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
-// ExecutorPullConfig 绑定执行器令牌与内存 Ready Queue。
+// ExecutorPullConfig 绑定执行器令牌与租约分配服务。
 type ExecutorPullConfig struct {
-	Queue  *scheduler.ReadyQueue
 	Puller interface {
 		Pull(context.Context, api.PullIdentity, api.PullRequest, string) (api.PullResponse, error)
 	}
@@ -22,8 +21,8 @@ type ExecutorPullConfig struct {
 
 // NewExecutorPullHandler 负责认证和请求解码，领取与租约持久化由 Puller 完成。
 func NewExecutorPullHandler(cfg ExecutorPullConfig) (http.Handler, error) {
-	if cfg.Queue == nil && cfg.Puller == nil || len(cfg.Tokens) == 0 {
-		return nil, errors.New("ready queue and executor tokens are required")
+	if cfg.Puller == nil || len(cfg.Tokens) == 0 {
+		return nil, errors.New("puller and executor tokens are required")
 	}
 	for token, id := range cfg.Tokens {
 		if token == "" || id == "" {
@@ -61,11 +60,7 @@ func NewExecutorPullHandler(cfg ExecutorPullConfig) (http.Handler, error) {
 			return
 		}
 		key := r.Header.Get("Idempotency-Key")
-		puller := cfg.Puller
-		if puller == nil {
-			puller = cfg.Queue
-		}
-		response, err := puller.Pull(r.Context(), identity, request, key)
+		response, err := cfg.Puller.Pull(r.Context(), identity, request, key)
 		if errors.Is(err, scheduler.ErrPullIdempotencyReuse) {
 			writePullError(w, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED")
 			return
