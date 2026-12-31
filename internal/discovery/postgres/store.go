@@ -117,6 +117,10 @@ func (s *Store) beginWrite(ctx context.Context, global bool) (*sql.Tx, func(), e
 	return tx, sync.OnceFunc(record), nil
 }
 func (s *Store) RegisterRange(ctx context.Context, b d.IDRange) error {
+	return s.registerRange(ctx, b, false)
+}
+
+func (s *Store) registerRange(ctx context.Context, b d.IDRange, checkpoints bool) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
@@ -130,9 +134,32 @@ func (s *Store) RegisterRange(ctx context.Context, b d.IDRange) error {
 	if err = tx.QueryRowContext(ctx, `SELECT min(low_id),max(high_id) FROM discovery.scan_ranges`).Scan(&low, &high); err != nil {
 		return err
 	}
+	if checkpoints {
+		var legacy bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM discovery.scan_ranges WHERE NOT checkpoint_ready)`).Scan(&legacy); err != nil {
+			return err
+		}
+		if legacy {
+			return errors.New("backfill legacy discovery ranges before starting checkpoint mode")
+		}
+	} else {
+		var ready bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM discovery.scan_ranges s WHERE (to_jsonb(s)->>'checkpoint_ready')::boolean)`).Scan(&ready); err != nil {
+			return err
+		}
+		if ready {
+			return errors.New("discovery database already uses checkpoints")
+		}
+	}
 	// Each extension owns a separate cursor. Never reopen an existing range.
 	insert := func(start, end d.ProjectID) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO discovery.scan_ranges(low_id,high_id,next_id) VALUES($1,$2,$2)`, start, end)
+		if !checkpoints {
+			_, err := tx.ExecContext(ctx, `INSERT INTO discovery.scan_ranges(low_id,high_id,next_id) VALUES($1,$2,$2)`, start, end)
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO discovery.scan_ranges(low_id,high_id,next_id,checkpoint_ready)
+ SELECT lo,least(lo::numeric+999999,$2)::bigint,least(lo::numeric+999999,$2)::bigint,true
+ FROM generate_series($1::bigint,$2::bigint,1000000) lo`, start, end)
 		return err
 	}
 	if !low.Valid {

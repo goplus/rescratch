@@ -76,14 +76,14 @@ func (w ScanWindow) CheckPrefix(a ScanAdmission) error {
 
 // ScanCheckpoints 持久化外部调用两侧的短事务。
 type ScanCheckpoints interface {
-	FreezeScan(context.Context, time.Time, int, time.Duration) (*ScanWindow, bool, error)
+	FreezeScan(context.Context, time.Time, int, time.Duration, map[Group]time.Time) (*ScanWindow, bool, error)
 	CommitScan(context.Context, ScanWindow, ScanAdmission, time.Time) error
 }
 
 // SubmitScanStep 在提交前固定窗口，传输失败后由下一次领取恢复。
-// 只有 Core 已经受理的连续前缀可以推进，异常单留在窗口中供核对。
-func SubmitScanStep(ctx context.Context, store ScanCheckpoints, submit func(context.Context, ScanWindow) (ScanAdmission, error), limit int, timeout time.Duration, now func() time.Time) (bool, error) {
-	w, progress, err := store.FreezeScan(ctx, now(), limit, timeout)
+// 只有 Core 已经受理的连续前缀可以推进，明确拒绝的单项单独留待核对。
+func SubmitScanStep(ctx context.Context, store ScanCheckpoints, submit func(context.Context, ScanWindow) (ScanAdmission, error), limit int, timeout time.Duration, now func() time.Time, pauses map[Group]time.Time) (bool, error) {
+	w, progress, err := store.FreezeScan(ctx, now(), limit, timeout, pauses)
 	if err != nil || w == nil {
 		return progress, err
 	}

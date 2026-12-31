@@ -13,7 +13,7 @@ import (
 
 // FreezeScan 每次只锁一个区间。空窗口也推进游标，调用方可立即继续。
 // retryDelay 是等待提交响应的期限，响应丢失后使用原始窗口重发。
-func (s *Store) FreezeScan(ctx context.Context, now time.Time, limit int, retryDelay time.Duration) (*d.ScanWindow, bool, error) {
+func (s *Store) FreezeScan(ctx context.Context, now time.Time, limit int, retryDelay time.Duration, pauses map[d.Group]time.Time) (*d.ScanWindow, bool, error) {
 	if limit < 1 || limit > d.MaxScanWindow || retryDelay <= 0 || now.IsZero() {
 		return nil, false, d.ErrConflict
 	}
@@ -28,8 +28,9 @@ func (s *Store) FreezeScan(ctx context.Context, now time.Time, limit int, retryD
 	err = tx.QueryRowContext(ctx, `SELECT range_id,low_id,high_id,next_id,scan_round,revision,pending_window
  FROM discovery.scan_ranges
  WHERE (retry_at IS NULL OR retry_at<=$1) AND (next_id>=low_id OR next_scan_at<=$1)
+ AND CASE WHEN scan_round=1 AND next_id>=low_id THEN $2::boolean ELSE $3::boolean END
  ORDER BY retry_at NULLS LAST,next_scan_at NULLS LAST,high_id DESC
- LIMIT 1 FOR UPDATE SKIP LOCKED`, now).Scan(&w.Range, &low, &high, &next, &w.Round, &w.Revision, &raw)
+ LIMIT 1 FOR UPDATE SKIP LOCKED`, now, !now.Before(pauses[d.GroupDiscovery]), !now.Before(pauses[d.GroupRescan])).Scan(&w.Range, &low, &high, &next, &w.Round, &w.Revision, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -108,6 +109,22 @@ func (s *Store) CommitScan(ctx context.Context, w d.ScanWindow, a d.ScanAdmissio
 	var pending, retry any
 	next := w.Low - 1
 	remaining := w.IDs[a.AcceptedCount:]
+	var review any
+	if len(remaining) > 0 {
+		switch a.Items[a.AcceptedCount].Code {
+		case "QUEUE_FULL":
+			retry = now.Add(a.RetryAfter)
+		case "INVALID_TASK", "INPUT_CONFLICT":
+			// 明确拒绝的单项单独保留，后续候选仍可提交。
+			review = remaining[0]
+			remaining = remaining[1:]
+		case "IN_FLIGHT":
+			// 同一作品的上一轮可能尚未 ACK，不可跳过或抢占其结果。
+			retry = now.Add(max(time.Second, a.RetryAfter))
+		default:
+			retry = "infinity"
+		}
+	}
 	if len(remaining) > 0 {
 		w.IDs = remaining
 		next = w.IDs[0]
@@ -116,31 +133,36 @@ func (s *Store) CommitScan(ctx context.Context, w d.ScanWindow, a d.ScanAdmissio
 		if err != nil {
 			return err
 		}
-		if a.Items[a.AcceptedCount].Code == "QUEUE_FULL" {
-			retry = now.Add(a.RetryAfter)
-		} else {
-			// 明确拒绝或在途冲突需核对，禁止反复发送原单。
-			retry = "infinity"
-		}
 	}
-	result, err := s.DB.ExecContext(ctx, `UPDATE discovery.scan_ranges SET next_id=$1,
- pending_window=$2,retry_at=$3,revision=revision+1
- WHERE range_id=$4 AND revision=$5 AND pending_window=$6::jsonb`, next, pending, retry, w.Range, revision, original)
+	mode := "discovery"
+	if w.Round > 1 {
+		mode = "rescan"
+	}
+	var n int
+	err = s.DB.QueryRowContext(ctx, `WITH advanced AS (
+ UPDATE discovery.scan_ranges SET next_id=$1,pending_window=$2,retry_at=$3,revision=revision+1
+ WHERE range_id=$4 AND revision=$5 AND pending_window=$6::jsonb RETURNING range_id
+ ), isolated AS (
+ INSERT INTO discovery.project_state(project_id,mode,phase,submit_spec)
+ SELECT $7::bigint,$8,'review',$6::jsonb FROM advanced WHERE $7::bigint IS NOT NULL
+ ON CONFLICT (project_id) DO NOTHING)
+ SELECT count(*) FROM advanced`, next, pending, retry, w.Range, revision, original, review, mode).Scan(&n)
 	if err != nil {
 		return err
 	}
-	n, err := result.RowsAffected()
-	if err == nil && n != 1 {
+	if n != 1 {
 		return d.ErrStaleCandidate
 	}
-	return err
+	return nil
 }
 
 // ScanCovered 判断扫描结果是否已由持久化游标覆盖。调用方仍需校验工作键和任务身份。
 func (s *Store) ScanCovered(ctx context.Context, r d.RangeID, round int64, id d.ProjectID) (bool, error) {
-	var ok bool
-	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM discovery.scan_ranges
- WHERE range_id=$1 AND $2::bigint>0 AND $3 BETWEEN low_id AND high_id
- AND (scan_round>$2 OR (scan_round=$2 AND next_id<$3)))`, r, round, id).Scan(&ok)
-	return ok, err
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	rows, err := loadCoverage(ctx, tx, []int64{int64(r)})
+	return rows[r].covers(round, id), err
 }

@@ -43,7 +43,7 @@ func TestScanPrefixRecovery(t *testing.T) {
 	insert(99)
 	freeze := func(now time.Time, limit int, ids ...d.ProjectID) *d.ScanWindow {
 		t.Helper()
-		w, progress, err := s.FreezeScan(ctx, now, limit, time.Minute)
+		w, progress, err := s.FreezeScan(ctx, now, limit, time.Minute, nil)
 		if err != nil || !progress || w == nil || !slices.Equal(w.IDs, ids) {
 			t.Fatal(w, progress, err)
 		}
@@ -79,7 +79,7 @@ func TestScanPrefixRecovery(t *testing.T) {
 	}
 	covered(1, 101, true)
 	covered(1, 100, false)
-	if _, ok, err := s.FreezeScan(ctx, now, 4, time.Minute); ok || err != nil {
+	if _, ok, err := s.FreezeScan(ctx, now, 4, time.Minute, nil); ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	now = now.Add(time.Second)
@@ -117,7 +117,7 @@ func TestScanAllExcluded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []bool{true, false} {
-		w, progress, err := s.FreezeScan(t.Context(), clock, 2, time.Minute)
+		w, progress, err := s.FreezeScan(t.Context(), clock, 2, time.Minute, nil)
 		if w != nil || progress != want || err != nil {
 			t.Fatal(w, progress, err)
 		}
@@ -144,7 +144,7 @@ func TestScanSubmitLostResponse(t *testing.T) {
 				a.Items[i].Status = "reused"
 			}
 			return a, nil
-		}, 3, time.Minute, func() time.Time { return now })
+		}, 3, time.Minute, func() time.Time { return now }, nil)
 	}
 	if _, err := step(); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
@@ -161,21 +161,21 @@ func TestScanSubmitLostResponse(t *testing.T) {
 	}
 }
 
-func TestScanRejectedWindowWaitsForReview(t *testing.T) {
+func TestScanRejectedItemWaitsForReview(t *testing.T) {
 	s, _, _ := setup(t, 3)
 	ok, err := d.SubmitScanStep(t.Context(), s, func(ctx context.Context, w d.ScanWindow) (d.ScanAdmission, error) {
 		a := scanResponse(&w, 1)
 		a.Items[1].Code = "INPUT_CONFLICT"
 		return a, nil
-	}, 3, time.Minute, func() time.Time { return clock })
+	}, 3, time.Minute, func() time.Time { return clock }, nil)
 	if !ok || err == nil {
 		t.Fatal(ok, err)
 	}
 	var next int
-	if err := s.DB.QueryRow("SELECT next_id FROM discovery.scan_ranges WHERE pending_window IS NOT NULL AND retry_at='infinity'").Scan(&next); err != nil || next != 2 {
+	if err := s.DB.QueryRow("SELECT next_id FROM discovery.scan_ranges WHERE pending_window IS NOT NULL AND EXISTS (SELECT FROM discovery.project_state WHERE phase='review' AND project_id=2)").Scan(&next); err != nil || next != 1 {
 		t.Fatal(next, err)
 	}
-	if _, ok, err := s.FreezeScan(t.Context(), clock.Add(24*time.Hour), 3, time.Minute); ok || err != nil {
+	if w, ok, err := s.FreezeScan(t.Context(), clock.Add(24*time.Hour), 3, time.Minute, nil); !ok || err != nil || !slices.Equal(w.IDs, []d.ProjectID{1}) {
 		t.Fatal(ok, err)
 	}
 }
