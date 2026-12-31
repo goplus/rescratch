@@ -40,7 +40,7 @@ func (c *Core) ReserveReadyBatch(ctx context.Context, opt ReserveOptions) (int, 
 		return 0, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id,payload,task_type,expires_at,checkpoint,checkpoint_version
+	rows, err := tx.QueryContext(ctx, `SELECT id,payload,task_type,expires_at,COALESCE(checkpoint,'null'::jsonb),checkpoint_version
       FROM scheduler.tasks WHERE status='queued' AND eligible_at<=statement_timestamp()
       AND (retry_at IS NULL OR retry_at<=statement_timestamp())
       AND (expires_at IS NULL OR expires_at>statement_timestamp())
@@ -130,7 +130,7 @@ func (c *Core) enqueueReady(ds []*scheduler.Delivery) error {
 }
 
 func (c *Core) enqueuePersistedReady(ctx context.Context) error {
-	rows, err := c.db.QueryContext(ctx, `SELECT id,payload,task_type,lease_id,dispatch_id,attempt_id,expires_at,checkpoint,checkpoint_version FROM scheduler.tasks WHERE status='ready' ORDER BY ready_sequence,id`)
+	rows, err := c.db.QueryContext(ctx, `SELECT id,payload,task_type,lease_id,dispatch_id,attempt_id,expires_at,COALESCE(checkpoint,'null'::jsonb),checkpoint_version FROM scheduler.tasks WHERE status='ready' ORDER BY ready_sequence,id`)
 	if err != nil {
 		return err
 	}

@@ -10,7 +10,7 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 )
 
-// SchedulerConfig 只提供初始策略。用量和额度均由数据库保存。
+// SchedulerConfig 是 Scheduler Core 的运行时策略来源。策略加载后驻留内存，任务事实写入 scheduler.tasks。
 type SchedulerConfig struct {
 	Executors            []ExecutorCredential `yaml:"executors"`               // 执行器身份和令牌来源
 	SchedulingGroups     []SchedulingGroup    `yaml:"scheduling_groups"`       // 共享同一公平窗口

@@ -9,8 +9,7 @@ import (
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
-// PolicyFromConfig 根据 Scheduler YAML 构造进程内策略。
-// 调度热路径使用这份快照，不再依赖已发布策略表读取任务类型默认用量。
+// PolicyFromConfig 根据 Scheduler YAML 构造进程内策略。组必须显式绑定任务类型。
 func PolicyFromConfig(cfg config.SchedulerConfig, lease time.Duration) (scheduler.Policy, error) {
 	if lease < time.Microsecond {
 		return scheduler.Policy{}, errors.New("invalid scheduler lease duration")
@@ -18,36 +17,41 @@ func PolicyFromConfig(cfg config.SchedulerConfig, lease time.Duration) (schedule
 	if err := cfg.Validate(); err != nil {
 		return scheduler.Policy{}, fmt.Errorf("invalid scheduler configuration: %w", err)
 	}
-	p := scheduler.Policy{LeaseTTL: lease, MaxAttempts: 3, Types: make(map[string]scheduler.TypePolicy), Capacities: make(map[string]scheduler.Estimate)}
-	for _, group := range cfg.SchedulingGroups {
-		kind := group.TaskType
-		if kind == "" && len(cfg.TaskTypes) == 1 {
-			for id := range cfg.TaskTypes {
-				kind = id
-			}
+	site := scheduler.SiteConfig{FairnessWindow: cfg.FairnessWindow, DispatchDelayGuardMS: cfg.DispatchDelayGuardMS, UrgentSlackMS: cfg.UrgentSlackMS, EmergencyRatio: cfg.EmergencyRatio, EmergencyCredit: cfg.EmergencyCredit, EmergencyCreditLimit: cfg.EmergencyCreditLimit, Estimator: scheduler.SiteEstimator{Alpha: cfg.Estimator.Alpha, RatioMin: cfg.Estimator.RatioMin, RatioMax: cfg.Estimator.RatioMax}}
+	for _, g := range cfg.SchedulingGroups {
+		site.SchedulingGroups = append(site.SchedulingGroups, scheduler.SiteGroup{ID: g.ID, Name: g.Name, TaskType: g.TaskType, Weight: g.Weight, MaxConcurrency: g.MaxConcurrency, QueueCapacity: g.QueueCapacity, AgingAfter: g.AgingAfter})
+	}
+	for _, p := range cfg.ResourcePools {
+		site.ResourcePools = append(site.ResourcePools, scheduler.SiteResourcePool{ID: p.ID, Name: p.Name, Resource: p.Resource, Unit: p.Unit, Mode: p.Mode, ScopeID: p.ScopeID, Capacity: p.Capacity, Window: p.Window})
+	}
+	for id, t := range cfg.TaskTypes {
+		if site.TaskTypes == nil {
+			site.TaskTypes = map[string]scheduler.SiteTaskType{}
 		}
-		typ, ok := cfg.TaskTypes[kind]
-		if !ok {
+		site.TaskTypes[id] = scheduler.SiteTaskType{ResourcePoolIDs: t.ResourcePoolIDs, DefaultDurationMS: t.DefaultDurationMS, DefaultUsage: t.DefaultUsage, AllowZeroCost: t.AllowZeroCost}
+	}
+	return policyFromSiteConfig(site, lease)
+}
+
+func policyFromSiteConfig(cfg scheduler.SiteConfig, lease time.Duration) (scheduler.Policy, error) {
+	if err := cfg.Validate(); err != nil {
+		return scheduler.Policy{}, err
+	}
+	p := scheduler.Policy{LeaseTTL: lease, MaxAttempts: 3, Types: map[string]scheduler.TypePolicy{}, Capacities: map[string]scheduler.Estimate{}}
+	for _, group := range cfg.SchedulingGroups {
+		if group.TaskType == "" {
 			return scheduler.Policy{}, fmt.Errorf("scheduling group %q has no task type", group.ID)
+		}
+		typ, ok := cfg.TaskTypes[group.TaskType]
+		if !ok {
+			return scheduler.Policy{}, fmt.Errorf("scheduling group %q has unknown task type %q", group.ID, group.TaskType)
 		}
 		defaults := scheduler.Estimate{Usage: typ.DefaultUsage}
 		if typ.DefaultDurationMS != nil {
 			defaults.DurationMS = *typ.DefaultDurationMS
 		}
-		profile := scheduler.TypePolicy{ResourcePoolIDs: append([]string(nil), typ.ResourcePoolIDs...), Defaults: defaults, AllowZeroCost: typ.AllowZeroCost}
-		p.Types[kind] = profile
-		// 组容量用于公平排序，按配置中的组并发度折算为可执行位毫秒。
-		p.Capacities[group.ID] = scheduler.Estimate{DurationMS: maxI64(1, defaults.DurationMS)}
-	}
-	if len(p.Types) == 0 {
-		return scheduler.Policy{}, errors.New("scheduler requires task types")
+		p.Types[group.TaskType] = scheduler.TypePolicy{ResourcePoolIDs: append([]string(nil), typ.ResourcePoolIDs...), Defaults: defaults, AllowZeroCost: typ.AllowZeroCost}
+		p.Capacities[group.ID] = scoringCapacity(defaults)
 	}
 	return p, nil
-}
-
-func maxI64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }

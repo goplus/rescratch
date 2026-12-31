@@ -30,6 +30,9 @@ func TestPolicyFromConfigUsesConfiguredGroups(t *testing.T) {
 	if p.Types["scratch.project.collect.v1"].Defaults.DurationMS != 100 {
 		t.Fatal("配置的默认耗时没有进入策略")
 	}
+	if p.Capacities["scratch-discovery"].Usage["worker_ms"] != 100 {
+		t.Fatal("组容量应保留默认用量")
+	}
 }
 
 func TestPolicyFromConfigRejectsMissingTaskType(t *testing.T) {
