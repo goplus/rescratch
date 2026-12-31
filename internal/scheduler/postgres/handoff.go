@@ -5,140 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"time"
+	"strings"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
+	"github.com/lib/pq"
 )
-
-var terminalTaskStatuses = map[api.TaskStatus]bool{
-	api.TaskSucceeded: true,
-	api.TaskFailed:    true,
-	api.TaskCancelled: true,
-	api.TaskExpired:   true,
-}
-
-// BatchSubmit 按任务逐项提交。单项冲突或容量不足只影响该项，数据库故障仍返回整批错误。
-func (s *site) BatchSubmit(ctx context.Context, request api.BatchSubmitRequest) (api.BatchSubmitResponse, error) {
-	if err := request.Validate(); err != nil {
-		return api.BatchSubmitResponse{}, err
-	}
-	s.admissionMu.Lock()
-	defer s.admissionMu.Unlock()
-	response := api.BatchSubmitResponse{Group: request.Group, Items: make([]api.BatchSubmitItem, 0, len(request.Items))}
-	duplicates := make(map[string]bool, len(request.Items))
-	seenKeys := make(map[string]struct{}, len(request.Items))
-	for _, item := range request.Items {
-		if _, ok := seenKeys[item.WorkKey]; ok {
-			duplicates[item.WorkKey] = true
-		}
-		seenKeys[item.WorkKey] = struct{}{}
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return api.BatchSubmitResponse{}, err
-	}
-	defer tx.Rollback()
-	// 用组级事务锁串行化容量检查和写入，避免并发批次同时看到同一剩余名额。
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "scheduler.batch:"+request.Group); err != nil {
-		return api.BatchSubmitResponse{}, err
-	}
-	cap, bounded, err := s.queueCapacity(ctx, tx, request.Group)
-	if err != nil {
-		return api.BatchSubmitResponse{}, err
-	}
-	for _, itemSpec := range request.Items {
-		item := api.BatchSubmitItem{WorkKey: itemSpec.WorkKey}
-		if duplicates[itemSpec.WorkKey] {
-			item.Status, item.Code, item.Retryable = "rejected", "INPUT_CONFLICT", false
-			response.Items = append(response.Items, item)
-			continue
-		}
-		spec := api.TaskSpec{
-			Submitter: s.submitter, WorkKey: itemSpec.WorkKey, DedupeKey: itemSpec.DedupeKey,
-			TaskType: request.TaskType, Group: request.Group, Payload: itemSpec.Payload,
-			ExpectedValue: itemSpec.ExpectedValue, EstimatedUsage: itemSpec.EstimatedUsage,
-			EstimatedDurationMS: itemSpec.EstimatedDurationMS, EligibleAt: itemSpec.EligibleAt,
-			DueAt: itemSpec.DueAt, ExpiresAt: itemSpec.ExpiresAt,
-		}
-		// 先做完整输入校验，避免容量不足掩盖 INVALID_TASK。
-		if s.policy != nil {
-			if err := s.policy.ValidateSpec(spec); err != nil {
-				item.Status, item.Code, item.Retryable = "rejected", validationRejectCode(err), false
-				response.Items = append(response.Items, item)
-				continue
-			}
-		}
-		if _, err := scheduler.PrepareTask(spec); err != nil {
-			item.Status, item.Code, item.Retryable = "rejected", "INVALID_TASK", false
-			response.Items = append(response.Items, item)
-			continue
-		}
-		// 重放必须优先于容量判断，满队列不能阻止同键复用。
-		exists, err := taskExistsOn(ctx, tx, s.submitter, spec.WorkKey)
-		if err != nil {
-			return api.BatchSubmitResponse{}, err
-		}
-		if !exists {
-			if bounded && cap <= 0 {
-				item.Status, item.Code, item.Retryable = "rejected", "QUEUE_FULL", true
-				response.Items = append(response.Items, item)
-				continue
-			}
-		}
-		ref, err := (Store{DB: tx}).RegisterTask(ctx, spec)
-		if err == nil {
-			item.TaskID = ref.TaskID
-			if ref.Reused {
-				item.Status = "reused"
-			} else {
-				item.Status = "accepted"
-				if bounded {
-					cap--
-				}
-			}
-		} else {
-			item.Status = "rejected"
-			item.Code = batchRejectCode(err)
-			item.Retryable = item.Code == "QUEUE_FULL" || item.Code == "TEMPORARY_ERROR"
-			if item.Code == "TEMPORARY_ERROR" {
-				return api.BatchSubmitResponse{}, err
-			}
-		}
-		response.Items = append(response.Items, item)
-	}
-	if err := tx.Commit(); err != nil {
-		return api.BatchSubmitResponse{}, err
-	}
-	remaining, retryAfterMS, err := s.capacitySnapshot(ctx, request.Group)
-	if err != nil {
-		return api.BatchSubmitResponse{}, err
-	}
-	response.RemainingCapacity, response.RetryAfterMS = remaining, retryAfterMS
-	return response, nil
-}
 
 type rowQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func taskExistsOn(ctx context.Context, db rowQueryer, submitter, workKey string) (bool, error) {
-	var exists bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scheduler.tasks WHERE submitter=$1 AND work_key=$2)`, submitter, workKey).Scan(&exists)
-	return exists, err
-}
-
-func batchRejectCode(err error) string {
-	var reject *api.PermanentRejectError
-	var full *api.QueueFullError
-	switch {
-	case errors.As(err, &reject):
-		return reject.Code
-	case errors.As(err, &full):
-		return full.Code
-	default:
-		return "TEMPORARY_ERROR"
-	}
 }
 
 func validationRejectCode(err error) string {
@@ -166,31 +41,6 @@ func (s *site) queueCapacity(ctx context.Context, db rowQueryer, group string) (
 	return int64(cap) - count, true, err
 }
 
-func (s *site) capacitySnapshot(ctx context.Context, group string) (*int64, int64, error) {
-	cap, bounded := int64(0), false
-	if s.policy != nil && s.policy.QueueCaps != nil {
-		if v, ok := s.policy.QueueCaps[group]; ok && v > 0 {
-			cap, bounded = int64(v), true
-		}
-	}
-	if !bounded {
-		return nil, 0, nil
-	}
-	var count int64
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler.tasks
-		WHERE group_id=$1 AND status IN ('queued','ready','leased','running')`, group).Scan(&count); err != nil {
-		return nil, 0, err
-	}
-	remaining := cap - count
-	if remaining < 0 {
-		remaining = 0
-	}
-	if remaining == 0 {
-		return &remaining, 1000, nil
-	}
-	return &remaining, 0, nil
-}
-
 // PullResults 只返回当前提交方尚未确认的终态任务，结果保存在任务行中，重启后仍可读取。
 func (s *site) PullResults(ctx context.Context, request api.ResultsPullRequest) (api.ResultsPullResponse, error) {
 	if request.Limit == 0 {
@@ -199,12 +49,21 @@ func (s *site) PullResults(ctx context.Context, request api.ResultsPullRequest) 
 	if err := request.Validate(); err != nil {
 		return api.ResultsPullResponse{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,work_key,task_type,group_id,payload,status,finished_at,actual_usage,
-		coalesce(result_ref,''),coalesce(error_code,''),result,duration_ms
-		FROM scheduler.tasks
-		WHERE submitter=$1 AND status IN ('succeeded','failed','cancelled','expired')
-		  AND result_accepted_at IS NULL
-		ORDER BY finished_at NULLS LAST,id LIMIT $2`, s.submitter, request.Limit)
+	// 按上次投递时间轮转，首次投递使用终态时间。并发消费者跳过已锁行。
+	rows, err := s.db.QueryContext(ctx, `WITH picked AS (
+        SELECT id,coalesce(result_delivered_at,finished_at,created_at) AS priority
+        FROM scheduler.tasks
+        WHERE submitter=$1 AND status IN ('succeeded','failed','cancelled','expired')
+            AND result_accepted_at IS NULL
+        ORDER BY priority,id LIMIT $2 FOR UPDATE SKIP LOCKED
+    ), delivered AS (
+        UPDATE scheduler.tasks t SET result_delivered_at=clock_timestamp()
+        FROM picked p WHERE t.id=p.id
+        RETURNING t.id,t.work_key,t.task_type,t.group_id,t.payload,t.status,t.finished_at,t.actual_usage,
+            coalesce(t.result_ref,'') AS result_ref,coalesce(t.error_code,'') AS error_code,t.result,t.duration_ms,p.priority
+    )
+    SELECT id,work_key,task_type,group_id,payload,status,finished_at,actual_usage,result_ref,error_code,result,duration_ms
+        FROM delivered ORDER BY priority,id`, s.submitter, request.Limit)
 	if err != nil {
 		return api.ResultsPullResponse{}, err
 	}
@@ -226,76 +85,74 @@ func (s *site) PullResults(ctx context.Context, request api.ResultsPullRequest) 
 	return response, nil
 }
 
-// AckResults 在同一事务中确认并删除终态任务。进程内保留 ACK 结果，重复 ACK 可安全重放。
+// AckResults 按 ID 顺序锁定，整批一次更新。已确认行仅保留重放所需的身份与摘要等元数据。
 func (s *site) AckResults(ctx context.Context, request api.ResultsAckRequest) (api.ResultsAckResponse, error) {
+	var zero api.ResultsAckResponse
 	if err := request.Validate(); err != nil {
-		return api.ResultsAckResponse{}, err
+		return zero, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	out := api.ResultsAckResponse{Items: make([]api.ResultsAckItem, len(request.TaskIDs))}
+	var ids []string
+	for i, id := range request.TaskIDs {
+		out.Items[i] = api.ResultsAckItem{TaskID: id, Status: "rejected", Code: "NOT_FOUND"}
+		if validateID(id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `WITH locked AS MATERIALIZED (
+        SELECT id,status,result_accepted_at FROM scheduler.tasks
+        WHERE submitter=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE
+    ), confirmed AS (
+        UPDATE scheduler.tasks t SET result_accepted_at=clock_timestamp(),
+            payload='{}',checkpoint=NULL,result=NULL,result_ref=NULL,error_message=NULL,
+            estimated_usage='{}',actual_usage='{}'
+        FROM locked l WHERE t.id=l.id AND l.result_accepted_at IS NULL
+            AND l.status IN ('succeeded','failed','cancelled','expired')
+        RETURNING t.id
+    )
+    SELECT l.id,l.result_accepted_at IS NOT NULL,c.id IS NOT NULL
+        FROM locked l LEFT JOIN confirmed c USING(id)`, s.submitter, pq.Array(ids))
 	if err != nil {
-		return api.ResultsAckResponse{}, err
+		return zero, err
 	}
-	defer tx.Rollback()
-	response := api.ResultsAckResponse{Items: make([]api.ResultsAckItem, 0, len(request.TaskIDs))}
-	deleteKeys := make([]string, 0, len(request.TaskIDs))
-	seen := make(map[string]bool, len(request.TaskIDs))
-	for _, id := range request.TaskIDs {
+	defer rows.Close()
+	results := make(map[string]api.ResultsAckItem)
+	for rows.Next() {
+		var id string
+		var prior, acked bool
+		if err := rows.Scan(&id, &prior, &acked); err != nil {
+			return zero, err
+		}
 		item := api.ResultsAckItem{TaskID: id}
-		if err := validateID(id); err != nil {
-			item.Status, item.Code = "rejected", "NOT_FOUND"
-			response.Items = append(response.Items, item)
-			continue
-		}
-		key := s.submitter + "\x00" + id
-		if seen[id] {
+		switch {
+		case prior:
 			item.Status = "already_acked"
-			response.Items = append(response.Items, item)
-			continue
-		}
-		if s.ackCache != nil {
-			if _, ok := s.ackCache.Load(key); ok {
-				item.Status = "already_acked"
-				response.Items = append(response.Items, item)
-				seen[id] = true
-				continue
-			}
-		}
-		var status api.TaskStatus
-		var accepted sql.NullTime
-		err := tx.QueryRowContext(ctx, `SELECT status,result_accepted_at FROM scheduler.tasks
-			WHERE submitter=$1 AND id=$2 FOR UPDATE`, s.submitter, id).Scan(&status, &accepted)
-		if errors.Is(err, sql.ErrNoRows) {
-			item.Status, item.Code = "rejected", "NOT_FOUND"
-		} else if err != nil {
-			return api.ResultsAckResponse{}, err
-		} else if !terminalTaskStatuses[status] {
-			item.Status, item.Code = "rejected", "NOT_TERMINAL"
-		} else if accepted.Valid {
-			item.Status = "already_acked"
-		} else {
-			if _, err = tx.ExecContext(ctx, `UPDATE scheduler.tasks
-				SET result_accepted_at=statement_timestamp(),updated_at=statement_timestamp()
-				WHERE submitter=$1 AND id=$2`, s.submitter, id); err != nil {
-				return api.ResultsAckResponse{}, err
-			}
-			if _, err = tx.ExecContext(ctx, `DELETE FROM scheduler.tasks WHERE submitter=$1 AND id=$2`, s.submitter, id); err != nil {
-				return api.ResultsAckResponse{}, err
-			}
+		case acked:
 			item.Status = "acked"
-			deleteKeys = append(deleteKeys, key)
+		default:
+			item.Status, item.Code = "rejected", "NOT_TERMINAL"
 		}
-		seen[id] = true
-		response.Items = append(response.Items, item)
+		results[id] = item
 	}
-	if err := tx.Commit(); err != nil {
-		return api.ResultsAckResponse{}, err
+	if err := rows.Err(); err != nil {
+		return zero, err
 	}
-	if s.ackCache != nil {
-		for _, key := range deleteKeys {
-			s.ackCache.Store(key, time.Now())
+	for i, id := range request.TaskIDs {
+		if item, ok := results[strings.ToLower(id)]; ok {
+			item.TaskID = id
+			out.Items[i] = item
 		}
 	}
-	return response, nil
+	return out, nil
+}
+
+// CleanupAcknowledged 限量回收。未来才可执行但提前取消的任务也需覆盖原单有效期。
+func (c *Core) CleanupAcknowledged(ctx context.Context) error {
+	_, err := c.db.ExecContext(ctx, `DELETE FROM scheduler.tasks WHERE id IN (
+        SELECT id FROM scheduler.tasks WHERE result_accepted_at IS NOT NULL
+            AND greatest(result_accepted_at,eligible_at)<statement_timestamp()-$1*interval '1 second'
+        ORDER BY greatest(result_accepted_at,eligible_at),id LIMIT 10000 FOR UPDATE SKIP LOCKED)`, replayWindow.Seconds())
+	return err
 }
 
 type rowScanner interface{ Scan(...any) error }

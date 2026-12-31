@@ -71,7 +71,7 @@ func (c *Client) call(ctx context.Context, path string, input, out any) error {
 	}
 	if path == api.TasksPath || strings.HasPrefix(path, api.TasksPath+"/") {
 		var full api.QueueFullError
-		if resp.StatusCode == http.StatusTooManyRequests && json.Unmarshal(data, &full) == nil && full.Code == "QUEUE_FULL" && full.Retryable && !full.RetryAt.IsZero() && full.Group != "" {
+		if resp.StatusCode == http.StatusTooManyRequests && json.Unmarshal(data, &full) == nil && (full.Code == "QUEUE_FULL" || full.Code == "IN_FLIGHT") && full.Retryable && !full.RetryAt.IsZero() && full.Group != "" {
 			return &full
 		}
 		var reject struct {
@@ -79,7 +79,7 @@ func (c *Client) call(ctx context.Context, path string, input, out any) error {
 		}
 		if resp.StatusCode == http.StatusUnprocessableEntity && json.Unmarshal(data, &reject) == nil {
 			switch reject.Code {
-			case "INVALID_TASK", "INPUT_CONFLICT", "UNKNOWN_GROUP", "PERMISSION_DENIED":
+			case "INVALID_TASK", "INPUT_CONFLICT", "UNKNOWN_GROUP", "PERMISSION_DENIED", "ALREADY_ACKED", "REPLAY_EXPIRED":
 				return &api.PermanentRejectError{Code: reject.Code}
 			}
 		}

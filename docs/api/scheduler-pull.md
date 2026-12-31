@@ -71,10 +71,15 @@ Content-Type: application/json
 ```
 
 ```json
-{"group":"scratch-discovery","task_type":"scratch.project.collect.v1","items":[{"work_key":"project:42","payload":{"project_id":42,"mode":"discovery"},"expected_value":1,"eligible_at":"2026-12-30T00:00:00Z"}]}
+{"group":"scratch-discovery","admission":"prefix","task_type":"scratch.project.metadata.v1","items":[{"work_key":"project:42","payload":{"project_id":42,"mode":"discovery"},"expected_value":1,"eligible_at":"2026-12-30T00:00:00Z"}]}
 ```
 
-每批 1 到 2000 项。响应逐项返回 `accepted`、`reused` 或 `rejected`。相同 `submitter + work_key` 且输入摘要一致时返回原任务编号并标记 `reused`，输入不同返回 `INPUT_CONFLICT`。受理后会返回按调度组计算的 `remaining_capacity`，未配置容量的组返回 `null` 表示不限制。容量不足只拒绝对应项，整批仍返回 HTTP 200。
+每批 1 到 2000 项，同批重复 `work_key` 整批拒绝。示例时间仅供展示，首次提交时填写实际的 `eligible_at`，重放时原样保留。作品采集使用正整数 `payload.project_id`。
+
+- 首扫和复扫使用 `admission=prefix`。按请求顺序返回 `items`，`accepted_count` 只计连续的 `accepted` 和 `reused`。第一项未受理后，其余项返回 `not_attempted`，不入队。
+- 独立复访使用 `independent`（默认）。逐项判断，`accepted_count` 为受理和复用的总数。
+- 先按提交方和工作键查重。同键同输入返回 `reused` 和原任务编号，输入摘要不同返回 `INPUT_CONFLICT`。同一提交方、采集类型和作品跨组互斥直到 ACK，其他键返回 `IN_FLIGHT`，可稍后重试。
+- 组容量不足返回 `QUEUE_FULL`，已存在的工作键仍可复用。响应的 `remaining_capacity` 为该批受理后的剩余容量，未限制时为 `null`。单项拒绝返回 `rejected` 和原因，整批 HTTP 200。
 
 ### 拉取终态结果
 
@@ -88,7 +93,7 @@ Content-Type: application/json
 {"limit":1000}
 ```
 
-每次最多拉取 1000 条。Core 只返回当前提交方尚未确认的 `succeeded`、`failed`、`cancelled` 和 `expired` 任务，结果放在 `items` 中。结果来自 `scheduler.tasks`，Core 重启不会丢失未确认结果。
+每次最多拉取 1000 条。Core 只返回当前提交方尚未确认的 `succeeded`、`failed`、`cancelled` 和 `expired` 任务，结果放在 `items` 中。结果来自 `scheduler.tasks`，Core 重启不会丢失未确认结果。按上次投递时间轮转，首次投递按终态时间排序。未确认项可重复出现。
 
 ### 确认结果
 
@@ -102,7 +107,9 @@ Content-Type: application/json
 {"task_ids":["task-uuid-1","task-uuid-2"]}
 ```
 
-每次最多确认 1000 个任务。终态任务确认成功后从 Core 任务表删除。重复确认返回 `already_acked`，非终态返回 `NOT_TERMINAL`，不存在或不属于当前提交方的任务返回 `NOT_FOUND`。Discovery 应先在本地事务保存结果，再调用 ACK。ACK 请求失败时保留本地待确认记录并重试。
+每次最多确认 1000 个任务。确认时在原任务行清除参数、结果和检查点，释放作品占用。重复确认返回 `already_acked`，非终态返回 `NOT_TERMINAL`，不存在或不属于当前提交方的任务返回 `NOT_FOUND`。Discovery 应先在本地事务保存结果，再调用 ACK。ACK 请求失败时保留本地待确认记录并重试。
+
+确认凭据至少保留 24 小时。保留期间重发原提交返回 `already_acked` 和原任务编号，不计入受理数。Core 在确认时间与 `eligible_at` 两者均超过 24 小时后分批清理。查不到原单且 `eligible_at` 超过 24 小时的批量提交返回 `REPLAY_EXPIRED`，需要对账。不能通过刷新时间重提旧键，也不能把 `NOT_FOUND` 当成已确认。
 
 ## Ready Queue 填充
 

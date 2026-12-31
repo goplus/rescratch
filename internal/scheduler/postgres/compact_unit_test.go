@@ -163,18 +163,6 @@ func TestCompactBatchHelperBranches(t *testing.T) {
 		err  error
 		want string
 	}{
-		{&api.PermanentRejectError{Code: "INVALID_TASK"}, "INVALID_TASK"},
-		{&api.QueueFullError{Code: "QUEUE_FULL"}, "QUEUE_FULL"},
-		{errors.New("database unavailable"), "TEMPORARY_ERROR"},
-	} {
-		if got := batchRejectCode(tc.err); got != tc.want {
-			t.Fatalf("reject code = %q, want %q", got, tc.want)
-		}
-	}
-	for _, tc := range []struct {
-		err  error
-		want string
-	}{
 		{scheduler.ErrUnknownGroup, "UNKNOWN_GROUP"},
 		{scheduler.ErrUnknownTaskType, "UNKNOWN_TASK_TYPE"},
 		{errors.New("bad payload"), "INVALID_TASK"},

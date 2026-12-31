@@ -125,6 +125,9 @@ func refillReady(ctx context.Context, core *schedulerpg.Core, cfg config.ReadyQu
 			return nil
 		case <-recovery.C:
 			err = core.RecoverReadyLeases(ctx)
+			if err == nil {
+				err = core.CleanupAcknowledged(ctx)
+			}
 		case <-ticker.C:
 			_, err = core.RefillReady(ctx, cfg.LowWatermark, cfg.TargetWatermark, cfg.BatchSize, cfg.MaxSize)
 		}

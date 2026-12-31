@@ -9,6 +9,8 @@ func TestBatchHandoffValidation(t *testing.T) {
 	for _, request := range []BatchSubmitRequest{
 		{},
 		{Group: "g", TaskType: "t"},
+		{Group: "g", TaskType: "t", Admission: "unknown", Items: []BatchSubmitTask{{WorkKey: "x"}}},
+		{Group: "g", TaskType: "t", Items: []BatchSubmitTask{{WorkKey: "x"}, {WorkKey: "x"}}},
 	} {
 		if err := request.Validate(); err == nil {
 			t.Fatal("accepted invalid batch request")

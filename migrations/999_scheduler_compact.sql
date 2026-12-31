@@ -51,3 +51,19 @@ DROP TABLE IF EXISTS scheduler.resource_pools CASCADE;
 DROP TABLE IF EXISTS scheduler.scheduling_groups CASCADE;
 DROP TABLE IF EXISTS scheduler.scheduler_state CASCADE;
 ALTER TABLE scheduler.tasks ADD COLUMN IF NOT EXISTS session_id text;
+
+-- 终态仍占用作品，直到站点确认。ACK 在原行保留有期限的重放凭据。
+ALTER TABLE scheduler.tasks ADD COLUMN IF NOT EXISTS result_delivered_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_project_pending_idx
+    ON scheduler.tasks (submitter, task_type, (payload->>'project_id'))
+    WHERE result_accepted_at IS NULL
+      AND task_type IN ('scratch.project.metadata.v1','scratch.project.collect.v1')
+      AND payload->>'project_id' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_delivery_idx
+    ON scheduler.tasks (submitter, (coalesce(result_delivered_at,finished_at,created_at)), id)
+    WHERE result_accepted_at IS NULL AND status IN ('succeeded','failed','cancelled','expired');
+CREATE INDEX IF NOT EXISTS tasks_ack_gc_idx
+    ON scheduler.tasks ((greatest(result_accepted_at,eligible_at)),id)
+    WHERE result_accepted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_capacity_idx ON scheduler.tasks (group_id)
+    WHERE status IN ('queued','ready','leased','running');

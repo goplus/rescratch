@@ -30,7 +30,6 @@ type Core struct {
 	pushIdem     map[string]pushResult
 	pulls        singleflight.Group
 	pullIdem     map[string]pullResult
-	acked        sync.Map // 已确认并删除的任务，在进程内保留 ACK 重放结果
 	cursor       int64
 }
 

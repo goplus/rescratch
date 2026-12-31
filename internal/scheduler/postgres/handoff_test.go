@@ -70,13 +70,11 @@ func TestBatchSubmitReportsPartialResultsAndCapacity(t *testing.T) {
 	if err != nil || len(unknownType.Items) != 1 || unknownType.Items[0].Code != "UNKNOWN_TASK_TYPE" {
 		t.Fatalf("unknown type = %+v, %v", unknownType, err)
 	}
-	if remaining, retry, err := dbSite.capacitySnapshot(t.Context(), "unbounded"); err != nil || remaining != nil || retry != 0 {
-		t.Fatalf("unbounded capacity = %v/%d/%v", remaining, retry, err)
-	}
 	if remaining, bounded, err := dbSite.queueCapacity(t.Context(), core.db, "unbounded"); err != nil || bounded || remaining != 0 {
 		t.Fatalf("unbounded queue capacity = %d/%v/%v", remaining, bounded, err)
 	}
 	one, two := handoffBatchSpec("one"), handoffBatchSpec("two")
+	two.Payload = json.RawMessage(`{"project_id":43}`)
 	response, err := batch.BatchSubmit(t.Context(), api.BatchSubmitRequest{Group: "scratch-discovery", TaskType: string(api.ProjectMetadata), Items: []api.BatchSubmitTask{one, two}})
 	if err != nil {
 		t.Fatal(err)
@@ -88,9 +86,9 @@ func TestBatchSubmitReportsPartialResultsAndCapacity(t *testing.T) {
 	if err != nil || len(replay.Items) != 1 || replay.Items[0].Status != "reused" {
 		t.Fatalf("replay=%+v err=%v", replay, err)
 	}
-	duplicate, err := batch.BatchSubmit(t.Context(), api.BatchSubmitRequest{Group: "scratch-discovery", TaskType: string(api.ProjectMetadata), Items: []api.BatchSubmitTask{handoffBatchSpec("dup"), handoffBatchSpec("dup")}})
-	if err != nil || len(duplicate.Items) != 2 || duplicate.Items[0].Code != "INPUT_CONFLICT" || duplicate.Items[1].Code != "INPUT_CONFLICT" {
-		t.Fatalf("duplicate=%+v err=%v", duplicate, err)
+	_, err = batch.BatchSubmit(t.Context(), api.BatchSubmitRequest{Group: "scratch-discovery", TaskType: string(api.ProjectMetadata), Items: []api.BatchSubmitTask{one, two, one}})
+	if err == nil {
+		t.Fatal("accepted duplicate work keys")
 	}
 }
 

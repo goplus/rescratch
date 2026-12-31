@@ -17,6 +17,7 @@ func TestCompactReserveReportAndLookupPaths(t *testing.T) {
 		t.Fatalf("zero reserve = %d %v", n, err)
 	}
 	future := handoffSpec("future")
+	future.Payload = json.RawMessage(`{"project_id":43}`)
 	future.EligibleAt = time.Now().Add(time.Hour)
 	if _, err := site.SubmitTask(ctx, future); err != nil {
 		t.Fatal(err)
