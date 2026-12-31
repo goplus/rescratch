@@ -36,6 +36,8 @@ function App() {
   const collectionRun = /^\/collection-status\/runs\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/.exec(path);
   const collectionStatus = /^\/collection-status\/?$/.test(path) || Boolean(collectionRun);
   const detail = /^\/projects\/(\d+)\/?$/.exec(path);
+  const insights = /^\/projects\/(\d+)\/insights(?:\/(views|loves|favorites))?\/?$/.exec(path);
+  const metric = insights?.[2];
   const userId = /^\/users\/([1-9]\d*)\/?$/.exec(path)?.[1];
   const authorList = /^\/users\/?$/.test(path);
   const authors = authorList || Boolean(userId);
@@ -51,7 +53,7 @@ function App() {
     for (const name of ["archiveKind", "archivePage", "archiveMarker", "archiveTo"]) params.delete(name);
   }
   const listUrl = fromArchive ? (params.size ? `/?${params}` : "/") : "/" + search;
-  const projectId = detail?.[1] ?? parent;
+  const projectId = detail?.[1] ?? insights?.[1] ?? parent;
   useEffect(() => {
     if (path === "/collection-status" && hash === "#archive-events-heading") {
       document.getElementById("archive-events-heading")?.focus();
@@ -84,16 +86,18 @@ function App() {
                     <BreadcrumbItem><BreadcrumbLink href={authors ? "/users" : listUrl}>{authors ? "作者" : "作品列表"}</BreadcrumbLink></BreadcrumbItem>
                     <BreadcrumbSeparator />
                   </>}
-                  {(event || version) && <>
+                  {(event || version || insights) && <>
                     <BreadcrumbItem><BreadcrumbLink href={`/projects/${projectId}${window.location.search}`}>作品详情</BreadcrumbLink></BreadcrumbItem>
                     <BreadcrumbSeparator />
                   </>}
-                  <BreadcrumbItem><BreadcrumbPage>{authorList ? "作者" : userId ? "作者主页" : event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
+                  <BreadcrumbItem><BreadcrumbPage>{authorList ? "作者" : userId ? "作者主页" : insights ? "洞察" : event ? "采集记录" : version ? "源码版本" : projectId ? "作品详情" : "找不到这个页面"}</BreadcrumbPage></BreadcrumbItem>
                 </BreadcrumbList>
               </Breadcrumb>
             </header>
             <main id="main-content" className="detail-content" tabIndex={-1}>
-            {projectId ? <ProjectDetail projectId={projectId} navigate={navigate} historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> :
+            {projectId ? <ProjectDetail projectId={projectId} navigate={navigate}
+              insight={insights ? (metric === "loves" || metric === "favorites" ? metric : "views") : undefined}
+              historyId={event?.[2]} versionId={version?.[2]} files={Boolean(parent) && !/\/info\/?$/.test(path)} /> :
               authorList ? <AuthorList /> : userId ? <UserProfile userId={userId} /> : <h1>找不到这个页面</h1>}
             </main>
           </>
