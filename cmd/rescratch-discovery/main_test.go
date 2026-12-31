@@ -194,3 +194,51 @@ func TestBearerTransportRejectsOtherHost(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestCheckpointCLI(t *testing.T) {
+	db := testpostgres.New(t, "../../migrations")
+	cfg := testpostgres.DatabaseConfig(t, db)
+	if os.Getenv(cfg.PasswordEnv) == "" {
+		t.Setenv(cfg.PasswordEnv, "local-test-password")
+	}
+	t.Setenv("RESCRATCH_SCHEDULER_SITE_TOKEN", "test-site-token-123456")
+	t.Setenv("RESCRATCH_READ_TOKEN", "")
+	t.Setenv("RESCRATCH_EXECUTOR_READ_TOKEN", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/v1/scheduler/results:pull":
+			fmt.Fprint(w, `{"items":[]}`)
+		case "/internal/v1/scheduler/tasks:batchSubmit":
+			fmt.Fprint(w, `{"group":"scratch-discovery","accepted_count":1,"remaining_capacity":0,"retry_after_ms":1000,"items":[{"work_key":"scratch/scan/1/1/101","status":"accepted","task_id":"t101"},{"work_key":"scratch/scan/1/1/100","status":"rejected","code":"QUEUE_FULL","retryable":true}]}`)
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	yaml := fmt.Sprintf(`scheduler: {url: %s}
+database:
+  host: %s
+  port: %d
+  name: %s
+  user: %s
+  password_env: %s
+  ssl_mode: %s
+discovery: {enabled: true, start_id: 100, end_id: 101, batch_size: 2}
+`, srv.URL, cfg.Host, cfg.Port, cfg.Name, cfg.User, cfg.PasswordEnv, cfg.SSLMode)
+	path := filepath.Join(t.TempDir(), "checkpoints.yaml")
+	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"-config", path, "-checkpoints", "-once"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "submitted=true") {
+		t.Fatal(out.String())
+	}
+	var next int
+	if err := db.QueryRow("SELECT next_id FROM discovery.scan_ranges WHERE pending_window IS NOT NULL").Scan(&next); err != nil || next != 100 {
+		t.Fatal(next, err)
+	}
+}

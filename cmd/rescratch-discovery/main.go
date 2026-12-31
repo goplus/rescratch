@@ -39,6 +39,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("rescratch-discovery", flag.ContinueOnError)
 	path := flags.String("config", "", "discovery YAML configuration")
 	incremental := flags.Bool("incremental-estimates", false, "use incremental discovery statistics")
+	checkpoint := flags.Bool("checkpoints", false, "use the #210 scheduler site protocol")
+	rescan := flags.Duration("rescan-interval", 180*24*time.Hour, "interval between scans of a completed range")
+	growth := flags.String("daily-growth", "0,0,0", "daily growth thresholds for views,loves,favorites (0 disables)")
 	once := flags.Bool("once", false, "reconcile and process one iteration")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -67,6 +70,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if siteToken == os.Getenv(cfg.Executor.TokenEnv) || siteToken == os.Getenv(cfg.Archive.TokenEnv) {
 		return errors.New("scheduler site and read tokens must be distinct")
+	}
+	if *checkpoint {
+		if *incremental {
+			return errors.New("checkpoint mode does not use incremental estimates")
+		}
+		return runPlanner(ctx, repo, site, cfg.Discovery, *once, *rescan, *growth, out)
 	}
 	if _, err = site.GetUsageDefaults(ctx, string(d.TaskMetadata)); err != nil {
 		return fmt.Errorf("scheduler is not configured or unavailable: %w", err)
