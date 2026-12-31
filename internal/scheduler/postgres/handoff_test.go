@@ -53,6 +53,23 @@ func TestBatchSubmitReportsPartialResultsAndCapacity(t *testing.T) {
 	core.policy.QueueCaps["scratch-discovery"] = 1
 	batch := client.(api.BatchSite)
 	dbSite := client.(*site)
+	if _, err := batch.BatchSubmit(t.Context(), api.BatchSubmitRequest{}); err == nil {
+		t.Fatal("accepted invalid batch request")
+	}
+	badPayload := handoffBatchSpec("bad-payload")
+	badPayload.Payload = json.RawMessage(`{"broken"`)
+	invalid, err := batch.BatchSubmit(t.Context(), api.BatchSubmitRequest{Group: "scratch-discovery", TaskType: string(api.ProjectMetadata), Items: []api.BatchSubmitTask{badPayload}})
+	if err != nil || len(invalid.Items) != 1 || invalid.Items[0].Code != "INVALID_TASK" {
+		t.Fatalf("invalid payload = %+v, %v", invalid, err)
+	}
+	unknownGroup, err := batch.BatchSubmit(t.Context(), api.BatchSubmitRequest{Group: "missing-group", TaskType: string(api.ProjectMetadata), Items: []api.BatchSubmitTask{handoffBatchSpec("unknown-group")}})
+	if err != nil || len(unknownGroup.Items) != 1 || unknownGroup.Items[0].Code != "UNKNOWN_GROUP" {
+		t.Fatalf("unknown group = %+v, %v", unknownGroup, err)
+	}
+	unknownType, err := batch.BatchSubmit(t.Context(), api.BatchSubmitRequest{Group: "scratch-discovery", TaskType: "missing.task.v1", Items: []api.BatchSubmitTask{handoffBatchSpec("unknown-type")}})
+	if err != nil || len(unknownType.Items) != 1 || unknownType.Items[0].Code != "UNKNOWN_TASK_TYPE" {
+		t.Fatalf("unknown type = %+v, %v", unknownType, err)
+	}
 	if remaining, retry, err := dbSite.capacitySnapshot(t.Context(), "unbounded"); err != nil || remaining != nil || retry != 0 {
 		t.Fatalf("unbounded capacity = %v/%d/%v", remaining, retry, err)
 	}

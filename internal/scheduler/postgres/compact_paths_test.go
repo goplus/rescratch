@@ -162,6 +162,17 @@ func TestCompactPushAndCompatibilityHelpers(t *testing.T) {
 	if err != nil || len(accepted.Accepted) != 1 {
 		t.Fatalf("success push = %+v %v", accepted, err)
 	}
+	successRequest := api.PushRequest{Reports: []api.PushReport{{ItemID: ref.TaskID, LeaseID: pulled.Items[0].LeaseID, State: api.PushSucceeded, ResultRef: "result/push"}}}
+	if replay, err := core.Push(ctx, identity, "push-success", successRequest); err != nil || len(replay.Accepted) != 1 {
+		t.Fatalf("push replay = %+v %v", replay, err)
+	}
+	if duplicate, err := core.Push(ctx, identity, "push-duplicate", successRequest); err != nil || len(duplicate.Duplicate) != 1 {
+		t.Fatalf("push duplicate = %+v %v", duplicate, err)
+	}
+	conflictRequest := api.PushRequest{Reports: []api.PushReport{{ItemID: ref.TaskID, LeaseID: pulled.Items[0].LeaseID, State: api.PushCancelled}}}
+	if conflict, err := core.Push(ctx, identity, "push-conflict", conflictRequest); err != nil || len(conflict.Rejected) != 1 || conflict.Rejected[0].Code != "REPORT_CONFLICT" {
+		t.Fatalf("push conflict = %+v %v", conflict, err)
+	}
 	if core.rankTask(ctx, scheduler.Task{}, scheduler.Forecast{}) {
 		t.Fatal("invalid task unexpectedly ranked")
 	}
