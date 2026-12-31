@@ -70,6 +70,9 @@ func (c *Core) ReserveReadyBatch(ctx context.Context, opt ReserveOptions) (int, 
 	}
 	items := make([]scheduler.ReadyItem, 0, len(picks))
 	for _, p := range picks {
+		if string(p.checkpoint) == "null" {
+			p.checkpoint = nil
+		}
 		dispatchID, leaseID, attemptID := uuid.New(), uuid.New(), uuid.New()
 		_, err = tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status='ready',ready_sequence=nextval('scheduler.ready_sequence_seq'),ready_at=statement_timestamp(),dispatch_id=$2,lease_id=$3,attempt_id=$4,executor_id=NULL,lease_expires_at=NULL,last_report_seq=0,updated_at=statement_timestamp() WHERE id=$1`, p.id, dispatchID, leaseID, attemptID)
 		if err != nil {
@@ -139,6 +142,9 @@ func (c *Core) enqueuePersistedReady(ctx context.Context) error {
 		var item scheduler.ReadyItem
 		if err = rows.Scan(&item.ItemID, &item.Payload, &item.TaskType, &item.LeaseID, &item.DispatchID, &item.AttemptID, &item.Deadline, (*[]byte)(&item.Checkpoint), &item.CheckpointVersion); err != nil {
 			return err
+		}
+		if string(item.Checkpoint) == "null" {
+			item.Checkpoint = nil
 		}
 		if c.ready.Contains(item.ItemID) {
 			continue
