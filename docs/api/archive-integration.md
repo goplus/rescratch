@@ -13,24 +13,26 @@
 
 ## 配置双空间
 
-在 Archive 的 `storage.kodo` 中保留区域和密钥环境变量配置，按下例设置两个空间。替换两个示例域名，使用绑定到对应空间的私有 HTTPS 域名，不带路径、查询参数和片段。
+在 Archive 的 `storage.kodo` 中保留区域和密钥环境变量配置，按下例设置两个空间。域名须绑定到对应空间并支持私有 HTTPS 访问，不带路径、查询参数和片段。
 
 ```yaml
 storage:
   driver: kodo
   kodo:
-    bucket: xscratch
+    bucket: rescratch
     prefix: rescratch
-    hash_domain: https://archive.example.invalid
+    hash_domain: https://rescratch.gopluscdn.com
     asset_bucket: rescratch-asset
-    asset_domain: https://assets.example.invalid
+    asset_domain: https://rescratch-asset.gopluscdn.com
 ```
 
 | 空间 | 对象键 | 写入方式 |
 | --- | --- | --- |
-| xscratch | `rescratch/projects/{project_id}/` 下的源码和元数据 | 主动上传，禁用该前缀的回源 |
-| xscratch | `get_image/user/{user_id}_90x90.png`、`get_image/project/{project_id}_480x360.png` | 仅 `get_image/` 前缀回源到 `https://uploads.scratch.mit.edu` |
+| rescratch | `rescratch/projects/{project_id}/` 下的源码和元数据 | 主动上传，禁用该前缀的回源 |
+| rescratch | `get_image/user/{user_id}_90x90.png`、`get_image/project/{project_id}_480x360.png` | 仅 `get_image/` 前缀回源到 `https://uploads.scratch.mit.edu` |
 | rescratch-asset | 根目录 `{md5ext}` | 整桶回源到 `https://assets.scratch.mit.edu` |
+
+主空间名和对象前缀都为 `rescratch`。源码 URL 的路径以 `/rescratch/projects/` 开头，图片路径以 `/get_image/` 开头。素材使用独立域名，路径为 `/{md5ext}`。切换主空间前先核对存量对象，变更配置不会搬迁旧空间的数据。
 
 1. 在 Kodo 为两个空间配置 404 普通回源，保留原路径，Host 留空，关闭 URL 参数保留。禁止转发授权头。限制公开访问并配置流量告警。
 2. 先执行迁移，再更新 Discovery、Executor、Web 和 Archive。确认旧任务已对账后同时配置两个 `asset_*` 字段。Archive 按域名签名，空间名用于配置校验，仍需实际确认域名绑定。图片规则验证通过后在 Web 顶层开启 `mirror_images: true`。

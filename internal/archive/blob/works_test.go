@@ -279,7 +279,7 @@ func TestWorkBatchAvailability(t *testing.T) {
 }
 
 func TestMirrorPaths(t *testing.T) {
-	cfg := KodoConfig{Bucket: "xscratch", Prefix: "rescratch", Region: "na0", HashDomain: "https://works.example", AssetBucket: "rescratch-asset", AssetDomain: "https://assets.example"}
+	cfg := KodoConfig{Bucket: "rescratch", Prefix: "rescratch", Region: "na0", HashDomain: "https://works.example", AssetBucket: "rescratch-asset", AssetDomain: "https://assets.example"}
 	for _, bad := range []string{"", cfg.HashDomain, "http://example.org", "https://example.org/path", "https://example.org?", "https://example.org#"} {
 		x := cfg
 		x.AssetDomain = bad

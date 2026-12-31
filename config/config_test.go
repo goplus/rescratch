@@ -18,10 +18,10 @@ func TestExampleConfigs(t *testing.T) {
 	}
 	wantArchive := DefaultArchive()
 
-	wantArchive.Storage.Kodo.Bucket = "example-archive"
+	wantArchive.Storage.Kodo.Bucket = "rescratch"
 	wantArchive.Storage.Kodo.Region = "na0"
 	wantArchive.Storage.Kodo.Prefix = "rescratch"
-	wantArchive.Storage.Kodo.HashDomain = "https://archive.example.invalid"
+	wantArchive.Storage.Kodo.HashDomain = "https://rescratch.gopluscdn.com"
 	if !reflect.DeepEqual(archive, wantArchive) {
 		t.Fatal("archive example and defaults differ")
 	}
