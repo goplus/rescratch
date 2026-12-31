@@ -53,7 +53,7 @@ func serviceConfig(cfg config.ExecutorConfig) syncservice.Config {
 		OpenDatabase: func() (*sql.DB, error) { return postgres.Open(cfg.Database, false) },
 	}
 	if cfg.Executor != nil {
-		out.Executor = &syncservice.ExecutorNode{ID: cfg.Executor.ID, RxBytesPerSec: cfg.Executor.RxBytesPerSec, TxBytesPerSec: cfg.Executor.TxBytesPerSec}
+		out.Executor = &syncservice.ExecutorNode{SchedulerURL: cfg.Executor.SchedulerURL, ID: cfg.Executor.ID, RxBytesPerSec: cfg.Executor.RxBytesPerSec, TxBytesPerSec: cfg.Executor.TxBytesPerSec}
 	}
 	return out
 }

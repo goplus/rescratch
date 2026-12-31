@@ -24,6 +24,8 @@ Content-Type: application/json
 {
   "items": [{
     "item_id": "item-uuid-1",
+    "dispatch_id": "dispatch-uuid-1",
+    "attempt_id": "attempt-uuid-1",
     "project_id": 84001,
     "task_type": "scratch.project.archive.v1",
     "payload": {"version_key":"obs:12345"},
@@ -35,6 +37,8 @@ Content-Type: application/json
 }
 ```
 
+`item_id` 是任务编号，`dispatch_id` 与 `attempt_id` 分别标识本次派发和执行尝试，均由 Core 生成。若有任务截止时间或恢复断点，还会返回 `deadline`、`checkpoint` 和 `checkpoint_version`。
+
 正常长轮询超时的空响应也参与幂等重放。相同执行器、会话和 `Idempotency-Key` 的请求会返回第一次的完整响应。相同 Key 使用不同请求体返回 `409 IDEMPOTENCY_KEY_REUSED`。幂等记录只在当前进程内保留 10 分钟，Core 重启后仅恢复数据库中仍为 `ready` 的任务，已经领取为 `leased` 的任务由租约恢复流程处理。
 
 ## Push
@@ -45,6 +49,12 @@ Authorization: Bearer <executor-token>
 X-Executor-Session: <session-id>
 Idempotency-Key: <push-request-id>
 ```
+
+```json
+{"reports":[{"item_id":"item-uuid-1","lease_id":"lease-uuid-1","state":"succeeded","result_ref":"batch/42"}]}
+```
+
+`result_ref` 是 Executor 保存的逐项结果引用，Core 在终态事件和任务查询中返回给 Discovery。
 
 请求一次提交 1 到 256 条结果。每条结果使用 `item_id + lease_id` 校验当前租约。终态结果会释放对应的资源预留并更新任务状态。重复的请求级幂等键返回首次响应，同一租约重复上报相同原始终态归入 `duplicate`。不同终态归入 `rejected` 并返回 `REPORT_CONFLICT`，包括可重试失败与永久失败互换。首次结算结果保留。租约不匹配或已过期返回 `LEASE_MISMATCH`。
 

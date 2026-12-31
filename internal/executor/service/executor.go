@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/goplus/rescratch/internal/executor"
@@ -44,11 +45,16 @@ func runExecutor(parent context.Context, cfg Config, db *sql.DB, worker *collect
 	defer release()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	monitor := executor.NewMonitor(ctx, node.ID, cfg.Collection.Workers, node.RxBytesPerSec, node.TxBytesPerSec)
-	engine := &executor.Runtime{Store: store, Handlers: handler.Registry(worker.Operations()), PauseOnShutdown: true, ProgressInterval: time.Minute}
+	control := &executorhttp.Control{ResultPage: worker.ResultPage}
+	engine := &executor.Runtime{Store: store, Handlers: handler.Registry(worker.Operations()), PauseOnShutdown: true}
+	if node.SchedulerURL == "" {
+		engine.ProgressInterval = time.Minute
+		control.Heartbeat = executor.NewMonitor(ctx, node.ID, cfg.Collection.Workers, node.RxBytesPerSec, node.TxBytesPerSec).Snapshot
+		control.Reports = store
+	}
 	historyService := &history.Service{DB: db}
-	h, err := executorhttp.NewHandler(ctx, executorhttp.Service{Runtime: engine, ScheduleToken: scheduleToken, ReaderToken: readToken, Workers: cfg.Collection.Workers, History: historyService,
-		Control: &executorhttp.Control{Heartbeat: monitor.Snapshot, Reports: store, ResultPage: worker.ResultPage}})
+	h, err := executorhttp.NewHandler(ctx, executorhttp.Service{PullOnly: node.SchedulerURL != "", Runtime: engine, ScheduleToken: scheduleToken, ReaderToken: readToken, Workers: cfg.Collection.Workers, History: historyService,
+		Control: control})
 	if err != nil {
 		return err
 	}
@@ -71,6 +77,18 @@ func runExecutor(parent context.Context, cfg Config, db *sql.DB, worker *collect
 	if err = h.Recover(ctx, store); err != nil {
 		return err
 	}
+	pullErr := make(chan error, 1)
+	if node.SchedulerURL != "" {
+		client := newPullClient(node.SchedulerURL, scheduleToken)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if err := client.pull(ctx, h, cfg.Collection.Workers); err != nil {
+				pullErr <- err
+			}
+		})
+		wg.Go(func() { client.push(ctx, store) })
+		defer func() { stop(); wg.Wait() }()
+	}
 	slog.Info("executor listening", "node", node.ID, "listen", listener.Addr().String(), "slots", cfg.Collection.Workers)
 	closed := make(chan error, 1)
 	go func() { closed <- srv.Serve(listener) }()
@@ -83,6 +101,8 @@ func runExecutor(parent context.Context, cfg Config, db *sql.DB, worker *collect
 				return errors.New("executor lost database node lock")
 			}
 			return nil
+		case e := <-pullErr:
+			return e
 		case e := <-closed:
 			if errors.Is(e, http.ErrServerClosed) {
 				return nil

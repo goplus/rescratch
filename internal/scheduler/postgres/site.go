@@ -24,12 +24,11 @@ func validateID(id string) error {
 
 type site struct {
 	db           *sql.DB
-	policy       *scheduler.Policy // 进程内 Core 的固定策略，独立站点按任务读取数据库配置
-	submitter    string            // 由可信接入层绑定
-	subscription string            // 本提交方的独立订阅
+	policy       *scheduler.Policy
+	submitter    string
+	subscription string
 }
 
-// Site 由完成身份校验的接入层构造，不能从请求正文推断授权范围。
 func (c *Core) Site(submitter, subscription string) (api.Site, error) {
 	return newSite(c.db, &c.policy, submitter, subscription)
 }
@@ -49,102 +48,16 @@ func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, 
 	if spec.Submitter != s.submitter {
 		return zero, &api.PermanentRejectError{Code: "PERMISSION_DENIED", Cause: errors.New("submitter mismatch")}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return zero, err
-	}
-	defer tx.Rollback()
-	// 仅有限额的组需要串行仲裁。加锁后重读，允许管理员并发解除限额。
-	var limit *int32
-	const capacity = `SELECT queue_capacity FROM scheduler.scheduling_groups WHERE id=$1`
-	if err = tx.QueryRowContext(ctx, capacity, spec.Group).Scan(&limit); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return zero, &api.PermanentRejectError{Code: "UNKNOWN_GROUP", Cause: scheduler.ErrUnknownGroup}
-		}
-		return zero, err
-	}
-	if limit != nil {
-		if err = tx.QueryRowContext(ctx, capacity+" FOR NO KEY UPDATE", spec.Group).Scan(&limit); err != nil {
-			return zero, err
+	if s.policy != nil {
+		if err := s.policy.ValidateSpec(spec); err != nil {
+			return zero, &api.PermanentRejectError{Code: "INVALID_TASK", Cause: err}
 		}
 	}
-	store := Store{DB: tx}
-	ref, err := store.RegisterTask(ctx, spec)
-	if err != nil {
-		if errors.Is(err, scheduler.ErrInputConflict) {
-			return zero, &api.PermanentRejectError{Code: "INPUT_CONFLICT", Cause: err}
-		}
-		return zero, err
+	ref, err := (Store{DB: s.db}).RegisterTask(ctx, spec)
+	if errors.Is(err, scheduler.ErrInputConflict) {
+		return zero, &api.PermanentRejectError{Code: "INPUT_CONFLICT", Cause: err}
 	}
-	if ref.Reused {
-		return ref, nil
-	}
-	policy := s.policy
-	if policy == nil {
-		policy, err = readSubmissionPolicy(ctx, tx, spec)
-		if err != nil {
-			return zero, err
-		}
-	}
-	if err = policy.ValidateSpec(spec); err != nil {
-		return zero, &api.PermanentRejectError{Code: "INVALID_TASK", Cause: err}
-	}
-	if limit != nil {
-		var full bool
-		var retryAt time.Time
-		err = tx.QueryRowContext(ctx, `SELECT count(*) >= $2, statement_timestamp()+interval '1 second'
-			FROM scheduler.tasks WHERE group_id=$1 AND status IN ('queued','ready','leased','running') AND id<>$3
-    AND (expires_at IS NULL OR expires_at>statement_timestamp())`, spec.Group, *limit, ref.TaskID).Scan(&full, &retryAt)
-		if err != nil {
-			return zero, err
-		}
-		if full {
-			return zero, &api.QueueFullError{
-				Code:      "QUEUE_FULL",
-				Group:     spec.Group,
-				Retryable: true,
-				RetryAt:   retryAt.UTC(),
-			}
-		}
-	}
-	if err = appendEvent(ctx, tx, event{
-		task:   ref.TaskID,
-		kind:   "task_submitted",
-		status: api.TaskQueued,
-	}); err != nil {
-		return zero, err
-	}
-	if err = tx.Commit(); err != nil {
-		return zero, err
-	}
-	return ref, nil
-}
-
-// event 将审计字段留在内部。站点只看到任务状态、时间和授权结果。
-type event struct {
-	task     string         // 关联任务
-	attempt  string         // 可选尝试
-	executor string         // 可选节点
-	kind     string         // 事件种类
-	status   api.TaskStatus // 事件发生时的任务状态
-	detail   any            // 可选内部审计数据
-	result   api.TaskResult // 终态事件与查询共用的结果
-}
-
-func (e event) payload() ([]byte, error) {
-	return json.Marshal(struct {
-		Status api.TaskStatus `json:"task_status,omitempty"` // 原始任务状态
-		Detail any            `json:"detail,omitempty"`      // 内部派发与节点信息
-		api.TaskResult
-	}{
-		Status:     e.status,
-		Detail:     e.detail,
-		TaskResult: e.result,
-	})
-}
-
-func appendEvent(ctx context.Context, tx *sql.Tx, e event) error {
-	return writeEvents(ctx, tx, []event{e}, nil)
+	return ref, err
 }
 
 func (s *site) GetTask(ctx context.Context, id string) (api.TaskSnapshot, error) {
@@ -152,15 +65,16 @@ func (s *site) GetTask(ctx context.Context, id string) (api.TaskSnapshot, error)
 	if err := validateID(id); err != nil {
 		return v, err
 	}
-	var payload []byte
-	err := s.db.QueryRowContext(ctx, `SELECT t.id,t.status,e.created_at,e.payload
- FROM scheduler.tasks t LEFT JOIN LATERAL (
-   SELECT created_at,payload FROM scheduler.events WHERE task_id=t.id AND payload->>'task_status'=t.status
-   ORDER BY sequence DESC LIMIT 1
- ) e ON t.status IN ('expired','cancelled','failed','succeeded')
- WHERE t.submitter=$1 AND t.id=$2`, s.submitter, id).Scan(&v.TaskID, &v.Status, &v.OccurredAt, &payload)
-	if err == nil && payload != nil {
-		err = json.Unmarshal(payload, &v.TaskResult)
+	var result []byte
+	var usage []byte
+	err := s.db.QueryRowContext(ctx, `SELECT id,status,finished_at,actual_usage,result_ref,error_code,result,duration_ms
+      FROM scheduler.tasks WHERE submitter=$1 AND id=$2`, s.submitter, id).Scan(
+		&v.TaskID, &v.Status, &v.OccurredAt, &usage, &v.ResultRef, &v.ErrorCode, &result, &v.ActualDurationMS)
+	if err == nil && usage != nil {
+		err = json.Unmarshal(usage, &v.ActualUsage)
+	}
+	if err == nil && result != nil {
+		v.Facts = json.RawMessage(result)
 	}
 	return v, err
 }
@@ -173,20 +87,17 @@ func (s *site) WatchEvents(ctx context.Context, c api.EventCursor) (api.EventPag
 	if c.Limit == 0 {
 		c.Limit = 100
 	}
-	var after int64
+	var after time.Time
 	if c.Cursor != "" {
 		if err := validateID(c.Cursor); err != nil {
 			return page, err
 		}
-		err := s.db.QueryRowContext(ctx, `SELECT e.sequence FROM scheduler.events e JOIN scheduler.tasks t ON e.task_id=t.id
-   WHERE e.id=$1 AND t.submitter=$2`, c.Cursor, s.submitter).Scan(&after)
-		if err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT updated_at FROM scheduler.tasks WHERE id=$1 AND submitter=$2`, c.Cursor, s.submitter).Scan(&after); err != nil {
 			return page, err
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.task_id,e.event_type,e.created_at,e.payload
-  FROM scheduler.events e JOIN scheduler.tasks t ON e.task_id=t.id
-  WHERE e.submitter=$1 AND t.submitter=$1 AND e.sequence>$2 ORDER BY e.sequence LIMIT $3`, s.submitter, after, c.Limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,status,updated_at,actual_usage,result_ref,error_code,result,duration_ms
+      FROM scheduler.tasks WHERE submitter=$1 AND updated_at>$2 ORDER BY updated_at,id LIMIT $3`, s.submitter, after, c.Limit)
 	if err != nil {
 		return page, err
 	}
@@ -195,23 +106,36 @@ func (s *site) WatchEvents(ctx context.Context, c api.EventCursor) (api.EventPag
 	page.NextCursor = c.Cursor
 	for rows.Next() {
 		var e api.Event
-		var payload []byte
-		if err = rows.Scan(&e.EventID, &e.TaskID, &e.EventType, &e.OccurredAt, &payload); err != nil {
+		var status api.TaskStatus
+		var result []byte
+		var usage []byte
+		if err = rows.Scan(&e.EventID, &status, &e.OccurredAt, &usage, &e.ResultRef, &e.ErrorCode, &result, &e.ActualDurationMS); err != nil {
 			return api.EventPage{}, err
 		}
-		var body struct {
-			Status api.TaskStatus `json:"task_status"` // 事件原始状态
-			api.TaskResult
-		}
-		if err = json.Unmarshal(payload, &body); err != nil {
+		if err = json.Unmarshal(usage, &e.ActualUsage); err != nil {
 			return api.EventPage{}, err
 		}
-		e.TaskStatus, e.TaskResult = body.Status, body.TaskResult
+		e.TaskID, e.EventType, e.TaskStatus = e.EventID, "task_"+string(status), status
+		e.Facts = json.RawMessage(result)
 		page.Events = append(page.Events, e)
 		page.NextCursor = e.EventID
 	}
-	if err = rows.Err(); err != nil {
-		return api.EventPage{}, err
-	}
-	return page, nil
+	return page, rows.Err()
 }
+
+// 旧事件结构仅供尚未迁移的内部辅助代码编译。紧凑库不再写入事件表。
+type event struct {
+	task, attempt, executor, kind string
+	status                        api.TaskStatus
+	detail                        any
+	result                        api.TaskResult
+}
+
+func (e event) payload() ([]byte, error) {
+	return json.Marshal(struct {
+		Status api.TaskStatus `json:"task_status,omitempty"`
+		Detail any            `json:"detail,omitempty"`
+		api.TaskResult
+	}{e.status, e.detail, e.result})
+}
+func appendEvent(context.Context, *sql.Tx, event) error { return nil }

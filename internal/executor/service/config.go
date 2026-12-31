@@ -17,6 +17,7 @@ type Config struct {
 }
 
 type ExecutorNode struct {
+	SchedulerURL  string
 	ID            string
 	RxBytesPerSec int64
 	TxBytesPerSec int64

@@ -21,6 +21,7 @@ import (
 
 // Service 由采集入口装配。调度令牌可提交和查询，只读令牌只能查询。
 type Service struct {
+	PullOnly      bool
 	Control       *Control          // 常驻模式的心跳、结果分页与报告确认
 	Runtime       *executor.Runtime // 执行记录和任务处理器
 	ScheduleToken string            // 必填的调度令牌
@@ -31,6 +32,7 @@ type Service struct {
 
 // Handler 持有服务生命周期内的后台任务，退出前调用 Shutdown。
 type Handler struct {
+	pullOnly         bool
 	control          *Control
 	runtime          *executor.Runtime
 	schedule, reader [32]byte
@@ -41,18 +43,27 @@ type Handler struct {
 
 // NewHandler 启动前校验依赖，避免首次查询时才发现缺少存储或权限配置有误。
 func NewHandler(ctx context.Context, s Service) (*Handler, error) {
-	if (s.Control != nil && (s.Control.Heartbeat == nil || s.Control.Reports == nil || s.Control.ResultPage == nil)) || s.Runtime == nil || s.Runtime.Store == nil || s.Workers < 1 || !validToken(s.ScheduleToken) ||
+	if (s.Control != nil && (s.Control.ResultPage == nil || !s.PullOnly && (s.Control.Heartbeat == nil || s.Control.Reports == nil))) || s.Runtime == nil || s.Runtime.Store == nil || s.Workers < 1 || !validToken(s.ScheduleToken) ||
 		(s.ReaderToken != "" && (!validToken(s.ReaderToken) || s.ReaderToken == s.ScheduleToken)) {
 		if s.ReaderToken != "" && s.ReaderToken == s.ScheduleToken {
 			return nil, errors.New("invalid Executor service tokens")
 		}
 		return nil, errors.New("invalid Executor HTTP settings")
 	}
-	return &Handler{
+	return &Handler{pullOnly: s.PullOnly,
 		control: s.Control, runtime: s.Runtime, workers: executor.NewWorkers(ctx, s.Workers), history: s.History,
 		schedule: sha256.Sum256([]byte(s.ScheduleToken)), reader: sha256.Sum256([]byte(s.ReaderToken)),
 		hasReader: s.ReaderToken != "",
 	}, nil
+}
+
+// Active 包含借用的执行位和恢复中的任务。
+func (h *Handler) Active() int { return h.workers.Active() }
+
+// AcceptPulled 与恢复流程共享同一组执行位。
+func (h *Handler) AcceptPulled(ctx context.Context, d schedulerapi.Dispatch) error {
+	_, err := h.workers.Dispatch(ctx, h.runtime, d)
+	return err
 }
 
 // Shutdown 停止接收新派发，取消后台采集并在调用方给定的期限内等待写入结束。
@@ -82,6 +93,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case h.pullOnly && (path == executorapi.DispatchPath || path == executorapi.FencePath || path == executorapi.HeartbeatPath || path == executorapi.ReportsPath || path == executorapi.ConfirmPath):
+		http.NotFound(w, r)
 	case path == executorapi.FencePath || path == executorapi.HeartbeatPath || path == executorapi.ReportsPath || path == executorapi.ConfirmPath:
 		h.controlRequest(w, r, scheduler)
 	case path == executorapi.DispatchPath:

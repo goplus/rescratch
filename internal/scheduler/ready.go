@@ -18,14 +18,7 @@ var (
 )
 
 // ReadyItem 是调度器已经完成排序和预留的任务。Pull 只按入队顺序领取。
-type ReadyItem struct {
-	ItemID         string
-	ProjectID      int64
-	TaskType       string
-	Payload        json.RawMessage
-	LeaseID        string
-	LeaseExpiresAt time.Time
-}
+type ReadyItem = api.PullItem
 
 type pullRecord struct {
 	digest   string
@@ -136,7 +129,7 @@ func (q *ReadyQueue) Pull(ctx context.Context, identity api.PullIdentity, reques
 			for _, item := range items {
 				delete(q.queued, item.ItemID)
 				q.inflight[item.ItemID] = item
-				response.Items = append(response.Items, api.PullItem{ItemID: item.ItemID, ProjectID: item.ProjectID, TaskType: item.TaskType, Payload: item.Payload, LeaseID: item.LeaseID, LeaseExpiresAt: item.LeaseExpiresAt})
+				response.Items = append(response.Items, item)
 			}
 			if len(response.Items) == 0 {
 				response.NextPollAfterMS = 200

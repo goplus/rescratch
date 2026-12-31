@@ -23,7 +23,6 @@ type pushResult struct {
 	created time.Time
 }
 
-// Push 按项目逐项结算。请求级幂等缓存只避免重复执行，项目级状态仍由数据库事务核验。
 func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, request api.PushRequest) (api.PushResponse, error) {
 	if err := identity.Validate(); err != nil {
 		return api.PushResponse{}, err
@@ -32,20 +31,11 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 		return api.PushResponse{}, errors.New("invalid push request")
 	}
 	raw, _ := json.Marshal(request)
-	h := sha256.Sum256(raw)
-	digest := hex.EncodeToString(h[:])
-	idemKey := identity.ExecutorID + "\x00" + identity.SessionID + "\x00" + key
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:])
+	idem := identity.ExecutorID + "\x00" + identity.SessionID + "\x00" + key
 	c.pushMu.Lock()
-	if c.pushIdem == nil {
-		c.pushIdem = make(map[string]pushResult)
-	}
-	now := time.Now()
-	for id, old := range c.pushIdem {
-		if now.Sub(old.created) >= 10*time.Minute {
-			delete(c.pushIdem, id)
-		}
-	}
-	if old, ok := c.pushIdem[idemKey]; ok {
+	if old, ok := c.pushIdem[idem]; ok {
 		c.pushMu.Unlock()
 		if old.digest != digest {
 			return api.PushResponse{}, scheduler.ErrPullIdempotencyReuse
@@ -56,25 +46,25 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 	response := api.PushResponse{}
 	transient := false
 	for _, report := range request.Reports {
-		result := api.PushItemResult{ItemID: report.ItemID, State: report.State}
-		id, err := c.pushOne(ctx, identity, report)
+		r := api.PushItemResult{ItemID: report.ItemID, State: report.State}
+		duplicate, err := c.pushOne(ctx, identity, report)
 		if err != nil {
 			if !errors.Is(err, ErrStaleReport) && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrInvalidReport) && !errors.Is(err, ErrPushConflict) {
 				transient = true
 			}
-			result.Code = pushCode(err)
-			response.Rejected = append(response.Rejected, result)
-		} else if id {
-			response.Duplicate = append(response.Duplicate, result)
+			r.Code = pushCode(err)
+			response.Rejected = append(response.Rejected, r)
+		} else if duplicate {
+			response.Duplicate = append(response.Duplicate, r)
 		} else {
-			response.Accepted = append(response.Accepted, result)
+			response.Accepted = append(response.Accepted, r)
 		}
 	}
-	c.pushMu.Lock()
 	if !transient {
-		c.pushIdem[idemKey] = pushResult{digest: digest, value: response, created: now}
+		c.pushMu.Lock()
+		c.pushIdem[idem] = pushResult{digest: digest, value: response, created: time.Now()}
+		c.pushMu.Unlock()
 	}
-	c.pushMu.Unlock()
 	return response, nil
 }
 
@@ -91,33 +81,51 @@ func pushCode(err error) string {
 	}
 }
 
+// pushOne 在任务行内完成租约校验、结果写入和状态变更。
 func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report api.PushReport) (bool, error) {
 	if strings.TrimSpace(report.ItemID) == "" {
 		return false, ErrInvalidReport
 	}
-	// 先按租约定位历史尝试。即使下一次重试已领取，也能辨别旧租约的重复终态。
-	var dispatchID, leaseID string
-	var sequence int64
-	err := c.db.QueryRowContext(ctx, `SELECT dispatch_id,lease_id,last_report_seq FROM scheduler.task_attempts
- WHERE task_id=$1 AND reservation_refs @> '{"pull":true}' ORDER BY (lease_id::text=$2) DESC,attempt_no DESC LIMIT 1`, report.ItemID, report.LeaseID).Scan(&dispatchID, &leaseID, &sequence)
+	if err := report.Validate(); err != nil {
+		return false, ErrInvalidReport
+	}
+	var status api.TaskStatus
+	var lease, owner, session, prior string
+	var seq int64
+	err := c.db.QueryRowContext(ctx, `SELECT status,coalesce(lease_id::text,''),coalesce(executor_id,''),coalesce(session_id,''),coalesce(push_state,''),last_report_seq FROM scheduler.tasks WHERE id=$1`, report.ItemID).Scan(&status, &lease, &owner, &session, &prior, &seq)
 	if err != nil {
 		return false, err
 	}
-	if report.LeaseID != leaseID {
+	if prior != "" {
+		if prior == string(report.State) {
+			return true, nil
+		}
+		return false, ErrPushConflict
+	}
+	if lease != report.LeaseID || owner != identity.ExecutorID || session != identity.SessionID || (status != api.TaskLeased && status != api.TaskRunning) {
 		return false, ErrStaleReport
 	}
-	state := api.AttemptSucceeded
+	next := seq + 1
+	if next <= seq {
+		return false, ErrStaleReport
+	}
+	usage, _ := json.Marshal(report.ActualUsage)
+	terminal := report.State == api.PushSucceeded || report.State == api.PushPermanentFailed || report.State == api.PushCancelled
+	nextStatus := status
 	switch report.State {
-	case api.PushRetryableFailed, api.PushPermanentFailed:
-		state = api.AttemptFailed
+	case api.PushSucceeded:
+		nextStatus = api.TaskSucceeded
+	case api.PushPermanentFailed:
+		nextStatus = api.TaskFailed
 	case api.PushCancelled:
-		state = api.AttemptCancelled
+		nextStatus = api.TaskCancelled
+	case api.PushRetryableFailed:
+		nextStatus = api.TaskQueued
 	}
-	// 在尝试行锁内核对领取身份与首次终态，防止并发上报覆盖结果。
-	r := api.ExecutionReport{DispatchID: dispatchID, LeaseID: leaseID, SessionID: identity.SessionID, Sequence: sequence + 1, State: state, ActualUsage: report.ActualUsage, DurationMS: report.DurationMS, Result: report.Result, ErrorCode: report.ErrorCode, ErrorMessage: report.ErrorMessage, RetryAt: report.RetryAt}
-	err = c.commitReports(ctx, []api.ExecutionReport{r}, identity.ExecutorID, report.State)
-	if errors.Is(err, errPushDuplicate) {
-		return true, nil
+	var finished any
+	if terminal {
+		finished = time.Now()
 	}
+	_, err = c.db.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,last_report_seq=$3,actual_usage=$4::jsonb,duration_ms=$5,result=$6::jsonb,result_ref=NULLIF($7,''),error_code=NULLIF($8,''),error_message=NULLIF($9,''),push_state=$10,finished_at=$11,retry_at=$12,executor_id=CASE WHEN $13 THEN NULL ELSE executor_id END,lease_expires_at=CASE WHEN $13 THEN NULL ELSE lease_expires_at END,retry_count=retry_count+CASE WHEN $14 THEN 1 ELSE 0 END,updated_at=statement_timestamp() WHERE id=$1 AND push_state IS NULL`, report.ItemID, nextStatus, next, string(usage), report.DurationMS, nullableJSON(report.Result), report.ResultRef, report.ErrorCode, report.ErrorMessage, string(report.State), finished, report.RetryAt, terminal, report.State == api.PushRetryableFailed)
 	return false, err
 }

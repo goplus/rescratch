@@ -132,7 +132,7 @@ func (s *PostgresStore) FindResult(ctx context.Context, ref string) (Run, bool, 
 
 // Report 从进度或冻结的终态生成可重复发送的报告。业务收益留给发现侧计算。
 func (r Run) Report() api.ExecutionReport {
-	report := api.ExecutionReport{DispatchID: r.DispatchID, LeaseID: r.LeaseID, SessionID: r.SessionID,
+	report := api.ExecutionReport{TaskID: r.TaskID, DispatchID: r.DispatchID, LeaseID: r.LeaseID, SessionID: r.SessionID,
 		Sequence: r.Sequence, State: api.AttemptStatus(r.State), ActualUsage: r.Result.ActualUsage, DurationMS: r.Result.ActualDurationMS,
 		Checkpoint: r.Checkpoint, CheckpointVersion: r.CheckpointVersion, ErrorCode: r.ErrorCode, ErrorMessage: r.Error}
 	if r.State.terminal() {
@@ -199,19 +199,29 @@ func (s *PostgresStore) Update(ctx context.Context, next Run, expectedSequence i
 // PendingReports 领取时就安排下一次重试，响应丢失或 Core 断线也不会反复占住首批。
 // 按上次应投递时间排序，让已等待的报告排在刚重试过的报告之前。
 func (s *PostgresStore) PendingReports(ctx context.Context) ([]api.ExecutionReport, error) {
+	return s.pendingReports(ctx, false)
+}
+
+// PendingPullReports 只发送主动领取的终态，重启后仍使用原租约会话。
+func (s *PostgresStore) PendingPullReports(ctx context.Context) ([]api.ExecutionReport, error) {
+	return s.pendingReports(ctx, true)
+}
+
+func (s *PostgresStore) pendingReports(ctx context.Context, pull bool) ([]api.ExecutionReport, error) {
 	if !s.available() {
 		return nil, ErrStoreUnavailable
 	}
 	rows, err := s.DB.QueryContext(ctx, `WITH batch AS (
  SELECT run_id FROM sync.collection_runs
  WHERE executor_id=$1 AND dispatch_id IS NOT NULL AND report_status IN ('pending','failed')
+ AND (NOT $2 OR (status IN ('succeeded','failed','cancelled') AND report_payload->>'session_id' LIKE 'pull-%'))
  AND (report_retry_at IS NULL OR report_retry_at<=statement_timestamp())
  ORDER BY coalesce(report_retry_at,started_at),run_id LIMIT 128 FOR UPDATE SKIP LOCKED
  )
  UPDATE sync.collection_runs r SET report_retry_at=statement_timestamp()+
  least(30,1 << least(5,report_failures))*interval '1 second',
  report_failures=least(5,report_failures+1)
- FROM batch WHERE r.run_id=batch.run_id RETURNING r.dispatch_id,r.report_sequence,r.report_payload`, s.ExecutorID)
+ FROM batch WHERE r.run_id=batch.run_id RETURNING r.dispatch_id,r.report_sequence,r.report_payload`, s.ExecutorID, pull)
 	if err != nil {
 		return nil, err
 	}
