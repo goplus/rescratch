@@ -12,7 +12,7 @@ import (
 
 func TestDiscoveryMigration(t *testing.T) {
 	db := testpostgres.New(t, ".")
-	const want = "collection_facts,dispatch_batches,estimate_changes,event_cursors,heat_ranks,inbox,pending_ids,scan_ranges,submissions,targets,task_timings,usage_samples"
+	const want = "collection_facts,dispatch_batches,estimate_changes,event_cursors,heat_ranks,inbox,pending_ids,project_state,scan_ranges,submissions,targets,task_timings,usage_samples"
 	var tables string
 	if err := db.QueryRow(`SELECT string_agg(table_name,',' ORDER BY table_name) FROM information_schema.tables WHERE table_schema='discovery' AND table_type='BASE TABLE'`).Scan(&tables); err != nil || tables != want {
 		t.Fatalf("discovery tables = %s, err = %v; want %s", tables, err, want)
