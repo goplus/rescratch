@@ -195,19 +195,26 @@ func TestWorkList(t *testing.T) {
 
 func TestProjectCounters(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	_, err := db.Exec(`INSERT INTO archive.projects(project_id,status,last_observed_at,metrics_observed_at,loves,favorites)
- VALUES (1,'active',now(),now(),0,9),(2,'gone',now(),now(),2,3),(3,'active',now(),now(),NULL,NULL)`)
+	_, err := db.Exec(`INSERT INTO archive.projects(project_id,status,last_observed_at,metrics_observed_at,loves,favorites,views,remixes)
+ VALUES (1,'active',now(),now(),0,9,42,5),(2,'gone',now(),now(),2,3,4,5),
+ (3,'active',now(),now(),NULL,NULL,NULL,NULL),(4,'active',now(),now(),NULL,NULL,0,NULL)`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := Reader{db: db}
 	items, err := s.ListProjects(t.Context(), ProjectFilter{Limit: 10})
-	if err != nil || len(items) != 3 || items[0].Metrics == nil || items[1].Metrics != nil || items[2].Metrics != nil {
+	if err != nil || len(items) != 4 || items[0].Metrics == nil || items[1].Metrics != nil || items[2].Metrics != nil {
 		t.Fatal(items, err)
+	}
+	if m := items[3].Metrics; m == nil || m.Views == nil || *m.Views != 0 || m.Remixes != nil {
+		t.Fatal(m)
 	}
 	detail, err := s.GetProject(t.Context(), 1)
 	if err != nil || detail.Metrics == nil || detail.Metrics.Loves == nil || *detail.Metrics.Loves != 0 || detail.Metrics.Favorites == nil || *detail.Metrics.Favorites != 9 || detail.Metrics.ObservedAt.IsZero() {
 		t.Fatal(detail, err)
+	}
+	if m := detail.Metrics; m.Views == nil || *m.Views != 42 || m.Remixes == nil || *m.Remixes != 5 {
+		t.Fatal(m)
 	}
 }
 

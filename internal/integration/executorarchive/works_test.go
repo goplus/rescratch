@@ -212,7 +212,7 @@ func TestWorkMetadataHistory(t *testing.T) {
 		t.Fatal(description, count, err)
 	}
 	var valid bool
-	if err := f.db.QueryRow("SELECT loves=33 AND favorites=0 AND metrics_observed_at=last_observed_at FROM archive.projects WHERE project_id=101").Scan(&valid); err != nil || !valid {
+	if err := f.db.QueryRow("SELECT views=33 AND loves=33 AND favorites=0 AND remixes=10 AND metrics_observed_at=last_observed_at FROM archive.projects WHERE project_id=101").Scan(&valid); err != nil || !valid {
 		t.Fatal(valid, err)
 	}
 	var snapshots, legacy, duplicated int

@@ -39,7 +39,7 @@ if os.getenv("MIRROR_DEMO") == "1":
 observation = {"repoId": f"scratch-{project}", "observedAt": "2026-01-01T00:00:00Z",
                "result": "metadata", "collectionStatus": "metadata",
                "metadata": {"id": project, "public": True, "title": "Archive demo"},
-               "metrics": {"views": 1, "loves": 0, "favorites": 1}}
+               "metrics": {"views": 1, "loves": 0, "favorites": 1, "remixes": 0}}
 receipt = catalog + "/publications/example-metadata-1"
 saved = call("PUT", receipt, observation)
 assert call("GET", receipt) == saved

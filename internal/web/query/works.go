@@ -327,8 +327,8 @@ func (s *Reader) projection(detail bool) string {
  'projectId',p.project_id,'status',p.status,'title',p.title,'authorUsername',CASE WHEN p.status='active' THEN p.author END,
  'authorId',CASE WHEN p.status='active' THEN p.author_id END,
  'lastObservedAt',p.observed_at,
- 'metrics',CASE WHEN p.status='active' AND p.metrics_observed_at IS NOT NULL AND (p.loves IS NOT NULL OR p.favorites IS NOT NULL)
- THEN jsonb_build_object('observedAt',p.metrics_observed_at,'loves',p.loves,'favorites',p.favorites) END,
+ 'metrics',CASE WHEN p.status='active' AND p.metrics_observed_at IS NOT NULL AND coalesce(p.views,p.loves,p.favorites,p.remixes) IS NOT NULL
+ THEN jsonb_build_object('observedAt',p.metrics_observed_at,'views',p.views,'loves',p.loves,'favorites',p.favorites,'remixes',p.remixes) END,
 ` + currentVersionProjection + fields + "))" + workJoins
 }
 

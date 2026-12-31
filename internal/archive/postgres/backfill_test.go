@@ -46,10 +46,10 @@ func TestWorkBackfill(t *testing.T) {
 	m := archive.Metadata{ID: 7, Public: new(true), Title: new("new"), Description: new("text"), Instructions: new("play")}
 	m.Author.ID = new(int64(22))
 	m.History.Created = &at
-	if _, _, err := s.Publish(ctx, "sync", "demo", 7, archive.ProjectPublication{RepoID: "scratch-7", ObservedAt: at, Result: "metadata", Status: "metadata", Metadata: &m, Metrics: &archive.Metrics{Loves: new(int64(0)), Favorites: new(int64(8)), Remixes: new(int64(4))}}); err != nil {
+	if _, _, err := s.Publish(ctx, "sync", "demo", 7, archive.ProjectPublication{RepoID: "scratch-7", ObservedAt: at, Result: "metadata", Status: "metadata", Metadata: &m, Metrics: &archive.Metrics{Views: new(int64(24)), Loves: new(int64(0)), Favorites: new(int64(8)), Remixes: new(int64(4))}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE archive.projects SET status=NULL,loves=NULL,favorites=NULL,metrics_observed_at=NULL,last_observed_at=NULL,author_id=NULL,description=NULL,version=decode(repeat('a',64),'hex'),format='scratch3_json',archived_at=now(),version_count=1;
+	if _, err := db.Exec(`UPDATE archive.projects SET status=NULL,views=NULL,remixes=NULL,loves=NULL,favorites=NULL,metrics_observed_at=NULL,last_observed_at=NULL,author_id=NULL,description=NULL,version=decode(repeat('a',64),'hex'),format='scratch3_json',archived_at=now(),version_count=1;
  UPDATE mirror.observations SET metrics='{}'`); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestWorkBackfill(t *testing.T) {
 		if err = s.Backfill(ctx, inv, 0, true); err != nil {
 			t.Fatal(err)
 		}
-		if err = db.QueryRow(`SELECT status='active' AND loves=0 AND favorites=8 AND metrics_observed_at=first_seen_at AND last_observed_at=first_seen_at AND author_id=22 AND description='text' AND instructions='play' AND version_count=2 AND revision=1 AND
+		if err = db.QueryRow(`SELECT status='active' AND views=24 AND remixes=4 AND loves=0 AND favorites=8 AND metrics_observed_at=first_seen_at AND last_observed_at=first_seen_at AND author_id=22 AND description='text' AND instructions='play' AND version_count=2 AND revision=1 AND
  (SELECT count(*) FROM archive.project_versions)=2 AND (SELECT metrics FROM mirror.observations)='{}' FROM archive.projects`).Scan(&ok); err != nil || !ok {
 			t.Fatal(ok, err)
 		}

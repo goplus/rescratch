@@ -125,17 +125,19 @@ func writeProjectMetadata(ctx context.Context, tx *sql.Tx, m api.WorkMetadata, s
 		parent, root = m.Remix.Parent, m.Remix.Root
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO archive.projects AS p
- (project_id,title,author,author_id,description,instructions,remix_parent_id,remix_root_id,created_at,shared_at,status,first_seen_at,last_observed_at,loves,favorites,metrics_observed_at)
- VALUES ($1,coalesce($2,''),coalesce($3,''),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+ (project_id,title,author,author_id,description,instructions,remix_parent_id,remix_root_id,created_at,shared_at,status,first_seen_at,last_observed_at,views,loves,favorites,remixes,metrics_observed_at)
+ VALUES ($1,coalesce($2,''),coalesce($3,''),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
  ON CONFLICT(project_id) DO UPDATE SET
  status=excluded.status,first_seen_at=excluded.first_seen_at,last_observed_at=excluded.last_observed_at,
- loves=excluded.loves,favorites=excluded.favorites,metrics_observed_at=excluded.metrics_observed_at,
+ views=excluded.views,loves=excluded.loves,favorites=excluded.favorites,remixes=excluded.remixes,
+ metrics_observed_at=excluded.metrics_observed_at,
  title=excluded.title,author=excluded.author,author_id=excluded.author_id,
  description=excluded.description,instructions=excluded.instructions,
  remix_parent_id=excluded.remix_parent_id,remix_root_id=excluded.remix_root_id,
  created_at=excluded.created_at,shared_at=excluded.shared_at,revision=p.revision+CASE WHEN (p.title,p.author,p.author_id,p.description,p.instructions,p.remix_parent_id,p.remix_root_id,p.created_at,p.shared_at)
  IS DISTINCT FROM (excluded.title,excluded.author,excluded.author_id,excluded.description,excluded.instructions,
  excluded.remix_parent_id,excluded.remix_root_id,excluded.created_at,excluded.shared_at) THEN 1 ELSE 0 END`,
-		m.ID, m.Title, m.Author.Username, m.Author.ID, m.Description, m.Instructions, parent, root, m.History.Created, m.History.Shared, state.status, state.first, state.last, m.Stats.Loves, m.Stats.Favorites, m.ObservedAt)
+		m.ID, m.Title, m.Author.Username, m.Author.ID, m.Description, m.Instructions, parent, root, m.History.Created, m.History.Shared, state.status, state.first, state.last,
+		m.Stats.Views, m.Stats.Loves, m.Stats.Favorites, m.Stats.Remixes, m.ObservedAt)
 	return err
 }
