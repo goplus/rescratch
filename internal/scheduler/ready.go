@@ -51,16 +51,11 @@ func (q *ReadyQueue) Push(items ...ReadyItem) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i, item := range items {
-		if item.ItemID == "" || item.LeaseID == "" || item.LeaseExpiresAt.IsZero() || item.TaskType == "" || !json.Valid(item.Payload) {
+		if item.ItemID == "" || item.LeaseID == "" || item.TaskType == "" || !json.Valid(item.Payload) {
 			return errors.New("invalid ready item")
 		}
 		if _, ok := q.queued[item.ItemID]; ok {
 			return ErrReadyItemDuplicate
-		}
-		for _, v := range q.items {
-			if v.ItemID == item.ItemID {
-				return ErrReadyItemDuplicate
-			}
 		}
 		if _, ok := q.inflight[item.ItemID]; ok {
 			return ErrReadyItemDuplicate
@@ -108,6 +103,7 @@ func (q *ReadyQueue) Pull(ctx context.Context, identity api.PullIdentity, reques
 	digestText := hex.EncodeToString(digest[:])
 	deadline := time.NewTimer(time.Duration(request.WaitMS) * time.Millisecond)
 	defer deadline.Stop()
+	timedOut := false
 	for {
 		q.mu.Lock()
 		now := time.Now()
@@ -123,13 +119,19 @@ func (q *ReadyQueue) Pull(ctx context.Context, identity api.PullIdentity, reques
 			}
 			return old.response, nil
 		}
-		if len(q.items) > 0 || request.WaitMS == 0 {
+		if timedOut || len(q.items) > 0 || request.WaitMS == 0 {
 			n := request.MaxItems
+			if timedOut {
+				n = 0
+			}
 			if n > len(q.items) {
 				n = len(q.items)
 			}
 			items := append([]ReadyItem(nil), q.items[:n]...)
 			q.items = q.items[n:]
+			if len(q.items) > 0 {
+				q.signal()
+			}
 			response := api.PullResponse{Items: make([]api.PullItem, 0, n), QueueDepth: len(q.items)}
 			for _, item := range items {
 				delete(q.queued, item.ItemID)
@@ -148,10 +150,8 @@ func (q *ReadyQueue) Pull(ctx context.Context, identity api.PullIdentity, reques
 		select {
 		case <-notify:
 		case <-deadline.C:
-			q.mu.Lock()
-			response := api.PullResponse{QueueDepth: len(q.items), NextPollAfterMS: 200}
-			q.mu.Unlock()
-			return response, nil
+			// 在锁内走同一条幂等路径，超时后新入队的任务留给新请求。
+			timedOut = true
 		case <-ctx.Done():
 			return api.PullResponse{}, ctx.Err()
 		}
@@ -163,6 +163,17 @@ func (q *ReadyQueue) Inflight(itemID string) (ReadyItem, bool) {
 	defer q.mu.Unlock()
 	v, ok := q.inflight[itemID]
 	return v, ok
+}
+
+// Contains 判断项目是否已经在队列或领取中，用于数据库恢复时跳过已存在的派发。
+func (q *ReadyQueue) Contains(itemID string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, ok := q.queued[itemID]; ok {
+		return true
+	}
+	_, ok := q.inflight[itemID]
+	return ok
 }
 
 // Finish 删除已结算的在途项。重复调用安全，供后续 Push 结算层使用。
@@ -202,6 +213,13 @@ func (q *ReadyQueue) Reset() {
 }
 
 func (q *ReadyQueue) Depth() int { return q.depth() }
+
+func (q *ReadyQueue) CapacityReached(max int) bool {
+	if max < 1 {
+		return true
+	}
+	return q.Depth() >= max
+}
 
 // Pull 从队列领取任务的实现，供 HTTP 适配层调用。
 func (q *ReadyQueue) PullItems(ctx context.Context, identity api.PullIdentity, request api.PullRequest, key string) (api.PullResponse, error) {

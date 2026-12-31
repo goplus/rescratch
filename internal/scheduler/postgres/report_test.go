@@ -15,7 +15,7 @@ import (
 
 func reserveOne(t testing.TB, c *Core) *scheduler.Delivery {
 	t.Helper()
-	d, err := c.Reserve(t.Context())
+	d, err := c.claimOne(t.Context())
 	if err != nil || d == nil || d.Dispatch.LeaseExpiresAt == nil {
 		t.Fatal(d, err)
 	}
@@ -60,7 +60,6 @@ func expectEstimate(t *testing.T, c *Core, metric string, count int, value float
 func TestConcurrentSettlementAndRetry(t *testing.T) {
 	c, site := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
 	s := specFor("retry")
 	s.EstimatedDurationMS = new(int64(500))
 	ref, err := site.SubmitTask(ctx, s)
@@ -141,7 +140,7 @@ func TestConcurrentSettlementAndRetry(t *testing.T) {
 		task.ActualUsage[api.HTTPRequests] != 19 || task.ActualUsage[api.WorkerMS] != 2200 || len(task.Facts) == 0 || task.ResultRef != done.ResultRef {
 		t.Fatal(task, err)
 	}
-	verifyEvents(t, site, "task_submitted", "attempt_dispatched", "attempt_running", "attempt_failed", "attempt_dispatched", "task_succeeded")
+	verifyEvents(t, site, "task_submitted", "task_ready", "attempt_running", "attempt_failed", "task_ready", "task_succeeded")
 	page, err := site.WatchEvents(ctx, api.EventCursor{SubscriptionID: "updates"})
 	if err != nil || !reflect.DeepEqual(task.TaskResult, page.Events[len(page.Events)-1].TaskResult) {
 		t.Fatal(page, err)
@@ -151,7 +150,6 @@ func TestConcurrentSettlementAndRetry(t *testing.T) {
 func TestFeedbackRollbackCooldownAndRetryLimit(t *testing.T) {
 	c, site := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
 	ref := submit(t, site, "budget")
 	d := reserveOne(t, c)
 	r := reportFor(d, "failed", 1, 8, 30)
@@ -174,7 +172,7 @@ func TestFeedbackRollbackCooldownAndRetryLimit(t *testing.T) {
 	if _, err = c.db.ExecContext(ctx, `UPDATE scheduler.resource_pools SET cooldown_until=NULL`); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := c.Reserve(ctx); err != nil || d != nil {
+	if d, err := c.claimOne(ctx); err != nil || d != nil {
 		t.Fatal(d, err)
 	}
 	if _, err = c.db.ExecContext(ctx, `UPDATE scheduler.tasks SET retry_at=now()-interval '1 second'`); err != nil {
@@ -208,55 +206,9 @@ func TestFeedbackRollbackCooldownAndRetryLimit(t *testing.T) {
 	expectBalance(t, c, 0, 14, 0, 34)
 }
 
-func TestLoadEWMAAndProtection(t *testing.T) {
-	c, site := fixture(t)
-	ctx := t.Context()
-	c.policy.MaxPressure = 0.9
-	h := ready(t, c)
-	h.Sequence++
-	h.Used = h.Capacity
-	if err := c.Heartbeat(ctx, h); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Heartbeat(ctx, h); !errors.Is(err, ErrStaleHeartbeat) {
-		t.Fatal(err)
-	}
-	for _, metric := range loadMetrics {
-		expectEstimate(t, c, metric, 2, 0.2)
-	}
-	submit(t, site, "load")
-	if d, err := c.Reserve(ctx); err != nil || d != nil {
-		t.Fatal(d, err)
-	}
-	h.Used = idleResources()
-	h.Used.TxBytesPerSec = nil
-	h.Sequence++
-	if err := c.Heartbeat(ctx, h); err != nil {
-		t.Fatal(err)
-	}
-	for _, metric := range loadMetrics {
-		expectEstimate(t, c, metric, 2, 0.2)
-	}
-	if d, err := c.Reserve(ctx); err != nil || d != nil {
-		t.Fatal(d, err)
-	}
-	h.Used = idleResources()
-	h.Sequence++
-	if err := c.Heartbeat(ctx, h); err != nil {
-		t.Fatal(err)
-	}
-	reserveOne(t, c)
-	var load float64
-	err := c.db.QueryRowContext(ctx, `SELECT (payload->'detail'->>'load')::float8 FROM scheduler.events WHERE event_type='attempt_dispatched'`).Scan(&load)
-	if err != nil || math.Abs(load-0.144) > 1e-9 {
-		t.Fatal(load, err)
-	}
-}
-
 func TestMissingSamplesAndInvalidReport(t *testing.T) {
 	c, site := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
 	ref := submit(t, site, "missing")
 	d := reserveOne(t, c)
 	for _, mutate := range []func(*api.ExecutionReport){

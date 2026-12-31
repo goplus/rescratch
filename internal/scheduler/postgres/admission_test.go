@@ -13,7 +13,6 @@ import (
 func TestObsoleteTaskDoesNotBlockOrLoseExpiry(t *testing.T) {
 	c, s := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
 	old := specFor("obsolete")
 	old.ExpiresAt = new(old.EligibleAt.Add(time.Hour))
 	ref, err := s.SubmitTask(ctx, old)
@@ -25,7 +24,7 @@ func TestObsoleteTaskDoesNotBlockOrLoseExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	normal := submit(t, s, "valid")
-	v, err := c.Reserve(ctx)
+	v, err := c.claimOne(ctx)
 	if err != nil || v == nil || v.Dispatch.TaskID != normal.TaskID {
 		t.Fatal(v, err)
 	}
@@ -34,7 +33,7 @@ func TestObsoleteTaskDoesNotBlockOrLoseExpiry(t *testing.T) {
 			t.Fatal(id, got, err)
 		}
 	}
-	if v, err = c.Reserve(ctx); err != nil || v != nil {
+	if v, err = c.claimOne(ctx); err != nil || v != nil {
 		t.Fatal(v, err)
 	}
 }
@@ -42,28 +41,22 @@ func TestObsoleteTaskDoesNotBlockOrLoseExpiry(t *testing.T) {
 func TestQueueHoldsReturnCapacity(t *testing.T) {
 	c, s := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
 	if _, err := c.db.ExecContext(ctx, "UPDATE scheduler.scheduling_groups SET queue_capacity=1"); err != nil {
 		t.Fatal(err)
 	}
 	a := submit(t, s, "first")
-	v, err := c.Reserve(ctx)
+	v, err := c.claimOne(ctx)
 	if err != nil || v == nil {
 		t.Fatal(err)
 	}
-	for _, status := range []api.Disposition{api.Unknown, api.Rejected} {
-		if _, err = c.Record(ctx, v.Dispatch.DispatchID, status); err != nil {
-			t.Fatal(err)
-		}
-		var full *api.QueueFullError
-		if _, err = s.SubmitTask(ctx, specFor("second")); !errors.As(err, &full) {
-			t.Fatal(err)
-		}
-		if ref, err := s.SubmitTask(ctx, specFor("first")); err != nil || !ref.Reused || ref.TaskID != a.TaskID {
-			t.Fatal(ref, err)
-		}
+	var full *api.QueueFullError
+	if _, err = s.SubmitTask(ctx, specFor("second")); !errors.As(err, &full) {
+		t.Fatal(err)
 	}
-	checkHolds(t, c.db, 0)
+	if ref, err := s.SubmitTask(ctx, specFor("first")); err != nil || !ref.Reused || ref.TaskID != a.TaskID {
+		t.Fatal(ref, err)
+	}
+	checkHolds(t, c.db, 1)
 }
 
 func TestInvalidSiteAndDispatchIDs(t *testing.T) {
@@ -72,8 +65,7 @@ func TestInvalidSiteAndDispatchIDs(t *testing.T) {
 	_, get := s.GetTask(ctx, "bad")
 	_, watch := s.WatchEvents(ctx, api.EventCursor{SubscriptionID: "updates", Cursor: "bad"})
 	_, lookup := c.Lookup(ctx, "bad")
-	_, record := c.Record(ctx, "bad", api.Accepted)
-	for _, err := range []error{get, watch, lookup, record} {
+	for _, err := range []error{get, watch, lookup} {
 		if !errors.Is(err, ErrInvalidID) {
 			t.Fatal(err)
 		}
@@ -83,9 +75,8 @@ func TestInvalidSiteAndDispatchIDs(t *testing.T) {
 func TestAdmissionAndReceiptLockScope(t *testing.T) {
 	c, s := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
 	submit(t, s, "first")
-	v, err := c.Reserve(ctx)
+	v, err := c.claimOne(ctx)
 	if err != nil || v == nil {
 		t.Fatal(v, err)
 	}
@@ -106,12 +97,12 @@ func TestAdmissionAndReceiptLockScope(t *testing.T) {
 	if _, err = s.SubmitTask(fast, spec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.Record(fast, v.Dispatch.DispatchID, api.Accepted); err != nil {
+	if err = c.Report(fast, reportFor(v, "running", 1, 1, 1)); err != nil {
 		t.Fatal(err)
 	}
 	blocked, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	if _, err = c.Reserve(blocked); err == nil || c.queue != q {
+	if _, err = c.claimOne(blocked); err == nil || c.queue != q {
 		t.Fatal("lost queue while waiting for lock", err)
 	}
 }
@@ -120,7 +111,6 @@ func TestAdmissionAndReceiptLockScope(t *testing.T) {
 func TestCommitErrorKeepsDispatchID(t *testing.T) {
 	c, s := fixture(t)
 	ctx := t.Context()
-	ready(t, c)
 	ref := submit(t, s, "uncertain")
 	_, err := c.db.ExecContext(ctx, `CREATE FUNCTION scheduler.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN RAISE EXCEPTION 'reservation commit failed'; END $$;
@@ -129,11 +119,7 @@ func TestCommitErrorKeepsDispatchID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := scheduler.Dispatcher{Outbox: c, Adapter: adapter{send: func(context.Context, api.Target, api.Dispatch) (api.Disposition, error) {
-		t.Fatal("sent unconfirmed reservation")
-		return api.Unknown, nil
-	}}}
-	v, err := d.DispatchNext(ctx)
+	v, err := c.claimOne(ctx)
 	if err == nil || v == nil || v.Dispatch.DispatchID == "" || v.Dispatch.TaskID != ref.TaskID || v.State != api.Unknown {
 		t.Fatal(v, err)
 	}
@@ -145,12 +131,11 @@ func TestMissingPoolUsageAndScoring(t *testing.T) {
 	// 该场景要求提交单和调度默认值都缺少上传量。
 	delete(c.policy.Types[kind].Defaults.Usage, api.UploadBytes)
 	ctx := t.Context()
-	ready(t, c)
 	if _, err := c.db.ExecContext(ctx, `UPDATE scheduler.resource_pools SET resource='upload_bytes' WHERE mode='window'`); err != nil {
 		t.Fatal(err)
 	}
 	submit(t, s, "missing")
-	if v, err := c.Reserve(ctx); err != nil || v != nil {
+	if v, err := c.claimOne(ctx); err != nil || v != nil {
 		t.Fatal(v, err)
 	}
 	spec := specFor("ok")
@@ -159,7 +144,7 @@ func TestMissingPoolUsageAndScoring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, err := c.Reserve(ctx); err != nil || v == nil || v.Dispatch.TaskID != want.TaskID {
+	if v, err := c.claimOne(ctx); err != nil || v == nil || v.Dispatch.TaskID != want.TaskID {
 		t.Fatal(v, err)
 	}
 	c.policy.Capacities[spec.Group] = scheduler.Estimate{Usage: api.ResourceVector{api.UploadBytes: 10}}

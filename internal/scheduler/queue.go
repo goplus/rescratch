@@ -13,13 +13,10 @@ import (
 
 // Policy 在同一队列生命周期内固定。切换参考窗口、容量或任务类型时从等待记录重建。
 type Policy struct {
-	Capacities   map[string]Estimate   // 按组指定同一窗口的评分容量，与当前余额分开
-	Types        map[string]TypePolicy // 完整任务版本及资源池绑定
-	LeaseTTL     time.Duration         // 单次派发租约，省略时沿用心跳时限
-	HeartbeatTTL time.Duration         // 心跳和监控样本允许的最大年龄
-	MaxAttempts  int                   // 允许的执行尝试次数，零使用默认值 3
-	MaxPressure  float64               // 可选的物理资源占用率上限。零表示依赖节点主动拒单
-	Weights      LoadWeights           // 非主导资源的相对权重，省略时等权
+	Capacities  map[string]Estimate   // 按组指定同一窗口的评分容量，与当前余额分开
+	Types       map[string]TypePolicy // 完整任务版本及资源池绑定
+	LeaseTTL    time.Duration         // 从 Pull 成功起算的租期
+	MaxAttempts int                   // 允许的执行尝试次数，零使用默认值 3
 }
 
 // Queue 是单写者维护的派生索引。调用方串行应用提交、终态和派发事务的结果。
@@ -159,14 +156,8 @@ func (h *taskHeap) search(i int, best *entry, accept func(*entry) bool) *entry {
 
 // NewQueue 复制固定输入，避免调用方原地修改容量或默认用量破坏已有堆顺序。
 func NewQueue(p Policy) (*Queue, error) {
-	if p.HeartbeatTTL <= 0 || len(p.Capacities) == 0 || len(p.Types) == 0 {
+	if len(p.Capacities) == 0 || len(p.Types) == 0 {
 		return nil, errors.New("missing scheduler policy")
-	}
-	if !(p.MaxPressure >= 0 && p.MaxPressure <= 1) {
-		return nil, errors.New("invalid executor pressure limit")
-	}
-	if err := p.Weights.normalize(); err != nil {
-		return nil, err
 	}
 	p.Capacities = maps.Clone(p.Capacities)
 	groups := make(map[queueKey]*groupQueue)

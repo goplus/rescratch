@@ -18,44 +18,7 @@ func policyExample() Policy {
 			"a": {DurationMS: 10000},
 			"b": {DurationMS: 10000},
 		},
-		Types:        map[string]TypePolicy{"probe.v1": {Defaults: Estimate{DurationMS: 500}}},
-		HeartbeatTTL: time.Minute,
-	}
-}
-
-func sampleNode(id string, occupied int, cpu, mem, rx, tx int64) ExecutorState {
-	return ExecutorState{
-		Occupied: occupied,
-		Executor: Executor{
-			ID:              id,
-			TaskTypes:       []string{"probe.v1"},
-			Enabled:         true,
-			MaxConcurrency:  10,
-			SessionID:       new("current"),
-			LastHeartbeatAt: new(epoch),
-			LatestSnapshot: &api.ExecutorSnapshot{
-				ExecutorID: id,
-				SessionID:  "current",
-				Sequence:   1,
-				State:      "ready",
-				Capacity: api.ExecutorResources{
-					CPUMillis:     new(int64(100)),
-					MemoryBytes:   new(int64(100)),
-					RxBytesPerSec: new(int64(100)),
-					TxBytesPerSec: new(int64(100)),
-					Slots:         new(int64(10)),
-				},
-				Used: api.ExecutorResources{
-					CPUMillis:     new(cpu),
-					MemoryBytes:   new(mem),
-					RxBytesPerSec: new(rx),
-					TxBytesPerSec: new(tx),
-					Slots:         new(int64(occupied)),
-				},
-				SampledAt:      epoch,
-				SampleWindowMS: 1000,
-			},
-		},
+		Types: map[string]TypePolicy{"probe.v1": {Defaults: Estimate{DurationMS: 500}}},
 	}
 }
 
@@ -81,9 +44,8 @@ func roundExample() Round {
 			EmergencyCreditLimit: 19,
 			UrgentSlackMS:        5000,
 		},
-		Groups:    map[string]GroupState{"a": group("a", 8, 72000, 4000), "b": group("b", 2, 14000, 10000)},
-		Pools:     map[string]ResourcePool{},
-		Executors: []ExecutorState{sampleNode("n", 0, 10, 20, 10, 5)},
+		Groups: map[string]GroupState{"a": group("a", 8, 72000, 4000), "b": group("b", 2, 14000, 10000)},
+		Pools:  map[string]ResourcePool{},
 	}
 }
 
@@ -296,7 +258,6 @@ func TestPoolGuardsAndUnblocking(t *testing.T) {
 	low.Spec.EstimatedUsage = api.ResourceVector{api.HTTPRequests: 30}
 	q := queueFor(t, p, high, low)
 	r := roundExample()
-	r.Executors[0].ResourcePoolIDs = slices.Clone(ids)
 	rate := ResourcePool{
 		Mode:     "rate",
 		Capacity: 1,
@@ -347,9 +308,6 @@ func TestPoolGuardsAndUnblocking(t *testing.T) {
 	choose(t, q, r, "")
 	parallel.Reserved = 0
 	r.Pools["parallel"] = parallel
-	r.Executors[0].ResourcePoolIDs = ids[:1]
-	choose(t, q, r, "")
-	r.Executors[0].ResourcePoolIDs = ids
 	high.Spec.EstimatedUsage = nil
 	enqueue(t, q, high, Forecast{})
 	got, err := q.Next(r)
@@ -421,20 +379,9 @@ func TestEarliestAcrossGroupsAndFullCredit(t *testing.T) {
 
 func TestLimitsAndInvalidInputs(t *testing.T) {
 	p := policyExample()
-	p.MaxPressure = .9
 	v := queued("job", "a", 1)
 	q := queueFor(t, p, v)
 	r := roundExample()
-	r.Executors[0].LatestSnapshot.Used.CPUMillis = new(int64(91))
-	choose(t, q, r, "")
-	r.Executors[0].LatestSnapshot.Used.CPUMillis = new(int64(90))
-	choose(t, q, r, "job")
-	r.Executors = nil
-	choose(t, q, r, "")
-	p.MaxPressure = math.NaN()
-	if _, err := NewQueue(p); err == nil {
-		t.Fatal("accepted invalid pressure")
-	}
 	v.CreatedAt = epoch.Add(time.Second)
 	v.Spec.EligibleAt = epoch.Add(-2 * time.Minute)
 	enqueue(t, q, v, Forecast{})

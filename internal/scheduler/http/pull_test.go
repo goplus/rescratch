@@ -73,12 +73,7 @@ func TestExecutorPullHandlerValidationBranches(t *testing.T) {
 	if _, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"": "e"}}); err == nil {
 		t.Fatal("empty token accepted")
 	}
-	sessions := NewExecutorSessions()
-	sessions.Set("e", "session-1")
-	if sessions.Valid("e", "wrong") || !sessions.Valid("e", "session-1") || !sessions.Valid("other", "any") {
-		t.Fatal("session validation mismatch")
-	}
-	h, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"secret": "e"}, Sessions: sessions})
+	h, err := NewExecutorPullHandler(ExecutorPullConfig{Queue: q, Tokens: map[string]string{"secret": "e"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +91,6 @@ func TestExecutorPullHandlerValidationBranches(t *testing.T) {
 	}
 	if request(http.MethodPost, "Basic secret", "session-1", "k", "{}").Code != http.StatusUnauthorized {
 		t.Fatal("basic auth accepted")
-	}
-	if request(http.MethodPost, "Bearer secret", "wrong", "k", "{}").Code != http.StatusUnauthorized {
-		t.Fatal("wrong session accepted")
 	}
 	if request(http.MethodPost, "Bearer secret", "session-1", "k", "{}").Code != http.StatusBadRequest {
 		t.Fatal("invalid pull body accepted")

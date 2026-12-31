@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -34,7 +33,7 @@ func fixture(t testing.TB) (*Core, api.Site) {
 				Usage:      profile.DefaultUsage,
 			},
 		}},
-		HeartbeatTTL: time.Minute,
+		LeaseTTL: time.Minute,
 	}
 	c, err := NewCore(db, p)
 	if err != nil {
@@ -78,55 +77,31 @@ func dbNow(t testing.TB, c *Core) time.Time {
 	return now.UTC()
 }
 
-func register(t testing.TB, c *Core) api.ExecutorSnapshot {
-	t.Helper()
-	r := api.ExecutorRegistration{
-		ExecutorID:      "node",
-		Endpoint:        "local",
-		TaskTypes:       []string{kind},
-		ResourcePoolIDs: []string{"scratch-rps", "scratch-daily", "scratch-projects"},
-		MaxConcurrency:  1,
+// 测试中通过真实预留和领取事务构造已领取的尝试。
+func (c *Core) claimOne(ctx context.Context) (*scheduler.Delivery, error) {
+	ds, err := c.reserveBatch(ctx, ReserveOptions{Limit: 1})
+	if len(ds) == 0 {
+		return nil, err
 	}
-	session, err := c.RegisterExecutor(t.Context(), r)
+	d := ds[0]
 	if err != nil {
-		t.Fatal(err)
+		return d, err
 	}
-	return api.ExecutorSnapshot{
-		ExecutorID: r.ExecutorID,
-		SessionID:  session,
-		Sequence:   1,
-		State:      "ready",
-		Capacity: api.ExecutorResources{
-			CPUMillis:     new(int64(2000)),
-			MemoryBytes:   new(int64(1 << 30)),
-			RxBytesPerSec: new(int64(1000000)),
-			TxBytesPerSec: new(int64(1000000)),
-			Slots:         new(int64(4)),
-		},
-		Used:           idleResources(),
-		SampledAt:      dbNow(t, c).Add(-time.Second),
-		SampleWindowMS: 1000,
+	if err = c.enqueueReady(ds); err != nil {
+		return nil, err
 	}
-}
-
-func idleResources() api.ExecutorResources {
-	return api.ExecutorResources{CPUMillis: new(int64), MemoryBytes: new(int64), RxBytesPerSec: new(int64), TxBytesPerSec: new(int64), Slots: new(int64)}
-}
-
-func ready(t testing.TB, c *Core) api.ExecutorSnapshot {
-	t.Helper()
-	h := register(t, c)
-	if err := c.Heartbeat(t.Context(), h); err != nil {
-		t.Fatal(err)
+	id := api.PullIdentity{ExecutorID: "node", SessionID: "session"}
+	if _, err = c.Pull(ctx, id, api.PullRequest{MaxItems: 1}, d.Dispatch.DispatchID); err != nil {
+		return nil, err
 	}
-	return h
+	return c.Lookup(ctx, d.Dispatch.DispatchID)
 }
 
 func checkHolds(t *testing.T, db *sql.DB, count int) {
 	t.Helper()
 	var tasks, n, slots, requests, concurrency, rps int
 	err := db.QueryRowContext(t.Context(), `SELECT
- (SELECT count(*) FROM scheduler.tasks WHERE status='leased'),
+ (SELECT count(*) FROM scheduler.tasks WHERE status IN ('ready','leased')),
  (SELECT count(*) FROM scheduler.task_attempts WHERE settled_at IS NULL),
  (SELECT sum(fairness_reserved_usage) FROM scheduler.scheduling_groups),
  (SELECT reserved FROM scheduler.resource_pools WHERE id='scratch-daily'),
@@ -137,116 +112,10 @@ func checkHolds(t *testing.T, db *sql.DB, count int) {
 	}
 }
 
-type adapter struct {
-	send    func(context.Context, api.Target, api.Dispatch) (api.Disposition, error)
-	inspect func(context.Context, api.Target, string) (api.Disposition, error)
-}
-
-func (a adapter) Dispatch(ctx context.Context, target api.Target, d api.Dispatch) (api.Disposition, error) {
-	return a.send(ctx, target, d)
-}
-func (a adapter) Inspect(ctx context.Context, target api.Target, id string) (api.Disposition, error) {
-	return a.inspect(ctx, target, id)
-}
-
-func TestLostResponseAndReconciliation(t *testing.T) {
-	c, client := fixture(t)
-	h := ready(t, c)
-	ref := submit(t, client, "one")
-	ctx := t.Context()
-	calls := 0
-	transport := adapter{send: func(ctx context.Context, target api.Target, d api.Dispatch) (api.Disposition, error) {
-		calls++
-		// 外部请求发出前，另一连接必须已经能查到尝试、租约及所有预留。
-		checkHolds(t, c.db, 1)
-		stored, err := c.Lookup(ctx, d.DispatchID)
-		if err != nil || !reflect.DeepEqual(stored.Dispatch, d) || stored.Target != target || d.TaskID != ref.TaskID ||
-			d.AttemptID == "" || d.LeaseID == "" || d.ReservedUsage[api.HTTPRequests] != 7 || d.EffectiveUsage[api.WorkerMS] != 240 {
-			t.Fatal(stored, d, err)
-		}
-		return api.Rejected, context.DeadlineExceeded
-	}}
-	dispatcher := scheduler.Dispatcher{Outbox: c, Adapter: transport}
-	v, err := dispatcher.DispatchNext(ctx)
-	if !errors.Is(err, context.DeadlineExceeded) || v.State != api.Unknown {
-		t.Fatal(v, err)
-	}
-	checkHolds(t, c.db, 1)
-	var status string
-	if err = c.db.QueryRowContext(ctx, `SELECT status FROM scheduler.task_attempts`).Scan(&status); err != nil || status != "unknown" {
-		t.Fatal(status, err)
-	}
-	submit(t, client, "two")
-	if next, err := dispatcher.DispatchNext(ctx); err != nil || next != nil || calls != 1 {
-		t.Fatal(next, err)
-	}
-	newer, err := NewCore(c.db, c.policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ready(t, newer)
-	inspected := 0
-	transport.inspect = func(_ context.Context, target api.Target, id string) (api.Disposition, error) {
-		inspected++
-		if target.SessionID != h.SessionID || id != v.Dispatch.DispatchID {
-			t.Fatal(target, id)
-		}
-		if inspected == 1 {
-			return api.Unknown, nil
-		}
-		return api.Accepted, nil
-	}
-	dispatcher = scheduler.Dispatcher{Outbox: newer, Adapter: transport}
-	for _, want := range []api.Disposition{api.Unknown, api.Accepted, api.Accepted} {
-		got, err := dispatcher.Reconcile(ctx, v.Dispatch.DispatchID)
-		if err != nil || got.State != want {
-			t.Fatal(got, err)
-		}
-	}
-	if inspected != 2 || calls != 1 {
-		t.Fatal(inspected, calls)
-	}
-	if state, err := newer.Record(ctx, v.Dispatch.DispatchID, api.Rejected); err != nil || state != api.Accepted {
-		t.Fatal(state, err)
-	}
-	checkHolds(t, c.db, 1)
-	verifyEvents(t, client, "task_submitted", "attempt_dispatched", "dispatch_unknown", "task_submitted", "dispatch_accepted")
-}
-
-func TestRejectionReleasesOnlyOnce(t *testing.T) {
-	c, client := fixture(t)
-	ready(t, c)
-	ref := submit(t, client, "retry")
-	ctx := t.Context()
-	dispatcher := scheduler.Dispatcher{
-		Outbox:  c,
-		Adapter: adapter{send: func(context.Context, api.Target, api.Dispatch) (api.Disposition, error) { return api.Rejected, nil }},
-	}
-	v, err := dispatcher.DispatchNext(ctx)
-	if err != nil || v == nil || v.State != api.Rejected {
-		t.Fatal(v, err)
-	}
-	checkHolds(t, c.db, 0)
-	task, err := client.GetTask(ctx, ref.TaskID)
-	if err != nil || task.Status != api.TaskQueued || task.OccurredAt != nil {
-		t.Fatal(task, err)
-	}
-	next, err := c.Reserve(ctx)
-	if err != nil || next == nil || next.Dispatch.DispatchID == v.Dispatch.DispatchID || next.Dispatch.TaskID != ref.TaskID {
-		t.Fatal(next, err)
-	}
-	if status, err := c.Record(ctx, v.Dispatch.DispatchID, api.Rejected); err != nil || status != api.Rejected {
-		t.Fatal(status, err)
-	}
-	checkHolds(t, c.db, 1)
-	verifyEvents(t, client, "task_submitted", "attempt_dispatched", "dispatch_rejected", "attempt_dispatched")
-}
-
 func TestCompetingCores(t *testing.T) {
 	for _, jobs := range []int{1, 2} {
 		t.Run(fmt.Sprintf("tasks=%d", jobs), func(t *testing.T) {
 			c, client := fixture(t)
-			ready(t, c)
 			for i := range jobs {
 				submit(t, client, fmt.Sprint(i))
 			}
@@ -262,7 +131,7 @@ func TestCompetingCores(t *testing.T) {
 				}
 				wg.Go(func() {
 					<-start
-					results[i], errs[i] = core.Reserve(t.Context())
+					results[i], errs[i] = core.claimOne(t.Context())
 				})
 			}
 			close(start)
@@ -276,10 +145,10 @@ func TestCompetingCores(t *testing.T) {
 					count++
 				}
 			}
-			if count != 1 {
+			if count != jobs {
 				t.Fatal(count)
 			}
-			checkHolds(t, c.db, 1)
+			checkHolds(t, c.db, jobs)
 		})
 	}
 }
@@ -319,7 +188,6 @@ func verifyEvents(t *testing.T, s api.Site, want ...string) {
 func TestCreditAndWindowReservation(t *testing.T) {
 	c, site := fixture(t)
 	ctx := t.Context()
-	h := ready(t, c)
 	submit(t, site, "regular")
 	urgent := specFor("urgent")
 	urgent.Group = "scratch-refresh"
@@ -333,7 +201,7 @@ func TestCreditAndWindowReservation(t *testing.T) {
   UPDATE scheduler.resource_pools SET capacity=7 WHERE id='scratch-daily'`); err != nil {
 		t.Fatal(err)
 	}
-	v, err := c.Reserve(ctx)
+	v, err := c.claimOne(ctx)
 	if err != nil || v == nil || v.Dispatch.TaskID != ref.TaskID {
 		t.Fatal(v, err)
 	}
@@ -344,74 +212,25 @@ func TestCreditAndWindowReservation(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if _, err = c.db.ExecContext(ctx, `UPDATE scheduler.executors SET max_concurrency=2`); err != nil {
-		t.Fatal(err)
-	}
-	h.Sequence++
-	if err = c.Heartbeat(ctx, h); err != nil {
-		t.Fatal(err)
-	}
-	if next, err := c.Reserve(ctx); err != nil || next != nil {
+	if next, err := c.claimOne(ctx); err != nil || next != nil {
 		t.Fatal(next, err)
 	}
-	if _, err = c.Record(ctx, v.Dispatch.DispatchID, api.Rejected); err != nil {
+	if err = c.Report(ctx, reportFor(v, "succeeded", 1, 7, 500)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = c.db.ExecContext(ctx, `UPDATE scheduler.resource_pools SET consumed=capacity,window_started_at=now()-interval '2 days',
   window_ends_at=now()-interval '1 day' WHERE id='scratch-daily'`); err != nil {
 		t.Fatal(err)
 	}
-	next, err := c.Reserve(ctx)
+	next, err := c.claimOne(ctx)
 	if err != nil || next == nil || next.Dispatch.TaskID == ref.TaskID {
 		t.Fatal(next, err)
 	}
 	checkHolds(t, c.db, 1)
 }
 
-func TestRejectedReleaseIsAtomic(t *testing.T) {
-	c, client := fixture(t)
-	ctx := t.Context()
-	ready(t, c)
-	submit(t, client, "mismatch")
-	d, err := c.Reserve(ctx)
-	if err != nil || d == nil {
-		t.Fatal(err)
-	}
-	if _, err = c.db.ExecContext(ctx, `UPDATE scheduler.resource_pools SET reserved=0 WHERE id='scratch-projects'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = c.Record(ctx, d.Dispatch.DispatchID, api.Rejected); err == nil {
-		t.Fatal("released a mismatched reservation")
-	}
-	if _, err = c.db.ExecContext(ctx, `UPDATE scheduler.resource_pools SET reserved=1 WHERE id='scratch-projects'`); err != nil {
-		t.Fatal(err)
-	}
-	checkHolds(t, c.db, 1)
-	if _, err = c.Record(ctx, d.Dispatch.DispatchID, ""); err == nil {
-		t.Fatal("accepted invalid result")
-	}
-	if _, err = c.Record(ctx, d.Dispatch.DispatchID, api.Rejected); err != nil {
-		t.Fatal(err)
-	}
-	checkHolds(t, c.db, 0)
-	verifyEvents(t, client, "task_submitted", "attempt_dispatched", "dispatch_rejected")
-}
-
-func TestInvalidRegistrationAndPolicy(t *testing.T) {
+func TestInvalidPolicy(t *testing.T) {
 	c, _ := fixture(t)
-	for _, kindName := range []string{kind, "unknown"} {
-		_, err := c.RegisterExecutor(t.Context(), api.ExecutorRegistration{
-			ExecutorID: "broken",
-			Endpoint:   "local",
-			TaskTypes:  []string{kindName},
-		})
-		if err == nil {
-			t.Fatal("accepted invalid registration")
-		}
-	}
-	if _, err := c.RegisterExecutor(t.Context(), api.ExecutorRegistration{}); err == nil {
-		t.Fatal("accepted empty node")
-	}
 	if _, err := NewCore(nil, c.policy); err == nil {
 		t.Fatal("accepted nil db")
 	}

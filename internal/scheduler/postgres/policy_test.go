@@ -17,7 +17,7 @@ func TestScoringCapacityRemovesZeroUsage(t *testing.T) {
 
 func TestPublishedPolicyRejectsEmptyDatabase(t *testing.T) {
 	db := testpostgres.New(t, "../../../migrations")
-	if _, err := PublishedPolicy(t.Context(), db, time.Second, time.Second); err == nil {
+	if _, err := PublishedPolicy(t.Context(), db, time.Second); err == nil {
 		t.Fatal("accepted empty scheduler policy")
 	}
 }

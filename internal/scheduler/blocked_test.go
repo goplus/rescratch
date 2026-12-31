@@ -19,7 +19,6 @@ func budgetExample() (Policy, Round) {
 	pf := p.Types["probe.v1"]
 	pf.ResourcePoolIDs = []string{"budget"}
 	p.Types["probe.v1"] = pf
-	r.Executors[0].ResourcePoolIDs = []string{"budget"}
 	r.Pools["budget"] = ResourcePool{ID: "budget", Mode: "window", Resource: api.HTTPRequests, Capacity: 1000, Enabled: true}
 	return p, r
 }
@@ -76,7 +75,6 @@ func TestPartialBudgetFindsDeepCandidate(t *testing.T) {
 func TestPartitionTierOrdering(t *testing.T) {
 	p, r := budgetExample()
 	p.Types["other.v1"] = TypePolicy{Defaults: Estimate{DurationMS: 500}}
-	r.Executors[0].TaskTypes = append(r.Executors[0].TaskTypes, "other.v1")
 	a, b := queued("high", "a", 100), queued("low", "a", 1)
 	a.Spec.EstimatedUsage = api.ResourceVector{api.HTTPRequests: 1}
 	b.Spec.TaskType = "other.v1"

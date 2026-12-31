@@ -12,11 +12,12 @@ type TaskAttempt struct {
 	ID                  uuid.UUID          // 尝试 ID
 	TaskID              uuid.UUID          // 所属任务
 	AttemptNo           int32              // 从 1 开始的尝试次数
-	ExecutorID          string             // 已预留的节点
+	ExecutorID          *string            // 领取前为空
 	DispatchID          uuid.UUID          // 重发不变的派发 ID
 	LeaseID             uuid.UUID          // 本次租约
-	LeaseExpiresAt      *time.Time         // 租约到期后须先对账
+	LeaseExpiresAt      *time.Time         // 领取时设置的租约截止时间
 	Status              api.AttemptStatus  // unknown 也占用执行位
+	PushState           *api.PushState     // 首次上报的原始终态
 	LastReportSeq       int64              // 已接收的最大回报序号
 	Checkpoint          json.RawMessage    // 可选的断点引用
 	CheckpointVersion   int64              // 最新断点版本

@@ -8,6 +8,15 @@ import (
 	api "github.com/goplus/rescratch/api/scheduler"
 )
 
+func refreshForTest(t testing.TB, c *Core) error {
+	tx, err := c.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return c.refresh(t.Context(), tx)
+}
+
 func seedPricing(t testing.TB, c *Core, n int) {
 	t.Helper()
 	if _, err := c.db.ExecContext(t.Context(), `INSERT INTO scheduler.tasks
@@ -16,7 +25,7 @@ func seedPricing(t testing.TB, c *Core, n int) {
  FROM generate_series(1,$2::int) AS i`, kind, n); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Reserve(t.Context()); err != nil {
+	if err := refreshForTest(t, c); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -34,7 +43,7 @@ func TestRepriceBoundedAndContinuous(t *testing.T) {
 	step := func() {
 		t.Helper()
 		c.nextForecast = time.Time{}
-		if _, err := c.Reserve(t.Context()); err != nil {
+		if err := refreshForTest(t, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -57,7 +66,6 @@ func TestRepriceBoundedAndContinuous(t *testing.T) {
 	if lane.tasks.Front().Value.(*priceInput).version != 2 {
 		t.Fatal("没有新事件时重估未推进")
 	}
-	ready(t, c)
 	d := reserveOne(t, c)
 	if d.Dispatch.ReservedUsage[api.HTTPRequests] != 21 || c.pricing.byID[d.Dispatch.TaskID] != nil {
 		t.Fatal(d)
@@ -71,7 +79,7 @@ func TestRepriceRemovedAndExpired(t *testing.T) {
 	if _, err := site.SubmitTask(t.Context(), spec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Reserve(t.Context()); err != nil {
+	if _, err := c.claimOne(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.pricing.byID) != 0 || len(c.pricing.kinds) != 0 {
@@ -79,9 +87,8 @@ func TestRepriceRemovedAndExpired(t *testing.T) {
 	}
 }
 
-func TestProgressSkipsGroupAndReserveSharesExecutor(t *testing.T) {
+func TestProgressSkipsGroupAndReserveSkipsExecutor(t *testing.T) {
 	c, site := fixture(t)
-	ready(t, c)
 	submit(t, site, "first")
 	d := reserveOne(t, c)
 	tx, err := c.db.Begin()
@@ -100,17 +107,16 @@ func TestProgressSkipsGroupAndReserveSharesExecutor(t *testing.T) {
 	if err = tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	batchSQL(t, c, "UPDATE scheduler.executors SET max_concurrency=2")
 	submit(t, site, "second")
 	tx, err = c.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("SELECT id FROM scheduler.executors FOR SHARE"); err != nil {
+	if _, err = tx.Exec("SELECT id FROM scheduler.executors FOR NO KEY UPDATE"); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := c.Reserve(ctx); err != nil || next == nil {
+	if next, err := c.claimOne(ctx); err != nil || next == nil {
 		t.Fatal(next, err)
 	}
 }
@@ -131,7 +137,7 @@ func BenchmarkForecastRefresh(b *testing.B) {
 		}
 		c.nextForecast = time.Time{}
 		b.StartTimer()
-		if _, err := c.Reserve(b.Context()); err != nil {
+		if err := refreshForTest(b, c); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -156,9 +162,8 @@ func TestRepriceStaleWinner(t *testing.T) {
 		t.Fatal(err)
 	}
 	batchSQL(t, c, "UPDATE scheduler.resource_pools SET capacity=7 WHERE id='scratch-daily'")
-	ready(t, c)
 	c.nextForecast = time.Time{}
-	if d, err := c.Reserve(t.Context()); err != nil || d != nil {
+	if d, err := c.claimOne(t.Context()); err != nil || d != nil {
 		t.Fatal(d, err)
 	}
 	checkHolds(t, c.db, 0)

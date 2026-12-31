@@ -6,7 +6,7 @@
 
 | 模块 | 文档 | 当前范围 |
 | --- | --- | --- |
-| Scheduler Core | [Executor Pull](scheduler-pull.md) · [站点 Go 接口](../开发说明.md#core-的六个调度组) | 任务领取、任务提交、查询、事件订阅及按任务类型读取默认用量 |
+| Scheduler Core | [Executor Pull/Push](scheduler-pull.md) · [站点 Go 接口](../开发说明.md#core-的六个调度组) | 任务领取、任务提交、查询、事件订阅及按任务类型读取默认用量 |
 | Web Server | [项目查询](web/projects.md) | 项目搜索、状态和源码筛选、排序分页、项目详情 |
 | Web Server | [作者与评论](web/discussion.md) | 作者列表、用户资料、头像、一级评论分页和互动趋势 |
 | Web Server | [版本历史](web/versions.md) | 历史分页、版本引用解析、历史详情和版本素材清单 |
@@ -14,7 +14,7 @@
 | Web Server | [单版本导出](web/export.md) | ZIP 归档、原生 Scratch 作品、缺件说明与弱 ETag |
 | Web Server | [采集状态与运行管理](web/collection-runs.md) | 公开查询采集状态、跨轮次结果和最近收录，Bearer 管理接口提供内部请求标识及请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
-| Executor | [私有执行接口](executor.md) | 接收 Scheduler 派发，执行采集任务，查询执行历史、发布回执和请求统计 |
+| Executor | [私有执行接口](executor.md) | 旧版执行器的采集任务，查询执行历史、发布回执和请求统计 |
 | Archive | [Scratch 1、2、3 作品归档](archive-integration.md) | 源码直传、Kodo Fetch、版本查询与缺件补偿 |
 | Archive | [原仓库协议参考](archive.md) | 仅供迁移时对照，作品归档以新接入指南为准 |
 

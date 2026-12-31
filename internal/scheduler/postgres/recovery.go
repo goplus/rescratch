@@ -5,29 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
+	"github.com/lib/pq"
 )
 
 var ErrFenced = errors.New("scheduler leadership changed")
 
-// Recover 由被选为主实例的新 Core 调用一次。接管提交后即使远端暂时不可达，
-// 也只需重试 ReconcilePending，不要重新接管或清空预留。
-func (c *Core) Recover(ctx context.Context, adapter api.RecoveryAdapter) error {
-	if adapter == nil {
-		return errors.New("missing scheduler recovery adapter")
-	}
-	if err := c.Takeover(ctx); err != nil {
-		return err
-	}
-	return c.ReconcilePending(ctx, adapter)
-}
-
-// Takeover 在新主实例启动时接管持久化的调度进度。随后每轮必须执行 ReconcilePending。
-// 与 Recover 拆开调用时，上游暂时不可达也不会使进程反复接管、重置节点会话。
+// Takeover 接管公平进度和预留，保留原领取会话的有效租约。
 func (c *Core) Takeover(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -45,10 +31,6 @@ func (c *Core) Takeover(ctx context.Context) error {
 	}
 	if err = tx.QueryRowContext(ctx, `UPDATE scheduler.scheduler_state SET leader_epoch=leader_epoch+1,
         updated_at=clock_timestamp() WHERE scope_id='default' RETURNING leader_epoch`).Scan(&epoch); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE scheduler.executors SET session_id=NULL,latest_snapshot=NULL,
-        last_heartbeat_at=NULL,updated_at=clock_timestamp()`); err != nil {
 		return err
 	}
 	if err = advanceWindows(ctx, tx); err != nil {
@@ -76,37 +58,112 @@ func (c *Core) Takeover(ctx context.Context) error {
 // 因此 Core 重启不会重新执行公平排序，也不会丢失已经完成资源预留的任务。
 func (c *Core) restoreReady(ctx context.Context) error {
 	c.ready.Reset()
-	rows, err := c.db.QueryContext(ctx, `SELECT t.id,t.payload,t.task_type,a.lease_id,a.lease_expires_at
- FROM scheduler.tasks t JOIN scheduler.task_attempts a ON a.task_id=t.id AND a.settled_at IS NULL
- WHERE t.status='ready' ORDER BY t.ready_sequence,t.id`)
+	return c.enqueuePersistedReady(ctx)
+}
+
+// RecoverReadyLeases 只回收已领取的 Pull 租约。历史主动派发的未知结果不能据此重派。
+// 与 Push 争用同一尝试行，释放预留、重新入队和写事件在同一事务提交。
+func (c *Core) RecoverReadyLeases(ctx context.Context) error {
+	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	var items []scheduler.ReadyItem
-	for rows.Next() {
-		var item scheduler.ReadyItem
-		if err := rows.Scan(&item.ItemID, &item.Payload, &item.TaskType, &item.LeaseID, &item.LeaseExpiresAt); err != nil {
-			return err
-		}
-		if err := c.ready.Push(item); err != nil {
-			return err
-		}
-		items = append(items, item)
+	defer tx.Rollback()
+	if _, err = c.guardEpoch(ctx, tx); err != nil {
+		return err
 	}
-	return rows.Err()
+	if err = c.expireAttempts(ctx, tx, nil); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// RecoverReadyLeases 处理 Core 重启时已经领取但尚未结算的租约。
-// 未过期租约保留给原 Executor 对账，已过期租约回到 queued，等待新的 Ready 调度。
-func (c *Core) RecoverReadyLeases(ctx context.Context) error {
-	_, err := c.db.ExecContext(ctx, `WITH expired AS (
- UPDATE scheduler.task_attempts a SET status='expired',settled_at=clock_timestamp(),error_code='LEASE_EXPIRED'
- FROM scheduler.tasks t WHERE a.task_id=t.id AND a.settled_at IS NULL AND t.status IN ('ready','leased','running')
- AND a.lease_expires_at<=clock_timestamp() RETURNING t.id
- ) UPDATE scheduler.tasks t SET status='queued',retry_at=NULL,ready_at=NULL,ready_sequence=NULL,updated_at=clock_timestamp()
- WHERE t.id IN (SELECT id FROM expired) AND t.status IN ('ready','leased','running')`)
-	return err
+// expireAttempts 在调用方事务内释放预留。传入未领取的过期项时直接终结任务，
+// 定时回收已领取的租约时则按尝试次数决定是否重排。
+func (c *Core) expireAttempts(ctx context.Context, tx *sql.Tx, unclaimed []api.PullItem) error {
+	var records []dispatchRecord
+	var groups, pools []string
+	query := dispatchRows + `a.settled_at IS NULL AND a.reservation_refs @> '{"pull":true}'
+ AND a.lease_expires_at<=statement_timestamp() AND t.status IN ('leased','running')
+ ORDER BY a.lease_expires_at LIMIT 256 FOR NO KEY UPDATE OF t,a SKIP LOCKED`
+	var args []any
+	if unclaimed != nil {
+		var tasks, leases []string
+		for _, item := range unclaimed {
+			tasks = append(tasks, item.ItemID)
+			leases = append(leases, item.LeaseID)
+		}
+		query = dispatchRows + `(a.task_id,a.lease_id) IN (SELECT * FROM unnest($1::uuid[],$2::uuid[])) AND a.settled_at IS NULL AND a.executor_id IS NULL
+ AND a.status='created' AND a.reservation_refs @> '{"pull":true}' AND t.status='ready'
+ AND t.expires_at<=statement_timestamp() ORDER BY t.id FOR NO KEY UPDATE OF t,a`
+		args = append(args, pq.Array(tasks), pq.Array(leases))
+	}
+	err := each(ctx, tx, query, func(row scanner) error {
+		v, err := readDispatch(row)
+		if err != nil {
+			return err
+		}
+		records = append(records, v)
+		groups = append(groups, v.group)
+		pools = append(pools, v.Dispatch.ResourcePoolIDs...)
+		return nil
+	}, args...)
+	if err == nil && unclaimed != nil && len(records) != len(unclaimed) {
+		return errors.New("待领取任务状态已变化")
+	}
+	if err != nil || len(records) == 0 {
+		return err
+	}
+	b := settlement{groups: deltas{}, charges: deltas{}, pools: map[string]scheduler.ResourcePool{}}
+	if err = b.lock(ctx, tx, groups, pools, nil); err != nil {
+		return err
+	}
+	for _, v := range records {
+		d := v.Dispatch
+		code := "LEASE_EXPIRED"
+		if unclaimed != nil {
+			code = "TASK_EXPIRED"
+		}
+		var raw []byte
+		if err = tx.QueryRowContext(ctx, `UPDATE scheduler.task_attempts SET status='expired',settled_at=statement_timestamp(),finished_at=statement_timestamp(),error_code=$2
+ WHERE id=$1 RETURNING actual_usage`, d.AttemptID, code).Scan(&raw); err != nil {
+			return err
+		}
+		var usage api.ResourceVector
+		if err = json.Unmarshal(raw, &usage); err != nil {
+			return err
+		}
+		for _, h := range v.holds {
+			p := b.pools[h.ID]
+			release := h.Amount
+			if p.Mode == "window" {
+				release = max(0, release-usage[p.Resource])
+			}
+			if release > 0 {
+				b.charges.add(h.ID, release, 0)
+			}
+		}
+		b.groups.add(v.group, v.duration, 0)
+		e := event{task: d.TaskID, attempt: d.AttemptID, executor: v.Target.ExecutorID, kind: "lease_expired", status: api.TaskQueued}
+		if unclaimed != nil {
+			e.kind, e.status = "task_expired", api.TaskExpired
+		} else if retry, err := c.canRetry(ctx, tx, d.TaskID); err != nil {
+			return err
+		} else if !retry {
+			e.kind, e.status = "task_failed", api.TaskFailed
+		}
+		if e.status != api.TaskQueued {
+			e.result.ErrorCode = code
+			if e.result.ActualUsage, err = totalUsage(ctx, tx, d.TaskID); err != nil {
+				return err
+			}
+		}
+		if err = requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,ready_at=NULL,retry_at=NULL,updated_at=statement_timestamp() WHERE id=$1`, d.TaskID, e.status)); err != nil {
+			return err
+		}
+		b.events = append(b.events, e)
+	}
+	return b.flush(ctx, tx)
 }
 
 // 按原派发引用还原未结清的余额。窗口累计已在每次进度事务内入账，不重放。
@@ -120,7 +177,7 @@ func restoreAccounting(ctx context.Context, tx *sql.Tx) error {
     FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id
     JOIN scheduler.scheduling_groups g ON g.id=t.group_id
     WHERE a.settled_at >= (SELECT min(fairness_window_started_at) FROM scheduler.scheduling_groups)
-      AND a.settled_at >= g.fairness_window_started_at AND a.error_code IS DISTINCT FROM 'DISPATCH_REJECTED'
+      AND a.settled_at >= g.fairness_window_started_at AND a.error_code IS DISTINCT FROM 'DISPATCH_REJECTED' AND a.status<>'expired'
     GROUP BY t.group_id
  ) UPDATE scheduler.scheduling_groups g SET fairness_reserved_usage=COALESCE(p.reserved,0),
     fairness_settled_usage=LEAST(COALESCE(r.settled,0),9223372036854775807)::bigint,updated_at=clock_timestamp()
@@ -135,119 +192,5 @@ func restoreAccounting(ctx context.Context, tx *sql.Tx) error {
  ) UPDATE scheduler.resource_pools p SET reserved=COALESCE(h.reserved,0),updated_at=clock_timestamp()
    FROM scheduler.resource_pools pools LEFT JOIN holds h ON h.id=pools.id
    WHERE p.id=pools.id AND p.mode IN ('window','concurrency')`)
-	return err
-}
-
-const reconcilePageSize = 128
-
-type pendingDispatch struct {
-	id     string     // 原派发 ID
-	target api.Target // 原执行器会话与地址
-}
-
-const pendingCondition = `a.settled_at IS NULL AND (a.status IN ('created','unknown') OR a.lease_expires_at IS NULL
-   OR a.lease_expires_at<=statement_timestamp()
-   OR e.session_id IS DISTINCT FROM a.reservation_refs->'target'->>'session_id'
-   OR e.last_heartbeat_at IS NULL OR e.last_heartbeat_at<statement_timestamp()-$1*interval '1 microsecond')`
-
-// StillPending 在本地发送保护解除后复核，避免对账使用写回前读到的旧状态。
-func (c *Core) StillPending(ctx context.Context, id string) (bool, error) {
-	var pending bool
-	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scheduler.task_attempts a
- JOIN scheduler.executors e ON e.id=a.executor_id WHERE a.dispatch_id=$2 AND `+pendingCondition+`)`, c.policy.HeartbeatTTL/time.Microsecond, id).Scan(&pending)
-	return pending, err
-}
-
-// 逐页读出原派发目标，先释放查询连接再调用适配器。扫描期间新增的记录可由下一轮处理。
-func (c *Core) pendingPage(ctx context.Context, after, executorID string) ([]pendingDispatch, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.reservation_refs->'target' FROM scheduler.task_attempts a
-   JOIN scheduler.executors e ON e.id=a.executor_id
-   WHERE ($4='' OR a.executor_id=$4) AND a.dispatch_id>$2::uuid AND `+pendingCondition+`
-   ORDER BY a.dispatch_id LIMIT $3`, c.policy.HeartbeatTTL/time.Microsecond, after, reconcilePageSize, executorID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var page []pendingDispatch
-	for rows.Next() {
-		var v pendingDispatch
-		var raw []byte
-		if err = rows.Scan(&v.id, &raw); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(raw, &v.target); err != nil {
-			return nil, err
-		}
-		page = append(page, v)
-	}
-	return page, rows.Err()
-}
-
-// ReconcilePending 在数据库事务外查询原执行器。租约超时本身不授权重新派发。
-func (c *Core) ReconcilePending(ctx context.Context, adapter api.RecoveryAdapter) error {
-	return c.ReconcileExecutor(ctx, adapter, "", nil)
-}
-
-// ReconcileExecutor 按节点隔离慢查询。空节点表示全量恢复，回调仅在释放资源后执行。
-func (c *Core) ReconcileExecutor(ctx context.Context, adapter api.RecoveryAdapter, executorID string, released func()) error {
-	if adapter == nil {
-		return errors.New("missing scheduler recovery adapter")
-	}
-	after := "00000000-0000-0000-0000-000000000000"
-	var failures []error
-	for {
-		page, err := c.pendingPage(ctx, after, executorID)
-		if err != nil {
-			return err
-		}
-		for _, v := range page {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err = c.inspect(ctx, adapter, v, released); err != nil {
-				if errors.Is(err, ErrFenced) {
-					return err
-				}
-				if !errors.Is(err, api.ErrRecoveryDeferred) {
-					failures = append(failures, fmt.Errorf("inspect dispatch %s: %w", v.id, err))
-				}
-			}
-			after = v.id
-		}
-		if len(page) < reconcilePageSize {
-			return errors.Join(failures...)
-		}
-	}
-}
-
-func (c *Core) inspect(ctx context.Context, adapter api.RecoveryAdapter, v pendingDispatch, released func()) error {
-	status, err := adapter.Inspect(ctx, v.target, v.id)
-	if err != nil {
-		return err
-	}
-	recorded, settled, err := c.record(ctx, v.id, status)
-	if err == nil && recorded == api.Rejected && released != nil {
-		released()
-	}
-	if err != nil || settled {
-		return err
-	}
-	if status == api.Rejected && recorded == api.Accepted {
-		return errors.New("executor rejected a previously accepted dispatch")
-	}
-	if status != api.Accepted || recorded != api.Accepted {
-		return nil
-	}
-	r, err := adapter.FinalReport(ctx, v.target, v.id)
-	if err != nil || r == nil {
-		return err
-	}
-	if r.DispatchID != v.id || !terminal(r.State) {
-		return ErrInvalidReport
-	}
-	err = c.applyReport(ctx, *r, true)
-	if err == nil && released != nil {
-		released()
-	}
 	return err
 }

@@ -21,7 +21,6 @@ type Round struct {
 	State     SchedulerState          // 插队计数、临期准线和派发安全余量
 	Groups    map[string]GroupState   // 按组 ID 查找
 	Pools     map[string]ResourcePool // 按池 ID 查找
-	Executors []ExecutorState         // 已完成会话校验的可见节点
 	Unsettled map[string]bool         // 仍有未结算尝试的任务 ID
 }
 
@@ -34,16 +33,14 @@ const (
 )
 
 type Choice struct {
-	TaskType   string         // 批内模拟预留时查找该类型的共享资源池
-	TaskID     string         // 建议领取的任务
-	GroupID    string         // 公平计费归属
-	ExecutorID string         // 建议占用一个执行位的节点
-	Load       float64        // 节点的综合负载
-	Effective  Estimate       // 预留和后续校准的依据
-	Slack      *time.Duration // 扣除安全余量，可负。未设置期望时间时为空
-	Tier       Tier           // 任务本身的组内层级，满额提前派发时也保留原层级
-	Jump       bool           // 本次是否改变了原本获选的组
-	NextState  SchedulerState // 仅在成功占位的事务中应用插队计数
+	TaskType  string         // 批内模拟预留时查找该类型的共享资源池
+	TaskID    string         // 建议领取的任务
+	GroupID   string         // 公平计费归属
+	Effective Estimate       // 预留和后续校准的依据
+	Slack     *time.Duration // 扣除安全余量，可负。未设置期望时间时为空
+	Tier      Tier           // 任务本身的组内层级，满额提前派发时也保留原层级
+	Jump      bool           // 本次是否改变了原本获选的组
+	NextState SchedulerState // 仅在成功占位的事务中应用插队计数
 }
 
 type Selection struct {
@@ -81,7 +78,7 @@ var (
 
 // 同一轮内，每个类型只核对一次共享限制。正余额仍需按每项任务的用量检查。
 type admission struct {
-	node      nodeChoice       // 可用节点
+	allowed   bool             // 所有共享池通过初步检查
 	limits    map[string]int64 // 同一累计资源取所有窗口中的最小余额
 	exhausted uint8            // 余额为零的资源集合
 }
@@ -121,7 +118,7 @@ func (p Policy) admission(r Round, kind string) admission {
 			return admission{}
 		}
 	}
-	a.node = p.bestNode(r, kind)
+	a.allowed = true
 	return a
 }
 
@@ -238,9 +235,6 @@ func (q *Queue) Next(r Round) (Selection, error) {
 		return Selection{}, ErrEmergencyPolicy
 	}
 	result := Selection{Expired: q.advance(r.Now)}
-	if len(r.Executors) == 0 {
-		return result, nil
-	}
 	guarded := r.Now.Add(time.Duration(s.DispatchDelayGuardMS) * time.Millisecond)
 	urgentBefore := guarded.Add(time.Duration(s.UrgentSlackMS) * time.Millisecond)
 	canJump := s.EmergencyCredit > 0 && s.EmergencyRatio > 0
@@ -259,7 +253,7 @@ func (q *Queue) Next(r Round) (Selection, error) {
 			gate = q.policy.admission(r, key.kind)
 			gates[key.kind] = gate
 		}
-		if gate.node.id == "" || gate.exhausted&key.positive != 0 {
+		if !gate.allowed || gate.exhausted&key.positive != 0 {
 			continue
 		}
 		accept := func(e *entry) bool {
@@ -295,13 +289,10 @@ func (q *Queue) Next(r Round) (Selection, error) {
 			}
 		}
 	}
-	node := gates[chosen.kind].node
 	result.Choice = &Choice{
-		TaskID:     chosen.id,
-		TaskType:   chosen.kind,
-		GroupID:    chosen.group,
-		ExecutorID: node.id,
-		Load:       node.load,
+		TaskID:   chosen.id,
+		TaskType: chosen.kind,
+		GroupID:  chosen.group,
 		Effective: Estimate{
 			DurationMS: chosen.cost.DurationMS,
 			Usage:      maps.Clone(chosen.cost.Usage),

@@ -14,6 +14,7 @@ import (
 	"github.com/goplus/rescratch/internal/scheduler"
 )
 
+var errPushDuplicate = errors.New("重复上报同一终态")
 var ErrPushConflict = errors.New("push report conflicts with a previous terminal state")
 
 type pushResult struct {
@@ -58,7 +59,7 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 		result := api.PushItemResult{ItemID: report.ItemID, State: report.State}
 		id, err := c.pushOne(ctx, identity, report)
 		if err != nil {
-			if !errors.Is(err, ErrStaleReport) && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrInvalidReport) {
+			if !errors.Is(err, ErrStaleReport) && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrInvalidReport) && !errors.Is(err, ErrPushConflict) {
 				transient = true
 			}
 			result.Code = pushCode(err)
@@ -79,6 +80,8 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 
 func pushCode(err error) string {
 	switch {
+	case errors.Is(err, ErrPushConflict):
+		return "REPORT_CONFLICT"
 	case errors.Is(err, ErrStaleReport):
 		return "LEASE_MISMATCH"
 	case errors.Is(err, sql.ErrNoRows):
@@ -92,34 +95,16 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 	if strings.TrimSpace(report.ItemID) == "" {
 		return false, ErrInvalidReport
 	}
-	row, err := c.db.QueryContext(ctx, `SELECT a.dispatch_id,a.lease_id,a.last_report_seq,a.status,t.status,a.executor_id,a.settled_at IS NOT NULL
- FROM scheduler.task_attempts a JOIN scheduler.tasks t ON t.id=a.task_id
- WHERE a.task_id=$1 ORDER BY a.attempt_no DESC LIMIT 1`, report.ItemID)
+	// 先按租约定位历史尝试。即使下一次重试已领取，也能辨别旧租约的重复终态。
+	var dispatchID, leaseID string
+	var sequence int64
+	err := c.db.QueryRowContext(ctx, `SELECT dispatch_id,lease_id,last_report_seq FROM scheduler.task_attempts
+ WHERE task_id=$1 AND reservation_refs @> '{"pull":true}' ORDER BY (lease_id::text=$2) DESC,attempt_no DESC LIMIT 1`, report.ItemID, report.LeaseID).Scan(&dispatchID, &leaseID, &sequence)
 	if err != nil {
 		return false, err
 	}
-	defer row.Close()
-	if !row.Next() {
-		return false, sql.ErrNoRows
-	}
-	var dispatchID, leaseID, attemptStatus, taskStatus, executorID string
-	var settled bool
-	var sequence int64
-	if err := row.Scan(&dispatchID, &leaseID, &sequence, &attemptStatus, &taskStatus, &executorID, &settled); err != nil {
-		return false, err
-	}
-	// 先释放查询连接，再进入报告结算事务，避免单条 Push 长时间占用连接。
-	if err := row.Close(); err != nil {
-		return false, err
-	}
-	if settled {
-		return true, nil
-	}
-	if executorID != identity.ExecutorID || leaseID != report.LeaseID || taskStatus != string(api.TaskReady) && taskStatus != string(api.TaskLeased) && taskStatus != string(api.TaskRunning) {
+	if report.LeaseID != leaseID {
 		return false, ErrStaleReport
-	}
-	if attemptStatus == string(api.AttemptSucceeded) || attemptStatus == string(api.AttemptFailed) || attemptStatus == string(api.AttemptCancelled) {
-		return true, nil
 	}
 	state := api.AttemptSucceeded
 	switch report.State {
@@ -128,8 +113,11 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 	case api.PushCancelled:
 		state = api.AttemptCancelled
 	}
-	if err := c.Report(ctx, api.ExecutionReport{DispatchID: dispatchID, LeaseID: leaseID, SessionID: identity.SessionID, Sequence: sequence + 1, State: state, ActualUsage: report.ActualUsage, DurationMS: report.DurationMS, Result: report.Result, ErrorCode: report.ErrorCode, ErrorMessage: report.ErrorMessage, RetryAt: report.RetryAt}); err != nil {
-		return false, err
+	// 在尝试行锁内核对领取身份与首次终态，防止并发上报覆盖结果。
+	r := api.ExecutionReport{DispatchID: dispatchID, LeaseID: leaseID, SessionID: identity.SessionID, Sequence: sequence + 1, State: state, ActualUsage: report.ActualUsage, DurationMS: report.DurationMS, Result: report.Result, ErrorCode: report.ErrorCode, ErrorMessage: report.ErrorMessage, RetryAt: report.RetryAt}
+	err = c.commitReports(ctx, []api.ExecutionReport{r}, identity.ExecutorID, report.State)
+	if errors.Is(err, errPushDuplicate) {
+		return true, nil
 	}
-	return false, nil
+	return false, err
 }

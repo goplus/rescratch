@@ -77,7 +77,7 @@ func (c Client) WatchEvents(ctx context.Context, cursor d.EventCursor) (d.EventP
 	out := d.EventPage{NextCursor: cursorIn(page.NextCursor), Full: len(page.Events) == 100}
 	for _, e := range page.Events {
 		status := d.TerminalStatus(e.TaskStatus)
-		if e.TaskStatus == schedulerapi.TaskQueued || e.TaskStatus == schedulerapi.TaskLeased || e.TaskStatus == schedulerapi.TaskRunning {
+		if e.TaskStatus == schedulerapi.TaskReady || e.TaskStatus == schedulerapi.TaskQueued || e.TaskStatus == schedulerapi.TaskLeased || e.TaskStatus == schedulerapi.TaskRunning {
 			out.Active = append(out.Active, d.TaskID(e.TaskID))
 			continue
 		}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"maps"
 	"math"
 	"time"
 
@@ -15,35 +14,56 @@ import (
 	"github.com/lib/pq"
 )
 
-// 同一调度范围先锁计数行，随后按任务、组、节点、池 ID 顺序复核。
-// 此事务不调用 Executor。任何写入失败都丢弃派生索引，由下轮从已提交行重建。
-func (c *Core) Reserve(ctx context.Context) (*scheduler.Delivery, error) {
-	return c.ReserveOn(ctx, nil)
-}
-
-// ReserveOn 在初选和加锁复核时使用同一份可用会话清单。nil 沿用数据库心跳策略。
-func (c *Core) ReserveOn(ctx context.Context, sessions map[string]string) (delivery *scheduler.Delivery, err error) {
-	return c.ReserveTimed(ctx, sessions, nil)
-}
-
-// ReserveReadyBatch 只完成调度、资源预留和租约创建，然后写入内存 Ready Queue。
-// 调用方仍可使用 ReserveBatch 保持旧的主动派发模式。
+// ReserveReadyBatch 完成调度和资源预留，然后写入内存 Ready Queue。
 func (c *Core) ReserveReadyBatch(ctx context.Context, opt ReserveOptions) (int, error) {
-	opt.Ready = true
-	ds, err := c.ReserveBatch(ctx, opt)
+	ds, err := c.reserveBatch(ctx, opt)
 	if err != nil {
 		return 0, err
 	}
 	if err := c.enqueueReady(ds); err != nil {
+		// 事务已经提交但内存写入失败时，只补齐数据库中的 ready 行，
+		// 保留其他正在领取的项目，保证任务不会停留在 ready 状态却永远不可领取。
+		if restoreErr := c.enqueuePersistedReady(ctx); restoreErr != nil {
+			return 0, errors.Join(err, restoreErr)
+		}
 		return 0, err
 	}
 	return len(ds), nil
 }
 
+func (c *Core) enqueuePersistedReady(ctx context.Context) error {
+	rows, err := c.db.QueryContext(ctx, `SELECT t.id,t.payload,t.task_type,a.lease_id
+ FROM scheduler.tasks t JOIN scheduler.task_attempts a ON a.task_id=t.id AND a.settled_at IS NULL
+ WHERE t.status='ready' AND a.executor_id IS NULL AND a.reservation_refs @> '{"pull":true}' ORDER BY t.ready_sequence,t.id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item scheduler.ReadyItem
+		if err := rows.Scan(&item.ItemID, &item.Payload, &item.TaskType, &item.LeaseID); err != nil {
+			return err
+		}
+		if c.ready.Contains(item.ItemID) {
+			continue
+		}
+		var body struct {
+			ProjectID int64 `json:"project_id"`
+		}
+		if json.Unmarshal(item.Payload, &body) == nil {
+			item.ProjectID = body.ProjectID
+		}
+		if err := c.ready.Push(item); err != nil && !errors.Is(err, scheduler.ErrReadyItemDuplicate) {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 func (c *Core) enqueueReady(ds []*scheduler.Delivery) error {
 	items := make([]scheduler.ReadyItem, 0, len(ds))
 	for _, d := range ds {
-		if d == nil || d.Dispatch.LeaseID == "" || d.Dispatch.LeaseExpiresAt == nil {
+		if d == nil || d.Dispatch.LeaseID == "" {
 			return errors.New("ready delivery missing lease")
 		}
 		var projectID int64
@@ -53,28 +73,16 @@ func (c *Core) enqueueReady(ds []*scheduler.Delivery) error {
 		if len(d.Dispatch.Payload) != 0 && json.Unmarshal(d.Dispatch.Payload, &body) == nil {
 			projectID = body.ProjectID
 		}
-		items = append(items, scheduler.ReadyItem{ItemID: d.Dispatch.TaskID, ProjectID: projectID, TaskType: d.Dispatch.TaskType, Payload: d.Dispatch.Payload, LeaseID: d.Dispatch.LeaseID, LeaseExpiresAt: d.Dispatch.LeaseExpiresAt.UTC()})
+		items = append(items, scheduler.ReadyItem{ItemID: d.Dispatch.TaskID, ProjectID: projectID, TaskType: d.Dispatch.TaskType, Payload: d.Dispatch.Payload, LeaseID: d.Dispatch.LeaseID})
 	}
 	return c.ready.Push(items...)
 }
 
-// ReserveTimed 单独测量带行锁的 SQL 耗时，包含数据库往返及锁等待。
-func (c *Core) ReserveTimed(ctx context.Context, sessions map[string]string, observe func(string, time.Time)) (delivery *scheduler.Delivery, err error) {
-	ds, err := c.ReserveBatch(ctx, ReserveOptions{Sessions: sessions, Limit: 1, Observe: observe})
-	if len(ds) == 0 {
-		return nil, err
-	}
-	return ds[0], err
-}
-
-const ReserveBatchSize = 8
+const ReserveBatchSize = 256
 
 type ReserveOptions struct {
-	Sessions  map[string]string // 可派发会话，空映射禁止派发
-	Remaining map[string]int    // 节点剩余发送名额，nil 表示不额外限制
-	Limit     int               // 本轮全局剩余发送名额
-	Observe   func(string, time.Time)
-	Ready     bool // 只创建 Ready Queue 项，不调用 Executor
+	Limit   int // 本轮全局剩余预留名额
+	Observe func(string, time.Time)
 }
 
 type observer func(string, time.Time)
@@ -85,8 +93,8 @@ func (o observer) mark(stage string, start time.Time) {
 	}
 }
 
-// ReserveBatch 提交后才能发送。提交结果不明时返回派发身份和错误，仅供对账。
-func (c *Core) ReserveBatch(ctx context.Context, opt ReserveOptions) (deliveries []*scheduler.Delivery, err error) {
+// reserveBatch 原子预留任务，提交后按选中顺序加入内存队列。
+func (c *Core) reserveBatch(ctx context.Context, opt ReserveOptions) (deliveries []*scheduler.Delivery, err error) {
 	if opt.Limit <= 0 {
 		return nil, nil
 	}
@@ -126,7 +134,7 @@ func (c *Core) ReserveBatch(ctx context.Context, opt ReserveOptions) (deliveries
 	}
 	observe.mark("refresh_queue", start)
 	start = time.Now()
-	r, err := readRound(ctx, tx, state, opt.Sessions)
+	r, err := readRound(ctx, tx, state)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +158,7 @@ func (c *Core) ReserveBatch(ctx context.Context, opt ReserveOptions) (deliveries
 		}
 		observe.mark("lock_resources", start)
 		start = time.Now()
-		r, err = readRound(ctx, tx, state, opt.Sessions)
+		r, err = readRound(ctx, tx, state)
 		if err != nil {
 			return nil, err
 		}
@@ -166,7 +174,7 @@ func (c *Core) ReserveBatch(ctx context.Context, opt ReserveOptions) (deliveries
 		observe.mark("recheck", start)
 		if len(picks) > 0 {
 			start = time.Now()
-			deliveries, events, err = c.writeReservations(ctx, tx, r, picks, locked.tasks, opt.Ready)
+			deliveries, events, err = c.writeReservations(ctx, tx, r, picks, locked.tasks)
 			if err != nil {
 				return nil, err
 			}
@@ -228,38 +236,18 @@ type poolHold struct {
 	Window *time.Time `json:"window,omitempty"` // 原始预算窗口
 }
 type reservation struct {
-	Target api.Target `json:"target"` // 重启后仍查询派发时的原会话
+	Pull   bool       `json:"pull"`
+	Target api.Target `json:"target"` // 领取时绑定的执行器和会话
 	Holds  []poolHold `json:"holds"`  // 包括仅用于限速的池
-}
-
-func lockResources(ctx context.Context, tx *sql.Tx, group, node string, pools []string) error {
-	var id string
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM scheduler.scheduling_groups WHERE id=$1 FOR NO KEY UPDATE`, group).Scan(&id); err != nil {
-		return err
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM scheduler.executors WHERE id=$1 FOR NO KEY UPDATE`, node).Scan(&id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `SELECT id FROM scheduler.resource_pools WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE`, pq.Array(pools)); err != nil {
-		return err
-	}
-	return nil
 }
 
 type lockedBatch struct {
 	tasks map[string]scheduler.Task
-	nodes map[string]bool
 }
 
-// 两轮各自独占 readRound 返回的快照，模拟扣减不污染队列和调用方的发送名额。
-// 复核时如首选变成未锁定的任务或节点，保留已通过的前缀，下一轮重新竞争。
+// 两轮各自独占 readRound 返回的快照，模拟扣减不污染队列和调用方的预留名额。
+// 复核时如首选变成未锁定的任务，保留已通过的前缀，下一轮重新竞争。
 func (c *Core) plan(ctx context.Context, r scheduler.Round, opt ReserveOptions, locked *lockedBatch) ([]*scheduler.Choice, []string, error) {
-	left := maps.Clone(opt.Remaining)
-	for i, e := range r.Executors {
-		if left != nil && left[e.ID] <= 0 {
-			r.Executors[i].Enabled = false
-		}
-	}
 	var picks []*scheduler.Choice
 	var expired []string
 	for range opt.Limit {
@@ -280,7 +268,7 @@ func (c *Core) plan(ctx context.Context, r scheduler.Round, opt ReserveOptions, 
 		}
 		if locked != nil {
 			t, ok := locked.tasks[ch.TaskID]
-			if !ok || !locked.nodes[ch.ExecutorID] || t.Spec.Group != ch.GroupID || t.Spec.TaskType != ch.TaskType {
+			if !ok || t.Spec.Group != ch.GroupID || t.Spec.TaskType != ch.TaskType {
 				break
 			}
 		}
@@ -293,19 +281,6 @@ func (c *Core) plan(ctx context.Context, r scheduler.Round, opt ReserveOptions, 
 		r.Groups[ch.GroupID] = g
 		r.State = ch.NextState
 		r.Unsettled[ch.TaskID] = true
-		for i := range r.Executors {
-			e := &r.Executors[i]
-			if e.ID == ch.ExecutorID {
-				e.Occupied++
-				if left != nil {
-					left[e.ID]--
-					if left[e.ID] == 0 {
-						e.Enabled = false
-					}
-				}
-				break
-			}
-		}
 		for _, h := range c.holds(r, ch) {
 			pool := r.Pools[h.ID]
 			pool.Reserved += h.Amount
@@ -336,16 +311,14 @@ func (c *Core) holds(r scheduler.Round, ch *scheduler.Choice) []poolHold {
 }
 
 func (c *Core) lockBatch(ctx context.Context, tx *sql.Tx, picks []*scheduler.Choice, o observer) (*lockedBatch, error) {
-	b := &lockedBatch{tasks: map[string]scheduler.Task{}, nodes: map[string]bool{}}
+	b := &lockedBatch{tasks: map[string]scheduler.Task{}}
 	initial := map[string]*scheduler.Choice{}
-	var tasks, groups, nodes, pools []string
+	var tasks, groups, pools []string
 	for _, ch := range picks {
 		initial[ch.TaskID] = ch
 		tasks = append(tasks, ch.TaskID)
 		groups = append(groups, ch.GroupID)
-		nodes = append(nodes, ch.ExecutorID)
 		pools = append(pools, c.policy.Types[ch.TaskType].ResourcePoolIDs...)
-		b.nodes[ch.ExecutorID] = true
 	}
 	start := time.Now()
 	err := each(ctx, tx, selectTask+" WHERE id=ANY($1::uuid[]) ORDER BY id FOR NO KEY UPDATE", func(row scanner) error {
@@ -368,7 +341,6 @@ func (c *Core) lockBatch(ctx context.Context, tx *sql.Tx, picks []*scheduler.Cho
 		ids          []string
 	}{
 		{"lock_group", "SELECT id FROM scheduler.scheduling_groups WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE", groups},
-		{"lock_executor", "SELECT id FROM scheduler.executors WHERE id=ANY($1) ORDER BY id FOR SHARE", nodes},
 		{"lock_pool", "SELECT id FROM scheduler.resource_pools WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE", pools},
 	} {
 		start = time.Now()
