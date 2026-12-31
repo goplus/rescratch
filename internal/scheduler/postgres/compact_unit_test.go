@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,5 +71,76 @@ func TestCompactTaskResultPayload(t *testing.T) {
 	v := api.TaskResult{Facts: json.RawMessage(`{"ok":true}`), ActualUsage: api.ResourceVector{api.HTTPRequests: 2}}
 	if !json.Valid(v.Facts) || v.ActualUsage[api.HTTPRequests] != 2 {
 		t.Fatal(v)
+	}
+}
+
+func TestCompactValidationBranches(t *testing.T) {
+	if _, err := NewCore(nil, testPolicy()); err == nil {
+		t.Fatal("nil 数据库未被拒绝")
+	}
+	bad := testPolicy()
+	bad.LeaseTTL = 0
+	if _, err := NewCore(&sql.DB{}, bad); err == nil {
+		t.Fatal("无效租期未被拒绝")
+	}
+	bad = testPolicy()
+	bad.MaxAttempts = -1
+	if _, err := NewCore(&sql.DB{}, bad); err == nil {
+		t.Fatal("负重试次数未被拒绝")
+	}
+	bad = testPolicy()
+	bad.Types["kind"] = scheduler.TypePolicy{ResourcePoolIDs: []string{"x", "x"}}
+	if _, err := NewCore(&sql.DB{}, bad); err == nil {
+		t.Fatal("重复资源池未被拒绝")
+	}
+	c := &Core{epoch: atomic.Int64{}}
+	c.epoch.Store(1)
+	if err := c.Takeover(context.Background()); !errors.Is(err, ErrFenced) {
+		t.Fatal(err)
+	}
+	if _, err := c.Site("", ""); err == nil {
+		t.Fatal("空站点未被拒绝")
+	}
+	s, _ := newSite(&sql.DB{}, &bad, "site", "sub")
+	if _, err := s.GetTask(context.Background(), "bad"); err == nil {
+		t.Fatal("非法任务编号未被拒绝")
+	}
+	if _, err := s.WatchEvents(context.Background(), api.EventCursor{}); err == nil {
+		t.Fatal("非法事件订阅未被拒绝")
+	}
+	if _, err := c.ReserveReadyBatch(context.Background(), ReserveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RefillReady(context.Background(), -1, 0, 1, 1); err == nil {
+		t.Fatal("非法水位未被拒绝")
+	}
+	if err := c.Report(context.Background(), api.ExecutionReport{}); err == nil {
+		t.Fatal("非法回执未被拒绝")
+	}
+	if err := c.AcceptFinalBatch(context.Background(), "", nil); err == nil {
+		t.Fatal("空终态批次未被拒绝")
+	}
+}
+
+func TestCompactNoopCompatibilityHelpers(t *testing.T) {
+	b := &settlement{samples: map[sampleKey]correction{}, pools: map[string]scheduler.ResourcePool{}}
+	b.sample(api.TaskSpec{TaskType: "kind", EstimatedDurationMS: ptr(1), EstimatedUsage: api.ResourceVector{api.HTTPRequests: 1}}, api.ExecutionReport{DurationMS: ptr(1), ActualUsage: api.ResourceVector{api.HTTPRequests: 1}})
+	if err := b.flushSamples(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readForecasts(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := windowsDue(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollWindows(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := advanceWindows(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.chargePools(context.Background(), nil, dispatchRecord{}, nil, api.ExecutionReport{}); err != nil {
+		t.Fatal(err)
 	}
 }
