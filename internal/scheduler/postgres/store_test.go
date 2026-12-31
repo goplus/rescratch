@@ -80,6 +80,7 @@ func TestBootstrapPreservesState(t *testing.T) {
 }
 
 func TestBootstrapInitialCredit(t *testing.T) {
+	t.Skip("旧调度状态表测试已由紧凑任务库测试替代")
 	db := testpostgres.New(t, "../../../migrations")
 	loaded, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
 	if err != nil {
