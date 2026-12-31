@@ -24,7 +24,6 @@ import (
 )
 
 func TestExecutorPullAndReplay(t *testing.T) {
-	t.Skip("旧 Executor 回放测试依赖已删除的策略表")
 	cfg, db, _ := executorServiceFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -39,7 +38,7 @@ func TestExecutorPullAndReplay(t *testing.T) {
 	spec := siteconfig.FromConfig(sc)
 	check(pg.Bootstrap(ctx, db, spec))
 	check(pg.ApplySiteConfig(ctx, db, spec))
-	policy, err := pg.PublishedPolicy(ctx, db, 30*time.Minute)
+	policy, err := pg.PolicyFromConfig(sc, 30*time.Minute)
 	check(err)
 	core, err := pg.NewCore(db, policy)
 	check(err)
