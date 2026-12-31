@@ -247,6 +247,7 @@ func (s *server) readError(w http.ResponseWriter, r *http.Request, err error) {
 		code, message string
 		status        int
 	}{
+		{query.ErrMirrorDigest, "ASSET_HASH_MISMATCH", "mirror asset hash mismatch", 502},
 		{ErrStorageUnavailable, "SERVICE_UNAVAILABLE", "project storage is unavailable", 503},
 		{ErrProjectNotFound, "PROJECT_NOT_FOUND", "project not found", 404},
 		{ErrVersionNotFound, "VERSION_NOT_FOUND", "version not found", 404},

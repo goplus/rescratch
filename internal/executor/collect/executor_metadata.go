@@ -309,7 +309,7 @@ func (x *execution) publishObservation(ctx context.Context, id d.ProjectID, raw 
 	out.IndexedNew = r.IndexedNew
 	out.ModifiedAt = m.History.Modified
 	out.SharedAt = m.History.Shared
-	if a := m.Author; collectAvatar && a.AvatarAvailable && a.ID != nil && *a.ID > 0 && a.Username != nil && strings.TrimSpace(*a.Username) != "" && x.w.discussionArchive != nil {
+	if a := m.Author; collectAvatar && !r.MirrorImages && a.AvatarAvailable && a.ID != nil && *a.ID > 0 && a.Username != nil && strings.TrimSpace(*a.Username) != "" && x.w.discussionArchive != nil {
 		author := api.Author{UserID: *a.ID, Username: *a.Username}
 		state, err := x.w.discussionArchive.SaveAuthor(ctx, int64(id), author)
 		if (err == nil && state.MissingAvatar) || api.IsUnavailable(err) {

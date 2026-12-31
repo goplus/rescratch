@@ -48,8 +48,8 @@ func (c ArchiveReader) CurrentArchives(ctx context.Context, modified map[d.Proje
 func versionResult(v *archive.Version) (*d.ArchiveResult, error) {
 	result := &d.ArchiveResult{
 		Version:  d.VersionID(v.VersionID),
-		Complete: v.Complete,
-		Errors:   make(map[d.AssetMD5Ext]d.RepairReason),
+		OnDemand: v.OnDemand, Complete: v.Complete,
+		Errors: make(map[d.AssetMD5Ext]d.RepairReason),
 	}
 	for _, a := range v.Assets {
 		if a.Status == archivebase.VersionAssetStatusOK {
@@ -62,6 +62,9 @@ func versionResult(v *archive.Version) (*d.ArchiveResult, error) {
 		}
 		result.Missing = append(result.Missing, asset)
 		result.Errors[asset] = reason
+	}
+	if result.OnDemand && !result.SourceReady() {
+		return nil, d.ErrConflict
 	}
 	return result, nil
 }

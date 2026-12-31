@@ -123,7 +123,7 @@ func collectionResultIn(in *executorapi.CollectionResult) *d.CollectionResult {
 	}
 	out := &d.CollectionResult{AvatarUserID: in.AvatarUserID, ProjectID: d.ProjectID(in.ProjectID), Receipt: receiptRefIn(in.Receipt), Recovery: recoveryIn(in.Recovery)}
 	if in.Archive != nil {
-		a := &d.ArchiveResult{Version: d.VersionID(in.Archive.Version), Complete: in.Archive.Complete, Errors: make(map[d.AssetMD5Ext]d.RepairReason, len(in.Archive.Errors))}
+		a := &d.ArchiveResult{Version: d.VersionID(in.Archive.Version), OnDemand: in.Archive.OnDemand, Complete: in.Archive.Complete, Errors: make(map[d.AssetMD5Ext]d.RepairReason, len(in.Archive.Errors))}
 		for _, name := range in.Archive.Missing {
 			a.Missing = append(a.Missing, d.AssetMD5Ext(name))
 		}

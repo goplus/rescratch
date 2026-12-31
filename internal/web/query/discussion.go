@@ -40,8 +40,14 @@ func avatarPath(alias string) string {
  THEN '/api/v1/users/' || ` + alias + `.user_id || '/avatar' END`
 }
 
-func userSummary(alias string) string {
-	return `jsonb_build_object('userId', ` + alias + `.user_id, 'username', ` + alias + `.username, 'avatarPath', ` + avatarPath(alias) + `)`
+func (s *Reader) avatarPath(alias string) string {
+	if !s.MirrorImages {
+		return avatarPath(alias)
+	}
+	return "'/api/v1/users/' || " + alias + ".user_id || '/avatar'"
+}
+func (s *Reader) userSummary(alias string) string {
+	return `jsonb_build_object('userId', ` + alias + `.user_id, 'username', ` + alias + `.username, 'avatarPath', ` + s.avatarPath(alias) + `)`
 }
 
 func (s *Reader) ListAuthors(ctx context.Context, after int64, limit int) ([]api.UserResponse, error) {
@@ -52,7 +58,7 @@ func (s *Reader) ListAuthors(ctx context.Context, after int64, limit int) ([]api
  FROM mirror.projects p JOIN mirror.users u ON u.user_id = p.author_user_id
  WHERE p.status = 'active' AND u.user_id > $1 AND p.author_user_id > $1
  GROUP BY u.user_id ORDER BY u.user_id LIMIT $2
- ) SELECT COALESCE(jsonb_agg(`+userSummary("a")+` || jsonb_build_object('projectCount', a.project_count)
+ ) SELECT COALESCE(jsonb_agg(`+s.userSummary("a")+` || jsonb_build_object('projectCount', a.project_count)
  ORDER BY a.user_id), '[]'::jsonb) FROM authors a`, after, limit).Scan(&raw)
 	if err != nil {
 		return nil, err
@@ -64,7 +70,7 @@ func (s *Reader) ListAuthors(ctx context.Context, after int64, limit int) ([]api
 
 func (s *Reader) GetUser(ctx context.Context, id int64) (api.UserResponse, error) {
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, `SELECT `+userSummary("u")+` || jsonb_build_object(
+	err := s.db.QueryRowContext(ctx, `SELECT `+s.userSummary("u")+` || jsonb_build_object(
  'projectCount', (SELECT count(*) FROM mirror.projects p WHERE p.author_user_id = u.user_id AND p.status = 'active'))
  FROM mirror.users u WHERE u.user_id = $1 AND `+visibleUser("u"), id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -79,6 +85,16 @@ func (s *Reader) GetUser(ctx context.Context, id int64) (api.UserResponse, error
 }
 
 func (s *Reader) GetAvatar(ctx context.Context, id int64) (FileReference, error) {
+	if s.MirrorImages {
+		var visible bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mirror.users u WHERE u.user_id=$1 AND `+visibleUser("u")+`)`, id).Scan(&visible); err != nil {
+			return FileReference{}, err
+		}
+		if !visible {
+			return FileReference{}, ErrAvatarNotFound
+		}
+		return s.image(ctx, id, "avatar", ErrAvatarNotFound)
+	}
 	var ref FileReference
 	err := s.db.QueryRowContext(ctx, `SELECT r.repo_id, r.sha256, b.byte_size, b.verification_status
  FROM mirror.users u JOIN (`+avatarObjects+`) ON b.blob_id = u.avatar_blob_id
@@ -106,7 +122,7 @@ func (s *Reader) ListComments(ctx context.Context, filter CommentFilter) (api.Li
  ORDER BY c.created_at DESC,c.comment_id DESC LIMIT $4
  ) SELECT EXISTS(SELECT 1 FROM project),
  CASE WHEN $2 IS NULL AND EXISTS(SELECT 1 FROM project) THEN (SELECT count(*) FROM mirror.root_comments WHERE project_id=$1) END,
- COALESCE((SELECT jsonb_agg(jsonb_build_object('commentId',c.comment_id,'author',`+userSummary("u")+`,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('commentId',c.comment_id,'author',`+s.userSummary("u")+`,
  'content',c.content,'createdAt',c.created_at,'isProjectAuthor',COALESCE(c.user_id=c.author_user_id,false))
  ORDER BY c.created_at DESC,c.comment_id DESC) FROM page c JOIN mirror.users u USING(user_id)),'[]'::jsonb)`,
 		filter.ProjectID, afterAt, filter.AfterID, filter.Limit).Scan(&projectExists, &page.CollectedCommentCount, &raw)

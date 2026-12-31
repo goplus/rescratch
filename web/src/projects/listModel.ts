@@ -3,7 +3,7 @@ import { listProjects, type ProjectStatus } from "./api";
 export interface ListState {
   q: string;
   status: "" | ProjectStatus;
-  source: "" | "complete" | "partial" | "unarchived";
+  source: "" | "complete" | "on_demand" | "partial" | "unarchived";
   sort: "id" | "observed";
   view: "gallery" | "table";
   page: number;
@@ -18,7 +18,7 @@ export function readListState(search: string): ListState {
   return {
     q: (params.get("q") ?? "").trim(),
     status: status === "active" || status === "gone" || status === "error" ? status : "",
-    source: source === "complete" || source === "partial" || source === "unarchived" ? source : "",
+    source: source === "complete" || source === "on_demand" || source === "partial" || source === "unarchived" ? source : "",
     sort: params.get("sort") === "observed" ? "observed" : "id",
     view: params.get("view") === "table" ? "table" : "gallery",
     page: Number.isSafeInteger(page) && page > 0 ? page : 1,

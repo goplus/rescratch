@@ -111,7 +111,7 @@ func (s *Store) ClaimCollectionBatch(ctx context.Context, b *d.DispatchBatch, g 
 				}
 				current, lookupErr = s.CurrentArchive(ctx, t.project, *t.modified)
 			}
-			if lookupErr == nil && current != nil && current.Complete && len(current.Missing) == 0 && current.Version.Valid() {
+			if lookupErr == nil && current != nil && current.SourceReady() {
 				hits = append(hits, hit{t.id, t.project, current.Version, now})
 				ids = append(ids, int64(t.id))
 				original[t.id] = t

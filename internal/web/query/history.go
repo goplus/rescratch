@@ -5,6 +5,16 @@ import (
 )
 
 func (s *Reader) GetThumbnail(ctx context.Context, id int64, historyID *int64) (FileReference, error) {
+	if s.MirrorImages && historyID == nil {
+		var visible bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive.projects a LEFT JOIN mirror.projects p USING(project_id) WHERE a.project_id=$1 AND coalesce(p.status,'active')='active')`, id).Scan(&visible); err != nil {
+			return FileReference{}, err
+		}
+		if !visible {
+			return FileReference{}, ErrThumbnailNotFound
+		}
+		return s.image(ctx, id, "thumbnail", ErrThumbnailNotFound)
+	}
 	const query = `WITH event AS (SELECT h.observed_at,o.publisher_id,o.thumbnail_blob_id
  FROM mirror.version_history h JOIN mirror.observations o USING (observation_id,project_id) WHERE h.project_id=$1 AND h.history_id=$2)
  , attachment AS (SELECT CASE WHEN EXISTS(SELECT 1 FROM event WHERE publisher_id IS NOT NULL)

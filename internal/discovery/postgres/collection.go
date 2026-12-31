@@ -202,7 +202,7 @@ func (s *Store) claimTarget(ctx context.Context, g d.Group, now time.Time, cold 
 				return nil, false, errors.Join(lookupErr, err)
 			}
 			defer tx.Rollback()
-			if lookupErr == nil && (!current.Version.Valid() || current.Complete && len(current.Missing) > 0) {
+			if lookupErr == nil && (!current.Version.Valid() || current.OnDemand && !current.SourceReady() || current.Complete && len(current.Missing) > 0) {
 				lookupErr = d.ErrConflict
 			}
 			status := d.TargetBlocked
@@ -211,7 +211,7 @@ func (s *Store) claimTarget(ctx context.Context, g d.Group, now time.Time, cold 
 				// 状态核对不消耗执行器的补查轮次。
 				due := now.Add(time.Minute)
 				next = &due
-			} else if current.Complete || len(current.Missing) > 0 {
+			} else if current.SourceReady() || len(current.Missing) > 0 {
 				// 以本轮核对开始时间排序，元数据采样可能早于上一次归档。
 				written, err := saveVersion(ctx, tx, t.project, *current, now, now)
 				if err != nil {

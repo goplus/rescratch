@@ -33,6 +33,9 @@ database:
   # 单个连接允许空闲的最长时间；0s 表示不限制。
   conn_max_idle_time: 5m
 
+# Archive 双空间配置生效后打开头像和封面按需读取。
+mirror_images: false
+
 # archive 私有读取接口配置。
 archive:
   # archive 服务地址支持 HTTP/HTTPS；跨机推荐 HTTPS，明文 HTTP 仅用于部署方保护的内部链路。

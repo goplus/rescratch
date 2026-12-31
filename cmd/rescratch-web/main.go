@@ -115,6 +115,7 @@ func openReader(ctx context.Context, cfg config.WebConfig) (web.Ports, func(), e
 	transport.MaxIdleConnsPerHost = 32
 
 	objects := archiveapi.RepositoryClient{Client: &http.Client{Transport: transport}, BaseURL: cfg.Archive.URL, Token: token}
+	reader.MirrorImages = cfg.MirrorImages
 	reader.Client = archiveapi.WorkClient{RepositoryClient: objects}
 	return web.Ports{ProjectReader: reader, Objects: objects, Files: reader, Marker: reader, Exports: reader, ArchiveEvents: reader, Discussion: reader}, func() { transport.CloseIdleConnections(); _ = db.Close() }, nil
 }

@@ -47,5 +47,8 @@ storage:
     bucket: "example-archive"
     region: "na0"
     prefix: "rescratch"
+    # 同时设置两个字段启用双空间模式。使用素材空间绑定的 HTTPS 域名，不能填写 Scratch 源站。
+    # asset_bucket: "rescratch-asset"
+    # asset_domain: "https://assets.example.invalid"
     access_key_env: QINIU_ACCESS_KEY
     secret_key_env: QINIU_SECRET_KEY

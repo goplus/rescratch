@@ -7,6 +7,11 @@ import (
 	"github.com/goplus/rescratch/internal/archive"
 )
 
+func (h catalogHTTP) receipt(r archive.PublicationReceipt) archiveapi.Receipt {
+	out := receiptDTO(r)
+	out.MirrorImages = h.mirror
+	return out
+}
 func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int64, caller string) error {
 	key := r.PathValue("publicationId")
 	if len(key) > 128 || !archive.ValidIdentifier(key) {
@@ -19,7 +24,7 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 		}
 		receipt, err := h.service.Receipt(r.Context(), caller, key, id)
 		if err == nil {
-			WriteJSON(w, http.StatusOK, receiptDTO(receipt))
+			WriteJSON(w, http.StatusOK, h.receipt(receipt))
 		}
 		return err
 	}
@@ -33,7 +38,7 @@ func (h catalogHTTP) publication(w http.ResponseWriter, r *http.Request, id int6
 	}
 	receipt, created, err := h.service.Publish(r.Context(), caller, key, id, publicationInput(p))
 	if err == nil {
-		WriteJSON(w, CreatedStatus(created), receiptDTO(receipt))
+		WriteJSON(w, CreatedStatus(created), h.receipt(receipt))
 	}
 	return err
 }

@@ -56,6 +56,7 @@ active 只表示上游元数据可访问，不表示源码/素材完整；gone �
 | `sourceModifiedAt` | string(date-time) | 否 | 当前版本最近成功观察中的上游 modified |
 | `assetCount` | integer(int32) | 是 | 不同引用素材数，含缺件 |
 | `missingAssetCount` | integer(int32) | 是 | 当前不可用素材数 |
+| `onDemand` | boolean | 否 | 源码已保存，外部素材按需读取。此时 complete 为 false，未检查的素材不计入缺件 |
 | `complete` | boolean | 是 | 业务库登记的当前完整性；不表示 Git 发布已验证 |
 
 ### ProjectMetricsResponse
@@ -86,7 +87,7 @@ GET /api/v1/projects
 | `q` | string | 否 | 去首尾空白后最多 512 个 UTF-8 字节 | 标题不区分大小写的字面子串；同时匹配十进制 ID 完整文本。空值等同省略，% 和 _ 不是通配符 |
 | `status` | string | 否 | active / gone / error | 与 q 同时过滤，空值等同省略；partial 不是上游状态，不接受 |
 | `authorId` | integer(int64) | 否 | 正整数 | 按作品记录中的作者 ID 过滤，与其他参数同时生效。作者主页使用 `authorId=22&status=active`，包含仅有元数据的作品 |
-| `source` | string | 否 | complete / partial / unarchived | 当前源码完整、缺件或尚未归档 |
+| `source` | string | 否 | complete / on_demand / partial / unarchived | 当前源码完整、按需读取、缺件或尚未归档 |
 | `sort` | string | 否 | 默认 id，可选 observed | ID 升序或最近观察降序 |
 | `limit` | integer | 否 | 默认 50，1～200 | 显式空值、符号或小数无效，不静默截断 |
 | `marker` | string | 否 | 最多 4096 字符 | 首次省略或为空，后续原样使用 nextMarker |

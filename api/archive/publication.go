@@ -68,6 +68,7 @@ func MarshalPublication(p Publication) ([]byte, error) {
 }
 
 type Receipt struct {
+	MirrorImages       bool                   `json:"mirrorImages,omitempty"`
 	IndexedNew         *bool                  `json:"indexedNew,omitempty"`         // 仅元数据观察返回，本次是否新建作品索引
 	ObservedModifiedAt *time.Time             `json:"observedModifiedAt,omitempty"` // 本次元数据观察的修改时间，与源码核验时间独立
 	PublishedAt        time.Time              `json:"publishedAt"`

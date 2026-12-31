@@ -35,6 +35,13 @@ type WorkObjects interface {
 	Download(context.Context, int64, string) (api.WorkFile, error)
 	AssetFiles(context.Context, []string) (map[string]api.WorkFile, error)
 }
+type mirrorStorage interface {
+	MirrorEnabled() bool
+	ImageURL(kind string, id int64) (string, error)
+}
+
+func mirrors(o WorkObjects) bool { m, ok := o.(mirrorStorage); return ok && m.MirrorEnabled() }
+
 type workHandler struct {
 	db      WorkStore
 	objects WorkObjects
@@ -56,7 +63,7 @@ func NewWorks(db WorkStore, objects WorkObjects, publisher, reader string) (http
 	mux := http.NewServeMux()
 	const base = api.WorksPath + "{id}"
 	for _, route := range []string{
-		"PUT " + base, "GET " + base,
+		"PUT " + base, "GET " + base, "GET " + base + "/images/{kind}",
 		"POST " + base + "/assets", "POST " + base + "/files",
 		"POST " + base + "/source", "POST " + base + "/publish", "POST " + base + "/repair",
 		"GET " + base + "/versions", "GET " + base + "/versions/{version}",
@@ -133,7 +140,7 @@ func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error)
 			if row.Version == "" || !present[id] {
 				continue
 			}
-			v := &api.Version{VersionID: row.Version, Modified: row.Modified, Complete: len(row.Missing) == 0}
+			v := &api.Version{VersionID: row.Version, Modified: row.Modified, OnDemand: row.OnDemand, Complete: row.Status() == "COMPLETE"}
 			v.Source.SHA256 = row.Version
 			v.Source.Format = archivebase.ProjectFormat(row.Format)
 			v.Source.Path = scratch.SourcePath(row.Format)
@@ -157,12 +164,20 @@ func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error)
 		} else {
 			row, err = h.db.Get(ctx, id)
 		}
+		row.MirrorEnabled = mirrors(h.objects)
 		if err != nil || row.Version == "" {
 			return row, err
 		}
 		present, err := h.objects.Sources(ctx, []api.Work{row})
 		row.SourceMissing = !present[id]
 		return row, err
+	case "GET " + base + "/images/{kind}":
+		m, ok := h.objects.(mirrorStorage)
+		if !ok || !m.MirrorEnabled() {
+			return nil, fs.ErrNotExist
+		}
+		location, err := m.ImageURL(r.PathValue("kind"), id)
+		return api.WorkFile{URL: location, OnDemand: true}, err
 	case "GET " + base + "/versions":
 		return h.objects.Versions(ctx, id, r.URL.Query().Get("marker"))
 	case "GET " + base + "/versions/{version}":
@@ -192,6 +207,18 @@ func (h workHandler) handle(w http.ResponseWriter, r *http.Request) (any, error)
 		var names []string
 		if !ReadJSON(w, r, &names) || len(names) == 0 || len(names) > 64 {
 			return nil, archive.ErrInvalidArgument
+		}
+		if mirrors(h.objects) {
+			cur, err := h.db.Get(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range names {
+				if !scratch.ValidMD5Ext(name) {
+					return nil, archive.ErrInvalidArgument
+				}
+			}
+			names = slices.DeleteFunc(names, func(n string) bool { _, ok := cur.Missing[n]; return !ok })
 		}
 		return h.assets(ctx, names, true)
 	case "GET " + base + "/versions/{version}/assets/{name}":
@@ -284,6 +311,15 @@ func (h workHandler) publish(ctx context.Context, id int64, in api.WorkCommit) (
 		for name := range cur.Missing {
 			names = append(names, name)
 		}
+	}
+	in.OnDemand = mirrors(h.objects) && cur.Version != in.Version && len(names) > 0
+	if in.OnDemand {
+		for _, name := range names {
+			if !scratch.ValidMD5Ext(name) {
+				return cur, archive.ErrInvalidArgument
+			}
+		}
+		names = nil
 	}
 	missing, err := h.assets(ctx, names, false)
 	if err != nil {

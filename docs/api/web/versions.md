@@ -51,12 +51,12 @@ assets 每项为：
 | 字段 | JSON 类型 | 说明 |
 | --- | --- | --- |
 | `md5ext` | string | 上游素材名 |
-| `status` | string | `ok` / `missing` / `bad_hash` / `lost` |
+| `status` | string | `ok` / `on_demand` / `missing` / `bad_hash` / `lost` |
 | `byteSize` | integer(int64)，可省略 | 已登记的对象原始大小 |
 | `contentType` | string，可省略 | 可用素材按扩展名白名单得到的 MIME |
-| `downloadPath` | string，可省略 | ok 素材的本 API 相对路径，使用完整 versionId |
+| `downloadPath` | string，可省略 | ok 和 on_demand 素材的本 API 相对路径，使用完整 versionId |
 
-缺件没有 downloadPath。路径表示该版本引用该素材，正文能否取得还取决于 Storage 装配和对象可用性；已确认对象存储不可用时返回 503，不重定向到 Kodo 或 Scratch。
+按需素材省略 byteSize，查询清单不触发素材回源。缺件没有 downloadPath。路径表示该版本引用该素材，正文能否取得还取决于 Storage 装配和对象可用性；已确认对象存储不可用时返回 503，不重定向到 Kodo 或 Scratch。
 
 ## 查询源码历史
 

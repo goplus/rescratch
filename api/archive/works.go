@@ -17,6 +17,8 @@ var workVersion = regexp.MustCompile("^[a-f0-9]{64}$")
 func ValidWorkVersion(s string) bool { return workVersion.MatchString(s) }
 
 type Work struct {
+	MirrorEnabled bool              `json:"mirror_enabled,omitempty"` // capability returned by Ensure
+	OnDemand      bool              `json:"on_demand,omitempty"`
 	Format        string            `json:"format,omitempty"`
 	SourceMissing bool              `json:"source_missing,omitempty"`
 	Operation     string            `json:"operation"`
@@ -37,6 +39,9 @@ func (w Work) Status() string {
 	if len(w.Missing) > 0 {
 		return "PARTIAL"
 	}
+	if w.OnDemand {
+		return "ON_DEMAND"
+	}
 	return "COMPLETE"
 }
 
@@ -46,6 +51,7 @@ type SourceIntent struct {
 	Size    int64  `json:"size"`
 }
 type WorkCommit struct {
+	OnDemand  bool   `json:"-"` // derived by Archive, never supplied by the publisher
 	Operation string `json:"operation"`
 	SourceIntent
 	Revision int64      `json:"revision"`
@@ -113,6 +119,7 @@ type WorkVersion struct {
 	Size     int64     `json:"size"`
 }
 type WorkFile struct {
+	OnDemand bool      `json:"on_demand,omitempty"`
 	Format   string    `json:"format,omitempty"`
 	URL      string    `json:"url"`
 	Size     int64     `json:"size"`
@@ -134,6 +141,14 @@ func (c WorkClient) AssetFiles(ctx context.Context, id int64, names []string) (f
 	return
 }
 
+// Image returns a short-lived URL. For avatars id is the user ID.
+func (c WorkClient) Image(ctx context.Context, id int64, kind string) (f WorkFile, err error) {
+	if kind != "avatar" && kind != "thumbnail" {
+		return f, fmt.Errorf("invalid image kind")
+	}
+	err = c.call(ctx, id, "GET", "/images/"+kind, nil, &f)
+	return
+}
 func (c WorkClient) Current(ctx context.Context, id int64) (w Work, err error) {
 	err = c.call(ctx, id, "GET", "", nil, &w)
 	return

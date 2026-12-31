@@ -29,10 +29,11 @@ var (
 )
 
 type KodoConfig struct {
-	HashDomain string
-	Bucket     string
-	Region     string
-	Prefix     string
+	AssetBucket, AssetDomain string
+	HashDomain               string
+	Bucket                   string
+	Region                   string
+	Prefix                   string
 }
 
 type kodoBackend struct {
@@ -58,6 +59,11 @@ func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, err
 	return backend, nil
 }
 func OpenWorkStorage(cfg KodoConfig, accessKey, secretKey string) (*kodoBackend, error) {
+	if cfg.AssetBucket != "" || cfg.AssetDomain != "" {
+		if !validDomain(cfg.AssetDomain) || !validDomain(cfg.HashDomain) || !bucketPattern.MatchString(cfg.AssetBucket) || cfg.Bucket == cfg.AssetBucket || strings.EqualFold(cfg.HashDomain, cfg.AssetDomain) {
+			return nil, errors.New("mirror requires distinct Kodo buckets and HTTPS domains")
+		}
+	}
 	region, known := kodo.GetRegionByID(kodo.RegionID(cfg.Region))
 	if cfg.HashDomain != "" && !validDomain(cfg.HashDomain) || !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
 		strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" {

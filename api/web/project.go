@@ -13,6 +13,7 @@ type APIErrorResponse struct {
 
 // ProjectVersionResponse 是当前去重源码版本摘要。
 type ProjectVersionResponse struct {
+	OnDemand          bool       `json:"onDemand,omitempty"`
 	VersionID         string     `json:"versionId"`
 	Format            string     `json:"format"`
 	ByteSize          int64      `json:"byteSize"`

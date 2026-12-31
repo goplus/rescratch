@@ -2,7 +2,7 @@
 
 供 CLI 读取原始源码，以及页面下载素材、查看缩略图。实现依据：[文件 handler 与读取契约](../../../internal/web/http/files.go)、[业务对象定位](../../../internal/web/query/works.go)。版本引用校验见[版本历史](versions.md)，通用错误见[API 入口](../README.md)。
 
-Web 通过 Archive 私有接口取得源码和素材的短期签名地址，经 HTTPS 读取 Kodo。服务令牌只发给 Archive。素材须由指定源码引用。
+Web 通过 Archive 私有接口取得源码和素材的短期签名地址，经 HTTPS 读取 Kodo。服务令牌只发给 Archive。素材须由指定源码引用。按需素材在响应前校验文件名 MD5，限 16 MiB。当前封面在开启 mirror_images 后按可见作品 ID 读取，历史封面沿用历史附件。
 
 用户头像由业务 API 单独提供，使用 inline 和条件缓存，见[用户资料与头像](discussion.md#用户资料与头像)。独立内容域不提供头像。
 
@@ -91,6 +91,7 @@ SVG 校验额外拒绝同一元素上的重复属性（按命名空间与属性�
 | --- | --- | --- |
 | 400 | INVALID_ARGUMENT | ID、hash、md5ext 或查询参数无效 |
 | 404 | PROJECT_NOT_FOUND / VERSION_NOT_FOUND | 项目或版本不存在 |
+| 502 | ASSET_HASH_MISMATCH | 按需素材摘要不符，包括返回 200 的错误占位图 |
 | 404 | ASSET_NOT_FOUND | 所选版本不引用该素材或该素材已登记不可用 |
 | 404 | HISTORY_NOT_FOUND / THUMBNAIL_NOT_FOUND | 没有历史事件或没有归档缩略图 |
 | 409 | AMBIGUOUS_VERSION_PREFIX | 源码前缀不唯一 |

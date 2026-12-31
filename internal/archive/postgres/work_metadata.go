@@ -110,6 +110,13 @@ func (s *Service) indexMetadata(ctx context.Context, id int64, p archive.Project
 	if err != nil || n == 0 {
 		return err
 	}
+	// Mirror mode does not send a separate author/portrait collection task.
+	if backend, ok := s.metadata.(interface{ MirrorEnabled() bool }); ok && backend.MirrorEnabled() && m.Author.ID != nil && *m.Author.ID > 0 && m.Author.Username != nil && *m.Author.Username != "" {
+		if _, err = s.tx.ExecContext(ctx, `INSERT INTO mirror.users AS u(user_id,username) VALUES($1,$2)
+ ON CONFLICT(user_id) DO UPDATE SET username=excluded.username WHERE u.username IS DISTINCT FROM excluded.username`, *m.Author.ID, *m.Author.Username); err != nil {
+			return err
+		}
+	}
 	_, err = s.tx.ExecContext(ctx, `INSERT INTO archive.projects(project_id,title,author)
  VALUES($1,coalesce($2,''),coalesce($3,'')) ON CONFLICT(project_id) DO UPDATE
  SET title=excluded.title,author=excluded.author,revision=projects.revision+1

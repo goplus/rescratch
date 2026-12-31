@@ -277,3 +277,39 @@ func TestWorkBatchAvailability(t *testing.T) {
 		t.Fatal("outage treated as missing asset", err)
 	}
 }
+
+func TestMirrorPaths(t *testing.T) {
+	cfg := KodoConfig{Bucket: "xscratch", Prefix: "rescratch", Region: "na0", HashDomain: "https://works.example", AssetBucket: "rescratch-asset", AssetDomain: "https://assets.example"}
+	for _, bad := range []string{"", cfg.HashDomain, "http://example.org", "https://example.org/path", "https://example.org?", "https://example.org#"} {
+		x := cfg
+		x.AssetDomain = bad
+		if _, err := OpenWorkStorage(x, "access", "secret"); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	b, err := OpenWorkStorage(cfg, "access", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, path := range map[string]string{"avatar": "user/17_90x90.png", "thumbnail": "project/17_480x360.png"} {
+		u, err := b.ImageURL(kind, 17)
+		if err != nil || !strings.HasPrefix(u, cfg.HashDomain+"/get_image/"+path+"?") || !strings.Contains(u, "token=") {
+			t.Error("bad image URL", kind)
+		}
+	}
+	if _, err := b.ImageURL("other", 1); err == nil {
+		t.Fatal("kind")
+	}
+	if _, err := b.ImageURL("avatar", -1); err == nil {
+		t.Fatal("id")
+	}
+	const name = "bcf454acf82e4504149f7ffe07081dbc.svg"
+	const old = "4e93aeb2c90fa41236c48d267cd5d4c5.svg"
+	b.batch = func(context.Context, *apis.BatchOpsRequest, *apis.Options) (*apis.BatchOpsResponse, error) {
+		return &apis.BatchOpsResponse{OperationResponses: batch_ops.OperationResponses{{Code: 612}, {Code: 200, Data: batch_ops.OperationResponseData{Hash: "etag", Size: 45, Md5: old[:32]}}}}, nil
+	}
+	files, err := b.AssetFiles(t.Context(), []string{name, old})
+	if err != nil || !files[name].OnDemand || !strings.HasPrefix(files[name].URL, cfg.AssetDomain+"/"+name+"?") || files[old].OnDemand || !strings.HasPrefix(files[old].URL, cfg.HashDomain+"/rescratch/assets/"+old+"?") {
+		t.Fatal("wrong object location", err)
+	}
+}

@@ -13,6 +13,7 @@ import (
 
 // Reader 查询当前作品状态，按需通过 Archive 读取对象。
 type Reader struct {
+	MirrorImages bool
 	db           projectDB
 	Client       archive.WorkClient
 	historyIndex workCache[[]archive.WorkVersion]
@@ -37,7 +38,7 @@ const currentVersionProjection = `
     'versionId', v.version_id, 'format', v.format, 'byteSize', v.byte_size,
     'firstObservedAt', v.first_seen_at, 'sourceModifiedAt', modified.upstream_modified_at,
     'assetCount', v.asset_count, 'missingAssetCount', v.missing_asset_count,
-    'complete', v.complete) END,
+    'complete', v.complete, 'onDemand', p.on_demand) END,
 `
 
 func (s *Reader) project(ctx context.Context, id int64, projection string) (api.ProjectResponse, error) {
@@ -75,7 +76,7 @@ func (s *Reader) projects(ctx context.Context, filter ProjectFilter, projection 
 	}
 	rows, err := s.db.QueryContext(ctx, projection+`
 WHERE `+after+`
- AND ($5 = '' OR $5 = CASE WHEN v.version_id IS NULL THEN 'unarchived' WHEN v.complete THEN 'complete' ELSE 'partial' END)
+ AND ($5 = '' OR $5 = CASE WHEN v.version_id IS NULL THEN 'unarchived' WHEN p.on_demand THEN 'on_demand' WHEN v.complete THEN 'complete' ELSE 'partial' END)
   AND ($2 = '' OR p.status = $2)
   AND ($3 = '' OR strpos(lower(coalesce(p.title, '')), lower($3)) > 0 OR p.project_id::text = $3)
 ORDER BY `+order+` LIMIT $4`, args...)

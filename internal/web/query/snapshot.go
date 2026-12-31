@@ -12,6 +12,7 @@ import (
 )
 
 type versionSnapshot struct {
+	Pending         map[string]bool
 	Version, Format string
 	Observed        time.Time
 	Size            int64
@@ -39,7 +40,7 @@ func (v *versionSnapshot) export(id int64) pack.Plan {
 
 func (v *versionSnapshot) detail(id, historyID int64) api.ProjectVersionDetailResponse {
 	_, hasSource := v.Files[scratch.SourcePath(v.Format)]
-	detail := api.ProjectVersionDetailResponse{ProjectID: id, Version: api.ProjectVersionResponse{VersionID: v.Version, Format: v.Format, ByteSize: v.Size, FirstObservedAt: v.Observed, Complete: hasSource && len(v.Missing) == 0, MissingAssetCount: int32(len(v.Missing))}, MissingAssets: append([]api.MissingAssetResponse{}, v.Missing...), Assets: []api.VersionAssetResponse{}}
+	detail := api.ProjectVersionDetailResponse{ProjectID: id, Version: api.ProjectVersionResponse{VersionID: v.Version, Format: v.Format, ByteSize: v.Size, FirstObservedAt: v.Observed, OnDemand: len(v.Pending) > 0, Complete: hasSource && len(v.Pending) == 0 && len(v.Missing) == 0, MissingAssetCount: int32(len(v.Missing))}, MissingAssets: append([]api.MissingAssetResponse{}, v.Missing...), Assets: []api.VersionAssetResponse{}}
 	for _, file := range v.Files {
 		if file.Path == scratch.SourcePath(v.Format) {
 			continue
@@ -48,7 +49,12 @@ func (v *versionSnapshot) detail(id, historyID int64) api.ProjectVersionDetailRe
 		if historyID != 0 {
 			path += fmt.Sprintf("?historyId=%d", historyID)
 		}
-		detail.Assets = append(detail.Assets, api.VersionAssetResponse{MD5Ext: file.Path, Status: "ok", ByteSize: new(file.Size), ContentType: scratch.AssetContentType(file.Path), DownloadPath: path})
+		asset := api.VersionAssetResponse{MD5Ext: file.Path, Status: "ok", ByteSize: new(file.Size), ContentType: scratch.AssetContentType(file.Path), DownloadPath: path}
+		if v.Pending[file.Path] {
+			asset.Status = "on_demand"
+			asset.ByteSize = nil
+		}
+		detail.Assets = append(detail.Assets, asset)
 	}
 	for _, miss := range v.Missing {
 		asset := api.VersionAssetResponse{MD5Ext: miss.MD5Ext, Status: miss.Reason}

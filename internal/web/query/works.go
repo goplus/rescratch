@@ -231,6 +231,12 @@ func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64
 				snap.Missing = append(snap.Missing, api.MissingAssetResponse{MD5Ext: name, Reason: "missing"})
 				continue
 			}
+			if item.OnDemand {
+				if snap.Pending == nil {
+					snap.Pending = map[string]bool{}
+				}
+				snap.Pending[name] = true
+			}
 			files[name] = item
 			snap.Files[name] = archive.RepositoryFile{Path: name, Size: item.Size}
 		}
@@ -288,6 +294,13 @@ func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name str
 	if !ok {
 		return FileReference{}, ErrArchivedObjectLost
 	}
+	if f.OnDemand {
+		data, err := ReadMirrorAsset(ctx, f.URL, name)
+		if err != nil {
+			return FileReference{}, err
+		}
+		return FileReference{Data: data, Path: name, ByteSize: int64(len(data)), VerificationStatus: "verified"}, nil
+	}
 	return FileReference{DownloadURL: f.URL, Path: name, ByteSize: f.Size, VerificationStatus: "verified"}, nil
 }
 
@@ -307,6 +320,7 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, h i
 	plan := snap.export(id)
 	for i, f := range plan.Files {
 		plan.Files[i].DownloadURL = files[f.Path].URL
+		plan.Files[i].OnDemand = files[f.Path].OnDemand
 	}
 	return plan, nil
 }
@@ -329,22 +343,28 @@ LEFT JOIN LATERAL (
  SELECT encode(p.version,'hex') AS version_id,p.format AS format,
  p.source_size AS byte_size,p.archived_at AS first_seen_at,p.asset_count,
  (SELECT count(*) FROM jsonb_object_keys(p.missing_assets)) AS missing_asset_count,
- p.missing_assets='{}' AS complete WHERE p.version IS NOT NULL
+ p.missing_assets='{}' AND NOT p.on_demand AS complete WHERE p.version IS NOT NULL
 ) v ON true
 LEFT JOIN LATERAL (SELECT p.modified_at AS upstream_modified_at) modified ON true
 `
 
-var workFields = `SELECT jsonb_strip_nulls(jsonb_build_object(
+func (s *Reader) projection(detail bool) string {
+	fields := `'versionCount',p.version_count`
+	if detail {
+		fields = `'firstSeenAt',p.first_seen_at`
+	}
+	if s.MirrorImages {
+		fields += `, 'thumbnailPath', CASE WHEN p.status='active' THEN '/api/v1/projects/'||p.project_id||'/thumbnail' END`
+	}
+	return `SELECT jsonb_strip_nulls(jsonb_build_object(
  'projectId',p.project_id,'status',p.status,'title',p.title,'authorUsername',p.author_username,
- 'authorId',author.user_id, 'authorAvatarPath', ` + avatarPath("author") + `,
+ 'authorId',author.user_id, 'authorAvatarPath', ` + s.avatarPath("author") + `,
  'lastObservedAt',p.last_observed_at,
-` + currentVersionProjection
-
-var workDetail = workFields + `'firstSeenAt',p.first_seen_at))` + workJoins
-var workList = workFields + `'versionCount',p.version_count))` + workJoins
+` + currentVersionProjection + fields + "))" + workJoins
+}
 
 func (s *Reader) GetProject(ctx context.Context, id int64) (api.ProjectResponse, error) {
-	out, err := s.project(ctx, id, workDetail)
+	out, err := s.project(ctx, id, s.projection(true))
 	if err != nil || out.Status != "active" {
 		return out, err
 	}
@@ -367,11 +387,11 @@ func (s *Reader) GetProject(ctx context.Context, id int64) (api.ProjectResponse,
 }
 
 func (s *Reader) ListProjects(ctx context.Context, f ProjectFilter) ([]api.ProjectListItemResponse, error) {
-	return s.projects(ctx, f, workList)
+	return s.projects(ctx, f, s.projection(false))
 }
 
 func (s *Reader) Check(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, workDetail+" WHERE false")
+	rows, err := s.db.QueryContext(ctx, s.projection(true)+" WHERE false")
 	if err != nil {
 		return err
 	}

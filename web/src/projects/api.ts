@@ -16,6 +16,7 @@ const version = v.object({
   assetCount: v.pipe(v.number(), v.integer()),
   missingAssetCount: v.pipe(v.number(), v.integer()),
   complete: v.boolean(),
+  onDemand: v.optional(v.boolean()),
 });
 const metrics = v.object({
   observedAt: v.string(),
@@ -74,10 +75,12 @@ export class ApiError extends Error {
   readonly requestId?: string;
 
   readonly source: string | null;
+  readonly missingCount?: number;
 
-  constructor(status: number, message: string, code?: string, requestId?: string, source: string | null = null) {
+  constructor(status: number, message: string, code?: string, requestId?: string, source: string | null = null, missingCount?: number) {
     super(message);
     this.name = "ApiError";
+    this.missingCount = missingCount;
     this.status = status;
     this.source = source;
     this.code = code;
@@ -112,6 +115,7 @@ async function fetchResponse(url: string, accept: string, signal?: AbortSignal) 
       typeof error?.code === "string" ? error.code : undefined,
       typeof error?.requestId === "string" ? error.requestId : response.headers.get("X-Request-ID") ?? undefined,
       response.headers.get("X-Rescratch-Data-Source"),
+      error?.code === "VERSION_INCOMPLETE" && error.details ? Object.keys(error.details).length : undefined,
     );
   }
   return response;
@@ -237,7 +241,7 @@ const versionAssets = v.object({
   version,
   assets: v.array(v.object({
     md5ext: v.string(),
-    status: v.picklist(["ok", "missing", "bad_hash", "lost"]),
+    status: v.picklist(["ok", "on_demand", "missing", "bad_hash", "lost"]),
     contentType: optionalText,
     downloadPath: optionalText,
     byteSize: optionalDecimal,

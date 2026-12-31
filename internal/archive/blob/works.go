@@ -214,6 +214,23 @@ func (b *kodoBackend) signed(key string) string {
 	return kodo.MakePrivateURLv2(b.credentials, b.config.HashDomain, b.config.Prefix+"/"+key, time.Now().Add(30*time.Minute).Unix())
 }
 
+func (b *kodoBackend) MirrorEnabled() bool { return b.config.AssetDomain != "" }
+func (b *kodoBackend) ImageURL(kind string, id int64) (string, error) {
+	if !b.MirrorEnabled() || id < 1 {
+		return "", archive.ErrInvalidArgument
+	}
+	var key string
+	switch kind {
+	case "avatar":
+		key = fmt.Sprintf("get_image/user/%d_90x90.png", id)
+	case "thumbnail":
+		key = fmt.Sprintf("get_image/project/%d_480x360.png", id)
+	default:
+		return "", archive.ErrInvalidArgument
+	}
+	return kodo.MakePrivateURLv2(b.credentials, b.config.HashDomain, key, time.Now().Add(5*time.Minute).Unix()), nil
+}
+
 func (b *kodoBackend) AssetFiles(ctx context.Context, names []string) (map[string]api.WorkFile, error) {
 	keys := make([]string, len(names))
 	for i, name := range names {
@@ -228,6 +245,11 @@ func (b *kodoBackend) AssetFiles(ctx context.Context, names []string) (map[strin
 	}
 	out := map[string]api.WorkFile{}
 	for i, f := range info {
+		// Only previously verified main-bucket objects take precedence over the mirror.
+		if b.MirrorEnabled() && (errors.Is(f.err, fs.ErrNotExist) || f.err == nil && f.md5 != "" && !strings.EqualFold(f.md5, names[i][:32])) {
+			out[names[i]] = api.WorkFile{OnDemand: true, URL: kodo.MakePrivateURLv2(b.credentials, b.config.AssetDomain, names[i], time.Now().Add(30*time.Minute).Unix())}
+			continue
+		}
 		if errors.Is(f.err, fs.ErrNotExist) {
 			continue
 		}

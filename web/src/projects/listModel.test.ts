@@ -46,3 +46,10 @@ it("rejects distant page numbers without crawling and opens marked pages directl
   await loadProjectPage(readListState("?page=999999&marker=known"));
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it("preserves the on-demand source filter", async () => {
+  const fetch = mockPages(undefined);
+  const state = readListState("?source=on_demand");
+  await loadProjectPage(state);
+  expect(fetch.mock.calls[0][0]).toContain("source=on_demand");
+});

@@ -212,7 +212,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		filter.AuthorID = id
 	}
 	if (filter.Sort != "" && filter.Sort != "observed") ||
-		(filter.Source != "" && filter.Source != "complete" && filter.Source != "partial" && filter.Source != "unarchived") ||
+		(filter.Source != "" && filter.Source != "complete" && filter.Source != "on_demand" && filter.Source != "partial" && filter.Source != "unarchived") ||
 		!utf8.ValidString(filter.Query) || len(filter.Query) > 512 ||
 		(filter.Status != "" && filter.Status != "active" && filter.Status != "gone" && filter.Status != "error") {
 		writeError(w, r, 400, "INVALID_ARGUMENT", "invalid project filter or sort")

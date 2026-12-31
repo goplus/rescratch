@@ -15,7 +15,7 @@
 | Web Server | [采集状态与运行管理](web/collection-runs.md) | 公开查询采集状态、跨轮次结果和最近收录，Bearer 管理接口提供内部请求标识及请求审计统计 |
 | Web Server | [健康检查](web/health.md) | 存活检查、查询依赖就绪检查 |
 | Executor | [私有执行接口](executor.md) | 旧版执行器的采集任务，查询执行历史、发布回执和请求统计 |
-| Archive | [Scratch 1、2、3 作品归档](archive-integration.md) | 源码直传、Kodo Fetch、版本查询与缺件补偿 |
+| Archive | [Scratch 1、2、3 作品归档](archive-integration.md) | 源码直传、双空间按需回源、版本查询与缺件补偿 |
 | Archive | [原仓库协议参考](archive.md) | 仅供迁移时对照，作品归档以新接入指南为准 |
 
 Discovery 通过 Scheduler Core 提交任务，Executor 向 [Archive](archive-integration.md) 上传对象并发布作品。Web 用只读账号查询作品，向 archive 请求文件，向 Executor 查询执行历史。第三方可按[接入指南](archive-integration.md)完成元数据发布、源码直传和回执查询。独立内容域见[开发说明](../开发说明.md#11-web-server-第三阶段)。

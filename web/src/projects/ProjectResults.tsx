@@ -35,6 +35,7 @@ function ObservedTime({ value, relativeTo }: { value?: string; relativeTo?: numb
 
 function SourceTag({ version }: { version?: ProjectVersion }) {
   if (!version) return <span className="gallery-tag" data-status="neutral">尚未归档</span>;
+  if (version.onDemand) return <span className="gallery-tag">素材按需读取</span>;
   if (version.complete) return <span className="gallery-tag" data-status="active">完整</span>;
   return <span className="gallery-tag" data-status="partial">缺 {version.missingAssetCount} 个素材</span>;
 }

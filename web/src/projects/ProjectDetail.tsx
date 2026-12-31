@@ -169,14 +169,14 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
                 <div><dt>{snapshot ? "当前上游状态" : "上游状态"}</dt><dd>{statusLabels[project.status]}</dd></div>
               </dl>
               <dl>
-                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete === null ? "完整性未知" : snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>}
+                {(snapshot || version || !sourceId) && <div><dt>{snapshot ? "当时版本" : versionId ? "所选版本" : "当前版本"}</dt><dd>{snapshot ? (snapshot.event.observedComplete === null ? "完整性未知" : snapshot.event.observedComplete ? "源码完整" : "源码不完整") : version ? (version.onDemand ? "源码已保存，素材按需读取" : version.complete ? "源码完整" : `源码不完整（缺 ${version.missingAssetCount} 件）`) : "尚未归档源码。"}</dd></div>}
                 {version && <>
                   <div><dt>文件格式</dt><dd>{formatLabels[version.format] ?? version.format}</dd></div>
                   <div><dt>源码大小</dt><dd>{version.byteSize} 字节</dd></div>
                   <div><dt>引用素材</dt><dd>{version.assetCount} 个</dd></div>
                 </>}
                 {modifiedAt && <div><dt>上游修改于</dt><dd>{formatDate(modifiedAt)}</dd></div>}
-                {missingCount !== undefined && <div><dt>{snapshot ? "当时缺少素材" : "缺少素材"}</dt><dd>{missingCount} 个</dd></div>}
+                {missingCount !== undefined && !version?.onDemand && <div><dt>{snapshot ? "当时缺少素材" : "缺少素材"}</dt><dd>{missingCount} 个</dd></div>}
                 {hash && <div className="archive-hash">
                     <dt>SHA-256
                       <Button type="button" variant="ghost" size="icon-sm"

@@ -51,6 +51,8 @@ type ArchiveAuth struct {
 }
 
 type KodoStorage struct {
+	AssetBucket  string `yaml:"asset_bucket"`
+	AssetDomain  string `yaml:"asset_domain"`
 	HashDomain   string `yaml:"hash_domain"`
 	Bucket       string `yaml:"bucket"`
 	Region       string `yaml:"region"`
@@ -90,12 +92,13 @@ type Fixture struct {
 }
 
 type WebConfig struct {
-	Server   WebServer      `yaml:"server"`
-	Database Database       `yaml:"database"`
-	Archive  ArchiveClient  `yaml:"archive"`
-	Executor ExecutorClient `yaml:"executor"`
-	Admin    Admin          `yaml:"admin"`
-	Fixture  Fixture        `yaml:"fixture"`
+	MirrorImages bool           `yaml:"mirror_images"`
+	Server       WebServer      `yaml:"server"`
+	Database     Database       `yaml:"database"`
+	Archive      ArchiveClient  `yaml:"archive"`
+	Executor     ExecutorClient `yaml:"executor"`
+	Admin        Admin          `yaml:"admin"`
+	Fixture      Fixture        `yaml:"fixture"`
 }
 
 type ExecutorArchive struct {
@@ -485,6 +488,9 @@ func (cfg ArchiveConfig) Validate() error {
 		return errors.New("Scratch archive requires Kodo")
 	}
 	k := cfg.Storage.Kodo
+	if (k.AssetBucket == "") != (k.AssetDomain == "") || k.AssetBucket != "" && (k.AssetBucket == k.Bucket || k.AssetDomain == k.HashDomain) {
+		return errors.New("configure a separate asset_bucket and asset_domain together")
+	}
 	if strings.TrimSpace(k.Bucket) == "" || strings.TrimSpace(k.Region) == "" || strings.TrimSpace(k.Prefix) == "" || strings.TrimSpace(k.HashDomain) == "" {
 		return errors.New("storage.kodo requires bucket, region, prefix and hash_domain")
 	}

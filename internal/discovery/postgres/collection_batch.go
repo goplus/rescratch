@@ -25,7 +25,7 @@ type savedCollection struct {
 	SampleMS *d.Milliseconds
 }
 
-// 只合并完整归档和首次评论覆盖。补偿、缺件及需要历史增长率的增量评论走原流程。
+// 只合并已完成的源码任务和首次评论覆盖。补偿、缺件及需要历史增长率的增量评论走原流程。
 func (s *Store) ApplyCollections(ctx context.Context, events []d.InboxEvent, results []*d.CollectionResult, now time.Time) error {
 	if len(events) == 0 || len(events) != len(results) {
 		return d.ErrConflict
@@ -40,7 +40,7 @@ func (s *Store) ApplyCollections(ctx context.Context, events []d.InboxEvent, res
 		}
 		switch g {
 		case d.GroupArchive:
-			if r.Comments != nil || r.Archive == nil || !r.Archive.Complete || len(r.Archive.Missing) != 0 || !r.Archive.Version.Valid() {
+			if r.Comments != nil || r.Archive == nil || !r.Archive.SourceReady() {
 				continue
 			}
 		case d.GroupComments:

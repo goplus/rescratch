@@ -32,6 +32,10 @@ def call(method, path, data=None):
         return json.load(response)
 
 source = b'{"targets":[{"isStage":true,"costumes":[],"sounds":[]}]}'
+assets = []
+if os.getenv("MIRROR_DEMO") == "1":
+    assets = ["bcf454acf82e4504149f7ffe07081dbc.svg"]
+    source = source.replace(b'"costumes":[]', b'"costumes":[{"md5ext":"' + assets[0].encode() + b'"}]')
 version = hashlib.sha256(source).hexdigest()
 observation = {"repoId": f"scratch-{project}", "observedAt": "2026-01-01T00:00:00Z",
                "result": "metadata", "collectionStatus": "metadata",
@@ -42,13 +46,15 @@ saved = call("PUT", receipt, observation)
 assert call("GET", receipt) == saved
 assert call("GET", catalog + "/metadata")["stats"]["views"] == 1
 state = call("PUT", work)
+if assets and not state.get("mirror_enabled"):
+    raise SystemExit("MIRROR_DEMO requires a configured mirror")
 if state["version"] and state["version"] != version:
     raise SystemExit("Use an isolated demo project")
 if not state["version"]:
     intent = {"format": "scratch3_json", "version": version, "size": len(source)}
     grant = call("POST", work + "/source", intent)
     commit = dict(intent, revision=state["revision"], operation="example-source-1",
-                  title="Archive demo", author="", assets=[])
+                  title="Archive demo", author="", assets=assets)
     if grant["state"] == "upload":
         if not grant["endpoint"].startswith("https://"):
             raise SystemExit("Expected HTTPS upload endpoint")
@@ -69,6 +75,7 @@ if not state["version"]:
 current = call("GET", work)
 assert current["revision"] == state["revision"]
 assert current["version"] == version and not current.get("source_missing") and not current["missing_assets"]
+assert bool(current.get("on_demand")) == bool(assets)
 # An unrelated asset must never count as a successful repair.
 assert call("GET", work + "/versions/" + version + "/assets/" + "0" * 32 + ".svg") is False
 print(project, version, current["revision"])

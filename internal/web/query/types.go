@@ -57,6 +57,7 @@ type Revision struct {
 
 // FileReference 是一次业务读视图固定的对象引用，签名链接仅用于本次读取，不参与序列化。
 type FileReference struct {
+	Data               []byte `json:"-"`
 	DownloadURL        string `json:"-"`
 	RepoID             string `json:"repo"`
 	CommitID           string `json:"commit"`
