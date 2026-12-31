@@ -11,24 +11,82 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/goplus/rescratch/internal/archive/blob"
-	archivehttp "github.com/goplus/rescratch/internal/archive/http"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
-	"github.com/goplus/rescratch/internal/testpostgres"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path"
+	"sync"
+
+	api "github.com/goplus/rescratch/api/archive"
 )
 
+// The standalone CLI still speaks the pre-works repository protocol.
+func legacyRepo(t *testing.T) (http.Handler, map[string]api.CommitRequest) {
+	commits := map[string]api.CommitRequest{}
+	objects := map[string][]byte{}
+	var head *string
+	var mu sync.Mutex
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		enc := json.NewEncoder(w)
+		route := r.URL.Path
+		id := path.Base(route)
+		switch {
+		case strings.HasSuffix(route, "/refs/heads/main"):
+			enc.Encode(map[string]*string{"commitId": head})
+		case strings.Contains(route, "/operations/"):
+			var req api.CommitRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				t.Error("bad commit")
+				w.WriteHeader(400)
+				return
+			}
+			if _, ok := commits[id]; !ok {
+				commits[id] = req
+				head = &id
+				w.WriteHeader(201)
+			}
+			enc.Encode(api.CommitReceipt{CommitID: id, OperationID: id})
+		case strings.Contains(route, "/commits/"):
+			req := commits[path.Base(path.Dir(route))]
+			files := []api.RepositoryFile{}
+			for _, f := range req.Files {
+				if id == "file" && f.Path == r.URL.Query().Get("path") {
+					w.Write(objects[f.SHA256])
+					return
+				}
+				files = append(files, api.RepositoryFile{Path: f.Path, SHA256: f.SHA256, Size: *f.Size})
+			}
+			if id == "file" {
+				w.WriteHeader(404)
+				return
+			}
+			enc.Encode(map[string]any{"files": files})
+		case id == "check":
+			var q api.ObjectCheckRequest
+			json.NewDecoder(r.Body).Decode(&q)
+			enc.Encode(api.ObjectCheckResponse{Missing: q.Objects})
+		case strings.Contains(route, "/objects/") && r.Method == "PUT":
+			data, err := io.ReadAll(r.Body)
+			if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != id {
+				w.WriteHeader(400)
+				return
+			}
+			objects[id] = data
+			w.WriteHeader(201)
+		case r.Method == "PUT" && strings.Contains(route, "/repos/"):
+			w.WriteHeader(201)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, route)
+			w.WriteHeader(404)
+		}
+	}), commits
+}
+
 func TestStandaloneRepository(t *testing.T) {
-	db := testpostgres.New(t, "../../migrations")
-	backend, err := blob.OpenLocal(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
-	t.Cleanup(func() { objects.Close() })
-	handler, err := archivehttp.NewStorageHandler(objects, "test-token", []string{"demo"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	handler, commits := legacyRepo(t)
 	var loseReceipt, corruptDownload atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" && r.URL.Query().Get("path") == "hello #.txt" && corruptDownload.Swap(false) {
@@ -95,9 +153,8 @@ func TestStandaloneRepository(t *testing.T) {
 		t.Fatalf("status %q", status)
 	}
 	first := strings.TrimSpace(call("push", "-m", "first revision"))
-	var message string
-	if err := db.QueryRow("SELECT message FROM mirror.repository_commits WHERE repo_id='demo' AND commit_id=$1", first).Scan(&message); err != nil || message != "first revision" {
-		t.Fatalf("stored message = %q, %v", message, err)
+	if msg := commits[first].Message; msg == nil || *msg != "first revision" {
+		t.Fatal("missing commit message")
 	}
 	t.Chdir(secondDir)
 	call("init", "--repo", "demo")
@@ -114,9 +171,8 @@ func TestStandaloneRepository(t *testing.T) {
 		t.Fatal("lost receipt reported success")
 	}
 	call("push", "-m", "second revision")
-	var commits int
-	if err := db.QueryRow("SELECT count(*) FROM mirror.repository_commits WHERE repo_id='demo'").Scan(&commits); err != nil || commits != 2 {
-		t.Fatalf("replayed push produced %d commits: %v", commits, err)
+	if len(commits) != 2 {
+		t.Fatalf("replayed push produced %d commits", len(commits))
 	}
 	if got := call("repo", "cat", "hello #.txt", "--commit", first); got != "first" {
 		t.Fatalf("old file = %q", got)
@@ -234,16 +290,10 @@ func TestStandaloneRepository(t *testing.T) {
 		}
 		put("hello #.txt", "edited after init")
 		pushed := strings.TrimSpace(call("push", "-m", "edit after init"))
-		var parent string
-		if err := db.QueryRow("SELECT parent_commit_id FROM mirror.repository_commits WHERE repo_id='demo' AND commit_id=$1", pushed).Scan(&parent); err != nil || parent != latest {
-			t.Fatalf("parent of %s = %s, want %s (%v)", pushed, parent, latest, err)
+		if string(commits[pushed].ExpectedHead) != fmt.Sprintf("%q", latest) {
+			t.Fatal("incorrect parent")
 		}
 	})
-
-	var runs int
-	if err := db.QueryRow("SELECT count(*) FROM sync.collection_runs").Scan(&runs); err != nil || runs != 0 {
-		t.Fatalf("sync runs = %d, %v", runs, err)
-	}
 }
 
 func TestWorktreeReservedPaths(t *testing.T) {

@@ -31,7 +31,7 @@ func (authorDeadlineProbe) SaveAuthor(ctx context.Context, _ int64, _ api.Author
 }
 
 func TestAuthorUploadDeadline(t *testing.T) {
-	h, err := archivehttp.NewHandler(authorDeadlineProbe{}, nil, "publisher", "", nil)
+	h, err := archivehttp.NewArchive(authorDeadlineProbe{}, nil, nil, nil, "publisher", "reader")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,9 +54,9 @@ func TestExampleAuthorAndCommentPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objects := storage.NewObjects(storage.NewSnapshots(db), backend)
+	objects := storage.NewObjects(db, backend)
 	defer objects.Close()
-	handler, err := archivehttp.NewHandlerWithReader(storage.NewCatalog(db, objects), objects, "publisher", "", "reader", nil)
+	handler, err := archivehttp.NewArchive(storage.NewWorkCatalog(db, objects), objects, storage.Works{DB: db}, nil, "publisher", "reader")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,26 +15,10 @@ type ArchiveReader struct {
 
 // CurrentArchive 返回 nil 表示需要按观察引用检查源码。查询失败时保留原目标。
 func (c ArchiveReader) CurrentArchive(ctx context.Context, id d.ProjectID, modified time.Time) (*d.ArchiveResult, error) {
-	client := c.Client
-	state, err := client.State(ctx, int64(id))
-	if err != nil {
-		return nil, err
-	}
-	v := state.Current
-	if v == nil || v.Modified == nil || !modified.Equal(*v.Modified) || v.Source.SHA256 == "" {
-		return nil, nil
-	}
-	if !d.VersionID(v.VersionID).Valid() || v.Source.SHA256 != v.VersionID {
-		return nil, d.ErrConflict
-	}
-	ok, err := client.Repository.HasObject(ctx, state.RepoID, v.Source.SHA256, v.Source.Size)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return versionResult(v)
+	got, err := c.CurrentArchives(ctx, map[d.ProjectID]time.Time{id: modified})
+	return got[id], err
 }
 
-// CurrentArchives 的服务端已按仓库核验源码对象，无需再为每个命中项发送 HEAD。
 func (c ArchiveReader) CurrentArchives(ctx context.Context, modified map[d.ProjectID]time.Time) (map[d.ProjectID]*d.ArchiveResult, error) {
 	ids := make([]int64, 0, len(modified))
 	for id := range modified {

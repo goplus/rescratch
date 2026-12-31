@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"syscall"
 )
 
 // Kind is matched with errors.Is, including when a failure is wrapped.
@@ -60,5 +61,5 @@ func IsUnavailable(err error) bool {
 		return true
 	}
 	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.Canceled)
+	return errors.As(err, &op) && (op.Op == "dial" || errors.Is(op, syscall.ECONNRESET)) && !errors.Is(err, context.Canceled)
 }

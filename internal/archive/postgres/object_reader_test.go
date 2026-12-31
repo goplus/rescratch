@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"testing"
 	"testing/iotest"
+
+	"github.com/goplus/rescratch/internal/archive/blob"
+	"github.com/goplus/rescratch/internal/testpostgres"
 
 	"github.com/goplus/rescratch/api/archivebase"
 	"github.com/goplus/rescratch/internal/archive"
@@ -16,13 +20,13 @@ import (
 
 func TestVerifiedObjectStream(t *testing.T) {
 	ctx := t.Context()
-	db := newSnapshotTestDB(t)
-	snapshots := NewSnapshots(db)
+	db := testpostgres.New(t, "../../../migrations")
+
 	const repo = "stream"
-	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+	if _, err := db.ExecContext(ctx, "INSERT INTO mirror.repositories(repo_id) VALUES ($1)", repo); err != nil {
 		t.Fatal(err)
 	}
-	objects, err := OpenLocalObjects(snapshots, t.TempDir())
+	objects, err := openAttachments(db, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,22 +47,18 @@ func TestVerifiedObjectStream(t *testing.T) {
 			size := int64(len(tc.raw))
 			upload := func() {
 				t.Helper()
-				if _, err := objects.Upload(ctx, repo, digest, "", size, bytes.NewReader(tc.raw)); err != nil {
+				if _, err := objects.upload(ctx, repo, digest, "", size, bytes.NewReader(tc.raw), archivebase.BlobKindAvatar); err != nil {
 					t.Fatal(err)
 				}
 			}
 			upload()
-			commit, _, err := snapshots.Commit(ctx, repo, "file-"+digest, SnapshotRequest{Mode: archivebase.CommitModeDetached, Files: []archive.File{{Path: "file", SHA256: digest, Size: size}}})
-			if err != nil {
-				t.Fatal(err)
-			}
 			opens := 0
 			objects.backend = downloadBackend{objectBackend: backend, openObject: func(context.Context, string, int64) (io.ReadCloser, error) {
 				opens++
 				return io.NopCloser(bytes.NewReader(tc.served)), nil
 			}}
 			defer func() { objects.backend = backend }()
-			body, _, err := objects.OpenFile(ctx, repo, commit.CommitID, "file")
+			body, _, err := objects.OpenObject(ctx, repo, digest)
 			var sent int
 			if err == nil {
 				var buf [2]byte
@@ -101,13 +101,13 @@ func TestVerifiedObjectStream(t *testing.T) {
 
 func TestInterruptedDownloadPreservesVerifiedObject(t *testing.T) {
 	ctx := t.Context()
-	db := newSnapshotTestDB(t)
-	snapshots := NewSnapshots(db)
+	db := testpostgres.New(t, "../../../migrations")
+
 	const repo = "interrupted"
-	if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+	if _, err := db.ExecContext(ctx, "INSERT INTO mirror.repositories(repo_id) VALUES ($1)", repo); err != nil {
 		t.Fatal(err)
 	}
-	objects, err := OpenLocalObjects(snapshots, t.TempDir())
+	objects, err := openAttachments(db, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestInterruptedDownloadPreservesVerifiedObject(t *testing.T) {
 	backend := objects.backend
 	raw := []byte("abcd")
 	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
-	if _, err := objects.Upload(ctx, repo, digest, "", int64(len(raw)), bytes.NewReader(raw)); err != nil {
+	if _, err := objects.upload(ctx, repo, digest, "", int64(len(raw)), bytes.NewReader(raw), archivebase.BlobKindAvatar); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -155,4 +155,20 @@ func TestInterruptedDownloadPreservesVerifiedObject(t *testing.T) {
 			}
 		})
 	}
+}
+
+type downloadBackend struct {
+	objectBackend
+	openObject func(context.Context, string, int64) (io.ReadCloser, error)
+}
+
+func (b downloadBackend) Open(ctx context.Context, key string, size int64) (io.ReadCloser, error) {
+	return b.openObject(ctx, key, size)
+}
+
+type objectBackend = archive.Backend
+
+func openAttachments(db *sql.DB, dir string) (*Objects, error) {
+	b, err := blob.OpenLocal(dir)
+	return NewObjects(db, b), err
 }

@@ -1,6 +1,6 @@
 # 单版本导出 API
 
-供 CLI 或页面下载一个固定源码版本的 ZIP 归档或原生 Scratch 作品。实现：[请求处理](../../../internal/web/http/export.go)、[清单查询](../../../internal/web/query/export.go)、[打包与摘要](../../../internal/web/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
+供 CLI 或页面下载一个固定源码版本的 ZIP 归档或原生 Scratch 作品。实现：[请求处理](../../../internal/web/http/export.go)、[清单查询](../../../internal/web/query/works.go)、[打包与摘要](../../../internal/web/export/zip.go)。通用错误及响应头见 [API 入口](../README.md)。
 
 ```text
 GET /api/v1/projects/{projectId}/versions/{versionId}/export
@@ -10,7 +10,7 @@ GET /api/v1/projects/{projectId}/versions/{versionId}/export
 | --- | --- | --- |
 | projectId | 路径，正 int64 | 已收录项目 |
 | versionId | 路径，string | 小写 SHA-256，完整 64 位或至少 8 位唯一前缀 |
-| historyId | 查询，正 int64，可选 | 导出指定观察时的快照及缺件，省略时选该版本当前快照 |
+| historyId | 查询，正 int64，可选 | 校验所选源码，缺件按请求时状态计算 |
 | format | 查询，string，可选 | 默认 `zip`，可选 `scratch`；显式空值无效 |
 | allowIncomplete | 查询，boolean，可选 | 默认 false，仅接受 true 或 false；显式空值无效 |
 
@@ -50,7 +50,7 @@ curl --fail-with-body 'http://127.0.0.1:8080/api/v1/projects/1000/versions/aaaaa
 
 | 条件 | HTTP / code | 行为 |
 | --- | --- | --- |
-| 读取器已装配，有已登记缺件，未允许缺件 | 409 VERSION_INCOMPLETE | 不读取文件正文；即使 If-None-Match 匹配也返回 409 |
+| 读取器已装配，有已登记缺件，未允许缺件 | 409 VERSION_INCOMPLETE | details 按素材名给出缺件原因，条件请求同样返回 409 |
 | 可以导出且 If-None-Match 匹配 | 304 | 返回本次弱 ETag，无正文，不打开 Storage 对象 |
 | 可以导出且无匹配缓存 | 200 | 流式 ZIP，包含原件、可用素材、版本说明及存在的脱敏元数据 |
 
@@ -68,7 +68,7 @@ X-Content-Type-Options: nosniff
 
 ## 固定清单、版本说明与布局
 
-每次请求先从 Catalog 固定仓库、提交和当时的缺件，再向 Storage 获取该提交的文件清单。读取正文期间不再查询“当前素材”或 refs。下载中补齐的资源仅影响下一次导出。
+每次请求通过 Archive 获取指定源码的签名地址，从源码重建素材清单并批量查验。下载中补齐的资源仅影响下一次导出。
 
 `layoutVersion: 1` 的 ZIP 内容：
 
@@ -79,10 +79,10 @@ X-Content-Type-Options: nosniff
 | project.sb | scratch1_binary 原件，替代 project.json |
 | project.bin | unknown 原件，替代 project.json |
 | `<md5ext>` | 可用外部素材，根目录以原上游文件名保存 |
-| source/project.json | 脱敏作品元数据。默认取首次观察时有效的记录，指定 `historyId` 时取对应观察的记录。缺少记录时省略 |
+| source/project.json | 旧协议的脱敏作品元数据，当前归档省略此文件 |
 | source/version.json | 本服务生成的版本说明，始终存在 |
 
-元数据取 `raw_metadata_snapshots.observed_at <= project_versions.first_seen_at` 的最近记录，同一时刻按来源观察编号排序，截止到该版本首次出现的那条观察。显式指定 `historyId` 时，按该次观察取元数据并保留当时的缺件。该次观察未保存元数据时省略 `source/project.json`。上游 token 必须已由写入方移除；Web 只消费已归档并校验的对象，不接受客户端指定原始元数据或 Kodo key。source/project.json 限制 8 MiB，在写 ZIP 条目前核对大小、摘要并解析为单个 JSON 对象；拒绝任意层级的 project_token 键（含 Unicode 转义），不重新序列化安全的原始字节。这是写入侧脱敏之外的防线，源码和素材仍流式传输，不适用该元数据大小限制。
+当前作品归档的元数据快照独立于源码版本。ZIP 省略 source/project.json，避免将当前元数据误配到历史版本。
 
 source/version.json：
 
@@ -100,9 +100,9 @@ source/version.json：
 }
 ```
 
-assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost。两者按 md5ext 排序，空值为 []；导出说明反映请求时已固定的素材状态，补件后下一次导出会更新。历史事件的当次缺件保存在 Catalog 观察记录中。包内条目按路径排序，时间戳为 1980-01-01 UTC、权限为 0644，使用 archive/zip 默认的 Deflate 压缩器。路径只允许格式对应的原件路径、两条 source 路径和已校验 md5ext，拒绝重复路径与路径穿越；导出计划仅接受文档列出的五种格式，素材摘要必须为文件名 MD5，源码与元数据为 SHA-256。
+assets 包含全部引用，missingAssets 逐项列出 missing / bad_hash / lost。两者按 md5ext 排序，空值为 []；导出说明反映请求时已固定的素材状态，补件后下一次导出会更新。包内条目按路径排序，时间戳为 1980-01-01 UTC、权限为 0644，使用 archive/zip 默认的 Deflate 压缩器。路径只允许格式对应的原件路径、两条 source 路径和已校验 md5ext，拒绝重复路径与路径穿越；导出计划仅接受文档列出的五种格式，素材摘要必须为文件名 MD5，源码与元数据为 SHA-256。
 
-弱 ETag 的输入使用固定字段顺序 JSON：layoutVersion、按路径排序的 files（每项 path、hashAlgorithm、contentHash），以及完整版本说明 manifest，再计算 SHA-256。只使用数据库登记的内容身份，不读对象正文；blobId、物理地址和 ZIP 编码细节不参与。素材补齐时，即使源码 hash 不变，文件清单与缺件说明变化仍生成新 ETag 和新包。
+弱 ETag 的输入使用固定字段顺序 JSON：layoutVersion、按路径排序的 files（每项 path、hashAlgorithm、contentHash），以及完整版本说明 manifest，再计算 SHA-256。生成清单需读取源码并检查素材状态；blobId、物理地址和 ZIP 编码细节不参与。素材补齐时，即使源码 hash 不变，文件清单与缺件说明变化仍生成新 ETag 和新包。
 
 ## 失败与当前对接状态
 

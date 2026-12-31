@@ -20,8 +20,9 @@ func TestCurrentArchiveRequiresMatchingSource(t *testing.T) {
 	asset := "0123456789abcdef0123456789abcdef.png"
 	var checks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/sync-state") {
-			json.NewEncoder(w).Encode(archive.State{
+		if r.URL.Path == archive.CurrentVersionsPath {
+			checks.Add(1)
+			json.NewEncoder(w).Encode([]archive.State{{
 				ProjectID: 1,
 				RepoID:    "scratch-1",
 				Exists:    true,
@@ -34,16 +35,10 @@ func TestCurrentArchiveRequiresMatchingSource(t *testing.T) {
 						Status: archivebase.VersionAssetStatusLost,
 					}},
 				},
-			})
+			}})
 			return
 		}
-		if r.Method != "HEAD" || !strings.HasSuffix(r.URL.Path, "/objects/"+hash) {
-			http.NotFound(w, r)
-			return
-		}
-		checks.Add(1)
-		w.Header().Set("Content-Length", "0")
-		w.WriteHeader(http.StatusOK)
+		t.Error("unexpected request")
 	}))
 	defer server.Close()
 	reader := ArchiveReader{Client: archive.Client{Repository: archive.RepositoryClient{
@@ -51,11 +46,11 @@ func TestCurrentArchiveRequiresMatchingSource(t *testing.T) {
 		Client:  server.Client(),
 		Token:   "test",
 	}}}
-	if current, err := reader.CurrentArchive(t.Context(), 1, now.Add(time.Hour)); err != nil || current != nil || checks.Load() != 0 {
+	if current, err := reader.CurrentArchive(t.Context(), 1, now.Add(time.Hour)); err != nil || current != nil || checks.Load() != 1 {
 		t.Fatal(current, err)
 	}
 	current, err := reader.CurrentArchive(t.Context(), 1, now)
-	if err != nil || current == nil || current.Complete || current.Errors[d.AssetMD5Ext(asset)] != d.RepairLost || checks.Load() != 1 {
+	if err != nil || current == nil || current.Complete || current.Errors[d.AssetMD5Ext(asset)] != d.RepairLost || checks.Load() != 2 {
 		t.Fatal(current, err)
 	}
 }

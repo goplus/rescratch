@@ -1,4 +1,4 @@
-// Package archivehttp 为仓库和作品目录的 HTTP 接口提供认证、仓库授权和 JSON 响应。
+// Package archivehttp 为作品归档和附件接口提供认证、授权和 JSON 响应。
 package archivehttp
 
 import (
@@ -7,10 +7,8 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"io"
-	"maps"
 	"mime"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -19,28 +17,13 @@ import (
 )
 
 type Access struct {
-	digests          map[string][sha256.Size]byte
-	repositories     map[string]bool
-	deny             func(*http.Request, string) string
-	numberedPrefixes map[string]string
+	digests map[string][sha256.Size]byte
 }
 
-// Operation 决定路由可否使用按编号授予的权限。通用仓库操作仍须逐仓授权。
-type Operation int
-
-const (
-	RepositoryOperation Operation = iota
-	ArchiveOperation
-)
-
-// NewAccess 接收已校验的令牌与仓库清单。路由需要额外权限时，deny 返回拒绝原因。
-func NewAccess(credentials map[string]string, repos []string, deny func(*http.Request, string) string) *Access {
-	a := &Access{digests: make(map[string][sha256.Size]byte, len(credentials)), repositories: make(map[string]bool, len(repos)), deny: deny}
+func NewAccess(credentials map[string]string) *Access {
+	a := &Access{digests: make(map[string][sha256.Size]byte, len(credentials))}
 	for identity, token := range credentials {
 		a.digests[identity] = sha256.Sum256([]byte(token))
-	}
-	for _, repo := range repos {
-		a.repositories[repo] = true
 	}
 	return a
 }
@@ -66,36 +49,6 @@ func (a *Access) Authenticate(w http.ResponseWriter, r *http.Request) string {
 	return caller
 }
 
-// WithNumberedRepositories 为指定身份增加一组以规范正整数结尾的仓库。
-// 指针接收者：调用方必须使用返回值，避免在副本上设置而不生效。
-func (a *Access) WithNumberedRepositories(caller, prefix string) *Access {
-	if a.numberedPrefixes == nil {
-		a.numberedPrefixes = make(map[string]string)
-	}
-	a.numberedPrefixes[caller] = prefix
-	return a
-}
-
-// NumberedPrefix 同时限定接口访问和跨仓库素材复用的来源。
-func (a *Access) NumberedPrefix(caller string) string {
-	return a.numberedPrefixes[caller]
-}
-
-func (a *Access) Allow(w http.ResponseWriter, r *http.Request, repo, caller string, operation Operation) bool {
-	archiveAllowed := operation == ArchiveOperation && matchesNumberedRepo(repo, a.NumberedPrefix(caller))
-	if !a.repositories[repo] && !archiveAllowed {
-		Error(w, http.StatusForbidden, "PERMISSION_DENIED", "repository access denied", nil)
-		return false
-	}
-	if a.deny != nil {
-		if reason := a.deny(r, caller); reason != "" {
-			Error(w, http.StatusForbidden, "PERMISSION_DENIED", reason, nil)
-			return false
-		}
-	}
-	return true
-}
-
 func matchesNumberedRepo(repo, prefix string) bool {
 	suffix, ok := strings.CutPrefix(repo, prefix)
 	if prefix == "" || !ok {
@@ -103,10 +56,6 @@ func matchesNumberedRepo(repo, prefix string) bool {
 	}
 	id, err := strconv.ParseInt(suffix, 10, 64)
 	return err == nil && id > 0 && strconv.FormatInt(id, 10) == suffix
-}
-
-func (a *Access) Repositories() []string {
-	return slices.Collect(maps.Keys(a.repositories))
 }
 
 func ReadJSON(w http.ResponseWriter, r *http.Request, target any) bool {

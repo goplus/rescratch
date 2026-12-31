@@ -17,11 +17,11 @@ func TestExampleConfigs(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantArchive := DefaultArchive()
-	wantStorageDir, err := filepath.Abs(wantArchive.Storage.Local.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantArchive.Storage.Local.Dir = wantStorageDir
+
+	wantArchive.Storage.Kodo.Bucket = "example-archive"
+	wantArchive.Storage.Kodo.Region = "na0"
+	wantArchive.Storage.Kodo.Prefix = "rescratch"
+	wantArchive.Storage.Kodo.HashDomain = "https://archive.example.invalid"
 	if !reflect.DeepEqual(archive, wantArchive) {
 		t.Fatal("archive example and defaults differ")
 	}
@@ -107,8 +107,7 @@ func TestServiceOverridesAndRelativePaths(t *testing.T) {
   conn_max_lifetime: 0s
   conn_max_idle_time: 1m
 storage:
-  local:
-    dir: objects
+  kodo: {bucket: example, region: na0, prefix: objects, hash_domain: "https://archive.example.invalid"}
 `)
 	archive, err := LoadArchive(archivePath)
 	if err != nil {
@@ -118,8 +117,8 @@ storage:
 		archive.Database.ConnectTimeout != 750*time.Millisecond || archive.Database.MaxIdleConns != 0 ||
 		archive.Database.ConnMaxLifetime != 0 || archive.Database.ConnMaxIdleTime != time.Minute ||
 		archive.Database.SSLRootCert != filepath.Join(dir, "certs", "archive-ca.pem") ||
-		archive.Storage.Local.Dir != filepath.Join(dir, "objects") {
-		t.Fatal("archive overrides or relative storage path were not preserved")
+		archive.Storage.Kodo.Prefix != "objects" {
+		t.Fatal("archive overrides or relative certificate path were not preserved")
 	}
 
 	webPath := writeConfig(t, dir, "web.yaml", `database:
@@ -252,6 +251,7 @@ func TestWebEndpointValidation(t *testing.T) {
 
 func TestListenPortZero(t *testing.T) {
 	archive := DefaultArchive()
+	archive.Storage.Kodo.Bucket, archive.Storage.Kodo.Region, archive.Storage.Kodo.Prefix, archive.Storage.Kodo.HashDomain = "example", "na0", "objects", "https://archive.example.invalid"
 	archive.Server.Listen = "127.0.0.1:0"
 	if err := archive.Validate(); err != nil {
 		t.Fatalf("archive dynamic listen port: %v", err)
@@ -349,21 +349,6 @@ func TestExecutorConfiguredConcurrency(t *testing.T) {
 	}
 }
 
-func TestAssetStageLimits(t *testing.T) {
-	for _, key := range []string{"asset_check_workers", "asset_upload_workers"} {
-		for _, v := range []string{"-1", "9", "1.5", "0", "3"} {
-			cfg, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {asset_workers: 8, "+key+": "+v+"}"))
-			if v == "0" || v == "3" {
-				if err != nil || v == "3" && cfg.Collection.AssetCheckWorkers+cfg.Collection.AssetUploadWorkers != 3 {
-					t.Fatal(key, v, err)
-				}
-			} else if err == nil {
-				t.Fatal(key, v)
-			}
-		}
-	}
-}
-
 func TestAssetBufferBytes(t *testing.T) {
 	for _, v := range []string{"-1", "67108863", "1.5", "0", "67108864", "4294967296"} {
 		cfg, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {asset_buffer_bytes: "+v+"}"))
@@ -380,15 +365,10 @@ func TestAssetBufferBytes(t *testing.T) {
 	}
 }
 
-func TestDirectUploadLimits(t *testing.T) {
-	for _, v := range []string{"-1", "67108865"} {
-		_, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {direct_upload_min_bytes: "+v+"}"))
-		if err == nil || !strings.Contains(err.Error(), "direct_upload_min_bytes") {
-			t.Fatal(v, err)
+func TestRetiredUploadOptions(t *testing.T) {
+	for _, key := range []string{"direct_upload_min_bytes", "asset_check_workers", "asset_upload_workers"} {
+		if _, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {"+key+": 1}")); err == nil {
+			t.Fatal(key)
 		}
-	}
-	_, err := LoadArchive(writeConfig(t, t.TempDir(), "archive.yaml", "storage: {driver: kodo, kodo: {verify_workers: -1}}"))
-	if err == nil || !strings.Contains(err.Error(), "verify_workers") {
-		t.Fatal(err)
 	}
 }

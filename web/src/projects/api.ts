@@ -212,7 +212,7 @@ const historyEvent = v.object({
   observedAt: v.string(),
   previousVersionId: optionalText,
   sourceModifiedAt: optionalText,
-  reason: v.picklist(["first_seen", "content_changed", "content_reverted"]),
+  reason: v.picklist(["first_seen", "content_changed", "content_reverted", "source"]),
   observedComplete: v.nullable(v.boolean()),
 });
 const historyPage = v.object({ ...page.entries, items: v.array(historyEvent) });

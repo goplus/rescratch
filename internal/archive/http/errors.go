@@ -28,14 +28,6 @@ func writeErr(w http.ResponseWriter, err error) {
 		status, code, message = 409, "OBJECT_REQUIRED", archive.ErrObjectRequired.Error()
 	case errors.Is(err, archive.ErrOperationMismatch):
 		status, code, message = 409, "OPERATION_MISMATCH", archive.ErrOperationMismatch.Error()
-	case errors.Is(err, archive.ErrStaleHead):
-		status, code, message = 409, "REF_CONFLICT", archive.ErrStaleHead.Error()
-		var current *archive.CommitID
-		var conflict *archive.RefConflict
-		if errors.As(err, &conflict) {
-			current = conflict.CurrentHead
-		}
-		details = map[string]any{"currentHead": current}
 	case errors.Is(err, archive.ErrPublicationMismatch):
 		status, code, message = 409, "PUBLICATION_MISMATCH", archive.ErrPublicationMismatch.Error()
 	case errors.Is(err, archive.ErrPublicationAbsent):

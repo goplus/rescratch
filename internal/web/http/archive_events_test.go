@@ -1,8 +1,6 @@
 package web
 
 import (
-	"bytes"
-	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -14,25 +12,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	archiveapi "github.com/goplus/rescratch/api/archive"
 	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/archive"
-	"github.com/goplus/rescratch/internal/archive/blob"
-	storage "github.com/goplus/rescratch/internal/archive/postgres"
 	"github.com/goplus/rescratch/internal/testpostgres"
 	"github.com/goplus/rescratch/internal/web/query"
 )
 
 func TestArchiveEventsThroughWeb(t *testing.T) {
-	ctx := t.Context()
 	db := testpostgres.New(t, "../../../migrations")
-	snapshots := storage.NewSnapshots(db)
-	backend, err := blob.OpenLocal(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	objects := storage.NewObjects(snapshots, backend)
-	t.Cleanup(func() { _ = objects.Close() })
-	catalogService := storage.NewCatalog(db, objects)
 	reader, err := query.New(db)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +30,7 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ports := testPorts(reader, objects)
+	ports := testPorts(reader, archiveapi.RepositoryClient{})
 	ports.ArchiveEvents = reader
 	h, err := NewHandler(ports, false, WithAdminAuthorizer(authorizer))
 	if err != nil {
@@ -50,81 +38,31 @@ func TestArchiveEventsThroughWeb(t *testing.T) {
 	}
 	const project int64 = 9007199254740993
 	runID := uuid.New()
-	assetBytes := []byte("<svg/>")
-	asset := archive.PublishedAsset{MD5Ext: fmt.Sprintf("%x.svg", md5.Sum(assetBytes)), Status: "missing"}
-	observed := time.Now().UTC().Add(-time.Hour)
-	var head *string
-	upload := func(repo, path string, body []byte) archive.File {
+	// Historical event feeds read immutable receipts from before the cutover.
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	seed := func(id int64, key, version, status string, run *uuid.UUID) archive.PublicationReceipt {
 		t.Helper()
-		file := archive.File{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Size: int64(len(body))}
-		md5Digest := ""
-		if path != "project.json" {
-			md5Digest = fmt.Sprintf("%x", md5.Sum(body))
-		}
-		if _, err := objects.Upload(ctx, repo, file.SHA256, md5Digest, file.Size, bytes.NewReader(body)); err != nil {
+		at = at.Add(time.Second)
+		if _, err := db.Exec(`INSERT INTO mirror.projects(project_id,status_since,first_seen_at,last_observed_at) VALUES($1,now(),now(),now()) ON CONFLICT DO NOTHING`, id); err != nil {
 			t.Fatal(err)
 		}
-		return file
-	}
-	makePublication := func(id int64, source string, observedAt time.Time) archive.ProjectPublication {
-		t.Helper()
-		repo := storage.RepoID(id)
-		if _, err := snapshots.CreateRepository(ctx, repo); err != nil {
+		var obs int64
+		if err := db.QueryRow(`INSERT INTO mirror.observations(project_id,observed_at,result) VALUES($1,$2,'error') RETURNING observation_id`, id, at).Scan(&obs); err != nil {
 			t.Fatal(err)
 		}
-		file := upload(repo, "project.json", []byte(source))
-		return archive.ProjectPublication{
-			RepoID: repo, ObservedAt: observedAt, Status: "complete", Result: "ok",
-			Metadata: &archive.Metadata{ID: id, Public: new(true)},
-			Source:   &archive.Source{File: file, Format: "scratch3_json"},
-			Snapshot: &archive.PublicationSnapshot{Kind: "replace", ExpectedHead: head, Files: []archive.File{file}},
-		}
-	}
-	publish := func(key string, p archive.ProjectPublication, wantCreated bool) archive.PublicationReceipt {
-		t.Helper()
-		receipt, created, err := catalogService.Publish(ctx, "test-publisher", key, p.Metadata.ID, p)
-		if err != nil || created != wantCreated {
-			t.Fatalf("publish %s created=%v: %v", key, created, err)
-		}
-		head, err = snapshots.MainHead(ctx, p.RepoID)
-		if err != nil {
+		v := fmt.Sprintf("%x", sha256.Sum256([]byte(version)))
+		receipt := archive.PublicationReceipt{PublishedAt: at, ObservationID: &obs, VersionID: &v, CommitID: &key, Status: status}
+		raw, _ := json.Marshal(receipt)
+		if _, err := db.Exec(`INSERT INTO mirror.catalog_publication_operations(publisher_id,publication_id,project_id,request_sha256,source_run_id,observation_id,receipt_json,published_at) VALUES('sync',$1,$2,$3,$4,$5,$6,$7)`, key, id, v, run, obs, string(raw), at); err != nil {
 			t.Fatal(err)
 		}
 		return receipt
 	}
-	a := makePublication(project, "{}", observed)
-	a.Status, a.Assets = "partial", []archive.PublishedAsset{asset}
-	a.Provenance = &archive.Provenance{RunID: new(runID.String())}
-	original := publish("a", a, true)
-	if replay := publish("a", a, false); !replay.PublishedAt.Equal(original.PublishedAt) {
-		t.Fatal("replay changed timestamp")
-	}
-
-	b := makePublication(project, "{ }", observed.Add(-time.Minute))
-	second := publish("b", b, true)
-	a.Snapshot.ExpectedHead = head
-	a.ObservedAt = observed.Add(time.Minute)
-	publish("a-again", a, true)
-	a.Snapshot.ExpectedHead = head
-	a.ObservedAt = observed.Add(2 * time.Minute)
-	a.Status = "complete"
-	f := upload(a.RepoID, asset.MD5Ext, assetBytes)
-	a.Assets = []archive.PublishedAsset{{MD5Ext: asset.MD5Ext, Status: "ok", Object: &archive.Object{SHA256: f.SHA256, Size: f.Size}}}
-	a.Snapshot.Files = append(a.Snapshot.Files, f)
-	publish("a-repaired", a, true)
-
-	metadata := archive.ProjectPublication{RepoID: a.RepoID, Metadata: a.Metadata, ObservedAt: observed, Result: "error", Status: "failed"}
-	publish("metadata", metadata, true)
-	head = nil
-	other := makePublication(42, "{  }", observed)
-	if _, err := db.Exec("ALTER TABLE mirror.catalog_publication_operations ADD CHECK (publication_id <> 'rolled-back')"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := catalogService.Publish(ctx, "test-publisher", "rolled-back", 42, other); err == nil {
-		t.Fatal("publication should have rolled back")
-	}
-	other.Status, other.ErrorCode = "failed", "THUMBNAIL_UNAVAILABLE"
-	third := publish("thumbnail", other, true)
+	original := seed(project, "a", "a", "partial", &runID)
+	second := seed(project, "b", "b", "complete", nil)
+	seed(project, "a-again", "a", "partial", nil)
+	seed(project, "a-repaired", "a", "complete", nil)
+	third := seed(42, "thumbnail", "c", "failed", nil)
 
 	get := func(path, credential string) *httptest.ResponseRecorder {
 		t.Helper()

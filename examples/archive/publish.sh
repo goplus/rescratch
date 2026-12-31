@@ -1,24 +1,75 @@
 #!/usr/bin/env bash
+# Run against an isolated Archive bucket and database. Never print upload grants.
 set -euo pipefail
-base=${ARCHIVE_URL:-http://127.0.0.1:8092}
-case "$base" in
-  http://*|https://*) ;;
-  *) printf '%s\n' 'ARCHIVE_URL must use HTTP or HTTPS' >&2; exit 1 ;;
-esac
-id=${PROJECT_ID:-84002}
-project="$base/internal/v1/catalog/projects/$id"
-reader() { curl -fsS -H @- "$@" <<<"Authorization: Bearer ${RESCRATCH_READ_TOKEN:-${RESCRATCH_STORAGE_TOKEN:?}}"; }
-publisher() { curl -fsS -H @- "$@" <<<"Authorization: Bearer ${RESCRATCH_STORAGE_TOKEN:?}"; }
-repo=$(reader "$project/sync-state" | python3 -c 'import json,sys; print(json.load(sys.stdin)["repoId"])')
-objects="$base/internal/v1/repos/$repo"
-publisher -X PUT "$objects" >/dev/null
-source='{"targets":[]}'
-sha=$(printf '%s' "$source" | sha256sum | cut -d' ' -f1)
-missing=$(publisher --json "{\"objects\":[{\"algorithm\":\"sha256\",\"digest\":\"$sha\"}]}" "$objects/objects/check" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["missing"]))')
-if (( missing )); then
-  publisher -X PUT -H 'Content-Type: application/octet-stream' --data-binary "$source" "$objects/objects/$sha"
-fi
-entry="\"path\":\"project.json\",\"sha256\":\"$sha\",\"size\":${#source}"
-receipt=$(publisher -X PUT --json "{\"repoId\":\"$repo\",\"observedAt\":\"2026-01-01T00:00:00Z\",\"result\":\"ok\",\"collectionStatus\":\"complete\",\"metadata\":{\"id\":$id,\"public\":true},\"source\":{\"format\":\"scratch3_json\",${entry}},\"snapshot\":{\"kind\":\"replace\",\"expectedHead\":null,\"files\":[{$entry}]}}" "$project/publications/example-1")
-stored=$(reader "$project/publications/example-1")
-[[ "$receipt" == "$stored" ]] && printf '%s\n' "$stored"
+exec python3 - <<'PY'
+import hashlib
+import json
+import os
+import urllib.request
+import uuid
+
+base = os.getenv("ARCHIVE_URL", "http://127.0.0.1:8092").rstrip("/")
+project = int(os.getenv("PROJECT_ID", "84002"))
+publisher = os.environ["RESCRATCH_STORAGE_TOKEN"]
+reader = os.environ["RESCRATCH_READ_TOKEN"]
+work = f"/internal/v1/works/{project}"
+catalog = f"/internal/v1/catalog/projects/{project}"
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+client = urllib.request.build_opener(NoRedirect)
+
+def call(method, path, data=None):
+    headers = {"Authorization": "Bearer " + (reader if method == "GET" else publisher)}
+    body = None
+    if data is not None:
+        body = json.dumps(data).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(base + path, body, headers, method=method)
+    with client.open(req, timeout=35) as response:
+        return json.load(response)
+
+source = b'{"targets":[{"isStage":true,"costumes":[],"sounds":[]}]}'
+version = hashlib.sha256(source).hexdigest()
+observation = {"repoId": f"scratch-{project}", "observedAt": "2026-01-01T00:00:00Z",
+               "result": "metadata", "collectionStatus": "metadata",
+               "metadata": {"id": project, "public": True, "title": "Archive demo"},
+               "metrics": {"views": 1}}
+receipt = catalog + "/publications/example-metadata-1"
+saved = call("PUT", receipt, observation)
+assert call("GET", receipt) == saved
+assert call("GET", catalog + "/metadata")["stats"]["views"] == 1
+state = call("PUT", work)
+if state["version"] and state["version"] != version:
+    raise SystemExit("Use an isolated demo project")
+if not state["version"]:
+    intent = {"format": "scratch3_json", "version": version, "size": len(source)}
+    grant = call("POST", work + "/source", intent)
+    commit = dict(intent, revision=state["revision"], operation="example-source-1",
+                  title="Archive demo", author="", assets=[])
+    if grant["state"] == "upload":
+        if not grant["endpoint"].startswith("https://"):
+            raise SystemExit("Expected HTTPS upload endpoint")
+        boundary = uuid.uuid4().hex
+        parts = []
+        for name in ("token", "key"):
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{grant[name]}\r\n'.encode())
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="project.json"\r\nContent-Type: application/json\r\n\r\n'.encode())
+        data = b"".join(parts) + source + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(grant["endpoint"], data, {"Content-Type": "multipart/form-data; boundary=" + boundary})
+        with client.open(req, timeout=35) as response:
+            response.read()
+        commit["upload"] = grant["id"]
+    elif grant["state"] != "stored":
+        raise SystemExit("Unexpected upload grant")
+    state = call("POST", work + "/publish", commit)
+    assert call("POST", work + "/publish", commit) == state
+current = call("GET", work)
+assert current["revision"] == state["revision"]
+assert current["version"] == version and not current.get("source_missing") and not current["missing_assets"]
+# An unrelated asset must never count as a successful repair.
+assert call("GET", work + "/versions/" + version + "/assets/" + "0" * 32 + ".svg") is False
+print(project, version, current["revision"])
+PY

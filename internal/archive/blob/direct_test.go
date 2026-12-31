@@ -102,9 +102,6 @@ func TestDirectStorageFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := store.(*kodoBackend)
-	if !b.DirectEnabled() {
-		t.Fatal("direct upload disabled")
-	}
 	ctx := t.Context()
 	for _, tc := range []struct {
 		name  string
@@ -130,42 +127,5 @@ func TestDirectStorageFailures(t *testing.T) {
 	srv.Close()
 	if err := b.checkHash(ctx, "prefix/direct/id", "sha256", "digest", 5); !errors.Is(err, archive.ErrUnavailable) {
 		t.Fatal(err)
-	}
-}
-
-func TestDirectDiscard(t *testing.T) {
-	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Region: "na0", Prefix: "prefix"}, "test", "secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := store.(*kodoBackend)
-	if b.DirectEnabled() {
-		t.Fatal("missing hash domain should disable direct uploads")
-	}
-	keys := []string{"direct/one", "direct/two"}
-	for _, tc := range []struct {
-		codes []int64
-		want  error
-	}{
-		{[]int64{200, 612}, nil}, {[]int64{404, 200}, nil}, {[]int64{200, 503}, archive.ErrUnavailable}, {[]int64{200}, archive.ErrUnavailable},
-	} {
-		b.batch = func(_ context.Context, r *apis.BatchOpsRequest, _ *apis.Options) (*apis.BatchOpsResponse, error) {
-			if len(r.Operations) != len(keys) {
-				t.Fatal(r.Operations)
-			}
-			for i, key := range keys {
-				if r.Operations[i] != b.bucket.Object("prefix/"+key).Delete().String() {
-					t.Fatal(r.Operations)
-				}
-			}
-			out := &apis.BatchOpsResponse{}
-			for _, code := range tc.codes {
-				out.OperationResponses = append(out.OperationResponses, batch_ops.OperationResponse{Code: code})
-			}
-			return out, nil
-		}
-		if err := b.Discard(t.Context(), keys); !errors.Is(err, tc.want) {
-			t.Fatal(tc.codes, err)
-		}
 	}
 }

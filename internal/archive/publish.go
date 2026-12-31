@@ -14,31 +14,8 @@ type ProjectPublication struct {
 	Metadata       *Metadata                     `json:"metadata,omitempty"`
 	Metrics        *Metrics                      `json:"metrics,omitempty"`
 	RepoID         string                        `json:"repoId"`
-	Source         *Source                       `json:"source,omitempty"`
-	Assets         []PublishedAsset              `json:"assets,omitempty"`
-	Snapshot       *PublicationSnapshot          `json:"snapshot,omitempty"`
-	Thumbnail      *Object                       `json:"thumbnail,omitempty"`
-	RawMetadata    *Object                       `json:"rawMetadata,omitempty"`
 	RequestSummary *RequestSummary               `json:"requestSummary,omitempty"`
 	ErrorCode      string                        `json:"errorCode,omitempty"`
-}
-
-type PublishedAsset struct {
-	MD5Ext string                         `json:"md5ext"`
-	Status archivebase.VersionAssetStatus `json:"status"`
-	*Object
-}
-
-type Source struct {
-	File
-	Format archivebase.ProjectFormat `json:"format"`
-}
-
-type PublicationSnapshot struct {
-	Kind         archivebase.SnapshotKind `json:"kind"`
-	ExpectedHead *string                  `json:"expectedHead,omitempty"`
-	CommitID     string                   `json:"commitId,omitempty"`
-	Files        []File                   `json:"files,omitempty"`
 }
 
 type Provenance struct {
@@ -83,24 +60,10 @@ type RequestSummary struct {
 }
 
 type State struct {
-	ProjectID         int64             `json:"projectId"`
-	Exists            bool              `json:"exists"`
-	RepoID            string            `json:"repoId"`
-	Head              *string           `json:"headCommitId"`
-	Status            *string           `json:"status,omitempty"`
-	LastObservedAt    *time.Time        `json:"lastObservedAt,omitempty"`
-	Current           *PublishedVersion `json:"currentVersion"`
-	Thumbnail         *Object           `json:"thumbnail"`
-	ThumbnailModified *time.Time        `json:"thumbnailModifiedAt,omitempty"`
-	RawMetadata       *Object           `json:"rawMetadata"`
-}
+	ProjectID int64  `json:"projectId"`
+	Exists    bool   `json:"exists"`
+	RepoID    string `json:"repoId"`
 
-type PublishedVersion struct {
-	VersionID string           `json:"versionId"`
-	CommitID  string           `json:"commitId"`
-	Modified  *time.Time       `json:"upstreamModifiedAt"`
-	Source    Source           `json:"source"`
-	Complete  bool             `json:"complete"`
-	Files     []File           `json:"files"`
-	Assets    []PublishedAsset `json:"assets"`
+	Status         *string    `json:"status,omitempty"`
+	LastObservedAt *time.Time `json:"lastObservedAt,omitempty"`
 }

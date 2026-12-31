@@ -15,7 +15,7 @@
 | `authorAvatarPath` | string | 否 | 本地头像路径，见[用户与评论](discussion.md) |
 | `status` | string | 是 | `active` / `gone` / `error`，最近上游检查状态 |
 | `currentVersion` | object | 否 | [ProjectVersionResponse](#projectversionresponse)，未存源码时省略 |
-| `versionCount` | integer(int64) | 是 | 不同源码内容版本数；A→B→A 为 2，不是事件数 |
+| `versionCount` | integer(int64) | 是 | 不同源码内容版本数，A→B→A 为 2。后台统计完成前可能短暂滞后 |
 | `lastObservedAt` | string(date-time) | 否 | 最近观察时间 |
 | `thumbnailPath` | string | 否 | 当前属性有归档缩略图时返回本 API 路径；调用说明见[文件与预览](files.md) |
 

@@ -17,7 +17,7 @@ func TestArchiveStartup(t *testing.T) {
 	cfg := config.DefaultArchive()
 	cfg.Database = testpostgres.DatabaseConfig(t, db)
 	cfg.Server.Listen = "127.0.0.1:0"
-	cfg.Storage.Local.Dir = t.TempDir()
+	cfg.Storage.Driver = "local"
 	path := filepath.Join(t.TempDir(), "archive.yaml")
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
@@ -29,13 +29,11 @@ func TestArchiveStartup(t *testing.T) {
 	t.Setenv("RESCRATCH_CONFIG", path)
 	t.Setenv(cfg.Auth.PublisherTokenEnv, "test-publisher")
 	t.Setenv(cfg.Auth.ReaderTokenEnv, "test-reader")
-	t.Setenv(cfg.Auth.ImporterTokenEnv, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := run(ctx, nil); err != nil {
-		t.Fatal(err)
+	if err := run(ctx, nil); err == nil || !strings.Contains(err.Error(), "requires Kodo") {
+		t.Fatalf("expected Kodo configuration error, got %v", err)
 	}
-	// Shutdown must also stop the direct-upload cleanup worker before its first tick.
 	cfg.Storage.Driver = "kodo"
 	k := &cfg.Storage.Kodo
 	k.Bucket, k.Region, k.Prefix, k.HashDomain = "bucket", "na0", "test", "https://hash.example.org"

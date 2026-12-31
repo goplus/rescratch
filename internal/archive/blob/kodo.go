@@ -36,6 +36,10 @@ type KodoConfig struct {
 }
 
 type kodoBackend struct {
+	listWorks   func(context.Context, *apis.GetObjectsRequest, *apis.Options) (*apis.GetObjectsResponse, error)
+	moveWork    func(context.Context, string, string) error
+	deleteWork  func(context.Context, string) error
+	fetch       func(context.Context, *apis.FetchObjectRequest, *apis.Options) (*apis.FetchObjectResponse, error)
 	directQueue *batch.Queue[string, directInfo]
 	config      KodoConfig
 	credentials *auth.Credentials
@@ -47,6 +51,13 @@ type kodoBackend struct {
 }
 
 func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, error) {
+	backend, err := OpenWorkStorage(cfg, accessKey, secretKey)
+	if err != nil {
+		return nil, err
+	}
+	return backend, nil
+}
+func OpenWorkStorage(cfg KodoConfig, accessKey, secretKey string) (*kodoBackend, error) {
 	region, known := kodo.GetRegionByID(kodo.RegionID(cfg.Region))
 	if cfg.HashDomain != "" && !validDomain(cfg.HashDomain) || !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
 		strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" {
@@ -60,8 +71,17 @@ func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, err
 		Options: options,
 	}).Bucket(cfg.Bucket)
 
+	clientAPI := apis.NewStorage(&options)
 	backend := &kodoBackend{
-		batch: apis.NewStorage(&options).BatchOps, bucket: bucket, config: cfg, credentials: credentials, upload: uploads.UploadFile, get: downloader.Get,
+		listWorks: clientAPI.GetObjects,
+		moveWork: func(ctx context.Context, from, to string) error {
+			return bucket.Object(from).MoveTo(cfg.Bucket, to).Call(ctx)
+		},
+		deleteWork: func(ctx context.Context, key string) error { return bucket.Object(key).Delete().Call(ctx) },
+		fetch:      clientAPI.FetchObject,
+		batch:      clientAPI.BatchOps,
+		bucket:     bucket, config: cfg, credentials: credentials,
+		upload: uploads.UploadFile, get: downloader.Get,
 		stat: func(ctx context.Context, key string) (*objects.ObjectDetails, error) {
 			return bucket.Object(key).Stat().Call(ctx)
 		},

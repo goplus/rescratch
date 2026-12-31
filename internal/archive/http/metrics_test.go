@@ -26,7 +26,7 @@ func (s metricsService) ReadMetrics(_ context.Context, _ archive.MetricsBatchRea
 
 func TestMetricsBatchReadRoute(t *testing.T) {
 	want := archive.MetricsBatchReadResponse{Items: []archive.MetricsBatchReadItem{{ProjectID: 1, Status: "no_samples", Samples: []archive.MetricsBatchReadSample{}}}}
-	h, err := NewHandlerWithReader(metricsService{Service: storage.NewCatalog(nil, nil), response: want}, nil, "publisher-token", "", "reader-token", nil)
+	h, err := NewArchive(metricsService{response: want}, nil, nil, nil, "publisher-token", "reader-token")
 	if err != nil {
 		t.Fatal(err)
 	}

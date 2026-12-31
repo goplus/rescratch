@@ -1,6 +1,6 @@
 # 版本历史与源码版本 API
 
-供历史页面与 CLI 选择版本。实现依据：[DTO](../../../api/web/history.go)、[HTTP 参数处理](../../../internal/web/http/history.go)、[PostgreSQL 查询](../../../internal/web/query/history.go)。通用响应头及错误格式见[API 入口](../README.md)。
+供历史页面与 CLI 选择版本。实现依据：[DTO](../../../api/web/history.go)、[HTTP 参数处理](../../../internal/web/http/history.go)、[作品查询](../../../internal/web/query/works.go)。通用响应头及错误格式见[API 入口](../README.md)。
 
 `projectId`、`historyId` 是正 int64 十进制数。`versionId` 是原始源码字节的小写 SHA-256，可传完整 64 位或至少 8 位的唯一前缀。非法路径参数返回 `400 INVALID_ARGUMENT`，匹配多个不同源码版本返回 `409 AMBIGUOUS_VERSION_PREFIX`。所有接口仅支持 GET，无请求正文，未知或重复查询参数返回 400。
 
@@ -12,15 +12,15 @@
 
 | 字段 | JSON 类型 | 说明 |
 | --- | --- | --- |
-| `historyId` | integer(int64) | 一次内容切换的身份 |
-| `versionId` | string | 切换到的完整源码 SHA-256 |
-| `previousVersionId` | string，可省略 | 切换前源码，首次省略 |
-| `observedAt` | string(date-time) | 切换观察时间，排序第一关键字 |
-| `sourceModifiedAt` | string(date-time)，可省略 | 本次切换观察的上游 modified |
-| `reason` | string | `first_seen` / `content_changed` / `content_reverted` |
-| `observedComplete` | boolean 或 null | 当次观察的文件是否完整，旧记录未保存时为 null |
+| `historyId` | integer(int64) | 源码摘要派生的历史标识 |
+| `versionId` | string | 完整源码 SHA-256 |
+| `previousVersionId` | string，可省略 | 旧协议字段，当前省略 |
+| `observedAt` | string(date-time) | 源码对象上传时间，排序第一关键字 |
+| `sourceModifiedAt` | string(date-time)，可省略 | 旧协议字段，当前省略 |
+| `reason` | string | `source` |
+| `observedComplete` | boolean 或 null | 当前返回 null |
 
-A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 `versionId`。事件按 `(observedAt DESC, observationId DESC)` 排序，第二项取触发切换的观察 ID，不用历史事件的插入 ID 判断观察先后。observationId 仅用于内部排序与不透明游标，不作为事件 DTO 字段返回。
+A→B→A 只展示 A 和 B 两个源码对象，按上传时间和 historyId 倒序排列。当前版本由数据库指针决定，可能与首条不同。
 
 ### ProjectHistoryDetailResponse
 
@@ -31,11 +31,11 @@ A→B→A 有三条事件、两个源码内容版本；`historyId` 不能替代 
 | `runId` | string(uuid) 或 null | 触发事件的运行，直接导入时为 null |
 | `attributes` | object，可省略 | 事件时间点的 title、description、instructions、thumbnailPath |
 | `metrics` | object，可省略 | [ProjectMetricsResponse](projects.md#projectmetricsresponse)，事件时间点有效的指标 |
-| `missingAssets` | object[] 或 null | 当次观察的缺件。确认无缺件为 []，旧记录未保存时为 null |
+| `missingAssets` | object[] 或 null | 当前历史条目返回 []，实际缺件见版本详情 |
 
-新发布记录从当次观察读取属性和指标。旧记录的属性、指标区间使用 `[validFrom, validTo)`。没有历史值时省略，不用当前值补齐。指标 `observedAt` 是选中指标的来源观察时间，可早于内容切换时间；未知计数省略，真实 0 返回 0。历史缩略图路径携带该事件的 historyId。
+历史条目不关联采集运行、属性或指标。当前作品详情读取最近一次已提交的公开元数据。
 
-版本详情、原件、素材和 ZIP 均支持可选的正整数 `historyId`。传入时固定该观察关联的仓库和提交，作品、版本和事件必须匹配。省略时使用该版本当前可用的快照。仓库快照引入前，源码按留存的对象引用读取，素材按当次观察保存的缺件状态读取。旧记录缺少可确定素材状态的数据时，版本详情、素材和导出返回 `409 HISTORY_SNAPSHOT_UNAVAILABLE`，原始源码仍可按版本读取。
+版本详情、原件、素材和 ZIP 的可选 historyId 用于校验指定源码。补件后再次读取历史版本会看到新的素材状态。
 
 ### ProjectVersionDetailResponse
 
@@ -58,7 +58,7 @@ assets 每项为：
 
 缺件没有 downloadPath。路径表示该版本引用该素材，正文能否取得还取决于 Storage 装配和对象可用性；已确认对象存储不可用时返回 503，不重定向到 Kodo 或 Scratch。
 
-## 查询版本切换历史
+## 查询源码历史
 
 ```text
 GET /api/v1/projects/{projectId}/versions
@@ -78,18 +78,16 @@ GET /api/v1/projects/{projectId}/versions
     {
       "historyId": 100,
       "versionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "previousVersionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "observedAt": "2026-12-02T02:00:00Z",
-      "sourceModifiedAt": "2026-12-01T02:00:00Z",
-      "reason": "content_reverted",
-      "observedComplete": true
+      "reason": "source",
+      "observedComplete": null
     }
   ],
   "limit": 50
 }
 ```
 
-有下一页才返回 nextMarker；翻页保持 projectId、date 一致，可调整合法的 limit。游标绑定资源和日期，包含观察时间及触发观察 ID，损坏或条件不一致返回 `400 INVALID_MARKER`。历史游标已升级为 v2，旧版历史游标返回 INVALID_MARKER，客户端从首页刷新；项目列表游标不受影响。分页不是固定时点的数据库快照，迟到事件归并后应刷新历史。已收录但无历史、当天无切换时返回 `{"items":[],"limit":50}`；项目未收录返回 `404 PROJECT_NOT_FOUND`。
+有下一页才返回 nextMarker，翻页保持 projectId、date 一致。无效游标返回 400 INVALID_MARKER。无匹配对象时返回空列表。
 
 ```bash
 curl 'http://127.0.0.1:8080/api/v1/projects/100/versions?date=2026-12-02&limit=50'
@@ -103,10 +101,10 @@ GET /api/v1/projects/{projectId}/resolve?rev=
 
 | rev | 含义 |
 | --- | --- |
-| 省略、空串、`~0` | 最新一次内容切换 |
-| `~N` | 同样排序下向前 N 次切换，N 为非负 int64 |
-| `@hash` | 匹配源码 hash，返回该内容最近一次切换事件 |
-| `@{RFC3339时间}` | 不晚于指定时间的最近一次切换，必须包含时间和时区 |
+| 省略、空串、`~0` | 数据库指向的当前源码 |
+| `~N` | 按上传时间降序跳过 N 个源码对象，N 为非负 int64 |
+| `@hash` | 匹配源码 hash，返回对应的源码版本 |
+| `@{RFC3339时间}` | 不晚于指定时间的最近上传的源码，必须包含时间和时区 |
 
 成功返回 `200`：
 
@@ -138,7 +136,7 @@ GET /api/v1/projects/{projectId}/history/{historyId}
 curl 'http://127.0.0.1:8080/api/v1/projects/100/history/300'
 ```
 
-返回的 missingAssets 来自触发事件的观察，已确认的旧采集结果由迁移写回。即使源码 A 的素材随后补齐，第一次 A 的 observedComplete 和 missingAssets 仍保留当时值。
+历史条目没有当时的缺件快照。请查询源码版本详情获取当前缺件。
 
 ## 获取源码版本详情
 
@@ -168,4 +166,4 @@ curl 'http://127.0.0.1:8080/api/v1/projects/100/versions/bbbbbbbb'
 
 ## 当前边界
 
-历史详情读取 Catalog 中该次观察保存的属性、指标和缺件。带 `historyId` 的文件请求优先使用该观察记录的仓库和提交。早于固定提交的观察使用当次记录的缺件状态和留存的对象引用，后续补件保留当时的状态。旧观察有固定提交但缺少采集结果时，版本文件详情会用该提交的实际文件清单核对素材引用。没有采集轮次的直接导入同样可以查历史，其 `runId` 为空。
+版本列表通过 Archive 分页列举源码键。只要对象已经保存，数据库指针提交失败时也可能看见该版本。

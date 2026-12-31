@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	api "github.com/goplus/rescratch/api/web"
 	"github.com/goplus/rescratch/internal/source/scratch"
 	"github.com/goplus/rescratch/internal/web/blobstream"
 	pack "github.com/goplus/rescratch/internal/web/export"
@@ -77,7 +78,11 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	// 已有清单先确认读取器装配；缺件判断仍早于缓存条件比较。
 	if archive.Incomplete() && !allow {
-		writeError(w, r, 409, "VERSION_INCOMPLETE", "version contains unavailable assets")
+		missing := make(map[string]string, len(plan.Manifest.MissingAssets))
+		for _, a := range plan.Manifest.MissingAssets {
+			missing[a.MD5Ext] = a.Reason
+		}
+		writeJSON(w, 409, api.APIErrorResponse{Code: "VERSION_INCOMPLETE", Message: "version contains unavailable assets", RequestID: w.Header().Get("X-Request-ID"), Details: missing})
 		return
 	}
 	ext, contentType, etag := "zip", "application/zip", archive.ETag()
@@ -115,7 +120,7 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fmt.Sprintf("%d-%s.%s", id, plan.Manifest.VersionID[:12], ext)}))
 	err = write(streamCtx, writer, func(ctx context.Context, file pack.File) (io.ReadCloser, error) {
-		body, e := s.openFile(ctx, FileReference{RepoID: file.RepoID, SHA256: file.SHA256, ByteSize: file.ByteSize})
+		body, e := s.openFile(ctx, FileReference{DownloadURL: file.DownloadURL, RepoID: file.RepoID, SHA256: file.SHA256, ByteSize: file.ByteSize})
 		if e != nil {
 			return nil, e
 		}

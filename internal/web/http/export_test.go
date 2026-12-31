@@ -250,5 +250,9 @@ func TestNativeExportHTTP(t *testing.T) {
 	name := strings.Repeat("b", 32) + ".svg"
 	reader.plan.Manifest.Assets = []string{name}
 	reader.plan.Manifest.MissingAssets = []api.MissingAssetResponse{{MD5Ext: name, Reason: "missing"}}
-	assertError(t, get("*"), 409, "VERSION_INCOMPLETE")
+	response := get("*")
+	if !strings.Contains(response.Body.String(), name) {
+		t.Fatalf("missing asset not identified: %s", response.Body)
+	}
+	assertError(t, response, 409, "VERSION_INCOMPLETE")
 }

@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/google/uuid"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	api "github.com/goplus/rescratch/api/archive"
 	d "github.com/goplus/rescratch/api/executor"
@@ -81,7 +82,7 @@ func (x *execution) comments(ctx context.Context, p handler.CommentsPagePayload,
 
 func (x *execution) fetchPage(ctx context.Context, p handler.CommentsPagePayload, offset int) (commentInput, error) {
 	key := upstream.RequestKey{Run: x.run, Project: int64(p.ProjectID)}
-	client := x.w.collector.Scratch
+	client := x.w.scratch
 	meta, _, err := client.Metadata(ctx, key)
 	if err != nil {
 		return commentInput{}, err
