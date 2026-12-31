@@ -114,3 +114,37 @@ func TestReadyTimeoutReplay(t *testing.T) {
 		t.Fatal(err, q.Depth())
 	}
 }
+
+func TestReadyQueueReturnCapacityAndForget(t *testing.T) {
+	q := NewReadyQueue()
+	items := []ReadyItem{readyTestItem("a"), readyTestItem("b")}
+	if err := q.Push(items...); err != nil {
+		t.Fatal(err)
+	}
+	identity := api.PullIdentity{ExecutorID: "executor", SessionID: "session"}
+	pulled, err := q.PullItems(t.Context(), identity, api.PullRequest{MaxItems: 2}, "pull")
+	if err != nil || len(pulled.Items) != 2 {
+		t.Fatalf("pull items = %#v, %v", pulled, err)
+	}
+	if q.CapacityReached(1) || q.CapacityReached(3) || !q.CapacityReached(0) {
+		t.Fatalf("unexpected capacity state depth=%d", q.Depth())
+	}
+	if err := q.Return(pulled.Items[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.Depth(); got != 1 {
+		t.Fatalf("returned depth = %d", got)
+	}
+	if err := q.Return(pulled.Items[:1]); !errors.Is(err, ErrReadyItemDuplicate) {
+		t.Fatalf("duplicate return = %v", err)
+	}
+	if err := q.ForgetPull(identity, "pull", pulled.Items[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.Depth(); got != 2 {
+		t.Fatalf("forgotten depth = %d", got)
+	}
+	if _, ok := q.Inflight("a"); ok {
+		t.Fatal("returned item remains inflight")
+	}
+}

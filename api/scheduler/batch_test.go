@@ -20,4 +20,14 @@ func TestBatchHandoffValidation(t *testing.T) {
 	if err := (ResultsAckRequest{TaskIDs: []string{"same", "same"}}).Validate(); err == nil {
 		t.Fatal("accepted duplicate ACK IDs")
 	}
+	if err := (ResultsPullRequest{Limit: -1}).Validate(); err == nil {
+		t.Fatal("accepted negative results page")
+	}
+	if err := (ResultsAckRequest{}).Validate(); err == nil {
+		t.Fatal("accepted empty ACK")
+	}
+	items := make([]BatchSubmitTask, 2001)
+	if err := (BatchSubmitRequest{Group: "g", TaskType: "t", Items: items}).Validate(); err == nil {
+		t.Fatal("accepted oversized batch")
+	}
 }

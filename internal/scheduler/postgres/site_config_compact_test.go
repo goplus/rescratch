@@ -17,6 +17,9 @@ func TestCompactSiteConfigAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err = ApplySiteConfig(t.Context(), db, scheduler.SiteConfig{}); err == nil {
+		t.Fatal("accepted empty site configuration")
+	}
 	loaded, err := config.LoadScheduler("../../../config/scheduler.example.yaml")
 	if err != nil {
 		t.Fatal(err)

@@ -49,9 +49,16 @@ func handoffSpec(key string) api.TaskSpec {
 }
 
 func TestBatchSubmitReportsPartialResultsAndCapacity(t *testing.T) {
-	core, site := handoffCore(t)
+	core, client := handoffCore(t)
 	core.policy.QueueCaps["scratch-discovery"] = 1
-	batch := site.(api.BatchSite)
+	batch := client.(api.BatchSite)
+	dbSite := client.(*site)
+	if remaining, retry, err := dbSite.capacitySnapshot(t.Context(), "unbounded"); err != nil || remaining != nil || retry != 0 {
+		t.Fatalf("unbounded capacity = %v/%d/%v", remaining, retry, err)
+	}
+	if remaining, bounded, err := dbSite.queueCapacity(t.Context(), core.db, "unbounded"); err != nil || bounded || remaining != 0 {
+		t.Fatalf("unbounded queue capacity = %d/%v/%v", remaining, bounded, err)
+	}
 	one, two := handoffBatchSpec("one"), handoffBatchSpec("two")
 	response, err := batch.BatchSubmit(t.Context(), api.BatchSubmitRequest{Group: "scratch-discovery", TaskType: string(api.ProjectMetadata), Items: []api.BatchSubmitTask{one, two}})
 	if err != nil {
@@ -78,6 +85,14 @@ func TestResultsPullAckAndReplay(t *testing.T) {
 		t.Fatalf("submit=%+v err=%v", response, err)
 	}
 	id := response.Items[0].TaskID
+	missing, err := batch.AckResults(t.Context(), api.ResultsAckRequest{TaskIDs: []string{"00000000-0000-0000-0000-000000000099"}})
+	if err != nil || len(missing.Items) != 1 || missing.Items[0].Code != "NOT_FOUND" {
+		t.Fatalf("missing ack=%+v err=%v", missing, err)
+	}
+	nonTerminal, err := batch.AckResults(t.Context(), api.ResultsAckRequest{TaskIDs: []string{id}})
+	if err != nil || len(nonTerminal.Items) != 1 || nonTerminal.Items[0].Code != "NOT_TERMINAL" {
+		t.Fatalf("non-terminal ack=%+v err=%v", nonTerminal, err)
+	}
 	if n, err := core.ReserveReadyBatch(t.Context(), ReserveOptions{Limit: 1}); err != nil || n != 1 {
 		t.Fatalf("reserve=%d err=%v", n, err)
 	}

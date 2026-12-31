@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -204,5 +205,79 @@ func TestCompactReadyRecoveryAndNoopHelpers(t *testing.T) {
 	}
 	if err = other.enqueuePersistedReady(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCompactReserveBatchAndFinalBatch(t *testing.T) {
+	core, site := handoffCore(t)
+	ctx := t.Context()
+	first, err := site.SubmitTask(ctx, handoffSpec("reserve-batch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveries, err := core.reserveBatch(ctx, ReserveOptions{Limit: 1})
+	if err != nil || len(deliveries) != 1 || deliveries[0].Dispatch.TaskID != first.TaskID {
+		t.Fatalf("reserve batch = %#v, %v", deliveries, err)
+	}
+	core.ready.Reset()
+	if err := core.enqueueReady([]*scheduler.Delivery{nil, deliveries[0]}); err != nil {
+		t.Fatal(err)
+	}
+	identity := api.PullIdentity{ExecutorID: "executor-final", SessionID: "session-final"}
+	pulled, err := core.Pull(ctx, identity, api.PullRequest{MaxItems: 1}, "final-pull")
+	if err != nil || len(pulled.Items) != 1 {
+		t.Fatalf("pull final task = %#v, %v", pulled, err)
+	}
+	item := pulled.Items[0]
+	final := api.ExecutionReport{
+		DispatchID: item.DispatchID, LeaseID: item.LeaseID, SessionID: identity.SessionID,
+		Sequence: 1, State: api.AttemptSucceeded, ActualUsage: api.ResourceVector{api.HTTPRequests: 1},
+		Result: json.RawMessage(`{"ok":true}`),
+	}
+	if err := core.AcceptFinalBatch(ctx, identity.ExecutorID, []api.ExecutionReport{final}); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.AcceptFinalBatch(ctx, identity.ExecutorID, []api.ExecutionReport{{DispatchID: "", State: api.AttemptSucceeded}}); !errors.Is(err, ErrInvalidReport) {
+		t.Fatalf("invalid final batch = %v", err)
+	}
+}
+
+func TestCompactStoreTaskRoundTrip(t *testing.T) {
+	core, site := handoffCore(t)
+	ref, err := site.SubmitTask(t.Context(), handoffSpec("store-round-trip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := (Store{DB: core.db}).Task(t.Context(), ref.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.ID != ref.TaskID || task.Spec.WorkKey != "store-round-trip" || task.Spec.Group != "scratch-discovery" || task.Status != api.TaskQueued {
+		t.Fatalf("stored task = %+v", task)
+	}
+}
+
+func TestCompactCommitReports(t *testing.T) {
+	core, site := handoffCore(t)
+	ref, err := site.SubmitTask(t.Context(), handoffSpec("commit-report"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := core.ReserveReadyBatch(t.Context(), ReserveOptions{Limit: 1}); err != nil || n != 1 {
+		t.Fatalf("reserve = %d, %v", n, err)
+	}
+	identity := api.PullIdentity{ExecutorID: "executor-commit", SessionID: "session-commit"}
+	pulled, err := core.Pull(t.Context(), identity, api.PullRequest{MaxItems: 1}, "commit-pull")
+	if err != nil || len(pulled.Items) != 1 {
+		t.Fatalf("pull = %#v, %v", pulled, err)
+	}
+	item := pulled.Items[0]
+	report := api.ExecutionReport{DispatchID: item.DispatchID, LeaseID: item.LeaseID, SessionID: identity.SessionID, Sequence: 1, State: api.AttemptRunning}
+	if err := core.commitReports(t.Context(), []api.ExecutionReport{report}, identity.ExecutorID, api.PushSucceeded); err != nil {
+		t.Fatal(err)
+	}
+	var status api.TaskStatus
+	if err := core.db.QueryRowContext(t.Context(), `SELECT status FROM scheduler.tasks WHERE id=$1`, ref.TaskID).Scan(&status); err != nil || status != api.TaskRunning {
+		t.Fatalf("status = %s, %v", status, err)
 	}
 }

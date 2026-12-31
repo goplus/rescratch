@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,5 +144,132 @@ func TestCompactNoopCompatibilityHelpers(t *testing.T) {
 	}
 	if err := b.chargePools(context.Background(), nil, dispatchRecord{}, nil, api.ExecutionReport{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCompactBatchHelperBranches(t *testing.T) {
+	sums := make(deltas)
+	sums.add("normal", 2, 3)
+	sums.add("normal", 4, 5)
+	if got := sums["normal"]; got.release != 6 || got.charge != 8 {
+		t.Fatalf("normal delta = %+v", got)
+	}
+	sums.add("overflow", math.MaxInt64, 0)
+	sums.add("overflow", 1, 0)
+	if got := sums["overflow"]; got.release != -1 {
+		t.Fatalf("overflow delta = %+v", got)
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&api.PermanentRejectError{Code: "INVALID_TASK"}, "INVALID_TASK"},
+		{&api.QueueFullError{Code: "QUEUE_FULL"}, "QUEUE_FULL"},
+		{errors.New("database unavailable"), "TEMPORARY_ERROR"},
+	} {
+		if got := batchRejectCode(tc.err); got != tc.want {
+			t.Fatalf("reject code = %q, want %q", got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{scheduler.ErrUnknownGroup, "UNKNOWN_GROUP"},
+		{scheduler.ErrUnknownTaskType, "UNKNOWN_TASK_TYPE"},
+		{errors.New("bad payload"), "INVALID_TASK"},
+	} {
+		if got := validationRejectCode(tc.err); got != tc.want {
+			t.Fatalf("validation code = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactConfigurationStorageIsReadOnly(t *testing.T) {
+	store := Store{}
+	if _, err := store.Group(t.Context(), "scratch-discovery"); err == nil {
+		t.Fatal("group unexpectedly loaded from database")
+	}
+	if _, err := store.Pool(t.Context(), "scratch-daily"); err == nil {
+		t.Fatal("pool unexpectedly loaded from database")
+	}
+}
+
+func TestCompactPullRollbackAndObserverPaths(t *testing.T) {
+	core := &Core{ready: scheduler.NewReadyQueue()}
+	item := scheduler.ReadyItem{ItemID: "rollback", LeaseID: "lease", DispatchID: "dispatch", AttemptID: "attempt", TaskType: "kind", Payload: json.RawMessage(`{"id":1}`)}
+	if err := core.ready.Push(item); err != nil {
+		t.Fatal(err)
+	}
+	identity := api.PullIdentity{ExecutorID: "executor", SessionID: "session"}
+	response, err := core.ready.Pull(t.Context(), identity, api.PullRequest{MaxItems: 1}, "rollback-key")
+	if err != nil || len(response.Items) != 1 {
+		t.Fatalf("ready pull = %#v, %v", response, err)
+	}
+	core.forgetPull(identity, "rollback-key", response)
+	if core.ready.Depth() != 1 {
+		t.Fatalf("rollback depth = %d", core.ready.Depth())
+	}
+	marked := false
+	observer(func(string, time.Time) { marked = true }).mark("reserve", time.Now())
+	if !marked {
+		t.Fatal("observer was not called")
+	}
+}
+
+func TestCompactRefillWatermarkBranches(t *testing.T) {
+	db, err := sql.Open("postgres", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	core := &Core{db: db, ready: scheduler.NewReadyQueue()}
+	if got, err := core.RefillReady(t.Context(), 0, 1, 1, 1); err != nil || got != 0 {
+		t.Fatalf("zero low watermark = %d, %v", got, err)
+	}
+	if err := core.ready.Push(scheduler.ReadyItem{ItemID: "ready", LeaseID: "lease", DispatchID: "dispatch", AttemptID: "attempt", TaskType: "kind", Payload: json.RawMessage(`{"id":1}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := core.RefillReady(t.Context(), 1, 2, 1, 2); err != nil || got != 0 {
+		t.Fatalf("full queue = %d, %v", got, err)
+	}
+}
+
+type snapshotScanner struct{ values []any }
+
+func (s snapshotScanner) Scan(dest ...any) error {
+	for i, target := range dest {
+		value := reflect.ValueOf(target).Elem()
+		if s.values[i] == nil {
+			value.Set(reflect.Zero(value.Type()))
+		} else {
+			value.Set(reflect.ValueOf(s.values[i]))
+		}
+	}
+	return nil
+}
+
+type snapshotScanError struct{}
+
+func (snapshotScanError) Scan(...any) error { return errors.New("scan failed") }
+
+func TestCompactSnapshotScanning(t *testing.T) {
+	now := time.Now().UTC()
+	duration := int64(42)
+	v, err := scanTaskSnapshot(snapshotScanner{values: []any{
+		"task", "work", "kind", "group", []byte(`{"project_id":1}`), api.TaskSucceeded, &now,
+		[]byte(`{"http_requests":2}`), "result", "", []byte(`{"ok":true}`), &duration,
+	}})
+	if err != nil || v.TaskID != "task" || v.ActualUsage[api.HTTPRequests] != 2 || string(v.Facts) != `{"ok":true}` {
+		t.Fatalf("snapshot = %+v, %v", v, err)
+	}
+	if _, err := scanTaskSnapshot(snapshotScanner{values: []any{
+		"task", "work", "kind", "group", []byte(`{}`), api.TaskSucceeded, nil,
+		[]byte(`{"http_requests":`), "", "", nil, nil,
+	}}); err == nil {
+		t.Fatal("accepted invalid usage JSON")
+	}
+	if _, err := scanTaskSnapshot(snapshotScanError{}); err == nil {
+		t.Fatal("accepted scanner error")
 	}
 }
