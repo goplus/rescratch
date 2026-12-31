@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { getHistory, getProject, getVersionAssets, getVersionExport, listHistory, listProjects } from "./api";
+import { getHistory, getProject, getVersionAssets, getVersionExport, listHistory, listProjects, resolveVersion } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -140,4 +140,12 @@ it("preserves zero likes and unknown favorites on project cards", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ items: [item], limit: 20 })));
   const { data } = await listProjects({}, new AbortController().signal);
   expect(data.items[0].metrics).toEqual({ observedAt: item.metrics.observedAt, loves: "0" });
+});
+
+it("resolves a version prefix from the index without loading its file list", async () => {
+  const versionId = "a".repeat(64);
+  const fetch = vi.fn().mockResolvedValue(Response.json({ versionId, observedAt: "2026-12-02T00:00:00Z" }));
+  vi.stubGlobal("fetch", fetch);
+  expect((await resolveVersion("100", versionId.slice(0, 8))).data.versionId).toBe(versionId);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/v1/projects/100/resolve?rev=%40aaaaaaaa"]);
 });

@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { DropdownMenu } from "radix-ui";
 import { ChevronDown } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { ApiError, getVersionAssets, getVersionExport, nativeExtension, type ExportExtension, type ProjectVersion } from "./api";
+import { ApiError, getVersionExport, nativeExtension, type ExportExtension, type ProjectVersion } from "./api";
 import { saveVersionExport } from "./saveVersionZip";
 
 const enabled = import.meta.env.VITE_EXPORT_ENABLED !== "false";
@@ -25,37 +25,25 @@ export function ExportVersion({ projectId, version, historyId, current = false }
   async function download(extension: ExportExtension) {
     if (!enabled || active.current) return;
     setError("");
-    if (extension === "zip" && incomplete && !confirmMissing(version.missingAssetCount)) return;
     const controller = new AbortController();
     const { signal } = controller;
     active.current = controller;
     const queryKey = ["project-version-assets", projectId, version.versionId, historyId];
-    let failure = "未能刷新版本状态";
+    const label = extension.toUpperCase();
+    let failure = `${label} 下载失败`;
     try {
-      setProgress("正在核对版本…");
-      const fresh = await getVersionAssets(projectId, version.versionId, signal, historyId);
-      const checked = fresh.data.version;
-      if (checked.versionId !== version.versionId) throw new Error("版本不匹配");
-      client.setQueryData(queryKey, fresh);
-      if (extension !== "zip" && !checked.complete && !checked.onDemand) throw new ApiError(409, "作品缺件", "VERSION_INCOMPLETE");
-      if (checked.format !== version.format) throw new Error("版本格式不匹配");
-      if (!checked.complete && !checked.onDemand && (version.complete || checked.missingAssetCount !== version.missingAssetCount)
-          && !confirmMissing(checked.missingAssetCount)) return;
-
-      const label = extension.toUpperCase();
       setProgress(`正在下载 ${label}…`);
-      failure = `${label} 下载失败`;
       let blob: Blob;
       try {
-        blob = await getVersionExport(projectId, checked.versionId, extension, !checked.complete && !checked.onDemand, signal, historyId);
+        blob = await getVersionExport(projectId, version.versionId, extension, false, signal, historyId);
       } catch (cause) {
-        if (signal.aborted || extension !== "zip" || !checked.onDemand || !(cause instanceof ApiError) || !cause.missingCount) throw cause;
+        if (signal.aborted || extension !== "zip" || !(cause instanceof ApiError) || !cause.missingCount) throw cause;
         if (!confirmMissing(cause.missingCount)) return;
-        blob = await getVersionExport(projectId, checked.versionId, extension, true, signal, historyId);
+        blob = await getVersionExport(projectId, version.versionId, extension, true, signal, historyId);
       }
       setProgress(`正在校验 ${label}…`);
       failure = `${label} 校验失败`;
-      await saveVersionExport(blob, `${projectId}-${checked.versionId.slice(0, 12)}.${extension}`, extension, signal, checked);
+      await saveVersionExport(blob, `${projectId}-${version.versionId.slice(0, 12)}.${extension}`, extension, signal, version);
     } catch (cause) {
       if (signal.aborted) return;
       if (cause instanceof ApiError && cause.code === "VERSION_INCOMPLETE") {

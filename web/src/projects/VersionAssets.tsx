@@ -12,6 +12,7 @@ import { ApiError, getProject, getVersionAssets, versionHistoryQuery } from "./a
 import { ArchiveImage } from "./ArchiveImage";
 import { contentUrl } from "./contentUrl";
 import { ExportVersion } from "./ExportVersion";
+import { formatLabels } from "./projectDisplay";
 import { RequestFailure } from "./presentation";
 
 const statusLabels = { ok: "已归档", on_demand: "按需读取", missing: "缺失", bad_hash: "校验失败", lost: "已丢失" };
@@ -82,6 +83,7 @@ export function VersionAssets({ projectId, versionId, historyId, missing }: { pr
       <ExportVersion key={`${projectId}/${version.versionId}`} projectId={projectId} version={version} historyId={historyId} current={missing === undefined && version.versionId === project.data?.data.currentVersion?.versionId} />
       </div>
     </div>
+    <p>{formatLabels[version.format] ?? version.format} · 源码 {version.byteSize} 字节 · 引用素材 {version.assetCount} 个</p>
     {project.isError && !missing && <RequestFailure error={project.error} retry={() => void project.refetch()} />}
     {assets.length === 0 ? <p>该版本未引用外部素材。</p> :
     !visible.length ? <p>没有符合条件的文件。</p> : <Table className="version-assets" aria-label="版本素材清单">

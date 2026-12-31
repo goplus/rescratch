@@ -185,6 +185,14 @@ export function getHistory(projectId: string, historyId: string, signal?: AbortS
   return request(`${projectsPath}/${encodeURIComponent(projectId)}/history/${encodeURIComponent(historyId)}`, historyDetail, signal);
 }
 
+export function resolveVersion(projectId: string, prefix: string, signal?: AbortSignal) {
+  const params = new URLSearchParams({ rev: "@" + prefix });
+  return request(`${projectsPath}/${encodeURIComponent(projectId)}/resolve?${params}`, v.object({
+    versionId: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
+    observedAt: v.string(),
+  }), signal);
+}
+
 const versionAssets = v.object({
   version,
   assets: v.array(v.object({

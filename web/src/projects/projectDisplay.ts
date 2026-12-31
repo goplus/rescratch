@@ -8,3 +8,11 @@ export function formatDate(value?: string) {
   if (!Number.isFinite(time)) return "未记录";
   return (year.format(time) === year.format(Date.now()) ? short : full).format(time);
 }
+
+export const formatLabels: Record<string, string> = {
+  scratch3_json: "Scratch 3 · JSON",
+  scratch2_json: "Scratch 2 · JSON",
+  sb2_zip: "Scratch 2 · SB2 压缩包",
+  scratch1_binary: "Scratch 1.x · 二进制文件",
+  unknown: "未知",
+};
