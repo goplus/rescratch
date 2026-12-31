@@ -65,7 +65,7 @@ func run(ctx context.Context, args []string) error {
 	if apply {
 		return schedulerpg.ApplySiteConfig(ctx, db, siteconfig.FromConfig(cfg))
 	}
-	p, err := schedulerpg.PublishedPolicy(ctx, db, 30*time.Minute)
+	p, err := schedulerpg.PolicyFromConfig(cfg, 30*time.Minute)
 	if err != nil {
 		return err
 	}
