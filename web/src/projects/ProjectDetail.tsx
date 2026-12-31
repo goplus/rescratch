@@ -1,6 +1,6 @@
 import { HistoryFacts, useProjectHistory, VersionSelector } from "./ProjectHistory";
 import { VersionAssets } from "./VersionAssets";
-import { Check, Copy } from "lucide-react";
+import { ChartLine, Check, Copy } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "../components/ui/accordion";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/card";
@@ -10,7 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { ArchiveImage } from "./ArchiveImage";
 import { AuthorIdentity } from "./GalleryMedia";
-import { ProjectTrends } from "./ProjectTrends";
+import { ProjectTrends, type TrendMetric } from "./ProjectTrends";
 import { ProjectComments } from "./ProjectComments";
 import { ProjectThumb } from "../ProjectThumb";
 import { ApiError, getHistory, getVersionAssets, getProject } from "./api";
@@ -31,7 +31,7 @@ function detailPath(base: string, files: boolean, historyId?: string, versionId?
   return files ? `${base}/history` : base;
 }
 
-export function ProjectDetail({ projectId, navigate, historyId, versionId, files }: { projectId: string; navigate: (path: string) => void; historyId?: string; versionId?: string; files: boolean }) {
+export function ProjectDetail({ projectId, navigate, historyId, versionId, files, insight }: { insight?: TrendMetric; projectId: string; navigate: (path: string) => void; historyId?: string; versionId?: string; files: boolean }) {
   const [copyStatus, setCopyStatus] = useState("");
   const copied = copyStatus === "已复制";
   useEffect(() => {
@@ -43,7 +43,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
     queryKey: ["project", projectId],
     queryFn: ({ signal }) => getProject(projectId, signal),
   });
-  const history = useProjectHistory(projectId, query.isSuccess);
+  const history = useProjectHistory(projectId, query.isSuccess && !insight);
   const historical = useQuery({
     queryKey: ["project-history-event", projectId, historyId],
     queryFn: ({signal}) => getHistory(projectId, historyId!, signal),
@@ -141,18 +141,24 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
           <DataSource source={source} />
         </div>
       </header>
-      {!files && !historyId && !versionId && project.status === "active" &&
-        <ProjectTrends key={`trends-${projectId}`} projectId={projectId} />}
-      <div className="project-tab-row">{selector}
+      <div className="project-tab-row">{!insight && selector}
       <nav className="project-sections" aria-label="作品导航">
         {(["作品信息", "版本与文件"] as const).map((label, index) => {
           const href = detailPath(base, Boolean(index), historyId, versionId) + window.location.search;
-          return <a key={label} href={href} aria-current={files === Boolean(index) ? "page" : undefined}
+          return <a key={label} href={href} aria-current={!insight && files === Boolean(index) ? "page" : undefined}
             onClick={followDetailLink}>{label}</a>;
         })}
+        {project.status === "active" && !historyId && !versionId &&
+          <a className="insights-link" href={base + "/insights/views" + window.location.search}
+            aria-current={insight ? "page" : undefined} onClick={followDetailLink}>
+            <ChartLine size={16} aria-hidden="true" />洞察
+          </a>}
       </nav>
       </div>
-      {files ? (fileVersionId ? <VersionAssets key={historyId ?? fileVersionId} projectId={projectId} versionId={fileVersionId} historyId={historyId} missing={snapshot?.missingAssets ?? undefined} /> : <p>尚未归档源码。</p>) : <div className="batch-overview">
+      {insight ? (project.status === "active"
+        ? <ProjectTrends key={projectId} projectId={projectId} metric={insight} onNavigate={followDetailLink} />
+        : <p>此作品暂不提供互动趋势。</p>)
+        : files ? (fileVersionId ? <VersionAssets key={historyId ?? fileVersionId} projectId={projectId} versionId={fileVersionId} historyId={historyId} missing={snapshot?.missingAssets ?? undefined} /> : <p>尚未归档源码。</p>) : <div className="batch-overview">
         <Accordion className="overview-accordion" type="multiple" defaultValue={["description", "instructions"]}>
           {([["description", "作品介绍"], ["instructions", "使用说明"]] as const).map(([field, title]) => (
             <AccordionItem key={field} value={field}>
@@ -217,7 +223,7 @@ export function ProjectDetail({ projectId, navigate, historyId, versionId, files
           </Card>
         </aside>
       </div>}
-      {!files && !historyId && !versionId && project.status === "active" &&
+      {!insight && !files && !historyId && !versionId && project.status === "active" &&
         <ProjectComments key={projectId} projectId={projectId} />}
     </article>
   );
