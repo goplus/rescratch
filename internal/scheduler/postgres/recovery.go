@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 )
@@ -23,39 +22,44 @@ func (c *Core) Takeover(ctx context.Context) error {
 }
 
 func (c *Core) RecoverReadyLeases(ctx context.Context) error {
-	rows, err := c.db.QueryContext(ctx, `SELECT id,retry_count FROM scheduler.tasks WHERE status IN ('leased','running') AND lease_expires_at IS NOT NULL AND lease_expires_at<=statement_timestamp() FOR UPDATE SKIP LOCKED`)
+	// 挑选和更新使用同一条语句，避免回收覆盖已完成或重新领取的任务。
+	_, err := c.db.ExecContext(ctx, `WITH due AS (
+        SELECT id FROM scheduler.tasks WHERE status IN ('leased','running')
+        AND lease_expires_at<=statement_timestamp()
+        ORDER BY lease_expires_at LIMIT 10000 FOR UPDATE SKIP LOCKED)
+        UPDATE scheduler.tasks t SET
+        status=CASE WHEN retry_count+1 >= $1 THEN 'failed' ELSE 'queued' END,
+        error_code='LEASE_EXPIRED',retry_count=retry_count+1,retry_at=NULL,
+        finished_at=CASE WHEN retry_count+1 >= $1 THEN statement_timestamp() END,
+        updated_at=statement_timestamp() FROM due WHERE t.id=due.id`, c.policy.MaxAttempts)
+	if err != nil {
+		return err
+	}
+	rows, err := c.db.QueryContext(ctx, `WITH due AS (
+        SELECT id FROM scheduler.tasks WHERE status IN ('queued','ready') AND expires_at<=statement_timestamp()
+        ORDER BY expires_at LIMIT 10000 FOR UPDATE SKIP LOCKED)
+        UPDATE scheduler.tasks t SET status='expired',error_code='TASK_EXPIRED',
+        finished_at=statement_timestamp(),updated_at=statement_timestamp()
+        FROM due WHERE t.id=due.id RETURNING t.id`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	type expired struct {
-		id    string
-		retry int
-	}
-	var all []expired
+	expired := make(map[string]bool)
 	for rows.Next() {
-		var e expired
-		if err = rows.Scan(&e.id, &e.retry); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		all = append(all, e)
+		expired[id] = true
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	for _, e := range all {
-		if e.retry+1 >= c.policy.MaxAttempts {
-			_, err = c.db.ExecContext(ctx, `UPDATE scheduler.tasks SET status='failed',error_code='LEASE_EXPIRED',finished_at=statement_timestamp(),updated_at=statement_timestamp() WHERE id=$1`, e.id)
-		} else {
-			_, err = c.db.ExecContext(ctx, `UPDATE scheduler.tasks SET status='queued',retry_count=retry_count+1,executor_id=NULL,lease_expires_at=NULL,retry_at=NULL,updated_at=statement_timestamp() WHERE id=$1`, e.id)
-		}
-		if err != nil {
-			return err
-		}
+	if len(expired) > 0 {
+		c.ready.Discard(expired)
 	}
 	return nil
 }
 
 func (c *Core) expireAttempts(context.Context, *sql.Tx, []api.PullItem) error { return nil }
-
-var _ = time.Time{}

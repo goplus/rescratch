@@ -219,7 +219,7 @@ type TaskSnapshot struct {
 	WorkKey    string          `json:"work_key,omitempty"`    // 提交方的稳定工作键
 	TaskType   string          `json:"task_type,omitempty"`   // 原任务类型
 	Group      string          `json:"group,omitempty"`       // 原调度组
-	Payload    json.RawMessage `json:"payload,omitempty"`     // 原任务参数，供 Discovery 读取 mode
+	Payload    json.RawMessage `json:"payload,omitempty"`     // 原任务参数，供 Discovery 核对作品编号
 	Status     TaskStatus      `json:"status"`                // 当前任务状态
 	OccurredAt *time.Time      `json:"occurred_at,omitempty"` // 终态发生时间，未结束时为空
 	TaskResult

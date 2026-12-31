@@ -203,3 +203,27 @@ func TestRefreshMetadataDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleMetadataResultReplay(t *testing.T) {
+	db, run, cfg, c := workerWithPorts(t)
+	cfg.Client.Transport = stageTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("failed"))}, nil
+	})
+	w := NewWorker(db, cfg, nil, c)
+	op := handler.Registry(w.Operations())[api.ProjectMetadata]
+	p := executor.Progress{DispatchID: run.String(), TaskID: run.String(), Save: func(executor.Result) error { return nil }}
+	for range 2 {
+		result, err := op.Execute(t.Context(), api.Dispatch{Payload: json.RawMessage(`{"project_id":11}`)}, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var facts struct {
+			Outcome string
+			Count   int
+		}
+		if err = json.Unmarshal(result.Facts, &facts); err != nil || facts.Outcome != "unknown" || facts.Count != 1 {
+			t.Fatal(string(result.Facts), err)
+		}
+		p.Previous = result
+	}
+}

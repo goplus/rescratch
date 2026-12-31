@@ -29,7 +29,9 @@ func TestHandlersValidatePayloadAndRejectTrailingJSON(t *testing.T) {
 		{valid + "null", "multiple JSON values"},
 		{`{"ProjectIDs":[7],"extra":true}`, "extra"},
 		{`{"ProjectIDs":["7"]}`, "ProjectIDs"},
-		{`{"project_id":7}`, "project_id"},
+		{`{"project_id":7,"mode":"refresh"}`, "project_id"},
+		{`{"project_id":7,"ProjectIDs":[8]}`, "project_id"},
+		{`{"project_id":"7"}`, "project_id"},
 		{`null`, "ProjectIDs"},
 	} {
 		dispatch.Payload = json.RawMessage(tc.data)
@@ -46,6 +48,11 @@ func TestHandlersValidatePayloadAndRejectTrailingJSON(t *testing.T) {
 			t.Fatalf("未保留字段类型错误: %v", err)
 		}
 	}
+	dispatch.Payload = json.RawMessage(`{"project_id":7}`)
+	if _, err := h.Execute(t.Context(), dispatch, executor.Progress{}); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	calls = 0
 	dispatch.Payload = json.RawMessage(valid + " \r\n\t")
 	if _, err := h.Execute(t.Context(), dispatch, executor.Progress{}); err != nil || calls != 1 {
 		t.Fatalf("应只执行带尾部空白的合法参数，实际 %d 次: %v", calls, err)

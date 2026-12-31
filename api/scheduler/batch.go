@@ -42,6 +42,7 @@ func (r BatchSubmitRequest) Validate() error {
 }
 
 type BatchSubmitTask struct {
+	SubmittedAt         *time.Time      `json:"submitted_at,omitempty"` // 原单首次提交时间，重发不变
 	WorkKey             string          `json:"work_key"`
 	DedupeKey           *string         `json:"dedupe_key,omitempty"`
 	Payload             json.RawMessage `json:"payload"`

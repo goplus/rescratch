@@ -41,8 +41,9 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, executor 
 	var status api.TaskStatus
 	var lease, owner, session string
 	var seq int64
+	var retries int
 	var prior string
-	err = tx.QueryRowContext(ctx, `SELECT status,coalesce(lease_id::text,''),coalesce(executor_id,''),coalesce(session_id,''),last_report_seq,coalesce(push_state,'') FROM scheduler.tasks WHERE dispatch_id=$1 FOR UPDATE`, r.DispatchID).Scan(&status, &lease, &owner, &session, &seq, &prior)
+	err = tx.QueryRowContext(ctx, `SELECT status,coalesce(lease_id::text,''),coalesce(executor_id,''),coalesce(session_id,''),last_report_seq,coalesce(push_state,''),retry_count FROM scheduler.tasks WHERE dispatch_id=$1 FOR UPDATE`, r.DispatchID).Scan(&status, &lease, &owner, &session, &seq, &prior, &retries)
 	if err != nil {
 		return err
 	}
@@ -52,7 +53,7 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, executor 
 	if prior != "" {
 		return nil
 	}
-	if r.Sequence <= seq {
+	if (status != api.TaskLeased && status != api.TaskRunning) || r.Sequence <= seq {
 		return ErrStaleReport
 	}
 	next := status
@@ -69,13 +70,24 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, executor 
 		next = api.TaskCancelled
 	}
 	terminalState := terminal(r.State)
-	if r.State == api.AttemptFailed && r.RetryAt != nil {
-		next = api.TaskQueued
+	retry := r.State == api.AttemptFailed && r.RetryAt != nil
+	if retry {
+		if retries+1 < c.policy.MaxAttempts {
+			next = api.TaskQueued
+		} else {
+			r.RetryAt = nil
+			r.ErrorCode = "MAX_ATTEMPTS_EXCEEDED"
+		}
 	}
 	usage, _ := json.Marshal(r.ActualUsage)
-	_, err = tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,last_report_seq=$3,actual_usage=$4::jsonb,duration_ms=$5,checkpoint=$6::jsonb,checkpoint_version=$7,result=$8::jsonb,result_ref=NULLIF($9,''),error_code=NULLIF($10,''),error_message=NULLIF($11,''),finished_at=CASE WHEN $12 THEN statement_timestamp() ELSE finished_at END,retry_at=$13,executor_id=CASE WHEN $12 THEN NULL ELSE executor_id END,lease_expires_at=CASE WHEN $12 THEN NULL ELSE lease_expires_at END,updated_at=statement_timestamp() WHERE dispatch_id=$1`, r.DispatchID, next, r.Sequence, string(usage), r.DurationMS, nullableJSON(r.Checkpoint), r.CheckpointVersion, nullableJSON(r.Result), r.ResultRef, r.ErrorCode, r.ErrorMessage, terminalState, r.RetryAt)
+	res, err := tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,last_report_seq=$3,actual_usage=$4::jsonb,duration_ms=$5,checkpoint=$6::jsonb,checkpoint_version=$7,result=$8::jsonb,result_ref=NULLIF($9,''),error_code=NULLIF($10,''),error_message=NULLIF($11,''),finished_at=CASE WHEN $12 AND $2<>'queued' THEN statement_timestamp() ELSE finished_at END,retry_at=$13,executor_id=CASE WHEN $12 THEN NULL ELSE executor_id END,lease_expires_at=CASE WHEN $12 THEN NULL ELSE lease_expires_at END,updated_at=statement_timestamp()  ,retry_count=retry_count+CASE WHEN $14 THEN 1 ELSE 0 END WHERE dispatch_id=$1 AND lease_expires_at>clock_timestamp()`, r.DispatchID, next, r.Sequence, string(usage), r.DurationMS, nullableJSON(r.Checkpoint), r.CheckpointVersion, nullableJSON(r.Result), r.ResultRef, r.ErrorCode, r.ErrorMessage, terminalState, r.RetryAt, retry)
 	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrStaleReport
 	}
 	return tx.Commit()
 }

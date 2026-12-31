@@ -15,6 +15,7 @@ import (
 )
 
 var errPushDuplicate = errors.New("重复上报同一终态")
+var errLeaseExpired = errors.New("lease expired")
 var ErrPushConflict = errors.New("push report conflicts with a previous terminal state")
 
 type pushResult struct {
@@ -34,22 +35,33 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
 	idem := identity.ExecutorID + "\x00" + identity.SessionID + "\x00" + key
-	c.pushMu.Lock()
-	if old, ok := c.pushIdem[idem]; ok {
-		c.pushMu.Unlock()
-		if old.digest != digest {
-			return api.PushResponse{}, scheduler.ErrPullIdempotencyReuse
-		}
-		return old.value, nil
+	value, err, _ := c.pushes.Do(idem, func() (any, error) {
+		return c.pushReports(ctx, identity, request, idem, digest)
+	})
+	if err != nil {
+		return api.PushResponse{}, err
 	}
+	cached := value.(pushResult)
+	if cached.digest != digest {
+		return api.PushResponse{}, scheduler.ErrPullIdempotencyReuse
+	}
+	return cached.value, nil
+}
+
+func (c *Core) pushReports(ctx context.Context, identity api.PullIdentity, request api.PushRequest, idem, digest string) (pushResult, error) {
+	c.pushMu.Lock()
+	old, ok := c.pushIdem[idem]
 	c.pushMu.Unlock()
+	if ok && time.Since(old.created) < 10*time.Minute {
+		return old, nil
+	}
 	response := api.PushResponse{}
 	transient := false
 	for _, report := range request.Reports {
 		r := api.PushItemResult{ItemID: report.ItemID, State: report.State}
 		duplicate, err := c.pushOne(ctx, identity, report)
 		if err != nil {
-			if !errors.Is(err, ErrStaleReport) && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrInvalidReport) && !errors.Is(err, ErrPushConflict) {
+			if !errors.Is(err, errLeaseExpired) && !errors.Is(err, ErrStaleReport) && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrInvalidReport) && !errors.Is(err, ErrPushConflict) {
 				transient = true
 			}
 			r.Code = pushCode(err)
@@ -60,16 +72,19 @@ func (c *Core) Push(ctx context.Context, identity api.PullIdentity, key string, 
 			response.Accepted = append(response.Accepted, r)
 		}
 	}
+	record := pushResult{digest: digest, value: response, created: time.Now()}
 	if !transient {
 		c.pushMu.Lock()
-		c.pushIdem[idem] = pushResult{digest: digest, value: response, created: time.Now()}
+		c.pushIdem[idem] = record
 		c.pushMu.Unlock()
 	}
-	return response, nil
+	return record, nil
 }
 
 func pushCode(err error) string {
 	switch {
+	case errors.Is(err, errLeaseExpired):
+		return "LEASE_EXPIRED"
 	case errors.Is(err, ErrPushConflict):
 		return "REPORT_CONFLICT"
 	case errors.Is(err, ErrStaleReport):
@@ -89,12 +104,24 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 	if err := report.Validate(); err != nil {
 		return false, ErrInvalidReport
 	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	var status api.TaskStatus
 	var lease, owner, session, prior string
 	var seq int64
-	err := c.db.QueryRowContext(ctx, `SELECT status,coalesce(lease_id::text,''),coalesce(executor_id,''),coalesce(session_id,''),coalesce(push_state,''),last_report_seq FROM scheduler.tasks WHERE id=$1`, report.ItemID).Scan(&status, &lease, &owner, &session, &prior, &seq)
+	var attempts int
+	var expired bool
+	err = tx.QueryRowContext(ctx, `SELECT status,coalesce(lease_id::text,''),coalesce(executor_id,''),coalesce(session_id,''),
+        coalesce(push_state,''),last_report_seq,retry_count,coalesce(lease_expires_at<=clock_timestamp(),false)
+        FROM scheduler.tasks WHERE id=$1 FOR UPDATE`, report.ItemID).Scan(&status, &lease, &owner, &session, &prior, &seq, &attempts, &expired)
 	if err != nil {
 		return false, err
+	}
+	if lease != report.LeaseID || owner != identity.ExecutorID || session != identity.SessionID {
+		return false, ErrStaleReport
 	}
 	if prior != "" {
 		if prior == string(report.State) {
@@ -102,7 +129,10 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 		}
 		return false, ErrPushConflict
 	}
-	if lease != report.LeaseID || owner != identity.ExecutorID || session != identity.SessionID || (status != api.TaskLeased && status != api.TaskRunning) {
+	if expired {
+		return false, errLeaseExpired
+	}
+	if status != api.TaskLeased && status != api.TaskRunning {
 		return false, ErrStaleReport
 	}
 	next := seq + 1
@@ -110,22 +140,54 @@ func (c *Core) pushOne(ctx context.Context, identity api.PullIdentity, report ap
 		return false, ErrStaleReport
 	}
 	usage, _ := json.Marshal(report.ActualUsage)
-	terminal := report.State == api.PushSucceeded || report.State == api.PushPermanentFailed || report.State == api.PushCancelled
-	nextStatus := status
+	retry := report.State == api.PushRetryableFailed
+	nextStatus := api.TaskFailed
 	switch report.State {
 	case api.PushSucceeded:
 		nextStatus = api.TaskSucceeded
-	case api.PushPermanentFailed:
-		nextStatus = api.TaskFailed
 	case api.PushCancelled:
 		nextStatus = api.TaskCancelled
 	case api.PushRetryableFailed:
-		nextStatus = api.TaskQueued
+		if attempts+1 < c.policy.MaxAttempts {
+			nextStatus = api.TaskQueued
+		} else {
+			report.ErrorCode = "MAX_ATTEMPTS_EXCEEDED"
+		}
 	}
-	var finished any
-	if terminal {
-		finished = time.Now()
+	if nextStatus != api.TaskQueued {
+		report.RetryAt = nil
 	}
-	_, err = c.db.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,last_report_seq=$3,actual_usage=$4::jsonb,duration_ms=$5,result=$6::jsonb,result_ref=NULLIF($7,''),error_code=NULLIF($8,''),error_message=NULLIF($9,''),push_state=$10,finished_at=$11,retry_at=$12,executor_id=CASE WHEN $13 THEN NULL ELSE executor_id END,lease_expires_at=CASE WHEN $13 THEN NULL ELSE lease_expires_at END,retry_count=retry_count+CASE WHEN $14 THEN 1 ELSE 0 END,updated_at=statement_timestamp() WHERE id=$1 AND push_state IS NULL`, report.ItemID, nextStatus, next, string(usage), report.DurationMS, nullableJSON(report.Result), report.ResultRef, report.ErrorCode, report.ErrorMessage, string(report.State), finished, report.RetryAt, terminal, report.State == api.PushRetryableFailed)
-	return false, err
+	if (nextStatus == api.TaskFailed || nextStatus == api.TaskCancelled) && report.ErrorCode == "" {
+		report.ErrorCode = string(report.State)
+	}
+	// 锁内再次按数据库时间校验。保留原租约身份以区分重复终态和其他租约。
+	res, err := tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,last_report_seq=$3,
+        actual_usage=$4::jsonb,duration_ms=$5,result=$6::jsonb,result_ref=NULLIF($7,''),
+        error_code=NULLIF($8,''),error_message=NULLIF($9,''),push_state=$10,
+        finished_at=CASE WHEN $2<>'queued' THEN clock_timestamp() END,retry_at=$11,
+        retry_count=retry_count+CASE WHEN $12 THEN 1 ELSE 0 END,updated_at=statement_timestamp()
+        WHERE id=$1 AND push_state IS NULL AND status IN ('leased','running') AND lease_expires_at>clock_timestamp()`,
+		report.ItemID, nextStatus, next, string(usage), report.DurationMS, nullableJSON(report.Result), report.ResultRef, report.ErrorCode, report.ErrorMessage, string(report.State), report.RetryAt, retry)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n != 1 {
+		return false, errLeaseExpired
+	}
+	return false, tx.Commit()
+}
+
+// 由维护循环定期回收，避免在每次上报时扫描整个缓存。
+func (c *Core) prunePushes(now time.Time) {
+	c.pushMu.Lock()
+	defer c.pushMu.Unlock()
+	for key, v := range c.pushIdem {
+		if now.Sub(v.created) >= 10*time.Minute {
+			delete(c.pushIdem, key)
+		}
+	}
 }

@@ -24,6 +24,11 @@ import (
 )
 
 func TestExecutorPullAndReplay(t *testing.T) {
+	for name, payload := range map[string]string{"legacy": `{"ProjectIDs":[42]}`, "single": `{"project_id":42}`} {
+		t.Run(name, func(t *testing.T) { testExecutorPullAndReplay(t, payload) })
+	}
+}
+func testExecutorPullAndReplay(t *testing.T, payload string) {
 	cfg, db, _ := executorServiceFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -45,7 +50,7 @@ func TestExecutorPullAndReplay(t *testing.T) {
 	check(core.Takeover(ctx))
 	site, err := pg.OpenSite(ctx, db, "scratch", "scratch-discovery")
 	check(err)
-	ref, err := site.SubmitTask(ctx, api.TaskSpec{Submitter: "scratch", Group: "scratch-discovery", TaskType: string(api.ProjectMetadata), WorkKey: "pull-test", ExpectedValue: 10, Payload: json.RawMessage(`{"ProjectIDs":[42]}`), EligibleAt: time.Now().Add(-time.Minute)})
+	ref, err := site.SubmitTask(ctx, api.TaskSpec{Submitter: "scratch", Group: "scratch-discovery", TaskType: string(api.ProjectMetadata), WorkKey: "pull-test", ExpectedValue: 10, Payload: json.RawMessage(payload), EligibleAt: time.Now().Add(-time.Minute)})
 	check(err)
 	n, err := core.RefillReady(ctx, 1, 2, 2, 2)
 	check(err)

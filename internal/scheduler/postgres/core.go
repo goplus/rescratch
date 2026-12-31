@@ -28,6 +28,7 @@ type Core struct {
 	pricing      pricingIndex
 	pushMu       sync.Mutex
 	pushIdem     map[string]pushResult
+	pushes       singleflight.Group
 	pulls        singleflight.Group
 	pullIdem     map[string]pullResult
 	cursor       int64

@@ -67,3 +67,13 @@ CREATE INDEX IF NOT EXISTS tasks_ack_gc_idx
     WHERE result_accepted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS tasks_capacity_idx ON scheduler.tasks (group_id)
     WHERE status IN ('queued','ready','leased','running');
+
+-- 每批非空领取仅在首个任务行短期保存一份响应。重试再次领取时旧请求仍可重放。
+ALTER TABLE scheduler.tasks ADD COLUMN IF NOT EXISTS pull_receipts jsonb,
+    ADD COLUMN IF NOT EXISTS pull_receipts_until timestamptz;
+CREATE INDEX IF NOT EXISTS tasks_pull_receipts_idx ON scheduler.tasks USING gin (pull_receipts)
+    WHERE pull_receipts IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_pull_gc_idx ON scheduler.tasks (pull_receipts_until)
+    WHERE pull_receipts_until IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_waiting_expiry_idx ON scheduler.tasks (expires_at)
+    WHERE status IN ('queued','ready') AND expires_at IS NOT NULL;

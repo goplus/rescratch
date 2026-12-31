@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -235,4 +236,17 @@ func (q *ReadyQueue) ForgetPull(identity api.PullIdentity, key string, items []R
 	}
 	q.signal()
 	return nil
+}
+
+// Discard 从派生队列移除数据库已判定过期的任务。在途项由领取事务校验。
+func (q *ReadyQueue) Discard(ids map[string]bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.items = slices.DeleteFunc(q.items, func(v ReadyItem) bool {
+		if !ids[v.ItemID] {
+			return false
+		}
+		delete(q.queued, v.ItemID)
+		return true
+	})
 }

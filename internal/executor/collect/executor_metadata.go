@@ -154,10 +154,11 @@ func (x *execution) metadataItem(ctx context.Context, id d.ProjectID, p handler.
 	if err != nil {
 		return err
 	}
+	var item d.MetadataResult
 	if !saved {
 		measured := m.measureItem()
 		itemCtx, cancel := withBudget(ctx, x.w.projectDeadline())
-		item, err := x.observeMetadata(itemCtx, id, raw, p)
+		item, err = x.observeMetadata(itemCtx, id, raw, p)
 		if item.Outcome != d.OutcomeSaved && errors.Is(context.Cause(itemCtx), errProjectBudgetExceeded) {
 			err = failure("COLLECTION_BUDGET_EXCEEDED")
 		}
@@ -190,6 +191,19 @@ func (x *execution) metadataItem(ctx context.Context, id d.ProjectID, p handler.
 		if err = x.finishItem(ctx, id, status, item.Outcome, item.ReceiptRef, item); err != nil {
 			return err
 		}
+	}
+	// 单件任务的终态携带观察事实，断点恢复时沿用首次持久化的结果。
+	if len(p.ProjectIDs) == 1 && p.Range == nil {
+		if saved {
+			var raw []byte
+			if err := x.w.pg.DB.QueryRowContext(ctx, `SELECT result_detail FROM sync.collection_run_results WHERE run_id=$1 AND project_id=$2`, x.source, id).Scan(&raw); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &item); err != nil || item.ProjectID != id {
+				return failure("INVALID_METADATA_RESULT")
+			}
+		}
+		x.metadataResult = &item
 	}
 	return nil
 }

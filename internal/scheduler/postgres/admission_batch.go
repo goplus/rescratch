@@ -13,7 +13,7 @@ import (
 	"github.com/lib/pq"
 )
 
-// 原单必须沿用首次冻结的 eligible_at。清理后仍可识别过期原单。
+// 原单重放沿用首次提交时间，调度时间可以早于重放窗口。
 const replayWindow = 24 * time.Hour
 
 func projectTask(kind string) bool {
@@ -22,9 +22,10 @@ func projectTask(kind string) bool {
 
 type admissionTask struct {
 	api.TaskSpec
-	Digest  string `json:"digest"`
-	ID      string `json:"id"`
-	project string
+	Digest    string `json:"digest"`
+	ID        string `json:"id"`
+	project   string
+	submitted time.Time
 }
 
 func (s *site) prepareAdmission(r api.BatchSubmitRequest, item api.BatchSubmitTask) (admissionTask, string) {
@@ -41,6 +42,10 @@ func (s *site) prepareAdmission(r api.BatchSubmitRequest, item api.BatchSubmitTa
 		return admissionTask{}, "INVALID_TASK"
 	}
 	v := admissionTask{TaskSpec: task.Spec, Digest: task.InputDigest}
+	v.submitted = spec.EligibleAt
+	if item.SubmittedAt != nil {
+		v.submitted = *item.SubmittedAt
+	}
 	if projectTask(r.TaskType) {
 		var payload map[string]json.RawMessage
 		var id int64
@@ -172,8 +177,10 @@ func (s *site) BatchSubmit(ctx context.Context, r api.BatchSubmitRequest) (api.B
 			item.Status, item.TaskID = "already_acked", old.id
 		case exists:
 			item.Status, item.TaskID = "reused", old.id
-		case v.EligibleAt.Before(now.Add(-replayWindow)):
+		case v.submitted.Before(now.Add(-replayWindow)):
 			item.Code = "REPLAY_EXPIRED"
+		case r.Items[i].SubmittedAt != nil && v.submitted.After(now.Add(time.Minute)):
+			item.Code = "INVALID_TASK"
 		case busy[v.project]:
 			item.Code, item.Retryable = "IN_FLIGHT", true
 		case bounded && remaining <= 0:

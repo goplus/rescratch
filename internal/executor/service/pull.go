@@ -167,7 +167,7 @@ func (c *pullClient) send(ctx context.Context, store *executor.PostgresStore, r 
 		}
 		if len(out.Rejected) == 1 && out.Rejected[0].ItemID == r.TaskID {
 			switch code := out.Rejected[0].Code; code {
-			case "LEASE_MISMATCH", "REPORT_CONFLICT", "ITEM_NOT_FOUND":
+			case "LEASE_EXPIRED", "LEASE_MISMATCH", "REPORT_CONFLICT", "ITEM_NOT_FOUND":
 				slog.Error("终态被拒绝，隔离报告", "dispatch_id", r.DispatchID, "code", code)
 				return store.QuarantineReport(ctx, r.DispatchID, r.Sequence)
 			}

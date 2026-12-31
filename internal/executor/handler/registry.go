@@ -93,6 +93,22 @@ func (h operationHandler[P]) Execute(ctx context.Context, dispatch api.Dispatch,
 		return checkedResult(ctx, r, err)
 	}
 	var payload P
+	// 单件采集与旧列表共用同一个操作和 ID 校验。
+	if metadata, ok := any(&payload).(*ProjectMetadataPayload); ok {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(dispatch.Payload, &fields) == nil && fields["project_id"] != nil {
+			var id contract.ProjectID
+			if len(fields) != 1 || json.Unmarshal(fields["project_id"], &id) != nil {
+				return executor.Result{}, fmt.Errorf("%w for %s: invalid project_id", ErrInvalidPayload, h.taskType)
+			}
+			metadata.ProjectIDs = []contract.ProjectID{id}
+			if err := metadata.Validate(); err != nil {
+				return executor.Result{}, fmt.Errorf("%w for %s: %w", ErrInvalidPayload, h.taskType, err)
+			}
+			result, err := h.operation(ctx, payload, progress)
+			return checkedResult(ctx, result, err)
+		}
+	}
 	if err := decodePayload(dispatch.Payload, &payload); err != nil {
 		return executor.Result{}, fmt.Errorf("%w for %s: %w", ErrInvalidPayload, h.taskType, err)
 	}

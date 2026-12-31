@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
@@ -148,10 +149,17 @@ func (s *site) AckResults(ctx context.Context, request api.ResultsAckRequest) (a
 
 // CleanupAcknowledged 限量回收。未来才可执行但提前取消的任务也需覆盖原单有效期。
 func (c *Core) CleanupAcknowledged(ctx context.Context) error {
-	_, err := c.db.ExecContext(ctx, `DELETE FROM scheduler.tasks WHERE id IN (
+	c.prunePushes(time.Now())
+	_, err := c.db.ExecContext(ctx, `UPDATE scheduler.tasks SET pull_receipts=NULL,pull_receipts_until=NULL
+        WHERE id IN (SELECT id FROM scheduler.tasks WHERE pull_receipts_until<=statement_timestamp()
+        ORDER BY pull_receipts_until LIMIT 10000 FOR UPDATE SKIP LOCKED)`)
+	if err != nil {
+		return err
+	}
+	_, err = c.db.ExecContext(ctx, `DELETE FROM scheduler.tasks WHERE id IN (
         SELECT id FROM scheduler.tasks WHERE result_accepted_at IS NOT NULL
             AND greatest(result_accepted_at,eligible_at)<statement_timestamp()-$1*interval '1 second'
-        ORDER BY greatest(result_accepted_at,eligible_at),id LIMIT 10000 FOR UPDATE SKIP LOCKED)`, replayWindow.Seconds())
+        ORDER BY greatest(result_accepted_at,eligible_at),id LIMIT 10000 FOR UPDATE SKIP LOCKED)`, (replayWindow + time.Minute).Seconds())
 	return err
 }
 
