@@ -7,8 +7,10 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -152,7 +154,22 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		if file.Staged {
 			return openPrepared(dir, file)
 		}
-		body, e := s.openFile(ctx, FileReference{DownloadURL: file.DownloadURL, RepoID: file.RepoID, SHA256: file.SHA256, ByteSize: file.ByteSize})
+		ref := FileReference{Data: file.Data, DownloadURL: file.DownloadURL, RepoID: file.RepoID, SHA256: file.SHA256, ByteSize: file.ByteSize}
+		// Cold assets are already staged. A slow client may outlive a stored asset's signature.
+		if file.DownloadURL != "" && scratch.ValidMD5Ext(file.Path) && expiresSoon(file.DownloadURL) {
+			if s.history == nil {
+				return nil, ErrStorageUnavailable
+			}
+			fresh, err := s.history.GetVersionAsset(ctx, id, plan.Manifest.VersionID, file.Path, historyID)
+			if err != nil {
+				return nil, err
+			}
+			if fresh.Path != file.Path || fresh.ByteSize != file.ByteSize || checkFile(fresh) != nil {
+				return nil, ErrStorageUnavailable
+			}
+			ref = fresh
+		}
+		body, e := s.openFile(ctx, ref)
 		if e != nil {
 			return nil, e
 		}
@@ -179,6 +196,15 @@ func (s *server) exportVersion(w http.ResponseWriter, r *http.Request) {
 		}
 		s.readError(w, r, err)
 	}
+}
+
+func expiresSoon(location string) bool {
+	u, err := url.Parse(location)
+	if err != nil {
+		return true
+	}
+	deadline, err := strconv.ParseInt(u.Query().Get("e"), 10, 64)
+	return err == nil && deadline <= time.Now().Add(15*time.Second).Unix()
 }
 
 type exportResponseWriter struct {

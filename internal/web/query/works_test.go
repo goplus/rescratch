@@ -119,6 +119,9 @@ func testWorkExport(t *testing.T, format string) {
 	}
 	var buf bytes.Buffer
 	err = bundle.WriteScratch(ctx, &buf, func(ctx context.Context, f pack.File) (io.ReadCloser, error) {
+		if f.Data != nil {
+			return io.NopCloser(bytes.NewReader(f.Data)), nil
+		}
 		return OpenWorkFile(ctx, f.DownloadURL, f.ByteSize)
 	})
 	if err != nil {
@@ -160,7 +163,7 @@ func testWorkExport(t *testing.T, format string) {
 		t.Fatal(older, err)
 	}
 	oldPlan, err := s.GetExportPlan(ctx, 1, prev[:12], older.HistoryID)
-	if err != nil || oldPlan.Manifest.Format != "scratch3_json" || len(oldPlan.Files) != 1 || oldPlan.Files[0].DownloadURL != objects.URL+"/previous" {
+	if err != nil || oldPlan.Manifest.Format != "scratch3_json" || len(oldPlan.Files) != 1 || !bytes.Equal(oldPlan.Files[0].Data, previous) || oldPlan.Files[0].DownloadURL != "" {
 		t.Fatal(oldPlan, err)
 	}
 	missing = true

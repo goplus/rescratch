@@ -25,11 +25,11 @@ func (i testInventory) Versions(_ context.Context, _ int64, marker string) (api.
 	}
 	return api.VersionPage{Versions: i.files}, nil
 }
-func (i testInventory) Download(_ context.Context, _ int64, v api.WorkVersion) (api.WorkFile, error) {
+func (i testInventory) VerifySource(context.Context, int64, api.WorkVersion) error {
 	if i.fail {
-		return api.WorkFile{}, archive.ErrHashMismatch
+		return archive.ErrHashMismatch
 	}
-	return api.WorkFile{Size: v.Size, Format: v.Format}, nil
+	return nil
 }
 
 func TestWorkBackfill(t *testing.T) {

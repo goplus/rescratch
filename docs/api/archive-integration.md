@@ -21,7 +21,8 @@ storage:
   kodo:
     bucket: rescratch
     prefix: rescratch
-    hash_domain: https://rescratch.gopluscdn.com
+    origin_domain: https://rescratch.kodo-us-north-1.qiniucs.com
+    image_domain: https://rescratch.gopluscdn.com
     asset_bucket: rescratch-asset
     asset_domain: https://rescratch-asset.gopluscdn.com
 ```
@@ -32,12 +33,14 @@ storage:
 | rescratch | `get_image/user/{user_id}_90x90.png`、`get_image/project/{project_id}_480x360.png` | 仅 `get_image/` 前缀回源到 `https://uploads.scratch.mit.edu` |
 | rescratch-asset | 根目录 `{md5ext}` | 整桶回源到 `https://assets.scratch.mit.edu` |
 
+升级时将旧 `hash_domain` 替换为 `origin_domain`，填写主空间原生域名。源码和旧素材下载、qhash 校验直连该域名，避免 CDN 将校验结果与文件混缓存。图片和按需素材分别使用独立的 CDN 域名。校验签名有效期 1 分钟，下载签名有效期 5 分钟。
+
 主空间名和对象前缀都为 `rescratch`。源码 URL 的路径以 `/rescratch/projects/` 开头，图片路径以 `/get_image/` 开头。素材使用独立域名，路径为 `/{md5ext}`。切换主空间前先核对存量对象，变更配置不会搬迁旧空间的数据。
 
 1. 在 Kodo 为两个空间配置 404 普通回源，保留原路径，Host 留空，关闭 URL 参数保留。禁止转发授权头。限制公开访问并配置流量告警。
-2. 先执行迁移，再更新 Discovery、Executor、Web 和 Archive。确认旧任务已对账后同时配置两个 `asset_*` 字段。Archive 按域名签名，空间名用于配置校验，仍需实际确认域名绑定。图片规则验证通过后在 Web 顶层开启 `mirror_images: true`。
+2. 先执行迁移，再更新 Discovery、Executor、Web 和 Archive。确认旧任务已对账后同时配置 `image_domain` 和两个 `asset_*` 字段。Archive 按域名签名，空间名用于配置校验，仍需实际确认域名绑定。图片规则验证通过后在 Web 顶层开启 `mirror_images: true`。
 3. 在隔离空间选未缓存的 SVG、PNG、WAV。记录访问前后的 Stat，按根目录文件名 GET，核对大小、MD5 和原始字节。头像和封面检查格式与尺寸。禁用测试回源后复读已落存文件并导出两版，确认未缓存素材缺失时源码仍可读。HTTP 200 可能是占位图。
-4. 两个素材字段都省略时沿用 Fetch。回退前停止新发布，核对新增版本，按源码回填并验证旧路径素材和缺件状态，再关闭图片开关并撤下两个字段。直接撤下会令仅存于新空间的素材无法读取。保留旧对象、表及增量记录。
+4. 同时省略 `image_domain` 和两个 `asset_*` 字段时沿用 Fetch。回退前停止新发布，核对新增版本，按源码回填并验证旧路径素材和缺件状态，再关闭图片开关并撤下这三个字段。直接撤下会令仅存于新空间的素材无法读取。保留旧对象、表及增量记录。
 
 ## 元数据与回执
 
@@ -84,7 +87,7 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 - 作品基础字段变化会递增 revision。遇到 409 时重新读取当前状态和元数据，避免旧任务覆盖新标题。
 - 发布只核验目标源码对象。Archive 在一条 SQL 中校验 revision、插入版本并更新当前指针。只有首次插入才递增 versionCount。Web 按索引分页查询，无需列举 Kodo 对象。单个素材下载可复用已校验的源码引用清单，仍逐次核对素材归属和可用性。
 - 历史列表记录源码首次归档的时间，存量回填使用对象上传时间。新上传后数据库提交失败时，重试可复用已验证对象，成功提交后才可查询该版本。A → B → A 后当前版本为 A，版本数为 2，A 的首次归档时间不变。
-- Web 从指定源码重建素材清单。历史缺件表示读取时的情况，不还原当时的缺件状态。完整导出需校验所有素材，缺件时拒绝生成原生作品包。
+- 已索引的源码按版本签发读取地址，仍检查对象状态和大小。Web 在读取时校验 SHA-256，导出复用解析清单时读取的源码。按需素材在两分钟内限并发预取，已存素材在流式写出前若签名剩余不足 15 秒，则按同一版本和文件名重新申请一次。离线回填仍逐个核验对象摘要。历史缺件表示读取时的情况，不还原当时的缺件状态。完整导出需校验所有素材，缺件时拒绝生成原生作品包。
 
 双空间下有外部引用的新版在 `archive.projects` 标记 `on_demand=true`。当前版本批量查询返回 `onDemand=true` 和 `complete=false`。Discovery 结束源码任务，未访问素材不派补件。无外部引用的源码仍可直接完整归档。读取优先复用主空间已校验素材，其余由 Web 从素材域名 GET 并核验 MD5。每次导出重新核验，结果仅对当次请求有效。未落存的素材可能随上游下架而丢失。
 
@@ -92,7 +95,7 @@ Archive 将脱敏后的 JSON 存到 `projects/{project_id}/metadata/{UTC时间}-
 
 ## 可执行示例
 
-启动 Archive 后，在隔离空间选择未使用的作品 ID，设置上述两种令牌，用 Bash 和 Python 3 运行[示例](../../examples/archive/publish.sh)。示例写入公开元数据和零素材 Scratch 3 作品，校验回执、当前版本和版本索引，可重复执行。双空间环境另选空闲 ID 执行 `MIRROR_DEMO=1 PROJECT_ID=84003 bash examples/archive/publish.sh`，示例发布一项 SVG 引用并检查按需状态。
+启动 Archive 后，在隔离空间选择未使用的作品 ID，设置上述两种令牌，用 Bash 和 Python 3 运行[示例](../../examples/archive/publish.sh)。示例写入公开元数据和零素材 Scratch 3 作品，校验回执、当前版本和版本索引，可重复执行。设置 `VERIFY_DOWNLOAD=1` 连续两次下载并比对源码。双空间环境另选空闲 ID 执行 `MIRROR_DEMO=1 PROJECT_ID=84003 bash examples/archive/publish.sh`，示例发布一项 SVG 引用并检查按需状态。
 
 ```sh
 ARCHIVE_URL=http://127.0.0.1:8092 PROJECT_ID=84002 bash examples/archive/publish.sh

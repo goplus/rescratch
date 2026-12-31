@@ -1,7 +1,9 @@
 package blobstream
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -28,5 +30,20 @@ func TestValidate(t *testing.T) {
 				t.Fatalf("returned %q, %v", data, err)
 			}
 		})
+	}
+}
+
+func TestValidateSource(t *testing.T) {
+	data := strings.Repeat("a", 4096)
+	version := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+	for _, input := range []string{data, data[:4095] + "b"} {
+		reader := ValidateSource(iotest.OneByteReader(strings.NewReader(input)), int64(len(input)), version)
+		n, err := io.CopyN(io.Discard, reader, int64(len(input)))
+		if input == data && err != nil {
+			t.Fatal(err)
+		}
+		if input != data && (err == nil || n >= int64(len(input))) {
+			t.Fatal("corrupt source was delivered in full")
+		}
 	}
 }

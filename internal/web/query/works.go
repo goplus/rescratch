@@ -170,12 +170,12 @@ func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64
 	if err != nil {
 		return nil, nil, err
 	}
-	names, err := sourceReferences(ctx, v, f)
+	raw, names, err := sourceReferences(ctx, v, f)
 	if err != nil {
 		return nil, nil, err
 	}
 	path := scratch.SourcePath(f.Format)
-	snap := &versionSnapshot{Version: v, Format: f.Format, Observed: f.Uploaded, Size: f.Size, Files: map[string]archive.RepositoryFile{path: {Path: path, SHA256: v, Size: f.Size}}}
+	snap := &versionSnapshot{Source: raw, Version: v, Format: f.Format, Observed: f.Uploaded, Size: f.Size, Files: map[string]archive.RepositoryFile{path: {Path: path, SHA256: v, Size: f.Size}}}
 	files := map[string]archive.WorkFile{path: f}
 	for group := range slices.Chunk(names, 64) {
 		stored, err := s.Client.AssetFiles(ctx, id, group)
@@ -201,21 +201,21 @@ func (s *Reader) inventory(ctx context.Context, id int64, prefix string, h int64
 	return snap, files, nil
 }
 
-func sourceReferences(ctx context.Context, v string, f archive.WorkFile) ([]string, error) {
+func sourceReferences(ctx context.Context, v string, f archive.WorkFile) ([]byte, []string, error) {
 	body, err := OpenWorkFile(ctx, f.URL, f.Size)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer body.Close()
 	raw, err := io.ReadAll(io.LimitReader(body, f.Size+1))
 	if err != nil || int64(len(raw)) != f.Size || fmt.Sprintf("%x", sha256.Sum256(raw)) != v {
-		return nil, ErrStorageUnavailable
+		return nil, nil, ErrStorageUnavailable
 	}
 	format, names, err := scratch.InspectSource(raw)
 	if err != nil || format != f.Format {
-		return nil, ErrStorageUnavailable
+		return nil, nil, ErrStorageUnavailable
 	}
-	return names, nil
+	return raw, names, nil
 }
 
 func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name string, h int64) (FileReference, error) {
@@ -225,7 +225,7 @@ func (s *Reader) GetVersionAsset(ctx context.Context, id int64, prefix, name str
 	}
 	key := fmt.Sprintf("%s/%s/%d", v, source.Format, source.Size)
 	names, err := s.assetIndex.load(ctx, key, 200000, 10*time.Minute, func() ([]string, int, error) {
-		names, err := sourceReferences(ctx, v, source)
+		_, names, err := sourceReferences(ctx, v, source)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -276,6 +276,11 @@ func (s *Reader) GetExportPlan(ctx context.Context, id int64, prefix string, h i
 	}
 	plan := snap.export(id)
 	for i, f := range plan.Files {
+		if f.Path == scratch.SourcePath(snap.Format) {
+			// Reuse the bytes already checked while parsing the inventory.
+			plan.Files[i].Data = snap.Source
+			continue
+		}
 		plan.Files[i].DownloadURL = files[f.Path].URL
 		plan.Files[i].OnDemand = files[f.Path].OnDemand
 	}

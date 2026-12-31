@@ -21,7 +21,7 @@ func TestExampleConfigs(t *testing.T) {
 	wantArchive.Storage.Kodo.Bucket = "rescratch"
 	wantArchive.Storage.Kodo.Region = "na0"
 	wantArchive.Storage.Kodo.Prefix = "rescratch"
-	wantArchive.Storage.Kodo.HashDomain = "https://rescratch.gopluscdn.com"
+	wantArchive.Storage.Kodo.OriginDomain = "https://rescratch.kodo-us-north-1.qiniucs.com"
 	if !reflect.DeepEqual(archive, wantArchive) {
 		t.Fatal("archive example and defaults differ")
 	}
@@ -107,7 +107,7 @@ func TestServiceOverridesAndRelativePaths(t *testing.T) {
   conn_max_lifetime: 0s
   conn_max_idle_time: 1m
 storage:
-  kodo: {bucket: example, region: na0, prefix: objects, hash_domain: "https://archive.example.invalid"}
+  kodo: {bucket: example, region: na0, prefix: objects, origin_domain: "https://archive.example.invalid"}
 `)
 	archive, err := LoadArchive(archivePath)
 	if err != nil {
@@ -251,7 +251,7 @@ func TestWebEndpointValidation(t *testing.T) {
 
 func TestListenPortZero(t *testing.T) {
 	archive := DefaultArchive()
-	archive.Storage.Kodo.Bucket, archive.Storage.Kodo.Region, archive.Storage.Kodo.Prefix, archive.Storage.Kodo.HashDomain = "example", "na0", "objects", "https://archive.example.invalid"
+	archive.Storage.Kodo.Bucket, archive.Storage.Kodo.Region, archive.Storage.Kodo.Prefix, archive.Storage.Kodo.OriginDomain = "example", "na0", "objects", "https://archive.example.invalid"
 	archive.Server.Listen = "127.0.0.1:0"
 	if err := archive.Validate(); err != nil {
 		t.Fatalf("archive dynamic listen port: %v", err)
@@ -370,5 +370,25 @@ func TestRetiredUploadOptions(t *testing.T) {
 		if _, err := LoadExecutor(writeConfig(t, t.TempDir(), "executor.yaml", "collection: {"+key+": 1}")); err == nil {
 			t.Fatal(key)
 		}
+	}
+}
+
+func TestArchiveMirrorDomains(t *testing.T) {
+	cfg, err := LoadArchive("rescratch-archive.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &cfg.Storage.Kodo
+	k.AssetBucket = "rescratch-asset"
+	k.AssetDomain = "https://assets.example"
+	for _, domain := range []string{"", k.AssetDomain, strings.ToUpper(k.OriginDomain)} {
+		k.ImageDomain = domain
+		if cfg.Validate() == nil {
+			t.Errorf("accepted image domain %q", domain)
+		}
+	}
+	k.ImageDomain = "https://images.example"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

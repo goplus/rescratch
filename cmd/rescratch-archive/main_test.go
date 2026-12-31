@@ -36,7 +36,7 @@ func TestArchiveStartup(t *testing.T) {
 	}
 	cfg.Storage.Driver = "kodo"
 	k := &cfg.Storage.Kodo
-	k.Bucket, k.Region, k.Prefix, k.HashDomain = "bucket", "na0", "test", "https://hash.example.org"
+	k.Bucket, k.Region, k.Prefix, k.OriginDomain = "bucket", "na0", "test", "https://hash.example.org"
 	t.Setenv(k.AccessKeyEnv, "test-access")
 	t.Setenv(k.SecretKeyEnv, "test-secret")
 	data, err = yaml.Marshal(cfg)
@@ -61,7 +61,7 @@ func TestArchiveBackfill(t *testing.T) {
 	cfg.Database = testpostgres.DatabaseConfig(t, db)
 	cfg.Storage.Driver = "kodo"
 	k := &cfg.Storage.Kodo
-	k.Bucket, k.Region, k.Prefix, k.HashDomain = "bucket", "na0", "test", "https://hash.example.org"
+	k.Bucket, k.Region, k.Prefix, k.OriginDomain = "bucket", "na0", "test", "https://hash.example.org"
 	t.Setenv(k.AccessKeyEnv, "test-access")
 	t.Setenv(k.SecretKeyEnv, "test-secret")
 	path := filepath.Join(t.TempDir(), "archive.yaml")

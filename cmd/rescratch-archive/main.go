@@ -61,7 +61,10 @@ func run(ctx context.Context, args []string) error {
 	}
 	defer db.Close()
 	k := cfg.Storage.Kodo
-	backend, err := blob.OpenWorkStorage(blob.KodoConfig{AssetBucket: k.AssetBucket, AssetDomain: k.AssetDomain, HashDomain: k.HashDomain, Bucket: k.Bucket, Region: k.Region, Prefix: k.Prefix}, os.Getenv(k.AccessKeyEnv), os.Getenv(k.SecretKeyEnv))
+	backend, err := blob.OpenWorkStorage(blob.KodoConfig{
+		Bucket: k.Bucket, Region: k.Region, Prefix: k.Prefix, OriginDomain: k.OriginDomain,
+		ImageDomain: k.ImageDomain, AssetBucket: k.AssetBucket, AssetDomain: k.AssetDomain,
+	}, os.Getenv(k.AccessKeyEnv), os.Getenv(k.SecretKeyEnv))
 	if err != nil {
 		return fmt.Errorf("open archive storage: %w", err)
 	}

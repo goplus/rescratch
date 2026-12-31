@@ -11,7 +11,7 @@ import (
 
 type sourceInventory interface {
 	Versions(context.Context, int64, string) (api.VersionPage, error)
-	Download(context.Context, int64, api.WorkVersion) (api.WorkFile, error)
+	VerifySource(context.Context, int64, api.WorkVersion) error
 }
 
 // Backfill indexes an existing 053 catalog offline. Remote reads precede the
@@ -67,13 +67,11 @@ func (s *Service) backfillProject(ctx context.Context, objects sourceInventory, 
 			if _, ok := versions[v.Version]; ok {
 				return errors.New("duplicate source digest")
 			}
-			// Download verifies size and SHA-256 against the final key before signing.
-			file, err := objects.Download(ctx, id, v)
-			if err != nil {
+			if err := objects.VerifySource(ctx, id, v); err != nil {
 				return err
 			}
-			if file.Size != v.Size || file.Format != v.Format || v.Uploaded.IsZero() {
-				return errors.New("source inventory changed")
+			if v.Uploaded.IsZero() {
+				return errors.New("missing upload time")
 			}
 			versions[v.Version] = v
 		}

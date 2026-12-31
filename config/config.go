@@ -53,7 +53,8 @@ type ArchiveAuth struct {
 type KodoStorage struct {
 	AssetBucket  string `yaml:"asset_bucket"`
 	AssetDomain  string `yaml:"asset_domain"`
-	HashDomain   string `yaml:"hash_domain"`
+	ImageDomain  string `yaml:"image_domain"`
+	OriginDomain string `yaml:"origin_domain"`
 	Bucket       string `yaml:"bucket"`
 	Region       string `yaml:"region"`
 	Prefix       string `yaml:"prefix"`
@@ -488,11 +489,14 @@ func (cfg ArchiveConfig) Validate() error {
 		return errors.New("Scratch archive requires Kodo")
 	}
 	k := cfg.Storage.Kodo
-	if (k.AssetBucket == "") != (k.AssetDomain == "") || k.AssetBucket != "" && (k.AssetBucket == k.Bucket || k.AssetDomain == k.HashDomain) {
-		return errors.New("configure a separate asset_bucket and asset_domain together")
+	if k.AssetBucket != "" || k.AssetDomain != "" || k.ImageDomain != "" {
+		if k.AssetBucket == "" || k.AssetBucket == k.Bucket || k.AssetDomain == "" || k.ImageDomain == "" ||
+			strings.EqualFold(k.AssetDomain, k.ImageDomain) || strings.EqualFold(k.AssetDomain, k.OriginDomain) || strings.EqualFold(k.ImageDomain, k.OriginDomain) {
+			return errors.New("mirror requires a separate asset_bucket and distinct origin_domain, image_domain and asset_domain")
+		}
 	}
-	if strings.TrimSpace(k.Bucket) == "" || strings.TrimSpace(k.Region) == "" || strings.TrimSpace(k.Prefix) == "" || strings.TrimSpace(k.HashDomain) == "" {
-		return errors.New("storage.kodo requires bucket, region, prefix and hash_domain")
+	if strings.TrimSpace(k.Bucket) == "" || strings.TrimSpace(k.Region) == "" || strings.TrimSpace(k.Prefix) == "" || strings.TrimSpace(k.OriginDomain) == "" {
+		return errors.New("storage.kodo requires bucket, region, prefix and origin_domain")
 	}
 	return requireEnvNames(
 		namedValue{"storage.kodo.access_key_env", k.AccessKeyEnv},

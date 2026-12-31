@@ -63,7 +63,7 @@ func (s *server) rawFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if matchesETag(r.Header.Values("If-None-Match"), etag) {
-		// Archive has already verified the source before issuing its signed URL.
+		// The immutable version identifies the bytes already held by the client.
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -213,7 +213,11 @@ func (s *server) sendFile(w http.ResponseWriter, r *http.Request, ref FileRefere
 	defer closeBody()
 	stopClose := context.AfterFunc(ctx, closeBody)
 	defer stopClose()
-	reader := blobstream.Validate(blobstream.Reader(ctx, body, touch), ref.ByteSize)
+	stream := blobstream.Reader(ctx, body, touch)
+	reader := blobstream.Validate(stream, ref.ByteSize)
+	if ref.DownloadURL != "" && ref.SHA256 != "" {
+		reader = blobstream.ValidateSource(stream, ref.ByteSize, ref.SHA256)
+	}
 	// 头像需完整解码，其他文件先预读签名并捕获首段读取失败。
 	prefixSize := min(ref.ByteSize, 512)
 	if avatar {

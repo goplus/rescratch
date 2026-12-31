@@ -29,11 +29,11 @@ var (
 )
 
 type KodoConfig struct {
-	AssetBucket, AssetDomain string
-	HashDomain               string
-	Bucket                   string
-	Region                   string
-	Prefix                   string
+	AssetBucket, AssetDomain  string
+	OriginDomain, ImageDomain string
+	Bucket                    string
+	Region                    string
+	Prefix                    string
 }
 
 type kodoBackend struct {
@@ -59,13 +59,15 @@ func OpenKodo(cfg KodoConfig, accessKey, secretKey string) (archive.Backend, err
 	return backend, nil
 }
 func OpenWorkStorage(cfg KodoConfig, accessKey, secretKey string) (*kodoBackend, error) {
-	if cfg.AssetBucket != "" || cfg.AssetDomain != "" {
-		if !validDomain(cfg.AssetDomain) || !validDomain(cfg.HashDomain) || !bucketPattern.MatchString(cfg.AssetBucket) || cfg.Bucket == cfg.AssetBucket || strings.EqualFold(cfg.HashDomain, cfg.AssetDomain) {
+	if cfg.AssetBucket != "" || cfg.AssetDomain != "" || cfg.ImageDomain != "" {
+		if !validDomain(cfg.AssetDomain) || !validDomain(cfg.ImageDomain) || !validDomain(cfg.OriginDomain) ||
+			!bucketPattern.MatchString(cfg.AssetBucket) || cfg.Bucket == cfg.AssetBucket ||
+			strings.EqualFold(cfg.OriginDomain, cfg.ImageDomain) || strings.EqualFold(cfg.ImageDomain, cfg.AssetDomain) || strings.EqualFold(cfg.OriginDomain, cfg.AssetDomain) {
 			return nil, errors.New("mirror requires distinct Kodo buckets and HTTPS domains")
 		}
 	}
 	region, known := kodo.GetRegionByID(kodo.RegionID(cfg.Region))
-	if cfg.HashDomain != "" && !validDomain(cfg.HashDomain) || !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
+	if cfg.OriginDomain != "" && !validDomain(cfg.OriginDomain) || !bucketPattern.MatchString(cfg.Bucket) || !known || !prefixPattern.MatchString(cfg.Prefix) ||
 		strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" {
 		return nil, errors.New("Kodo requires a valid bucket, region, prefix and credentials")
 	}

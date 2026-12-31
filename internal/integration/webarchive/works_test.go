@@ -32,7 +32,7 @@ func TestWorkPublicFiles(t *testing.T) {
 	name := fmt.Sprintf("%x.svg", md5.Sum(asset))
 	source := []byte(fmt.Sprintf(`{"targets":[{"costumes":[{"md5ext":%q}]}]}`, name))
 	version := fmt.Sprintf("%x", sha256.Sum256(source))
-	var missing, corrupt atomic.Bool
+	var missing, corrupt, expired atomic.Bool
 	var reads, checks atomic.Int32
 	objects := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -69,7 +69,11 @@ func TestWorkPublicFiles(t *testing.T) {
 			checks.Add(1)
 			files := map[string]api.WorkFile{}
 			if !missing.Load() {
-				files[name] = api.WorkFile{Size: int64(len(asset)), URL: objects.URL + "/asset"}
+				path := "/asset"
+				if expired.Swap(false) {
+					path = "/expired?e=1"
+				}
+				files[name] = api.WorkFile{Size: int64(len(asset)), URL: objects.URL + path}
 			}
 			enc.Encode(files)
 		default:
@@ -109,15 +113,25 @@ func TestWorkPublicFiles(t *testing.T) {
 	missing.Store(false)
 	const export = "/export?format=scratch"
 	data := get(export, 200)
+	if reads.Load() != before+1 {
+		t.Fatal("export fetched source more than once")
+	}
 	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil || len(z.File) != 2 {
 		t.Fatal("invalid Scratch export", err)
+	}
+	expired.Store(true)
+	beforeChecks := checks.Load()
+	get(export, 200)
+	if checks.Load() != beforeChecks+2 {
+		t.Fatal("expected one refresh for expired asset")
 	}
 	missing.Store(true)
 	if !bytes.Contains(get(export, 409), []byte(name)) {
 		t.Fatal("missing asset not identified")
 	}
 	corrupt.Store(true)
+	get("/raw", 503)
 	get(export, 503)
 }
 

@@ -33,7 +33,7 @@ func TestDirectGrantAndHash(t *testing.T) {
 	old := hashClient
 	hashClient = srv.Client()
 	defer func() { hashClient = old }()
-	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Region: "na0", Prefix: "prefix", HashDomain: srv.URL}, "test", "secret")
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Region: "na0", Prefix: "prefix", OriginDomain: srv.URL}, "test", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestDirectStorageFailures(t *testing.T) {
 	old := hashClient
 	hashClient = srv.Client()
 	defer func() { hashClient = old }()
-	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Region: "na0", Prefix: "prefix", HashDomain: srv.URL}, "test", "secret")
+	store, err := OpenKodo(KodoConfig{Bucket: "bucket", Region: "na0", Prefix: "prefix", OriginDomain: srv.URL}, "test", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}

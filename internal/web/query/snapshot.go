@@ -12,6 +12,7 @@ import (
 )
 
 type versionSnapshot struct {
+	Source          []byte
 	Pending         map[string]bool
 	Version, Format string
 	Observed        time.Time

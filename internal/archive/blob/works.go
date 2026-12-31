@@ -115,8 +115,12 @@ func stageKey(id int64, token string) string {
 }
 
 func (b *kodoBackend) PrepareSource(ctx context.Context, id int64, in api.SourceIntent) (api.UploadGrant, error) {
-	err := b.VerifyDirect(ctx, sourceKey(id, in.Version, in.Format), api.UploadIntent{Size: in.Size, SHA256: in.Version})
+	// StoreSource validates the actual bytes before publication, even on reuse.
+	info, err := b.inspect(ctx, sourceKey(id, in.Version, in.Format))
 	if err == nil {
+		if info.size != in.Size {
+			return api.UploadGrant{}, archive.ErrHashMismatch
+		}
 		return api.UploadGrant{State: "stored"}, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
@@ -180,6 +184,12 @@ func (b *kodoBackend) Versions(ctx context.Context, id int64, marker string) (ap
 	return page, nil
 }
 
+// VerifySource checks untrusted keys discovered during offline backfill.
+func (b *kodoBackend) VerifySource(ctx context.Context, id int64, v api.WorkVersion) error {
+	return b.VerifyDirect(ctx, sourceKey(id, v.Version, v.Format), api.UploadIntent{Size: v.Size, SHA256: v.Version})
+}
+
+// Download signs an indexed version. The consumer hashes the actual response.
 func (b *kodoBackend) Download(ctx context.Context, id int64, v api.WorkVersion) (api.WorkFile, error) {
 	key := sourceKey(id, v.Version, v.Format)
 	info, err := b.inspect(ctx, key)
@@ -189,14 +199,11 @@ func (b *kodoBackend) Download(ctx context.Context, id int64, v api.WorkVersion)
 	if info.size <= 0 || info.size > 64<<20 {
 		return api.WorkFile{}, archive.ErrUnavailable
 	}
-	if err = b.checkHash(ctx, b.config.Prefix+"/"+key, "sha256", v.Version, info.size); err != nil {
-		return api.WorkFile{}, err
-	}
 	return api.WorkFile{Format: v.Format, URL: b.signed(key), Size: info.size, Uploaded: v.Uploaded}, nil
 }
 
 func (b *kodoBackend) signed(key string) string {
-	return kodo.MakePrivateURLv2(b.credentials, b.config.HashDomain, b.config.Prefix+"/"+key, time.Now().Add(30*time.Minute).Unix())
+	return kodo.MakePrivateURLv2(b.credentials, b.config.OriginDomain, b.config.Prefix+"/"+key, time.Now().Add(5*time.Minute).Unix())
 }
 
 func (b *kodoBackend) MirrorEnabled() bool { return b.config.AssetDomain != "" }
@@ -213,7 +220,7 @@ func (b *kodoBackend) ImageURL(kind string, id int64) (string, error) {
 	default:
 		return "", archive.ErrInvalidArgument
 	}
-	return kodo.MakePrivateURLv2(b.credentials, b.config.HashDomain, key, time.Now().Add(5*time.Minute).Unix()), nil
+	return kodo.MakePrivateURLv2(b.credentials, b.config.ImageDomain, key, time.Now().Add(5*time.Minute).Unix()), nil
 }
 
 func (b *kodoBackend) AssetFiles(ctx context.Context, names []string) (map[string]api.WorkFile, error) {
@@ -232,7 +239,7 @@ func (b *kodoBackend) AssetFiles(ctx context.Context, names []string) (map[strin
 	for i, f := range info {
 		// Only previously verified main-bucket objects take precedence over the mirror.
 		if b.MirrorEnabled() && (errors.Is(f.err, fs.ErrNotExist) || f.err == nil && f.md5 != "" && !strings.EqualFold(f.md5, names[i][:32])) {
-			out[names[i]] = api.WorkFile{OnDemand: true, URL: kodo.MakePrivateURLv2(b.credentials, b.config.AssetDomain, names[i], time.Now().Add(30*time.Minute).Unix())}
+			out[names[i]] = api.WorkFile{OnDemand: true, URL: kodo.MakePrivateURLv2(b.credentials, b.config.AssetDomain, names[i], time.Now().Add(5*time.Minute).Unix())}
 			continue
 		}
 		if errors.Is(f.err, fs.ErrNotExist) {

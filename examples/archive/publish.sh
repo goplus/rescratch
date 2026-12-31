@@ -85,6 +85,14 @@ assert bool(current.get("on_demand")) == bool(assets)
 page = call("GET", work + "/versions")
 assert [row["version"] for row in page["versions"]] == sorted(versions)
 assert page["versions"][0]["format"] == "scratch3_json"
+# Read the actual signed object twice. Never send the Archive bearer token to Kodo.
+if os.getenv("VERIFY_DOWNLOAD") == "1":
+    for _ in range(2):
+        obj = call("GET", work + "/versions/" + version)
+        assert obj["url"].startswith("https://")
+        with client.open(obj["url"], timeout=35) as response:
+            raw = response.read(len(sources[-1]) + 1)
+        assert raw == sources[-1] and hashlib.sha256(raw).hexdigest() == version
 # An unrelated asset must never count as a successful repair.
 assert call("GET", work + "/versions/" + version + "/assets/" + "0" * 32 + ".svg") is False
 print(project, version, current["revision"])
