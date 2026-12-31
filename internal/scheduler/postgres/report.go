@@ -19,7 +19,7 @@ var (
 
 // Report 接受原领取会话的累计进度。
 func (c *Core) Report(ctx context.Context, r api.ExecutionReport) error {
-	return c.commitReports(ctx, []api.ExecutionReport{r}, "")
+	return c.commitReports(ctx, []api.ExecutionReport{r}, "", "")
 }
 
 func terminal(state api.AttemptStatus) bool {
@@ -43,7 +43,7 @@ func validateReport(r api.ExecutionReport) error {
 }
 
 // 每张报告仍单独校验、结算。事件统一在事务尾部写入，防止持有事件锁时再等待业务行锁。
-func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, executorID string) error {
+func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, executorID string, pushState api.PushState) error {
 	var err error
 	d := v.Dispatch
 	if executorID != "" && v.Target.ExecutorID != executorID {
@@ -53,6 +53,15 @@ func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dis
 		return ErrStaleReport
 	}
 	if v.settled {
+		if pushState != "" {
+			if v.pushState == "" {
+				return ErrStaleReport
+			}
+			if v.pushState != pushState {
+				return ErrPushConflict
+			}
+			return errPushDuplicate
+		}
 		// 可能上轮已提交，但确认响应丢失。只允许相同终态和序号再次确认，不重复释放预留或计费。
 		if executorID == "" {
 			return ErrStaleReport
@@ -83,7 +92,7 @@ func (c *Core) writeReport(ctx context.Context, tx *sql.Tx, b *settlement, v dis
 	if err = b.chargePools(ctx, tx, v, previous, r); err != nil {
 		return err
 	}
-	if err = saveReport(ctx, tx, d, r, c.policy.LeaseTTL); err != nil {
+	if err = saveReport(ctx, tx, d, r, c.policy.LeaseTTL, pushState); err != nil {
 		return err
 	}
 
@@ -149,13 +158,13 @@ func nullableJSON(raw json.RawMessage) any {
 	return string(raw)
 }
 
-func saveReport(ctx context.Context, tx *sql.Tx, d api.Dispatch, r api.ExecutionReport, ttl time.Duration) error {
+func saveReport(ctx context.Context, tx *sql.Tx, d api.Dispatch, r api.ExecutionReport, ttl time.Duration, pushState api.PushState) error {
 	usage, err := json.Marshal(r.ActualUsage)
 	if err != nil {
 		return err
 	}
 	return requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.task_attempts SET
-        status=$2,last_report_seq=$3,actual_usage=COALESCE(NULLIF($4::jsonb,'null'::jsonb),'{}'),duration_ms=$5,
+        push_state=NULLIF($13,''),status=$2,last_report_seq=$3,actual_usage=COALESCE(NULLIF($4::jsonb,'null'::jsonb),'{}'),duration_ms=$5,
         checkpoint=COALESCE($6::jsonb,checkpoint),checkpoint_version=GREATEST(checkpoint_version,$7),
         result=$8,error_code=NULLIF($9,''),error_message=NULLIF($10,''),
         started_at=CASE WHEN $2='running' THEN COALESCE(started_at,statement_timestamp()) ELSE started_at END,
@@ -163,7 +172,7 @@ func saveReport(ctx context.Context, tx *sql.Tx, d api.Dispatch, r api.Execution
         settled_at=CASE WHEN $11 THEN statement_timestamp() END,
         lease_expires_at=CASE WHEN $11 THEN lease_expires_at ELSE statement_timestamp()+$12*interval '1 microsecond' END
         WHERE id=$1 AND settled_at IS NULL`, d.AttemptID, r.State, r.Sequence, string(usage), r.DurationMS,
-		nullableJSON(r.Checkpoint), r.CheckpointVersion, nullableJSON(r.Result), r.ErrorCode, r.ErrorMessage, terminal(r.State), ttl.Microseconds()))
+		nullableJSON(r.Checkpoint), r.CheckpointVersion, nullableJSON(r.Result), r.ErrorCode, r.ErrorMessage, terminal(r.State), ttl.Microseconds(), pushState))
 }
 
 func (c *Core) finish(ctx context.Context, tx *sql.Tx, b *settlement, v dispatchRecord, r api.ExecutionReport, e *event) error {
@@ -174,9 +183,8 @@ func (c *Core) finish(ctx context.Context, tx *sql.Tx, b *settlement, v dispatch
 	}
 	b.groups.add(v.group, v.duration, charge)
 	if r.State == api.AttemptFailed && r.RetryAt != nil {
-		var retry bool
-		if err := tx.QueryRowContext(ctx, `SELECT count(*)<$2 FROM scheduler.task_attempts
-            WHERE task_id=$1 AND error_code IS DISTINCT FROM 'DISPATCH_REJECTED'`, e.task, c.policy.MaxAttempts).Scan(&retry); err != nil {
+		retry, err := c.canRetry(ctx, tx, e.task)
+		if err != nil {
 			return err
 		}
 		if retry {
@@ -223,4 +231,12 @@ func totalUsage(ctx context.Context, tx *sql.Tx, task string) (api.ResourceVecto
 		return nil
 	}, task)
 	return totals, err
+}
+
+// 正常失败和租约超时共享尝试次数上限，历史明确拒单不计入次数。
+func (c *Core) canRetry(ctx context.Context, tx *sql.Tx, task string) (bool, error) {
+	var retry bool
+	err := tx.QueryRowContext(ctx, `SELECT count(*)<$2 FROM scheduler.task_attempts
+ WHERE task_id=$1 AND error_code IS DISTINCT FROM 'DISPATCH_REJECTED'`, task, c.policy.MaxAttempts).Scan(&retry)
+	return retry, err
 }

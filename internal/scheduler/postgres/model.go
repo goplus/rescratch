@@ -17,6 +17,7 @@ type TaskAttempt struct {
 	LeaseID             uuid.UUID          // 本次租约
 	LeaseExpiresAt      *time.Time         // 领取时设置的租约截止时间
 	Status              api.AttemptStatus  // unknown 也占用执行位
+	PushState           *api.PushState     // 首次上报的原始终态
 	LastReportSeq       int64              // 已接收的最大回报序号
 	Checkpoint          json.RawMessage    // 可选的断点引用
 	CheckpointVersion   int64              // 最新断点版本

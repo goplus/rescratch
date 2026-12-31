@@ -153,3 +153,105 @@ func TestSharedQueueAcrossTakeover(t *testing.T) {
 		t.Fatal(retry, err)
 	}
 }
+
+func TestPullSkipsExpiredReady(t *testing.T) {
+	c, site := fixture(t)
+	ctx := t.Context()
+	old := submit(t, site, "expired")
+	live := submit(t, site, "live")
+	if n, err := c.RefillReady(ctx, 2, 2, 2, 2); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	batchSQL(t, c, "UPDATE scheduler.tasks SET expires_at=now()-interval '1 second' WHERE work_key='expired'")
+	id := api.PullIdentity{ExecutorID: "node", SessionID: "session"}
+	req := api.PullRequest{MaxItems: 2}
+	for range 2 {
+		got, err := c.Pull(ctx, id, req, "mixed")
+		if err != nil || len(got.Items) != 1 || got.Items[0].ItemID != live.TaskID || got.Items[0].LeaseExpiresAt.IsZero() {
+			t.Fatal(got, err)
+		}
+	}
+	if task, err := site.GetTask(ctx, old.TaskID); err != nil || task.Status != api.TaskExpired || task.ErrorCode != "TASK_EXPIRED" {
+		t.Fatal(task, err)
+	}
+	checkHolds(t, c.db, 1)
+	if got, err := c.Pull(ctx, id, req, "next"); err != nil || len(got.Items) != 0 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestPullEmptyReplay(t *testing.T) {
+	c, site := fixture(t)
+	ctx := t.Context()
+	id := api.PullIdentity{ExecutorID: "node", SessionID: "s"}
+	req := api.PullRequest{MaxItems: 1, WaitMS: 1}
+	first, err := c.Pull(ctx, id, req, "empty")
+	if err != nil || len(first.Items) != 0 || first.NextPollAfterMS == 0 {
+		t.Fatal(first, err)
+	}
+	submit(t, site, "new")
+	if n, err := c.RefillReady(ctx, 1, 1, 1, 1); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if got, err := c.Pull(ctx, id, req, "empty"); err != nil || len(got.Items) != 0 || got.NextPollAfterMS != first.NextPollAfterMS {
+		t.Fatal(got, err)
+	}
+	if _, err := c.Pull(ctx, id, api.PullRequest{MaxItems: 2}, "empty"); !errors.Is(err, scheduler.ErrPullIdempotencyReuse) {
+		t.Fatal(err)
+	}
+	if got, err := c.Pull(ctx, id, req, "new"); err != nil || len(got.Items) != 1 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestLeaseExpiryAtAttemptLimit(t *testing.T) {
+	c, site := fixture(t)
+	c.policy.MaxAttempts = 1
+	ctx := t.Context()
+	ref := submit(t, site, "limit")
+	reserveOne(t, c)
+	batchSQL(t, c, "UPDATE scheduler.task_attempts SET lease_expires_at=now()-interval '1 second'")
+	for range 2 {
+		if err := c.RecoverReadyLeases(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkHolds(t, c.db, 0)
+	if task, err := site.GetTask(ctx, ref.TaskID); err != nil || task.Status != api.TaskFailed || task.ErrorCode != "LEASE_EXPIRED" {
+		t.Fatal(task, err)
+	}
+	verifyEvents(t, site, "task_submitted", "task_ready", "task_failed")
+	if n, err := c.RefillReady(ctx, 1, 1, 1, 1); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if got, err := c.Pull(ctx, api.PullIdentity{ExecutorID: "other", SessionID: "s"}, api.PullRequest{MaxItems: 1}, "retry"); err != nil || len(got.Items) != 0 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestPullAllExpired(t *testing.T) {
+	c, site := fixture(t)
+	ctx := t.Context()
+	submit(t, site, "expired-only")
+	if n, err := c.RefillReady(ctx, 1, 1, 1, 1); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	batchSQL(t, c, "UPDATE scheduler.tasks SET expires_at=now()-interval '1 second'")
+	id := api.PullIdentity{ExecutorID: "node", SessionID: "session"}
+	req := api.PullRequest{MaxItems: 1}
+	if got, err := c.Pull(ctx, id, req, "expired"); err != nil || len(got.Items) != 0 || got.NextPollAfterMS == 0 {
+		t.Fatal(got, err)
+	}
+	checkHolds(t, c.db, 0)
+	verifyEvents(t, site, "task_submitted", "task_ready", "task_expired")
+	submit(t, site, "next")
+	if n, err := c.RefillReady(ctx, 1, 1, 1, 1); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if got, err := c.Pull(ctx, id, req, "expired"); err != nil || len(got.Items) != 0 {
+		t.Fatal(got, err)
+	}
+	if got, err := c.Pull(ctx, id, req, "new"); err != nil || len(got.Items) != 1 {
+		t.Fatal(got, err)
+	}
+}

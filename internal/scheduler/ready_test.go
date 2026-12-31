@@ -94,3 +94,23 @@ func TestReadyQueueValidationAndLifecycle(t *testing.T) {
 		t.Fatalf("reset depth = %d", q.Depth())
 	}
 }
+
+func TestReadyTimeoutReplay(t *testing.T) {
+	q := NewReadyQueue()
+	id := api.PullIdentity{ExecutorID: "node", SessionID: "session"}
+	req := api.PullRequest{MaxItems: 1, WaitMS: 1}
+	for range 2 {
+		if got, err := q.Pull(t.Context(), id, req, "key"); err != nil || len(got.Items) != 0 || got.NextPollAfterMS == 0 {
+			t.Fatal(got, err)
+		}
+		if q.Depth() == 0 {
+			if err := q.Push(readyTestItem("a")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	req.MaxItems++
+	if _, err := q.Pull(t.Context(), id, req, "key"); !errors.Is(err, ErrPullIdempotencyReuse) || q.Depth() != 1 {
+		t.Fatal(err, q.Depth())
+	}
+}

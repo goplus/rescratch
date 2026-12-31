@@ -88,3 +88,30 @@ func TestPushRejectsRetryAtOnSuccess(t *testing.T) {
 		t.Fatal("success with retry_at accepted")
 	}
 }
+
+func TestPushOriginalStateConflict(t *testing.T) {
+	c, site := fixture(t)
+	id := api.PullIdentity{ExecutorID: "node", SessionID: "session"}
+	for _, pair := range [][2]api.PushState{{api.PushSucceeded, api.PushCancelled}, {api.PushRetryableFailed, api.PushPermanentFailed}, {api.PushPermanentFailed, api.PushRetryableFailed}} {
+		key := string(pair[0])
+		submit(t, site, key)
+		d := reserveOne(t, c)
+		send := func(k string, state api.PushState) api.PushResponse {
+			got, err := c.Push(t.Context(), id, key+k, api.PushRequest{Reports: []api.PushReport{{ItemID: d.Dispatch.TaskID, LeaseID: d.Dispatch.LeaseID, State: state}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		if got := send("first", pair[0]); len(got.Accepted) != 1 {
+			t.Fatal(got)
+		}
+		if got := send("conflict", pair[1]); len(got.Rejected) != 1 || got.Rejected[0].Code != "REPORT_CONFLICT" {
+			t.Fatal(got)
+		}
+		if got := send("again", pair[0]); len(got.Duplicate) != 1 {
+			t.Fatal(got)
+		}
+		checkHolds(t, c.db, 0)
+	}
+}

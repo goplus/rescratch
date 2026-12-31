@@ -8,6 +8,7 @@ import (
 
 	api "github.com/goplus/rescratch/api/scheduler"
 	"github.com/goplus/rescratch/internal/scheduler"
+	"github.com/lib/pq"
 )
 
 var ErrFenced = errors.New("scheduler leadership changed")
@@ -71,11 +72,33 @@ func (c *Core) RecoverReadyLeases(ctx context.Context) error {
 	if _, err = c.guardEpoch(ctx, tx); err != nil {
 		return err
 	}
+	if err = c.expireAttempts(ctx, tx, nil); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// expireAttempts 在调用方事务内释放预留。传入未领取的过期项时直接终结任务，
+// 定时回收已领取的租约时则按尝试次数决定是否重排。
+func (c *Core) expireAttempts(ctx context.Context, tx *sql.Tx, unclaimed []api.PullItem) error {
 	var records []dispatchRecord
 	var groups, pools []string
-	err = each(ctx, tx, dispatchRows+`a.settled_at IS NULL AND a.reservation_refs @> '{"pull":true}'
+	query := dispatchRows + `a.settled_at IS NULL AND a.reservation_refs @> '{"pull":true}'
  AND a.lease_expires_at<=statement_timestamp() AND t.status IN ('leased','running')
- ORDER BY a.lease_expires_at LIMIT 256 FOR NO KEY UPDATE OF t,a SKIP LOCKED`, func(row scanner) error {
+ ORDER BY a.lease_expires_at LIMIT 256 FOR NO KEY UPDATE OF t,a SKIP LOCKED`
+	var args []any
+	if unclaimed != nil {
+		var tasks, leases []string
+		for _, item := range unclaimed {
+			tasks = append(tasks, item.ItemID)
+			leases = append(leases, item.LeaseID)
+		}
+		query = dispatchRows + `(a.task_id,a.lease_id) IN (SELECT * FROM unnest($1::uuid[],$2::uuid[])) AND a.settled_at IS NULL AND a.executor_id IS NULL
+ AND a.status='created' AND a.reservation_refs @> '{"pull":true}' AND t.status='ready'
+ AND t.expires_at<=statement_timestamp() ORDER BY t.id FOR NO KEY UPDATE OF t,a`
+		args = append(args, pq.Array(tasks), pq.Array(leases))
+	}
+	err := each(ctx, tx, query, func(row scanner) error {
 		v, err := readDispatch(row)
 		if err != nil {
 			return err
@@ -84,7 +107,10 @@ func (c *Core) RecoverReadyLeases(ctx context.Context) error {
 		groups = append(groups, v.group)
 		pools = append(pools, v.Dispatch.ResourcePoolIDs...)
 		return nil
-	})
+	}, args...)
+	if err == nil && unclaimed != nil && len(records) != len(unclaimed) {
+		return errors.New("待领取任务状态已变化")
+	}
 	if err != nil || len(records) == 0 {
 		return err
 	}
@@ -94,9 +120,13 @@ func (c *Core) RecoverReadyLeases(ctx context.Context) error {
 	}
 	for _, v := range records {
 		d := v.Dispatch
+		code := "LEASE_EXPIRED"
+		if unclaimed != nil {
+			code = "TASK_EXPIRED"
+		}
 		var raw []byte
-		if err = tx.QueryRowContext(ctx, `UPDATE scheduler.task_attempts SET status='expired',settled_at=statement_timestamp(),finished_at=statement_timestamp(),error_code='LEASE_EXPIRED'
- WHERE id=$1 RETURNING actual_usage`, d.AttemptID).Scan(&raw); err != nil {
+		if err = tx.QueryRowContext(ctx, `UPDATE scheduler.task_attempts SET status='expired',settled_at=statement_timestamp(),finished_at=statement_timestamp(),error_code=$2
+ WHERE id=$1 RETURNING actual_usage`, d.AttemptID, code).Scan(&raw); err != nil {
 			return err
 		}
 		var usage api.ResourceVector
@@ -114,15 +144,26 @@ func (c *Core) RecoverReadyLeases(ctx context.Context) error {
 			}
 		}
 		b.groups.add(v.group, v.duration, 0)
-		if err = requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status='queued',retry_at=NULL,updated_at=statement_timestamp() WHERE id=$1`, d.TaskID)); err != nil {
+		e := event{task: d.TaskID, attempt: d.AttemptID, executor: v.Target.ExecutorID, kind: "lease_expired", status: api.TaskQueued}
+		if unclaimed != nil {
+			e.kind, e.status = "task_expired", api.TaskExpired
+		} else if retry, err := c.canRetry(ctx, tx, d.TaskID); err != nil {
+			return err
+		} else if !retry {
+			e.kind, e.status = "task_failed", api.TaskFailed
+		}
+		if e.status != api.TaskQueued {
+			e.result.ErrorCode = code
+			if e.result.ActualUsage, err = totalUsage(ctx, tx, d.TaskID); err != nil {
+				return err
+			}
+		}
+		if err = requireRelease(tx.ExecContext(ctx, `UPDATE scheduler.tasks SET status=$2,ready_at=NULL,retry_at=NULL,updated_at=statement_timestamp() WHERE id=$1`, d.TaskID, e.status)); err != nil {
 			return err
 		}
-		b.events = append(b.events, event{task: d.TaskID, attempt: d.AttemptID, executor: v.Target.ExecutorID, kind: "lease_expired", status: api.TaskQueued})
+		b.events = append(b.events, e)
 	}
-	if err = b.flush(ctx, tx); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return b.flush(ctx, tx)
 }
 
 // 按原派发引用还原未结清的余额。窗口累计已在每次进度事务内入账，不重放。

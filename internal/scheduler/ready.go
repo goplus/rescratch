@@ -103,6 +103,7 @@ func (q *ReadyQueue) Pull(ctx context.Context, identity api.PullIdentity, reques
 	digestText := hex.EncodeToString(digest[:])
 	deadline := time.NewTimer(time.Duration(request.WaitMS) * time.Millisecond)
 	defer deadline.Stop()
+	timedOut := false
 	for {
 		q.mu.Lock()
 		now := time.Now()
@@ -118,8 +119,11 @@ func (q *ReadyQueue) Pull(ctx context.Context, identity api.PullIdentity, reques
 			}
 			return old.response, nil
 		}
-		if len(q.items) > 0 || request.WaitMS == 0 {
+		if timedOut || len(q.items) > 0 || request.WaitMS == 0 {
 			n := request.MaxItems
+			if timedOut {
+				n = 0
+			}
 			if n > len(q.items) {
 				n = len(q.items)
 			}
@@ -146,10 +150,8 @@ func (q *ReadyQueue) Pull(ctx context.Context, identity api.PullIdentity, reques
 		select {
 		case <-notify:
 		case <-deadline.C:
-			q.mu.Lock()
-			response := api.PullResponse{QueueDepth: len(q.items), NextPollAfterMS: 200}
-			q.mu.Unlock()
-			return response, nil
+			// 在锁内走同一条幂等路径，超时后新入队的任务留给新请求。
+			timedOut = true
 		case <-ctx.Done():
 			return api.PullResponse{}, ctx.Err()
 		}

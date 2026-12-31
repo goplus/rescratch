@@ -26,7 +26,7 @@ func (c *Core) AcceptFinalBatch(ctx context.Context, id string, reports []api.Ex
 			return ErrInvalidReport
 		}
 	}
-	return c.commitReports(ctx, reports, id)
+	return c.commitReports(ctx, reports, id, "")
 }
 
 type amounts struct{ release, charge int64 }
@@ -80,7 +80,7 @@ type settlement struct {
 	samples         map[sampleKey]correction
 }
 
-func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport, executorID string) error {
+func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport, executorID string, pushState api.PushState) error {
 	ids := make([]string, len(reports))
 	for i, r := range reports {
 		if err := validateReport(r); err != nil {
@@ -165,7 +165,7 @@ func (c *Core) commitReports(ctx context.Context, reports []api.ExecutionReport,
 			return sql.ErrNoRows
 		}
 
-		if err = c.writeReport(ctx, tx, &b, v, reports[i], executorID); err != nil {
+		if err = c.writeReport(ctx, tx, &b, v, reports[i], executorID, pushState); err != nil {
 			return err
 		}
 	}

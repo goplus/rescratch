@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -56,16 +55,22 @@ func (c *Core) claim(ctx context.Context, identity api.PullIdentity, request api
 	}
 	c.pushMu.Unlock()
 	response, err := c.ready.Pull(ctx, identity, request, key)
-	if err != nil || len(response.Items) == 0 {
+	if err != nil {
 		return response, err
 	}
-	response.Items = slices.Clone(response.Items)
-	if err := c.bindLease(ctx, identity, response.Items); err != nil {
-		c.forgetPull(identity, key, response)
-		return api.PullResponse{}, err
-	}
-	for _, item := range response.Items {
-		c.ready.Finish(item.ItemID)
+	if len(response.Items) > 0 {
+		response.Items = slices.Clone(response.Items)
+		if err := c.bindLease(ctx, identity, response.Items); err != nil {
+			c.forgetPull(identity, key, response)
+			return api.PullResponse{}, err
+		}
+		for _, item := range response.Items {
+			c.ready.Finish(item.ItemID)
+		}
+		response.Items = slices.DeleteFunc(response.Items, func(item api.PullItem) bool { return item.LeaseExpiresAt.IsZero() })
+		if len(response.Items) == 0 {
+			response.NextPollAfterMS = 200
+		}
 	}
 	c.pushMu.Lock()
 	if c.pullIdem == nil {
@@ -119,12 +124,12 @@ func (c *Core) bindLease(ctx context.Context, id api.PullIdentity, items []api.P
 		leases = append(leases, item.LeaseID)
 	}
 	var expires time.Time
-	var n int
+	var bound []string
 	err = tx.QueryRowContext(ctx, `WITH requested AS (
  SELECT * FROM unnest($1::uuid[],$2::uuid[]) AS x(task,lease)
  ), claimed AS (
  UPDATE scheduler.tasks t SET status='leased',ready_at=NULL,updated_at=statement_timestamp()
- FROM requested r WHERE t.id=r.task AND t.status='ready'
+ FROM requested r WHERE t.id=r.task AND t.status='ready' AND (t.expires_at IS NULL OR t.expires_at>statement_timestamp())
  AND EXISTS(SELECT FROM scheduler.executors WHERE id=$3 AND enabled)
  RETURNING t.id,r.lease
  ), bound AS (
@@ -133,20 +138,38 @@ func (c *Core) bindLease(ctx context.Context, id api.PullIdentity, items []api.P
  reservation_refs=jsonb_set(a.reservation_refs,'{target}',jsonb_build_object('executor_id',$3::text,'session_id',$4::text))
  FROM claimed c WHERE a.task_id=c.id AND a.lease_id=c.lease AND a.status='created'
  AND a.executor_id IS NULL AND a.settled_at IS NULL AND a.reservation_refs @> '{"pull":true}'
- RETURNING a.lease_expires_at
- ) SELECT count(*),coalesce(max(lease_expires_at),statement_timestamp()) FROM bound`,
-		pq.Array(tasks), pq.Array(leases), id.ExecutorID, id.SessionID, c.policy.LeaseTTL.Microseconds()).Scan(&n, &expires)
+ RETURNING a.lease_id,a.lease_expires_at
+ ) SELECT array_agg(lease_id),coalesce(max(lease_expires_at),statement_timestamp()) FROM bound`,
+		pq.Array(tasks), pq.Array(leases), id.ExecutorID, id.SessionID, c.policy.LeaseTTL.Microseconds()).Scan(pq.Array(&bound), &expires)
 	if err != nil {
 		return err
 	}
-	if n != len(items) {
-		return errors.New("待领取任务或执行器已不可用")
+	// 未领取项必须全部是本批过期任务，否则回滚，避免丢失仍可领取的项目。
+	var claimed map[string]bool
+	if len(bound) != len(items) {
+		claimed = make(map[string]bool, len(bound))
+		for _, lease := range bound {
+			claimed[lease] = true
+		}
+		var expired []api.PullItem
+		for _, item := range items {
+			if !claimed[item.LeaseID] {
+				expired = append(expired, item)
+			}
+		}
+		if err = c.expireAttempts(ctx, tx, expired); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
 	for i := range items {
-		items[i].LeaseExpiresAt = expires.UTC()
+		if claimed == nil || claimed[items[i].LeaseID] {
+			items[i].LeaseExpiresAt = expires.UTC()
+		} else {
+			items[i].LeaseExpiresAt = time.Time{}
+		}
 	}
 	return nil
 }
