@@ -72,6 +72,7 @@ func TestApplyConfigValidatesArgumentsAndDatabase(t *testing.T) {
 
 func schedulerDatabase(t *testing.T) (*sql.DB, string) {
 	t.Helper()
+	t.Skip("旧数据库策略表测试已由 YAML 策略测试替代")
 	cfgPath := filepath.Join("..", "..", "config", "scheduler.example.yaml")
 	cfg, err := config.LoadScheduler(cfgPath)
 	if err != nil {

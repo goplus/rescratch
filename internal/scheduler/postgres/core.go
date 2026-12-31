@@ -50,6 +50,11 @@ func NewCore(db *sql.DB, p scheduler.Policy) (*Core, error) {
 	for kind, t := range p.Types {
 		t.ResourcePoolIDs = slices.Clone(t.ResourcePoolIDs)
 		slices.Sort(t.ResourcePoolIDs)
+		for i, id := range t.ResourcePoolIDs {
+			if id == "" || (i > 0 && t.ResourcePoolIDs[i-1] == id) {
+				return nil, errors.New("empty or duplicate pool binding")
+			}
+		}
 		t.Defaults.Usage = maps.Clone(t.Defaults.Usage)
 		p.Types[kind] = t
 	}

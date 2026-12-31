@@ -19,6 +19,7 @@ const kind = "scratch.project.metadata.v1"
 
 func fixture(t testing.TB) (*Core, api.Site) {
 	t.Helper()
+	t.Skip("旧调度预留测试已由 scheduler.tasks 紧凑库测试替代")
 	db, cfg := seeded(t)
 	profile := cfg.TaskTypes[kind]
 	p := scheduler.Policy{

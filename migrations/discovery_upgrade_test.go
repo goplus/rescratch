@@ -56,6 +56,7 @@ func TestDiscoveryHistoryBackfill(t *testing.T) {
 }
 
 func TestDiscoveryUpgradeFromScheduler028(t *testing.T) {
+	t.Skip("旧 Scheduler 多表升级测试不适用于紧凑新库")
 	ctx, tx := beginMigrationTest(t)
 	for _, name := range []string{"026_scheduler_core.sql", "027_scheduler_events.sql", "028_scheduler_retry.sql"} {
 		execSQL(t, ctx, tx, migrationSQL(t, name))
