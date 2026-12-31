@@ -58,6 +58,52 @@ Idempotency-Key: <push-request-id>
 
 请求一次提交 1 到 256 条结果。每条结果使用 `item_id + lease_id` 校验当前租约。终态结果会释放对应的资源预留并更新任务状态。重复的请求级幂等键返回首次响应，同一租约重复上报相同原始终态归入 `duplicate`。不同终态归入 `rejected` 并返回 `REPORT_CONFLICT`，包括可重试失败与永久失败互换。首次结算结果保留。租约不匹配或已过期返回 `LEASE_MISMATCH`。
 
+## Discovery 批量交接
+
+Discovery 使用站点令牌调用以下三个接口。每个接口只访问当前令牌绑定的提交方任务。
+
+### 批量提交
+
+```http
+POST /internal/v1/scheduler/tasks:batchSubmit
+Authorization: Bearer <site-token>
+Content-Type: application/json
+```
+
+```json
+{"group":"scratch-discovery","task_type":"scratch.project.collect.v1","items":[{"work_key":"project:42","payload":{"project_id":42,"mode":"discovery"},"expected_value":1,"eligible_at":"2026-12-30T00:00:00Z"}]}
+```
+
+每批 1 到 2000 项。响应逐项返回 `accepted`、`reused` 或 `rejected`。相同 `submitter + work_key` 且输入摘要一致时返回原任务编号并标记 `reused`，输入不同返回 `INPUT_CONFLICT`。受理后会返回按调度组计算的 `remaining_capacity`，未配置容量的组返回 `null` 表示不限制。容量不足只拒绝对应项，整批仍返回 HTTP 200。
+
+### 拉取终态结果
+
+```http
+POST /internal/v1/scheduler/results:pull
+Authorization: Bearer <site-token>
+Content-Type: application/json
+```
+
+```json
+{"limit":1000}
+```
+
+每次最多拉取 1000 条。Core 只返回当前提交方尚未确认的 `succeeded`、`failed`、`cancelled` 和 `expired` 任务，结果放在 `items` 中。结果来自 `scheduler.tasks`，Core 重启不会丢失未确认结果。
+
+### 确认结果
+
+```http
+POST /internal/v1/scheduler/results:ack
+Authorization: Bearer <site-token>
+Content-Type: application/json
+```
+
+```json
+{"task_ids":["task-uuid-1","task-uuid-2"]}
+```
+
+每次最多确认 1000 个任务。终态任务确认成功后从 Core 任务表删除。重复确认返回 `already_acked`，非终态返回 `NOT_TERMINAL`，不存在或不属于当前提交方的任务返回 `NOT_FOUND`。Discovery 应先在本地事务保存结果，再调用 ACK。ACK 请求失败时保留本地待确认记录并重试。
+
 ## Ready Queue 填充
 
 Core 始终启用后台预调度。队列低于 `low_watermark` 时，Core 按现有公平调度和资源预留规则分批补充，单轮不超过 `target_watermark`，同时受 `batch_size` 和 `max_size` 限制。领取事务按数据库时间跳过已到期的任务，将其置为 `expired` 并释放预留，同批有效任务正常领取。Executor Pull 不重新排序，队列顺序就是 Core 已经完成的调度顺序。

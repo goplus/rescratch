@@ -15,6 +15,7 @@ import (
 type Policy struct {
 	Capacities  map[string]Estimate   // 按组指定同一窗口的评分容量，与当前余额分开
 	Types       map[string]TypePolicy // 完整任务版本及资源池绑定
+	QueueCaps   map[string]int32      // 按组限制未完成任务数量，缺省表示不限制
 	LeaseTTL    time.Duration         // 从 Pull 成功起算的租期
 	MaxAttempts int                   // 允许的执行尝试次数，零使用默认值 3
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,10 +28,16 @@ type site struct {
 	policy       *scheduler.Policy
 	submitter    string
 	subscription string
+	ackCache     *sync.Map
+	admissionMu  sync.Mutex
 }
 
 func (c *Core) Site(submitter, subscription string) (api.Site, error) {
-	return newSite(c.db, &c.policy, submitter, subscription)
+	s, err := newSite(c.db, &c.policy, submitter, subscription)
+	if err == nil {
+		s.ackCache = &c.acked
+	}
+	return s, err
 }
 
 func newSite(db *sql.DB, policy *scheduler.Policy, submitter, subscription string) (*site, error) {
@@ -40,7 +47,7 @@ func newSite(db *sql.DB, policy *scheduler.Policy, submitter, subscription strin
 	if strings.TrimSpace(submitter) == "" || strings.TrimSpace(subscription) == "" {
 		return nil, errors.New("missing site identity")
 	}
-	return &site{db: db, policy: policy, submitter: submitter, subscription: subscription}, nil
+	return &site{db: db, policy: policy, submitter: submitter, subscription: subscription, ackCache: &sync.Map{}}, nil
 }
 
 func (s *site) SubmitTask(ctx context.Context, spec api.TaskSpec) (api.TaskRef, error) {
@@ -65,11 +72,12 @@ func (s *site) GetTask(ctx context.Context, id string) (api.TaskSnapshot, error)
 	if err := validateID(id); err != nil {
 		return v, err
 	}
-	var result []byte
+	var result, payload []byte
 	var usage []byte
-	err := s.db.QueryRowContext(ctx, `SELECT id,status,finished_at,actual_usage,coalesce(result_ref,''),coalesce(error_code,''),result,duration_ms
+	err := s.db.QueryRowContext(ctx, `SELECT id,work_key,task_type,group_id,payload,status,finished_at,actual_usage,coalesce(result_ref,''),coalesce(error_code,''),result,duration_ms
       FROM scheduler.tasks WHERE submitter=$1 AND id=$2`, s.submitter, id).Scan(
-		&v.TaskID, &v.Status, &v.OccurredAt, &usage, &v.ResultRef, &v.ErrorCode, &result, &v.ActualDurationMS)
+		&v.TaskID, &v.WorkKey, &v.TaskType, &v.Group, &payload, &v.Status, &v.OccurredAt, &usage, &v.ResultRef, &v.ErrorCode, &result, &v.ActualDurationMS)
+	v.Payload = json.RawMessage(payload)
 	if err == nil && usage != nil {
 		err = json.Unmarshal(usage, &v.ActualUsage)
 	}

@@ -118,3 +118,36 @@ func (c *Client) GetUsageDefaults(ctx context.Context, kind string) (v api.Usage
 	}
 	return
 }
+
+func (c *Client) BatchSubmit(ctx context.Context, request api.BatchSubmitRequest) (v api.BatchSubmitResponse, err error) {
+	if err = request.Validate(); err != nil {
+		return v, err
+	}
+	err = c.call(ctx, api.BatchSubmitPath, request, &v)
+	if err == nil && len(v.Items) != len(request.Items) {
+		err = errors.New("scheduler batch acknowledgement mismatch")
+	}
+	return
+}
+
+func (c *Client) PullResults(ctx context.Context, request api.ResultsPullRequest) (v api.ResultsPullResponse, err error) {
+	if request.Limit == 0 {
+		request.Limit = 100
+	}
+	if err = request.Validate(); err != nil {
+		return v, err
+	}
+	err = c.call(ctx, api.ResultsPullPath, request, &v)
+	return
+}
+
+func (c *Client) AckResults(ctx context.Context, request api.ResultsAckRequest) (v api.ResultsAckResponse, err error) {
+	if err = request.Validate(); err != nil {
+		return v, err
+	}
+	err = c.call(ctx, api.ResultsAckPath, request, &v)
+	if err == nil && len(v.Items) != len(request.TaskIDs) {
+		err = errors.New("scheduler acknowledgement mismatch")
+	}
+	return
+}

@@ -215,9 +215,13 @@ func (f *ValueFeedback) UnmarshalJSON(data []byte) error {
 }
 
 type TaskSnapshot struct {
-	TaskID     string     `json:"task_id"`               // 已受理的任务
-	Status     TaskStatus `json:"status"`                // 当前任务状态
-	OccurredAt *time.Time `json:"occurred_at,omitempty"` // 终态发生时间，未结束时为空
+	TaskID     string          `json:"task_id"`               // 已受理的任务
+	WorkKey    string          `json:"work_key,omitempty"`    // 提交方的稳定工作键
+	TaskType   string          `json:"task_type,omitempty"`   // 原任务类型
+	Group      string          `json:"group,omitempty"`       // 原调度组
+	Payload    json.RawMessage `json:"payload,omitempty"`     // 原任务参数，供 Discovery 读取 mode
+	Status     TaskStatus      `json:"status"`                // 当前任务状态
+	OccurredAt *time.Time      `json:"occurred_at,omitempty"` // 终态发生时间，未结束时为空
 	TaskResult
 }
 

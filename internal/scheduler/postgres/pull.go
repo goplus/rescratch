@@ -110,7 +110,7 @@ func (c *Core) bindLease(ctx context.Context, id api.PullIdentity, items []api.P
 	leaseUntil := time.Now().Add(c.policy.LeaseTTL)
 	for i := range items {
 		var ok bool
-		err = tx.QueryRowContext(ctx, `UPDATE scheduler.tasks SET status='leased',executor_id=$2,session_id=$3,lease_expires_at=$4,updated_at=statement_timestamp()
+		err = tx.QueryRowContext(ctx, `UPDATE scheduler.tasks SET status='leased',executor_id=$2,session_id=$3,lease_expires_at=$4,push_state=NULL,last_report_seq=0,updated_at=statement_timestamp()
 			WHERE id=$1 AND status='ready' AND lease_id=$5 AND (expires_at IS NULL OR expires_at>statement_timestamp()) RETURNING true`, items[i].ItemID, id.ExecutorID, id.SessionID, leaseUntil, items[i].LeaseID).Scan(&ok)
 		if errors.Is(err, sql.ErrNoRows) {
 			items[i].LeaseExpiresAt = time.Time{}

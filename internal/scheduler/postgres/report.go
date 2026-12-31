@@ -42,7 +42,7 @@ func (c *Core) applyReport(ctx context.Context, r api.ExecutionReport, executor 
 	var lease, owner, session string
 	var seq int64
 	var prior string
-	err = tx.QueryRowContext(ctx, `SELECT status,lease_id::text,executor_id,session_id,last_report_seq,push_state FROM scheduler.tasks WHERE dispatch_id=$1 FOR UPDATE`, r.DispatchID).Scan(&status, &lease, &owner, &session, &seq, &prior)
+	err = tx.QueryRowContext(ctx, `SELECT status,coalesce(lease_id::text,''),coalesce(executor_id,''),coalesce(session_id,''),last_report_seq,coalesce(push_state,'') FROM scheduler.tasks WHERE dispatch_id=$1 FOR UPDATE`, r.DispatchID).Scan(&status, &lease, &owner, &session, &seq, &prior)
 	if err != nil {
 		return err
 	}

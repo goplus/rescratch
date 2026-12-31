@@ -46,6 +46,19 @@ func (s siteStub) GetUsageDefaults(context.Context, string) (api.UsageDefaults, 
 	}
 	return api.UsageDefaults{Version: "v1", BaseObjects: 1, Usage: api.ResourceVector{api.HTTPRequests: 1}}, nil
 }
+func (s siteStub) BatchSubmit(context.Context, api.BatchSubmitRequest) (api.BatchSubmitResponse, error) {
+	return api.BatchSubmitResponse{Items: []api.BatchSubmitItem{{WorkKey: "work", TaskID: "00000000-0000-0000-0000-000000000001", Status: "accepted"}}}, nil
+}
+func (s siteStub) PullResults(context.Context, api.ResultsPullRequest) (api.ResultsPullResponse, error) {
+	return api.ResultsPullResponse{Items: []api.TaskSnapshot{}}, nil
+}
+func (s siteStub) AckResults(_ context.Context, request api.ResultsAckRequest) (api.ResultsAckResponse, error) {
+	items := make([]api.ResultsAckItem, len(request.TaskIDs))
+	for i, id := range request.TaskIDs {
+		items[i] = api.ResultsAckItem{TaskID: id, Status: "acked"}
+	}
+	return api.ResultsAckResponse{Items: items}, nil
+}
 
 const siteTestToken = "scheduler-site-test-token"
 
@@ -106,6 +119,25 @@ func TestHandlerMapsPermanentRejectCursorExpiryAndNotFound(t *testing.T) {
 	}
 	if got := siteRequest(h, http.MethodGet, api.DefaultsPath+"/kind", siteTestToken, ""); got.Code != http.StatusNotFound {
 		t.Fatalf("missing defaults = %d %s", got.Code, got.Body)
+	}
+}
+
+func TestHandlerRoutesDiscoveryBatchHandoff(t *testing.T) {
+	h, err := NewHandler(siteStub{}, siteTestToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := siteRequest(h, http.MethodPost, api.BatchSubmitPath, siteTestToken, `{"group":"group","task_type":"kind","items":[{"work_key":"work"}]}`); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"accepted"`) {
+		t.Fatalf("batch submit = %d %s", got.Code, got.Body)
+	}
+	if got := siteRequest(h, http.MethodPost, api.ResultsPullPath, siteTestToken, `{}`); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"items"`) {
+		t.Fatalf("results pull = %d %s", got.Code, got.Body)
+	}
+	if got := siteRequest(h, http.MethodPost, api.ResultsAckPath, siteTestToken, `{"task_ids":["task"]}`); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"acked"`) {
+		t.Fatalf("results ack = %d %s", got.Code, got.Body)
+	}
+	if got := siteRequest(h, http.MethodPost, api.ResultsAckPath, siteTestToken, `{}`); got.Code != http.StatusBadRequest {
+		t.Fatalf("invalid results ack = %d %s", got.Code, got.Body)
 	}
 }
 

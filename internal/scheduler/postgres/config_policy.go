@@ -37,7 +37,7 @@ func policyFromSiteConfig(cfg scheduler.SiteConfig, lease time.Duration) (schedu
 	if err := cfg.Validate(); err != nil {
 		return scheduler.Policy{}, err
 	}
-	p := scheduler.Policy{LeaseTTL: lease, MaxAttempts: 3, Types: map[string]scheduler.TypePolicy{}, Capacities: map[string]scheduler.Estimate{}}
+	p := scheduler.Policy{LeaseTTL: lease, MaxAttempts: 3, Types: map[string]scheduler.TypePolicy{}, Capacities: map[string]scheduler.Estimate{}, QueueCaps: map[string]int32{}}
 	for _, group := range cfg.SchedulingGroups {
 		if group.TaskType == "" {
 			return scheduler.Policy{}, fmt.Errorf("scheduling group %q has no task type", group.ID)
@@ -52,6 +52,9 @@ func policyFromSiteConfig(cfg scheduler.SiteConfig, lease time.Duration) (schedu
 		}
 		p.Types[group.TaskType] = scheduler.TypePolicy{ResourcePoolIDs: append([]string(nil), typ.ResourcePoolIDs...), Defaults: defaults, AllowZeroCost: typ.AllowZeroCost}
 		p.Capacities[group.ID] = scoringCapacity(defaults)
+		if group.QueueCapacity != nil {
+			p.QueueCaps[group.ID] = *group.QueueCapacity
+		}
 	}
 	return p, nil
 }

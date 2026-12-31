@@ -14,6 +14,14 @@ type Site interface {
 	WatchEvents(context.Context, EventCursor) (EventPage, error)
 }
 
+// BatchSite 是 Discovery 使用的批量任务与结果交接接口。
+// 单项 Site 保留给兼容调用方，新的 Discovery 链路应优先使用此接口。
+type BatchSite interface {
+	BatchSubmit(context.Context, BatchSubmitRequest) (BatchSubmitResponse, error)
+	PullResults(context.Context, ResultsPullRequest) (ResultsPullResponse, error)
+	AckResults(context.Context, ResultsAckRequest) (ResultsAckResponse, error)
+}
+
 // ConfiguredSite 提供提交和估算所需的只读信息，不暴露调度参数。
 type ConfiguredSite interface {
 	Site
